@@ -4,11 +4,12 @@
 //! drains extracted to `src/daemon/tick.rs`) — the top reliability path.
 //!
 //! All disk state is redirected into a [`HomeSandbox`] tempdir, and
-//! `keychain::enabled()` is false under `cfg(test)`, so the switch paths exercise
-//! the file/symlink model only and NEVER touch the operator's real `~/.clauth`,
-//! `~/.claude`, or the `Claude Code-credentials` Keychain item (Incident C
-//! guardrail). No network: every OAuth token is minted with a future expiry so the
-//! pre-install auth gate returns `Ready` without a refresh.
+//! `keychain::enabled()` is false under `cfg(test)` unless a test arms a
+//! `FakeKeychain`, so the switch paths exercise the file/symlink model only and
+//! NEVER touch the operator's real `~/.clauth`, `~/.claude`, or the
+//! `Claude Code-credentials` Keychain item (Incident C guardrail). No network:
+//! every OAuth token is minted with a future expiry so the pre-install auth gate
+//! returns `Ready` without a refresh.
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};

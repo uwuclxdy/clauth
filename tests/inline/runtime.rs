@@ -10783,11 +10783,11 @@ fn gc_collects_an_orphaned_sessions_dir_with_no_runtime_sibling() {
 /// executor that this decision feeds (derive the service while the dir
 /// exists, re-check liveness under a state-lock hold taken immediately
 /// before the delete) is unreachable under `cfg(test)` (`keychain::enabled()`
-/// is false there), the same split the seed and swap arms record; what every
-/// platform CAN pin is the decision itself and that the sweep's own
-/// filesystem outcome feeds it the right inputs — the crashed tree below is
-/// collected, so the inputs the delete keys on read dead, and the live one
-/// is spared, so they read live.
+/// is false there with no `FakeKeychain` armed), the same split the seed and
+/// swap arms record; what every platform CAN pin is the decision itself and
+/// that the sweep's own filesystem outcome feeds it the right inputs — the
+/// crashed tree below is collected, so the inputs the delete keys on read
+/// dead, and the live one is spared, so they read live.
 #[test]
 fn gc_collects_a_crashed_sessions_keychain_item_and_spares_a_live_one() {
     let tmp = tempfile::tempdir().expect("tempdir");

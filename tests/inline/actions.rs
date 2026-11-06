@@ -19265,6 +19265,54 @@ fn a_switch_whose_store_write_fails_over_an_unparseable_config_fails() {
     );
 }
 
+/// A first create's refusal names the store that refused: the live file with
+/// the name to capture under, the Keychain with another name to pick, and the
+/// Keychain's refusal stands alone. A failure no guard raised blames no store
+/// and keeps its cause.
+#[test]
+fn a_first_create_refusal_names_the_store_that_refused() {
+    let _home = HomeSandbox::new();
+    foreign_plain_live_login();
+    let mut config = empty_config();
+    let file_refusal = capture_into_profile(
+        &mut config,
+        "work".to_string(),
+        Default::default(),
+        None,
+        login_snapshot("work", None),
+    )
+    .expect_err("the file guard refuses");
+    assert_eq!(
+        format!("{file_refusal:#}"),
+        "profile 'work' not created, the attempt was rolled back: the live \
+         ~/.claude/.credentials.json holds a login no profile owns. Save it first with 'clauth \
+         capture work', or with the '+ capture current login' row on the '+ new' form: refusing \
+         to replace .credentials.json: live file differs from profile 'work'"
+    );
+
+    let work = ProfileName::from("work");
+    let footprint = CreateFootprint::read(&work).expect("footprint");
+    let keychain_refusal = rollback_first_account_create(
+        &work,
+        &footprint,
+        crate::claude::bare_item_changed_refusal(crate::claude::BareItemWriter::Switch),
+    );
+    assert_eq!(
+        format!("{keychain_refusal:#}"),
+        "profile 'work' not created, the attempt was rolled back: the macOS Keychain holds a \
+         login no profile owns. Save it first with 'clauth capture <name>' under another name, \
+         or with the '+ capture current login' row on the '+ new' form"
+    );
+
+    let footprint = CreateFootprint::read(&work).expect("footprint");
+    let publish_failure =
+        rollback_first_account_create(&work, &footprint, anyhow::anyhow!("publish failed"));
+    assert_eq!(
+        format!("{publish_failure:#}"),
+        "profile 'work' not created, the attempt was rolled back: publish failed"
+    );
+}
+
 /// The #72 link refusal's rollback removes only what the create wrote: a dir
 /// already at the name keeps what it held.
 #[test]

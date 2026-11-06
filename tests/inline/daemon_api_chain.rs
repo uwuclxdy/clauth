@@ -3,8 +3,8 @@
 //! The fallback-chain mutation routes: order, per-member threshold, wrap-off.
 //!
 //! Same sandbox model as the daemon route tests: every test holds a
-//! [`HomeSandbox`], `keychain::enabled()` is false under `cfg(test)`, and no
-//! network is reached.
+//! [`HomeSandbox`], `keychain::enabled()` is false under `cfg(test)` unless a
+//! test arms a `FakeKeychain`, and no network is reached.
 
 #![cfg(unix)]
 

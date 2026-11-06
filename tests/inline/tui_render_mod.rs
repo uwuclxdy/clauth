@@ -1231,6 +1231,31 @@ fn toast_app(kind: crate::tui::app::ToastKind, body: String) -> App {
     app
 }
 
+/// The longest refusal the create toast carries holds on a real 80-column
+/// frame, whose budget is the 57 cells the wrap tests use.
+#[test]
+fn the_longest_first_account_refusal_fits_an_80_column_toast() {
+    let _home = crate::testutil::HomeSandbox::new();
+    use crate::tui::app::ToastKind;
+    let app = toast_app(
+        ToastKind::Danger,
+        "create failed\nmove ~/.claude/.credentials.json away, then try again: it differs from \
+         the macOS Keychain's login"
+            .to_string(),
+    );
+    assert_eq!(
+        toast_rows(&app),
+        (
+            bar_column(57),
+            vec![
+                "┃ create failed".to_string(),
+                "┃ move ~/.claude/.credentials.json away, then try again: it".to_string(),
+                "┃ differs from the macOS Keychain's login".to_string(),
+            ]
+        )
+    );
+}
+
 /// A toast detail naming a prose marker code point (a failure's escaped
 /// error text) shows it escaped, and the text after it stays plain detail.
 #[test]

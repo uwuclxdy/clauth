@@ -107,14 +107,15 @@ pub(crate) enum Command {
 
     /// Save the login Claude Code is using now as a profile
     ///
-    /// Reads the live ~/.claude/.credentials.json, plus whatever endpoint and
-    /// api key Claude Code is running on, and stores it under <name>, with no
-    /// browser flow. This is the way to adopt a login `claude` already minted,
-    /// including the one a first account is refused over when the live file
-    /// holds a login no profile owns. The first profile becomes the active
-    /// account; a later one needs `clauth switch <name>` to switch to. An
-    /// existing name is refused unless the login looks like that account's,
-    /// which saves it into it. Re-authenticating one is `clauth login <name>`.
+    /// Reads the login Claude Code is using (on macOS the Keychain's unsaved
+    /// one first, else the live ~/.claude/.credentials.json), plus whatever
+    /// endpoint and api key it is running on, and stores it under <name>, with
+    /// no browser flow. This is the way to adopt a login `claude` already
+    /// minted, including the one a first account is refused over because no
+    /// profile owns it. The first profile becomes the active account; a later
+    /// one needs `clauth switch <name>` to switch to. An existing name is
+    /// refused unless the login looks like that account's, which saves it into
+    /// it. Re-authenticating one is `clauth login <name>`.
     Capture {
         /// Profile to save the current login under.
         profile: String,

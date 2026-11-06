@@ -170,6 +170,75 @@ fn a_writer_leaves_an_item_no_store_saved_and_says_so() {
     assert_eq!(lines.snapshot(), vec![LEFT.to_string()]);
 }
 
+/// Issue #158: a first account's create links its store before the roster
+/// write names it, so a guard that only searches the roster refuses to install
+/// the very login the store holds. Replacing an item with its own login loses
+/// nothing, whatever the roster says.
+#[test]
+fn an_install_replaces_an_item_only_when_its_store_holds_that_login() {
+    let _home = HomeSandbox::new();
+    let store = pair("first-acc", "first-ref", 1000);
+    profile_holding("work", &store, None);
+    assert!(
+        !bare_item_may_be_replaced(&store, None),
+        "no roster names the new profile yet, so the roster search alone refuses"
+    );
+
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+    assert!(
+        bare_item_may_take_source(&store, &store, None),
+        "the store holds the item's login"
+    );
+    assert!(
+        bare_item_may_take_source(&pair("newer-acc", "first-ref", 2000), &store, None),
+        "a rotating pair matches on its refresh token alone"
+    );
+    drop(capture);
+    assert!(
+        lines.snapshot().is_empty(),
+        "an install that loses nothing raises no line: {:?}",
+        lines.snapshot()
+    );
+
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+    let replaceable =
+        bare_item_may_take_source(&pair("other-acc", "other-ref", 2000), &store, None);
+    drop(capture);
+    assert!(
+        !replaceable,
+        "a login the store does not hold stays guarded: replacing it would lose it"
+    );
+    assert_eq!(lines.snapshot(), vec![LEFT.to_string()]);
+}
+
+/// The placement a save or replace answer settled still passes when the store
+/// holds another login, which is what a prompt's `replace` asks for.
+#[test]
+fn an_install_keeps_honouring_a_settled_placement() {
+    let _home = HomeSandbox::new();
+    let item = pair("other-acc", "other-ref", 2000);
+    let key = crate::usage::identity_key("other-acc");
+    assert!(bare_item_may_take_source(
+        &item,
+        &pair("first-acc", "first-ref", 1000),
+        Some(&key)
+    ));
+}
+
+/// A pair is held by its refresh token alone: a store sharing only the access
+/// token holds another chain, and replacing the item would strand this one.
+#[test]
+fn an_install_does_not_take_a_shared_access_token_for_the_login() {
+    let _home = HomeSandbox::new();
+    assert!(!bare_item_may_take_source(
+        &pair("shared-acc", "item-ref", 2000),
+        &pair("shared-acc", "store-ref", 1000),
+        None
+    ));
+}
+
 #[test]
 fn a_writer_replaces_an_item_that_strands_nothing() {
     let _home = HomeSandbox::new();

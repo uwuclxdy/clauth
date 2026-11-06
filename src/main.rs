@@ -1776,23 +1776,24 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
         // A first account becomes the active one, linking the live slot.
         // Settled before the browser login, as the reauth arm is.
         #[cfg(target_os = "macos")]
-        let _placed = {
+        let placed = {
             let writes = config.state.active_profile.is_none();
             settle_bare_item_for_cli(&mut config, writes, claude::BareItemWriter::Switch)?
         };
-        // The requested default model rides the capture's own save, so the
-        // profile's sessions route there from the first launch.
-        config = capture_new_profile(
+        #[cfg(target_os = "macos")]
+        let prompt_created = placed
+            .as_ref()
+            .map_or(&[][..], claude::BareItemPlacement::created);
+        #[cfg(not(target_os = "macos"))]
+        let prompt_created: &[ProfileName] = &[];
+        let report = land_new_profile(
+            &mut config,
             &target,
-            profile::ModelSettings {
-                default: args.model.clone(),
-                ..Default::default()
-            },
+            prompt_created,
+            args.model.as_deref(),
             || run_oauth(false, &target),
         )?;
-        outln!(
-            "clauth: captured into profile '{target}'. Switch to it with:  clauth switch {target}"
-        );
+        outln!("{report}");
     }
     // CLA-SPLIT: the sidecar outranks `credentials.json` at every switch. What
     // that costs depends on the kind, so the copy lives in one place with the
@@ -2470,12 +2471,17 @@ fn cmd_capture(profile: &str, as_new: bool) -> Result<()> {
         .canonical_name(typed)
         .unwrap_or_else(|| typed.to_string());
     let became_active = actions::capture_current_login(&mut config, &name, as_new)?;
-    if became_active {
-        outln!("clauth: captured into profile '{name}'. It is the active account.");
-    } else {
-        outln!("clauth: captured into profile '{name}'. Switch to it with:  clauth switch {name}");
-    }
+    outln!("{}", capture_report(&name, became_active));
     Ok(())
+}
+
+/// The line a capture into `name` reports.
+fn capture_report(name: &str, active: bool) -> String {
+    if active {
+        format!("clauth: captured into profile '{name}'. It is the active account.")
+    } else {
+        format!("clauth: captured into profile '{name}'. Switch to it with:  clauth switch {name}")
+    }
 }
 
 /// The Alibaba arm of [`cmd_login`]: open the Model Studio console, catch the
@@ -2542,6 +2548,44 @@ fn reauth_profile(
         actions::set_profile_default_model(&mut config, target, &account, model)?;
     }
     Ok(Some(config))
+}
+
+/// The new-profile arm past its settle, returning the line to report. A prompt
+/// that created `target` for the login it saved has left nothing to log in to:
+/// `model` lands on that account and the line says whether it is the active
+/// one. Any other run takes the browser trip ([`capture_new_profile`]).
+/// `prompt_created` is what tells the two apart, never `config` alone: a peer
+/// creating `target` during the prompt reads the same there, and that account
+/// stays the capture's to refuse.
+fn land_new_profile(
+    config: &mut AppConfig,
+    target: &ProfileName,
+    prompt_created: &[ProfileName],
+    model: Option<&str>,
+    collect: impl FnOnce() -> Result<actions::CaptureSnapshot>,
+) -> Result<String> {
+    let holder = config.canonical_name(target);
+    if let Some(created) = prompt_created
+        .iter()
+        .find(|created| holder.as_deref() == Some(created.as_str()))
+    {
+        if let Some(model) = model {
+            let account = profile::claim_profile_id(created)?;
+            actions::set_profile_default_model(config, created, &account, model)?;
+        }
+        return Ok(capture_report(created, config.is_active(created)));
+    }
+    // The requested default model rides the capture's own save, so the
+    // profile's sessions route there from the first launch.
+    *config = capture_new_profile(
+        target,
+        profile::ModelSettings {
+            default: model.map(str::to_string),
+            ..Default::default()
+        },
+        collect,
+    )?;
+    Ok(capture_report(target, config.is_active(target)))
 }
 
 /// The new-profile arm's landing: `collect` runs the browser trip, and the

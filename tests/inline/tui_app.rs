@@ -14579,6 +14579,135 @@ fn divergence_default_never_captures_a_sibling_owned_login() {
     assert!(app.modals.is_empty(), "an Overwrite default asks nothing");
 }
 
+/// A default acts once per live login: the prompt it opened stays dismissed
+/// over the banner, and only a new login asks again.
+#[test]
+fn a_dismissed_default_prompt_leaves_the_banner_until_the_login_moves() {
+    use super::{Modal, handle_key};
+    use crate::profile::{AppConfig, AppState, DivergenceChoice, Profile, save_profile};
+    use crate::testutil::key;
+    use ratatui::crossterm::event::KeyCode;
+    let _home = crate::testutil::HomeSandbox::new();
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-work"));
+    save_profile(&work).expect("save work");
+    let mut spare = Profile::new("spare".to_string(), None, None);
+    spare.credentials = Some(login_creds("rt-spare"));
+    save_profile(&spare).expect("save spare");
+    write_live_creds(&creds_ra("rt-fresh", "at-fresh"));
+    let config = AppConfig {
+        state: AppState {
+            active_profile: Some("work".into()),
+            profiles: vec!["work".into(), "spare".into()],
+            default_divergence: Some(DivergenceChoice::NewProfile),
+            ..AppState::default()
+        },
+        profiles: vec![work, spare],
+    };
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    let mut app = App::new(config);
+
+    force_poll(&mut app);
+    assert!(matches!(
+        app.modals.last(),
+        Some(Modal::DivergenceTarget(_))
+    ));
+    handle_key(&mut app, key(KeyCode::Esc));
+    force_poll(&mut app);
+    assert!(app.modals.is_empty(), "{:?}", app.modals.last());
+    assert!(app.divergence_pending.is_some(), "the banner stands");
+    handle_key(&mut app, key(KeyCode::Char('d')));
+    assert!(matches!(app.modals.last(), Some(Modal::Divergence(_))));
+    handle_key(&mut app, key(KeyCode::Esc));
+
+    write_live_creds(&creds_ra("rt-moved", "at-moved"));
+    force_poll(&mut app);
+    assert!(matches!(
+        app.modals.last(),
+        Some(Modal::DivergenceTarget(_))
+    ));
+}
+
+/// A default acts once per login on an account: the same login under another
+/// active account asks again.
+#[test]
+fn a_default_acts_again_when_the_active_account_moves() {
+    use super::{Modal, handle_key};
+    use crate::profile::{AppConfig, AppState, DivergenceChoice, Profile, save_profile};
+    use crate::testutil::key;
+    use ratatui::crossterm::event::KeyCode;
+    let _home = crate::testutil::HomeSandbox::new();
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-work"));
+    save_profile(&work).expect("save work");
+    let mut spare = Profile::new("spare".to_string(), None, None);
+    spare.credentials = Some(login_creds("rt-spare"));
+    save_profile(&spare).expect("save spare");
+    write_live_creds(&creds_ra("rt-fresh", "at-fresh"));
+    let config = AppConfig {
+        state: AppState {
+            active_profile: Some("work".into()),
+            profiles: vec!["work".into(), "spare".into()],
+            default_divergence: Some(DivergenceChoice::NewProfile),
+            ..AppState::default()
+        },
+        profiles: vec![work, spare],
+    };
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    let mut app = App::new(config);
+
+    force_poll(&mut app);
+    handle_key(&mut app, key(KeyCode::Esc));
+    force_poll(&mut app);
+    assert!(app.modals.is_empty(), "{:?}", app.modals.last());
+    app.config().state.active_profile = Some("spare".into());
+    force_poll(&mut app);
+    assert!(matches!(
+        app.modals.last(),
+        Some(Modal::DivergenceTarget(_))
+    ));
+    assert_eq!(
+        app.divergence_pending.as_ref().map(|n| n.active.as_str()),
+        Some("spare")
+    );
+}
+
+/// A default set from Setup acts on the login whose banner already stands.
+#[test]
+fn a_default_set_under_a_standing_banner_acts_on_the_next_poll() {
+    use crate::profile::{AppConfig, AppState, Profile, save_profile};
+    let _home = crate::testutil::HomeSandbox::new();
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(creds_ra("rt-work", "at-work"));
+    save_profile(&work).expect("save work");
+    write_live_creds(&creds_ra("rt-fresh", "at-fresh"));
+    let config = AppConfig {
+        state: AppState {
+            active_profile: Some("work".into()),
+            profiles: vec!["work".into()],
+            ..AppState::default()
+        },
+        profiles: vec![work],
+    };
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    let mut app = App::new(config);
+
+    force_poll(&mut app);
+    assert!(app.divergence_pending.is_some(), "the banner stands");
+    super::cycle_divergence_default(&mut app);
+    force_poll(&mut app);
+    assert_eq!(
+        app.config()
+            .find(&crate::profile::ProfileName::from("work"))
+            .and_then(|p| p.refresh_token()),
+        Some("rt-fresh")
+    );
+    assert!(app.divergence_pending.is_none());
+}
+
 #[test]
 fn compact_entry_sets_flag_no_toast() {
     let _home = crate::testutil::HomeSandbox::new();
@@ -20128,6 +20257,10 @@ fn capture_refuses_empty_snapshot() {
             .iter()
             .any(|t| t.kind == ToastKind::Danger && t.body.contains("nothing to capture")),
         "danger toast names the problem"
+    );
+    assert_eq!(
+        app.toasts.back().map(|t| t.body.as_str()),
+        Some("no live login found\nnothing to capture")
     );
 }
 
@@ -44745,6 +44878,127 @@ fn a_create_undo_that_cannot_remove_its_dir_names_it_in_the_toast() {
         "the undo-failure copy by equality"
     );
     assert!(app.config_draft.is_some(), "the form stays open");
+}
+
+/// The short form of the refusal a first account gets over a live file with
+/// another login, on Linux the file guard's one.
+const FIRST_ACCOUNT_REFUSAL: &str =
+    "save the live login first: use the '+ capture current login' row";
+
+/// A login no live file holds, as an unsaved snapshot.
+fn another_login() -> crate::profile::ClaudeCredentials {
+    crate::profile::ClaudeCredentials {
+        claude_ai_oauth: Some(crate::profile::OAuthToken {
+            access_token: "access-other".to_string(),
+            refresh_token: Some("other".to_string()),
+            expires_at: None,
+            scopes: None,
+            subscription_type: None,
+            ..crate::profile::OAuthToken::default_extra()
+        }),
+    }
+}
+
+/// `create account` shows a first account's refusal in its short form alone,
+/// and a rollback that left something names it after that.
+#[test]
+fn a_first_account_refusal_toasts_its_short_form_on_the_create_form() {
+    use ratatui::crossterm::event::KeyCode;
+    let home = crate::testutil::HomeSandbox::new();
+    let _env = crate::testutil::no_shunt_env(&home);
+    plain_live_login("live");
+    let mut app = token_app(Vec::new());
+    app.tab = super::Tab::Setup;
+    app.profile_cursor.set(app.profile_count());
+    let mut draft = super::build_draft_new();
+    draft.name = super::InputState::new("alice");
+    draft.captured_login = Some(super::DraftLogin::LiveLogin(Box::new(
+        crate::actions::CaptureSnapshot {
+            credentials: Some(another_login()),
+            base_url: None,
+            api_key: None,
+            anchor: crate::actions::AnchorAction::Unproven,
+            plan: None,
+        },
+    )));
+    app.config_draft = Some(draft);
+    app.config_focus = super::ConfigFocus::Actions;
+    app.config_action_cursor = super::config_rows(&app)
+        .iter()
+        .position(|r| *r == super::ConfigRow::Create)
+        .expect("create row");
+
+    super::handle_key(&mut app, crate::testutil::key(KeyCode::Enter));
+    assert_eq!(
+        app.toasts.back().map(|t| (t.kind, t.body.clone())),
+        Some((
+            super::ToastKind::Danger,
+            format!("create failed\n{FIRST_ACCOUNT_REFUSAL}")
+        )),
+    );
+
+    let _stuck = crate::actions::FailCreateUndo::new(&home);
+    super::handle_key(&mut app, crate::testutil::key(KeyCode::Enter));
+    assert_eq!(
+        app.toasts.back().map(|t| t.body.clone()),
+        Some(format!(
+            "create failed\n{FIRST_ACCOUNT_REFUSAL} (rollback could not remove the profile \
+             directory: {})",
+            std::io::Error::from_raw_os_error(13)
+        )),
+    );
+}
+
+/// The capture prompt shows a first account's refusal in its short form alone.
+#[test]
+fn a_first_account_refusal_toasts_its_short_form_on_the_capture_prompt() {
+    use ratatui::crossterm::event::KeyCode;
+    let _home = crate::testutil::HomeSandbox::new();
+    let mut app = bare_app();
+    plain_live_login("captured");
+    super::begin_capture(&mut app, None, None);
+    let Some(super::Modal::CaptureName(form)) = app.modals.last_mut() else {
+        panic!("the capture asks for a name");
+    };
+    form.input = super::InputState::new("work");
+    plain_live_login("moved-on");
+
+    super::handle_key(&mut app, crate::testutil::key(KeyCode::Enter));
+
+    assert_eq!(
+        app.toasts.back().map(|t| t.body.clone()),
+        Some(format!("capture failed\n{FIRST_ACCOUNT_REFUSAL}")),
+    );
+}
+
+/// The Keychain login's name prompt wraps the refusal in one more chain entry,
+/// and still shows the short form alone, with the prompt left open.
+#[test]
+fn a_first_account_refusal_toasts_its_short_form_on_the_bare_item_prompt() {
+    use ratatui::crossterm::event::KeyCode;
+    let _home = crate::testutil::HomeSandbox::new();
+    let mut app = bare_app();
+    plain_live_login("live");
+    app.bare_item_naming = Some(super::BareItemNaming {
+        login: another_login(),
+        account: None,
+        write: super::BareItemWrite::NewAccount,
+    });
+    app.open_modal(super::Modal::NamePrompt(super::NamePromptForm {
+        input: super::InputState::new("work"),
+        action: super::NamePromptAction::SaveBareItem,
+    }));
+
+    super::handle_key(&mut app, crate::testutil::key(KeyCode::Enter));
+
+    assert_eq!(
+        app.toasts.back().map(|t| t.body.as_str()),
+        Some(FIRST_ACCOUNT_REFUSAL),
+    );
+    assert!(
+        app.bare_item_naming.is_some(),
+        "the prompt keeps its login for another name"
+    );
 }
 
 /// A mint create whose undo can neither revoke the token (the gateway's last
@@ -82904,5 +83158,529 @@ mod transcript_cleanup {
             vec![(3650, false)],
             "the key answered nothing"
         );
+    }
+}
+
+/// Only a write that captures a login settles as a capture: an endpoint with
+/// no login, a browser login and the switches keep a switch's settle.
+#[test]
+fn a_write_settles_as_a_capture_only_when_it_captures_a_login() {
+    use super::{BareItemWrite, OverwriteCopy};
+    use crate::actions::{AnchorAction, CaptureSnapshot};
+    use crate::claude::BareItemWriter::{Capture, Switch};
+    let snapshot = |credentials, base_url: Option<&str>| {
+        Box::new(CaptureSnapshot {
+            credentials,
+            base_url: base_url.map(str::to_string),
+            api_key: None,
+            anchor: AnchorAction::Unproven,
+            plan: None,
+        })
+    };
+    let captures = |snapshot: Box<CaptureSnapshot>| {
+        [
+            BareItemWrite::CaptureName {
+                name: "mine".to_string(),
+                snapshot: snapshot.clone(),
+                from_divergence: Some("work".to_string()),
+            },
+            BareItemWrite::CaptureOverwrite {
+                snapshot: snapshot.clone(),
+                name: "mine".to_string(),
+                account: crate::profile::ProfileId::mint().expect("id"),
+                from_divergence: Some("work".to_string()),
+                copy: OverwriteCopy::Overwrote,
+            },
+            BareItemWrite::AdoptDivergence {
+                snapshot,
+                name: "mine".to_string(),
+                account: crate::profile::ProfileId::mint().expect("id"),
+                from: "work".to_string(),
+            },
+        ]
+    };
+    let login = || Some(login_creds("rt"));
+
+    for write in captures(snapshot(login(), None)) {
+        assert_eq!(write.writer(), Capture, "{write:?}");
+    }
+    for write in captures(snapshot(login(), Some("https://api.example.com"))) {
+        assert_eq!(write.writer(), Capture, "{write:?}");
+    }
+    assert_eq!(
+        BareItemWrite::DivergenceOverwrite("work".to_string(), None).writer(),
+        Capture
+    );
+    for write in captures(snapshot(None, Some("https://api.example.com"))) {
+        assert_eq!(write.writer(), Switch, "{write:?}");
+    }
+    for write in [
+        BareItemWrite::Switch {
+            name: ProfileName::from("work"),
+            queued: false,
+        },
+        BareItemWrite::ClearSessionToken(ProfileName::from("work")),
+        BareItemWrite::Rename,
+        BareItemWrite::NewAccount,
+        BareItemWrite::DiscardDivergence("work".to_string(), None),
+        BareItemWrite::Login {
+            name: "work".to_string(),
+            account: crate::profile::ProfileId::mint().expect("id"),
+            snapshot: snapshot(login(), None),
+        },
+    ] {
+        assert_eq!(write.writer(), Switch, "{write:?}");
+    }
+}
+
+/// A save into the account owning the live login captures it, whether a
+/// divergence stands behind it or the `+ new` form's capture row does.
+#[test]
+fn a_save_into_an_owner_settles_as_a_capture() {
+    use super::{BareItemWrite, OverwriteCopy};
+    use crate::actions::{AnchorAction, CaptureSnapshot};
+    for from_divergence in [None, Some("work".to_string())] {
+        let write = BareItemWrite::CaptureOverwrite {
+            snapshot: Box::new(CaptureSnapshot {
+                credentials: Some(login_creds("rt")),
+                base_url: None,
+                api_key: None,
+                anchor: AnchorAction::Unproven,
+                plan: None,
+            }),
+            name: "owner".to_string(),
+            account: crate::profile::ProfileId::mint().expect("id"),
+            from_divergence,
+            copy: OverwriteCopy::NewerLogin,
+        };
+        assert_eq!(
+            write.writer(),
+            crate::claude::BareItemWriter::Capture,
+            "{write:?}"
+        );
+    }
+}
+
+/// The divergence answers that capture the live file, with a Keychain whose
+/// item cannot be read. The fake is thread-local, so the settle's worker arms
+/// its own locked one ([`locked_settle`]) and the write, had it gone on, lands
+/// in the test thread's.
+#[cfg(target_os = "macos")]
+mod failed_item_read {
+    use super::{
+        App, creds_ra, force_poll, land_bare_item_answers, login_creds, login_outcome,
+        login_session,
+    };
+    use crate::keychain::fake::FakeKeychain;
+    use crate::profile::{
+        AppConfig, AppState, ClaudeCredentials, DivergenceChoice, Profile, ProfileName,
+        load_app_state, profile_dir, save_app_state, save_profile,
+    };
+    use crate::testutil::{HomeSandbox, key, write_live_creds};
+    use crate::tui::app::{Modal, ToastKind};
+    use ratatui::crossterm::event::KeyCode;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Reads the settles' workers made; [`locked_settle`]'s fake dies with its
+    /// settle, so the count outlives it here. `HomeSandbox` serializes every
+    /// test of this module.
+    static SETTLE_READS: AtomicUsize = AtomicUsize::new(0);
+
+    const REFUSAL: &str = "could not read the macOS Keychain, so nothing was captured: Keychain \
+                           read failed (security exit 36): the keychain is locked or cannot show \
+                           a prompt (errSecInteractionNotAllowed). It clears once the keychain \
+                           is unlocked. Retry once it has";
+
+    fn unsaved_item() -> serde_json::Value {
+        serde_json::json!({
+            "claudeAiOauth": {
+                "accessToken": "item-acc",
+                "refreshToken": "item-ref",
+                "expiresAt": 1_900_000_000_000_u64,
+                "scopes": ["user:inference"],
+                "subscriptionType": "max"
+            }
+        })
+    }
+
+    fn locked_settle(
+        writer: crate::claude::BareItemWriter,
+    ) -> anyhow::Result<crate::claude::BareItemSettle> {
+        let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+        keychain.lock_reads();
+        let settled = crate::claude::settle_bare_keychain_item(writer);
+        SETTLE_READS.fetch_add(keychain.reads(), Ordering::SeqCst);
+        settled
+    }
+
+    /// The Keychain unlocked, with no item left to settle.
+    fn readable_settle(
+        writer: crate::claude::BareItemWriter,
+    ) -> anyhow::Result<crate::claude::BareItemSettle> {
+        let _keychain = FakeKeychain::arm(None);
+        crate::claude::settle_bare_keychain_item(writer)
+    }
+
+    /// `work` active with its own login, `other` beside it, a plain live file
+    /// holding a third login, and an item holding a fourth no store saved.
+    struct Diverged {
+        _home: HomeSandbox,
+        keychain: FakeKeychain,
+        app: App,
+        live: PathBuf,
+        live_bytes: Vec<u8>,
+        other_store: PathBuf,
+        other_bytes: Vec<u8>,
+        work_store: PathBuf,
+        work_bytes: Vec<u8>,
+        /// The reads building the [`App`] made, none of them a settle's.
+        reads_at_start: usize,
+    }
+
+    impl Diverged {
+        /// The rig with the divergence prompt open.
+        fn new() -> Self {
+            let mut rig = Self::build(None, login_creds("rt-live"));
+            super::super::open_divergence_modal(&mut rig.app, "work");
+            rig
+        }
+
+        /// The rig with no modal open, `default_divergence` set to `default`,
+        /// and a live access token the poll reads as a divergence.
+        fn with_default(default: Option<DivergenceChoice>) -> Self {
+            Self::build(default, creds_ra("rt-live", "at-live"))
+        }
+
+        fn build(default: Option<DivergenceChoice>, live: ClaudeCredentials) -> Self {
+            let home = HomeSandbox::new();
+            SETTLE_READS.store(0, Ordering::SeqCst);
+            let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+            keychain.lock_reads();
+            let mut profiles = Vec::new();
+            for name in ["work", "other"] {
+                let mut profile = Profile::new(name.to_string(), None, None);
+                profile.credentials = Some(login_creds(&format!("rt-{name}")));
+                save_profile(&profile).expect("save profile");
+                profiles.push(profile);
+            }
+            let state = AppState {
+                active_profile: Some("work".into()),
+                profiles: vec!["work".into(), "other".into()],
+                preset_binds_offered: Some(crate::presets::builtin_binds_digest()),
+                default_divergence: default,
+                ..AppState::default()
+            };
+            save_app_state(&state).expect("save state");
+            write_live_creds(&live);
+            let live = crate::profile::claude_dir()
+                .expect("claude dir")
+                .join(".credentials.json");
+            let other_store = profile_dir(&ProfileName::from("other"))
+                .expect("other dir")
+                .join("credentials.json");
+            let work_store = profile_dir(&ProfileName::from("work"))
+                .expect("work dir")
+                .join("credentials.json");
+            let mut app = App::new(AppConfig { state, profiles });
+            app.bare_item_source = Some(super::super::BareItemSource {
+                settle: locked_settle,
+                read: crate::claude::read_bare_keychain_item,
+                save: crate::claude::bare_item_save,
+            });
+            Self {
+                _home: home,
+                reads_at_start: keychain.reads(),
+                keychain,
+                app,
+                live_bytes: std::fs::read(&live).expect("live bytes"),
+                other_bytes: std::fs::read(&other_store).expect("other bytes"),
+                work_bytes: std::fs::read(&work_store).expect("work bytes"),
+                live,
+                other_store,
+                work_store,
+            }
+        }
+
+        fn press(&mut self, code: KeyCode) {
+            super::super::handle_key(&mut self.app, key(code));
+        }
+
+        /// `polls` of the 1 Hz divergence poll, each answer landing.
+        fn poll(&mut self, polls: usize) {
+            for _ in 0..polls {
+                force_poll(&mut self.app);
+                land_bare_item_answers(&mut self.app);
+            }
+        }
+
+        /// Danger toasts up, and Keychain reads made on any thread since the
+        /// app was built.
+        fn refusals_and_reads(&self) -> (usize, usize) {
+            let refusals = self
+                .app
+                .toasts
+                .iter()
+                .filter(|toast| toast.kind == ToastKind::Danger)
+                .count();
+            let reads = SETTLE_READS.load(Ordering::SeqCst) + self.keychain.reads();
+            (refusals, reads - self.reads_at_start)
+        }
+
+        /// Claude Code wrote another login over the live file.
+        fn move_live_login(&mut self) {
+            write_live_creds(&creds_ra("rt-moved", "at-moved"));
+            self.live_bytes = std::fs::read(&self.live).expect("live bytes");
+        }
+
+        /// The Keychain unlocked for every settle from here on; the test thread
+        /// arms its own readable fake.
+        fn unlock(&mut self) {
+            let source = self.app.bare_item_source.as_mut().expect("a source");
+            source.settle = readable_settle;
+        }
+
+        fn assert_banner_stands(&self) {
+            let notice = self.app.divergence_pending.as_ref().expect("the banner");
+            assert_eq!(notice.active, "work");
+            assert_eq!(notice.fingerprint, super::super::live_creds_fingerprint());
+        }
+
+        fn assert_resolver_opens(&mut self) {
+            self.press(KeyCode::Char('d'));
+            assert!(
+                matches!(self.app.modals.last(), Some(Modal::Divergence(_))),
+                "d opens the resolver, got {:?}",
+                self.app.modals.last()
+            );
+        }
+
+        fn assert_saved(&self, title: &str, refresh: &str) {
+            let toast = self.app.toasts.back().expect("a toast");
+            assert_eq!(toast.kind, ToastKind::Success, "{}", toast.body);
+            assert_eq!(toast.body, title);
+            let stored: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&self.work_store).expect("work bytes"))
+                    .expect("work store");
+            assert_eq!(stored["claudeAiOauth"]["refreshToken"], refresh);
+        }
+
+        /// The divergence prompt's `save this login to another account…`.
+        fn save_elsewhere(&mut self) {
+            self.press(KeyCode::Down);
+            self.press(KeyCode::Enter);
+        }
+
+        fn type_name(&mut self, name: &str) {
+            for c in name.chars() {
+                self.press(KeyCode::Char(c));
+            }
+            self.press(KeyCode::Enter);
+        }
+
+        fn confirm(&mut self) {
+            self.press(KeyCode::Char('y'));
+            self.press(KeyCode::Enter);
+        }
+
+        /// The write settled and toasted its refusal, and nothing on disk moved.
+        fn assert_refused(mut self, title: &str) {
+            land_bare_item_answers(&mut self.app);
+            let toast = self.app.toasts.back().expect("a toast");
+            assert_eq!(toast.kind, ToastKind::Danger);
+            assert_eq!(toast.body, format!("{title}\n{REFUSAL}"));
+            assert_eq!(
+                self.keychain.bare_item(),
+                Some(format!("{}\n", unsaved_item())),
+                "the item is what it was"
+            );
+            assert_eq!(
+                std::fs::read(&self.live).expect("live bytes"),
+                self.live_bytes,
+                "the live file is what it was"
+            );
+            assert!(
+                self.live
+                    .symlink_metadata()
+                    .expect("live file")
+                    .file_type()
+                    .is_file(),
+                "the live file is no link"
+            );
+            assert_eq!(
+                std::fs::read(&self.other_store).expect("other bytes"),
+                self.other_bytes,
+                "the other account's store is what it was"
+            );
+            assert_eq!(
+                std::fs::read(&self.work_store).expect("work bytes"),
+                self.work_bytes,
+                "the active account's store is what it was"
+            );
+            let state = load_app_state().expect("state");
+            assert_eq!(state.active_profile.as_deref(), Some("work"));
+            assert_eq!(state.profiles, ["work", "other"].map(ProfileName::from));
+            assert_eq!(
+                self.app.config().state.active_profile.as_deref(),
+                Some("work")
+            );
+            assert!(
+                !profile_dir(&ProfileName::from("mine"))
+                    .expect("dir")
+                    .exists(),
+                "no new profile"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_item_read_refuses_a_divergence_capture_before_anything_moves() {
+        let mut rig = Diverged::new();
+        rig.save_elsewhere();
+        rig.press(KeyCode::Enter);
+        rig.type_name("mine");
+        rig.assert_refused("capture failed");
+    }
+
+    #[test]
+    fn a_failed_item_read_refuses_a_divergence_capture_over_a_typed_account() {
+        let mut rig = Diverged::new();
+        rig.save_elsewhere();
+        rig.press(KeyCode::Enter);
+        rig.type_name("other");
+        rig.confirm();
+        rig.assert_refused("overwrite failed");
+    }
+
+    #[test]
+    fn a_failed_item_read_refuses_saving_a_divergence_into_a_picked_account() {
+        let mut rig = Diverged::new();
+        rig.save_elsewhere();
+        rig.press(KeyCode::Down);
+        rig.press(KeyCode::Enter);
+        rig.confirm();
+        rig.assert_refused("save failed");
+    }
+
+    #[test]
+    fn a_failed_item_read_refuses_overwriting_the_active_account_with_a_divergence() {
+        let mut rig = Diverged::new();
+        rig.press(KeyCode::Enter);
+        rig.assert_refused("overwrite failed");
+    }
+
+    #[test]
+    fn a_failed_item_read_keeps_a_confirmed_re_login_of_the_active_account() {
+        let mut rig = Diverged::with_default(None);
+        super::super::apply_login(
+            &mut rig.app,
+            login_session("work", false, 1),
+            login_outcome("rt-new", Some("uuid-new")),
+        );
+        assert!(matches!(rig.app.modals.last(), Some(Modal::Confirm(_))));
+        rig.confirm();
+        land_bare_item_answers(&mut rig.app);
+        rig.assert_saved("overwrote 'work' with the captured login", "rt-new");
+        let item: serde_json::Value =
+            serde_json::from_str(&rig.keychain.bare_item().expect("the item")).expect("item json");
+        assert_eq!(item["claudeAiOauth"]["refreshToken"], "rt-new");
+    }
+
+    #[test]
+    fn a_refused_overwrite_default_toasts_and_reads_once_for_a_login() {
+        let mut rig = Diverged::with_default(Some(DivergenceChoice::Overwrite));
+        force_poll(&mut rig.app);
+        force_poll(&mut rig.app);
+        rig.poll(5);
+        assert_eq!(rig.refusals_and_reads(), (1, 1));
+        rig.assert_banner_stands();
+        assert!(rig.app.modals.is_empty());
+        rig.assert_refused("overwrite failed");
+    }
+
+    #[test]
+    fn a_refused_new_profile_default_asks_once_for_a_login() {
+        let mut rig = Diverged::with_default(Some(DivergenceChoice::NewProfile));
+        rig.poll(1);
+        assert!(matches!(
+            rig.app.modals.last(),
+            Some(Modal::DivergenceTarget(_))
+        ));
+        rig.press(KeyCode::Enter);
+        rig.type_name("mine");
+        land_bare_item_answers(&mut rig.app);
+        rig.poll(3);
+        assert!(rig.app.modals.is_empty(), "{:?}", rig.app.modals.last());
+        assert_eq!(rig.refusals_and_reads(), (1, 1));
+        rig.assert_banner_stands();
+        rig.assert_resolver_opens();
+        rig.press(KeyCode::Esc);
+        rig.assert_refused("capture failed");
+    }
+
+    #[test]
+    fn d_answers_a_refused_default_with_one_more_read() {
+        let mut rig = Diverged::with_default(Some(DivergenceChoice::Overwrite));
+        rig.poll(3);
+        rig.assert_resolver_opens();
+        rig.press(KeyCode::Enter);
+        land_bare_item_answers(&mut rig.app);
+        assert_eq!(rig.refusals_and_reads(), (2, 2));
+        rig.poll(3);
+        assert_eq!(rig.refusals_and_reads(), (2, 2));
+        rig.assert_banner_stands();
+        rig.assert_refused("overwrite failed");
+    }
+
+    #[test]
+    fn a_new_live_login_retries_a_refused_default() {
+        let mut rig = Diverged::with_default(Some(DivergenceChoice::Overwrite));
+        rig.poll(3);
+        assert_eq!(rig.refusals_and_reads(), (1, 1));
+        rig.move_live_login();
+        rig.poll(3);
+        assert_eq!(rig.refusals_and_reads(), (2, 2));
+        rig.assert_banner_stands();
+        rig.assert_refused("overwrite failed");
+    }
+
+    #[test]
+    fn a_login_moving_mid_refusal_retries_the_default() {
+        let mut rig = Diverged::with_default(Some(DivergenceChoice::Overwrite));
+        force_poll(&mut rig.app);
+        rig.move_live_login();
+        land_bare_item_answers(&mut rig.app);
+        assert_eq!(rig.refusals_and_reads(), (1, 1));
+        rig.poll(3);
+        assert_eq!(rig.refusals_and_reads(), (2, 2));
+        rig.assert_banner_stands();
+        rig.assert_refused("overwrite failed");
+    }
+
+    #[test]
+    fn a_recovered_read_resolves_a_refused_default_through_d() {
+        let mut rig = Diverged::with_default(Some(DivergenceChoice::Overwrite));
+        rig.poll(3);
+        assert_eq!(rig.refusals_and_reads(), (1, 1));
+        rig.unlock();
+        let _readable = FakeKeychain::arm(None);
+        rig.assert_resolver_opens();
+        rig.press(KeyCode::Enter);
+        land_bare_item_answers(&mut rig.app);
+        rig.assert_saved("saved live credentials into 'work'", "rt-live");
+        assert!(rig.app.divergence_pending.is_none(), "the banner is gone");
+    }
+
+    #[test]
+    fn a_recovered_read_resolves_a_refused_default_on_a_new_login() {
+        let mut rig = Diverged::with_default(Some(DivergenceChoice::Overwrite));
+        rig.poll(3);
+        assert_eq!(rig.refusals_and_reads(), (1, 1));
+        rig.unlock();
+        let _readable = FakeKeychain::arm(None);
+        rig.move_live_login();
+        rig.poll(1);
+        rig.assert_saved("saved live credentials into 'work'", "rt-moved");
+        assert!(rig.app.divergence_pending.is_none(), "the banner is gone");
     }
 }

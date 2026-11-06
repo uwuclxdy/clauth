@@ -1760,11 +1760,12 @@ fn keychain_mirror_verdict(linkable: bool, absent: AbsentSource) -> KeychainMirr
 ///
 /// The item it replaces may hold a login no store has saved (a bare `claude`
 /// refreshed the account it runs on there): the write then leaves the item in
-/// place and says so ([`bare_item_may_be_replaced`]; `placed` is the key of
-/// an item the caller settled), returning [`ItemWrite::Refused`], which the
-/// caller turns into a failed switch before it publishes the link. An install
-/// whose source already holds the item's login replaces it either way
-/// ([`bare_item_may_take_source`]).
+/// place and says so ([`bare_item_may_take_source`] for an install, which
+/// replaces an item holding its source's own login either way,
+/// [`bare_item_may_be_replaced`] for a sign-out, which has no incoming store;
+/// `placed` is the key of an item the caller settled), returning
+/// [`ItemWrite::Refused`], which the caller turns into a failed switch before
+/// it publishes the link.
 #[cfg(target_os = "macos")]
 fn keychain_mirror_source(
     path: &Path,
@@ -1778,8 +1779,7 @@ fn keychain_mirror_source(
     // arm all come from ONE resolution: a session-token.json vanishing between
     // two stats can't split them.
     let refused = std::cell::Cell::new(false);
-    let may_replace = |item: &serde_json::Value| {
-        let may = bare_item_may_be_replaced(item, placed);
+    let verdict = |may: bool| {
         refused.set(!may);
         may
     };
@@ -1794,9 +1794,7 @@ fn keychain_mirror_source(
                 if preserve {
                     sync_item_into_its_store(item, Some(path));
                 }
-                let may = bare_item_may_take_source(item, &store, placed);
-                refused.set(!may);
-                may
+                verdict(bare_item_may_take_source(item, &store, placed))
             })?
         }
         // Both other outcomes complete the switch: an actually-signed-out item,
@@ -1805,6 +1803,8 @@ fn keychain_mirror_source(
         // is re-run on an unlocked keychain, which is recoverable where the
         // pre-fix blind delete was not.
         KeychainMirrorAction::SignOut => {
+            let may_replace =
+                |item: &serde_json::Value| verdict(bare_item_may_be_replaced(item, placed));
             crate::keychain::keychain_sign_out(preserve, may_replace, |item| {
                 preserve && sync_item_into_its_store(item, None)
             })?
@@ -2114,35 +2114,20 @@ pub(crate) fn classify_bare_item_login<'a>(
     }
 }
 
-/// The profiles whose store holds the item's login, each once, or `None` when
-/// the item holds no login. The `find_matching_oauth_profile` tiers: a
+/// The login key and token a store must hold to hold `item`'s login, or `None`
+/// when the item holds no login. The `find_matching_oauth_profile` tiers: a
 /// rotating pair matches on its refresh token alone (its access token
 /// rotates), a mint, which carries no refresh token, on its access token.
-fn bare_item_token_holders<'a>(
-    item: &serde_json::Value,
-    stores: &'a [(ProfileName, serde_json::Value)],
-) -> Option<Vec<&'a ProfileName>> {
-    login_access_token(item)?;
-    let mut holders: Vec<&ProfileName> = Vec::new();
-    for (name, store) in stores {
-        if store_holds_item_login(item, store) && !holders.contains(&name) {
-            holders.push(name);
-        }
-    }
-    Some(holders)
-}
-
-/// Whether `store` holds the item's login, on [`bare_item_token_holders`]'
-/// tiers: the refresh token of a rotating pair, the access token of a mint.
-/// `false` when the item holds no login.
-fn store_holds_item_login(item: &serde_json::Value, store: &serde_json::Value) -> bool {
-    let Some(access) = login_access_token(item) else {
-        return false;
-    };
-    let (key, token) = match login_refresh_token(item) {
+fn bare_item_login_tier(item: &serde_json::Value) -> Option<(&'static str, &str)> {
+    let access = login_access_token(item)?;
+    Some(match login_refresh_token(item) {
         Some(refresh) => ("refreshToken", refresh),
         None => ("accessToken", access),
-    };
+    })
+}
+
+/// Whether `store`'s login holds the [`bare_item_login_tier`] token.
+fn store_holds_login_tier(store: &serde_json::Value, (key, token): (&str, &str)) -> bool {
     store
         .get("claudeAiOauth")
         .and_then(|login| login.get(key))
@@ -2150,12 +2135,28 @@ fn store_holds_item_login(item: &serde_json::Value, store: &serde_json::Value) -
         == Some(token)
 }
 
-/// Whether an install of `source` may replace the bare `item`: `source`
-/// already holds the item's login, so the write puts back the login it
-/// replaces and strands nothing, or [`bare_item_may_be_replaced`] lets it go.
-/// The first arm is the first capture's relink (#158): it runs before the
-/// roster names the new profile, so the guard's roster search cannot find the
-/// store that just saved the item's login.
+/// The profiles whose store holds the item's login, each once, or `None` when
+/// the item holds no login.
+fn bare_item_token_holders<'a>(
+    item: &serde_json::Value,
+    stores: &'a [(ProfileName, serde_json::Value)],
+) -> Option<Vec<&'a ProfileName>> {
+    let tier = bare_item_login_tier(item)?;
+    let mut holders: Vec<&ProfileName> = Vec::new();
+    for (name, store) in stores {
+        if store_holds_login_tier(store, tier) && !holders.contains(&name) {
+            holders.push(name);
+        }
+    }
+    Some(holders)
+}
+
+/// Whether an install of `source` may replace the bare `item`. `source`
+/// holding the item's login ([`bare_item_login_tier`]) answers `true` and
+/// logs nothing: the write puts back the login it replaces and strands
+/// nothing, and the roster cannot say so, since a first account's create links
+/// its store before its roster write names it (#158). Any other item takes
+/// [`bare_item_may_be_replaced`]'s answer and its log line.
 #[cfg_attr(
     not(target_os = "macos"),
     allow(
@@ -2163,12 +2164,13 @@ fn store_holds_item_login(item: &serde_json::Value, store: &serde_json::Value) -
         reason = "the caller is the macOS item mirror; the rule is pinned on every platform"
     )
 )]
-pub(crate) fn bare_item_may_take_source(
+fn bare_item_may_take_source(
     item: &serde_json::Value,
     source: &serde_json::Value,
     placed: Option<&[u8; 32]>,
 ) -> bool {
-    store_holds_item_login(item, source) || bare_item_may_be_replaced(item, placed)
+    bare_item_login_tier(item).is_some_and(|tier| store_holds_login_tier(source, tier))
+        || bare_item_may_be_replaced(item, placed)
 }
 
 /// The non-empty refresh token of `store`'s login.
@@ -2320,6 +2322,25 @@ fn bare_item_unplaced_refusal(
 /// The refusal of a writer whose guard found the bare item holding a login no
 /// store saved: the item changed after the entry's settle, or the entry never
 /// settled (a startup or poll relink nobody is there to ask about).
+#[derive(Debug)]
+struct BareItemChangedRefusal {
+    writer: BareItemWriter,
+}
+
+impl std::fmt::Display for BareItemChangedRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the macOS Keychain holds a login no clauth account has saved; not {}, so that login \
+             is not lost; save it first with:  clauth capture <name>",
+            self.writer.verb()
+        )
+    }
+}
+
+impl std::error::Error for BareItemChangedRefusal {}
+
+/// [`BareItemChangedRefusal`] as the error a writer returns.
 #[cfg_attr(
     not(target_os = "macos"),
     allow(
@@ -2327,12 +2348,13 @@ fn bare_item_unplaced_refusal(
         reason = "the callers are the macOS item writers; the text is pinned on every platform"
     )
 )]
-fn bare_item_changed_refusal(writer: BareItemWriter) -> anyhow::Error {
-    anyhow::anyhow!(
-        "the macOS Keychain holds a login no clauth account has saved; not {}, so that login is \
-         not lost; save it first with:  clauth capture <name>",
-        writer.verb()
-    )
+pub(crate) fn bare_item_changed_refusal(writer: BareItemWriter) -> anyhow::Error {
+    anyhow::Error::new(BareItemChangedRefusal { writer })
+}
+
+/// Whether a writer's error is [`BareItemChangedRefusal`].
+pub(crate) fn is_bare_item_changed_refusal(e: &anyhow::Error) -> bool {
+    e.is::<BareItemChangedRefusal>()
 }
 
 /// The roster the bare-item rules search: profiles.toml's, or every profile
@@ -2519,6 +2541,7 @@ thread_local! {
 )]
 pub(crate) struct BareItemPlacement {
     prior: Option<[u8; 32]>,
+    created: Vec<ProfileName>,
 }
 
 #[cfg_attr(
@@ -2532,7 +2555,19 @@ impl BareItemPlacement {
     pub(crate) fn enter(placed: Option<[u8; 32]>) -> Self {
         Self {
             prior: BARE_ITEM_PLACED.replace(placed),
+            created: Vec::new(),
         }
+    }
+
+    /// This placement, naming the profiles the settle's prompt created.
+    pub(crate) fn having_created(mut self, created: Vec<ProfileName>) -> Self {
+        self.created = created;
+        self
+    }
+
+    /// The profiles the settle's prompt created for the login it saved.
+    pub(crate) fn created(&self) -> &[ProfileName] {
+        &self.created
     }
 }
 
@@ -2673,13 +2708,18 @@ pub(crate) enum BareItemWriter {
     SignOut,
     /// The startup relink of the active account.
     Relink,
+    /// A capture whose install replaces the item. It reads as a switch in
+    /// every refusal and prompt, but a failed read refuses it, where a switch
+    /// goes on: a capture can wait for the keychain, and an unread item may
+    /// hold a login no store saved.
+    Capture,
 }
 
 impl BareItemWriter {
     /// The operation a refusal says it stopped.
     fn verb(self) -> &'static str {
         match self {
-            Self::Switch => "switching",
+            Self::Switch | Self::Capture => "switching",
             Self::SignOut => "signing out",
             Self::Relink => "relinking",
         }
@@ -2688,7 +2728,7 @@ impl BareItemWriter {
     /// The operation a prompt offers to go on with.
     pub(crate) fn action(self) -> &'static str {
         match self {
-            Self::Switch => "switch",
+            Self::Switch | Self::Capture => "switch",
             Self::SignOut => "sign out",
             Self::Relink => "relink",
         }
@@ -2698,7 +2738,9 @@ impl BareItemWriter {
     /// no switch to run again.
     fn retry_tail(self, when: &str) -> String {
         match self {
-            Self::Switch | Self::SignOut => format!("; run the switch again {when}"),
+            Self::Switch | Self::SignOut | Self::Capture => {
+                format!("; run the switch again {when}")
+            }
             Self::Relink => String::new(),
         }
     }
@@ -3540,22 +3582,48 @@ pub(crate) fn correct_bare_item(
     }
 }
 
-/// macOS: the bare item as a writer is about to find it, read outside any
-/// state-flock hold under its own `security` budget; `None` for no item, or
-/// for a read that failed (a locked keychain, a spent budget), where the
-/// writer keeps its own handling of an unreadable item.
+/// macOS: the bare item as it is now, read outside any state-flock hold under
+/// its own `security` budget; `Ok(None)` for no item, `Err` for a read that
+/// failed (a locked keychain, a spent budget), for a caller that must tell
+/// the two apart.
 #[cfg(target_os = "macos")]
-pub(crate) fn read_bare_keychain_item() -> Option<serde_json::Value> {
+pub(crate) fn try_read_bare_keychain_item() -> Result<Option<serde_json::Value>> {
     crate::lock::with_keychain_budget(crate::lock::SUBPROCESS_BUDGET, || {
         crate::keychain::read_blob_for_service(CLAUDE_KEYCHAIN_SERVICE)
     })
-    .ok()
-    .flatten()
+}
+
+/// macOS: [`try_read_bare_keychain_item`] for a writer about to find the item:
+/// `None` for no item or a failed read, where the writer keeps its own
+/// handling of an unreadable item.
+#[cfg(target_os = "macos")]
+pub(crate) fn read_bare_keychain_item() -> Option<serde_json::Value> {
+    try_read_bare_keychain_item().ok().flatten()
+}
+
+/// macOS: the refusal of a capture whose install would replace an item that
+/// failed to read, `read_err` as its cause.
+#[cfg(target_os = "macos")]
+pub(crate) fn unread_item_capture_refusal(read_err: anyhow::Error) -> anyhow::Error {
+    read_err.context("could not read the macOS Keychain, so nothing was captured")
+}
+
+/// macOS: the bare item for `writer`'s settle. A failed read refuses a
+/// [`BareItemWriter::Capture`] and reads as no item for every other writer, so
+/// a switch still completes on a locked keychain.
+#[cfg(target_os = "macos")]
+fn read_bare_item_for(writer: BareItemWriter) -> Result<Option<serde_json::Value>> {
+    match try_read_bare_keychain_item() {
+        Err(read_err) if writer == BareItemWriter::Capture => {
+            Err(unread_item_capture_refusal(read_err))
+        }
+        read => Ok(read.ok().flatten()),
+    }
 }
 
 /// macOS: [`settle_bare_item_before_write`] over the bare item as it is now,
-/// for a switch, sign-out or guarded-relink entry point to run before it
-/// takes the config guard or the state flock. Hand a settled `placed` to the
+/// for a switch, sign-out, capture or guarded-relink entry point to run before
+/// it takes the config guard or the state flock. Hand a settled `placed` to the
 /// write through [`BareItemPlacement::enter`] and show its `notice`; a
 /// [`BareItemSettle::NeedsChoice`] is the caller's to ask about, or to refuse
 /// with [`BareItemUnplaced::refusal`] where nobody can answer.
@@ -3565,7 +3633,7 @@ pub(crate) fn settle_bare_keychain_item(writer: BareItemWriter) -> Result<BareIt
     if !crate::keychain::enabled() {
         return settled;
     }
-    let Some(item) = read_bare_keychain_item() else {
+    let Some(item) = read_bare_item_for(writer)? else {
         return settled;
     };
     settle_bare_item_before_write(&item, writer, |access| {
@@ -3611,7 +3679,7 @@ pub(crate) fn settle_bare_keychain_item_off_loop(
     ) {
         return Err(BareItemLookupPending.into());
     }
-    let Some(item) = read_bare_keychain_item() else {
+    let Some(item) = read_bare_item_for(writer)? else {
         return Ok(BareItemSettled::default());
     };
     match settle_bare_item_off_loop(&item, writer, probe_bare_item_detached)? {
@@ -3817,7 +3885,8 @@ pub(crate) const CLAUDE_KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 ///
 /// PURE over its input — no canonicalize, no subprocess — so the naming rule
 /// is pinned on every platform; the macOS derivation is canonicalize plus
-/// this fn, and its subprocess callers are unreachable under `cfg(test)`.
+/// this fn, and its subprocess callers are unreachable under `cfg(test)` on
+/// a thread with no `FakeKeychain` armed.
 #[cfg_attr(
     not(target_os = "macos"),
     allow(
@@ -9172,6 +9241,77 @@ pub(crate) fn detach_credentials_link() -> Result<()> {
         atomic_write_600(&path, content).context("failed to write detached .credentials.json")?;
         Ok(())
     })
+}
+
+/// Remove the live `.credentials.json` path outright, leaving no live file.
+/// Only a failed first-account create's undo calls this, and only when the
+/// bare Keychain item already holds the login the link's source holds, so the
+/// live slot loses nothing: the item is what Claude Code reads. No-op when
+/// the path is already absent.
+#[cfg(target_os = "macos")]
+pub(crate) fn remove_credentials_link() -> Result<()> {
+    with_state_lock(|_held| {
+        let path = claude_credentials_path()?;
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).context("failed to remove .credentials.json"),
+        }
+    })
+}
+
+/// Whether a failed first-account create's undo may remove the live link it
+/// published instead of detaching it: the live path was absent before the
+/// create (a detach would invent a plaintext live file that reads as a
+/// foreign login after Claude Code's next refresh and refuses every capture),
+/// the path is still the create's link, and the bare item holds the login the
+/// link's source holds ([`bare_item_holds_store_login`]), so removing the link
+/// strands nothing — the item serves that login. Every other case answers
+/// `false` and the undo keeps the detach: a live file that predates the
+/// create, a Keychain-disabled run, an item read that failed, an item holding
+/// no login or another login, an unreadable or unparseable store.
+#[cfg(target_os = "macos")]
+pub(crate) fn undo_may_remove_live_link(live_was_absent: bool, source: &Path) -> bool {
+    if !live_was_absent {
+        return false;
+    }
+    // Only the link this create published is the undo's to remove: anything
+    // else there now is someone else's write, which the detach preserves.
+    if !claude_credentials_path()
+        .is_ok_and(|path| std::fs::read_link(path).is_ok_and(|target| target == source))
+    {
+        return false;
+    }
+    bare_item_holds_store_login(source)
+}
+
+/// Whether the bare item holds the login the store at `source` holds, by the
+/// [`bare_item_login_tier`] compare the install guard uses. `false` on a
+/// Keychain-disabled run, a failed item read, an item holding no login, and an
+/// unreadable or unparseable store. Reads the item through the plain
+/// deadline-bounded read, never [`read_bare_keychain_item`]: a failed create
+/// asks under the state-flock hold, where no Keychain budget scope may open.
+#[cfg(target_os = "macos")]
+pub(crate) fn bare_item_holds_store_login(source: &Path) -> bool {
+    if !crate::keychain::enabled() {
+        return false;
+    }
+    let Some(item) = crate::keychain::read_blob_for_service(CLAUDE_KEYCHAIN_SERVICE)
+        .ok()
+        .flatten()
+    else {
+        return false;
+    };
+    let Some(tier) = bare_item_login_tier(&item) else {
+        return false;
+    };
+    let Some(store) = std::fs::read(source)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    else {
+        return false;
+    };
+    store_holds_login_tier(&store, tier)
 }
 
 #[cfg(test)]

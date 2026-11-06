@@ -4,10 +4,11 @@
 //! refused.
 //!
 //! Everything runs against a [`HomeSandbox`] tempdir and `keychain::enabled()`
-//! is false under `cfg(test)`, so the switch paths exercise the file/symlink
-//! model only and never touch the operator's real `~/.clauth`, `~/.claude`, or
-//! the Keychain. No network: tokens are minted without an expiry, so the
-//! pre-install auth gate returns `Ready` without calling the refresher.
+//! is false under `cfg(test)` unless a test arms a `FakeKeychain`, so the
+//! switch paths exercise the file/symlink model only and never touch the
+//! operator's real `~/.clauth`, `~/.claude`, or the Keychain. No network: tokens
+//! are minted without an expiry, so the pre-install auth gate returns `Ready`
+//! without calling the refresher.
 
 #![cfg(unix)]
 

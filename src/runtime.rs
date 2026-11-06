@@ -4301,8 +4301,8 @@ fn gc_one_pair_synced_with(
 /// flock-held marker left in the paired sessions dir, and the dir that
 /// explains the item GONE — `None` otherwise. PURE (the `session_seed_arm`
 /// split) so the keep/delete rule is pinned on every platform; the `security`
-/// delete it feeds is macOS-only and unreachable under `cfg(test)`, where
-/// `keychain::enabled()` is false.
+/// delete it feeds is macOS-only and unreachable under `cfg(test)` with no
+/// `FakeKeychain` armed, where `keychain::enabled()` is false.
 ///
 /// The rows, and why each keeps or collects:
 /// - a LIVE pair — the lock's liveness re-check spared it — keeps its dir and
@@ -4399,10 +4399,11 @@ fn gc_keychain_recheck(
 /// derived while the dir still exists — the derivation canonicalizes it, so it
 /// cannot run once the tree is removed. `None` when the dir is already gone
 /// (the orphaned-marker arm: no tree was ever built, so no session seed wrote
-/// an item), when it cannot be read, and under `cfg(test)`, where
-/// `keychain::enabled()` is false and no `security` call may run. The probe
-/// never reaches this fn: `gc_stale_runtimes` skips the whole tree sweep under
-/// `MCP_PROBE_ENV`, which is what keeps tree and item paired there.
+/// an item), when it cannot be read, and under `cfg(test)` with no
+/// `FakeKeychain` armed, where `keychain::enabled()` is false and no `security`
+/// call may run. The probe never reaches this fn: `gc_stale_runtimes` skips the
+/// whole tree sweep under `MCP_PROBE_ENV`, which is what keeps tree and item
+/// paired there.
 #[cfg(target_os = "macos")]
 fn tree_keychain_service(runtime: &Path) -> Option<String> {
     if !crate::keychain::enabled() {
@@ -6708,9 +6709,10 @@ impl SessionSwap {
         // succeeds the session is still reading the outgoing member's pair out
         // of the item, so the row keeps naming that member's store and the
         // rotation verdict keeps refusing for it — the fail-closed direction.
-        // No leg runs in a cfg(test) build (`keychain::enabled()` is false
-        // there), so the file layer is the whole truth and the row follows the
-        // link immediately, exactly as it does off macOS inside the hold.
+        // No leg runs in a cfg(test) build with no `FakeKeychain` armed
+        // (`keychain::enabled()` is false there), so the file layer is the
+        // whole truth and the row follows the link immediately, exactly as it
+        // does off macOS inside the hold.
         #[cfg(target_os = "macos")]
         if matches!(outcome, SwapOutcome::Swapped) && !crate::keychain::enabled() {
             self.repoint_row_store(&plan.member, &plan.store);
@@ -6900,8 +6902,9 @@ impl SessionSwap {
         // SkippedLocked) stops silently, and every other class announces once
         // per (member, class) through the cell's refusal memo — so neither
         // shape writes a line per tick while the keychain stays locked.
-        // `enabled()` is a runtime check so a macOS `cfg(test)` build (no
-        // keychain) converges on the file layer alone, exactly like the seed.
+        // `enabled()` is a runtime check so a macOS `cfg(test)` build with no
+        // `FakeKeychain` armed (no keychain) converges on the file layer alone,
+        // exactly like the seed.
         #[cfg(target_os = "macos")]
         if crate::keychain::enabled() {
             let carried = previous_store
@@ -11717,7 +11720,8 @@ fn materialize_entries(pending: Vec<(PathBuf, PathBuf)>, mode: LinkMode) -> Resu
 /// retouch; a carry or a flock reached through any other helper it does not
 /// see. The
 /// callers are macOS-only and `keychain::enabled()` is false under
-/// `cfg(test)`, so no linux test runs them.
+/// `cfg(test)` on a thread with no `FakeKeychain` armed, so no linux test runs
+/// them.
 ///
 /// Entered with no budget armed: [`crate::lock::SharedSubprocessBudget::arm`]
 /// adopts an outer one, whose window a flock wait above this call (the carry's
@@ -11972,8 +11976,8 @@ const REPOINT_DRAIN_BUDGET: Duration = Duration::from_secs(20);
 /// the next one, so no Keychain leg ever runs under either. Each pair due now
 /// runs through [`drain_revoked_bearers_with`], which backs a failed one off
 /// and leaves one the deadline cut short due, so the next drain retries it.
-/// macOS only; a no-op elsewhere and under `cfg(test)`, where
-/// `keychain::enabled()` is false.
+/// macOS only; a no-op elsewhere and under `cfg(test)` with no `FakeKeychain`
+/// armed, where `keychain::enabled()` is false.
 pub(crate) fn repoint_copied_bearers() {
     #[cfg(target_os = "macos")]
     {
@@ -12942,8 +12946,9 @@ pub(crate) fn mcp_sync_item_sources_with(
 
 /// Which Keychain arm a session start takes, derived from the install source
 /// alone. PURE so the arm selection is pinned on every platform: the seeding
-/// itself is macOS-only and unreachable by `cfg(test)` (`keychain::enabled()`
-/// is false there), the same split the mirror sites record.
+/// itself is macOS-only and unreachable by `cfg(test)` with no `FakeKeychain`
+/// armed (`keychain::enabled()` is false there), the same split the mirror
+/// sites record.
 ///
 /// - absent install source → [`SessionSeedArm::SignOut`]: the carry would
 ///   resurrect a departed OAuth store out of a stale item (an endpoint
@@ -13004,9 +13009,9 @@ fn session_seed_arm(
 /// Which Keychain arm the swap executor's item-write takes for the member being
 /// swapped ONTO, derived from that member's install source alone. PURE so the
 /// arm selection is pinned on every platform: the write itself is macOS-only
-/// and unreachable by `cfg(test)` (`keychain::enabled()` is false there), the
-/// same split [`SessionSeedArm`] records — this is the swap-site twin of the
-/// start site's refreshless arm.
+/// and unreachable by `cfg(test)` with no `FakeKeychain` armed
+/// (`keychain::enabled()` is false there), the same split [`SessionSeedArm`]
+/// records — this is the swap-site twin of the start site's refreshless arm.
 ///
 /// - refreshless store (no refresh token — a rolling sidecar, a static
 ///   setup-token mint) → [`SwapItemArm::SignOut`]: CC never migrates those

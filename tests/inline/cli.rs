@@ -1805,11 +1805,12 @@ fn the_capture_help_names_the_switch_command_in_full() {
     let flat = about.split_whitespace().collect::<Vec<_>>().join(" ");
     assert_eq!(
         flat,
-        "Save the login Claude Code is using now as a profile Reads the live \
-         ~/.claude/.credentials.json, plus whatever endpoint and api key Claude Code is running \
-         on, and stores it under <name>, with no browser flow. This is the way to adopt a login \
-         `claude` already minted, including the one a first account is refused over when the \
-         live file holds a login no profile owns. The first profile becomes the active \
+        "Save the login Claude Code is using now as a profile Reads the login Claude Code is \
+         using (on macOS the Keychain's unsaved one first, else the live \
+         ~/.claude/.credentials.json), plus whatever endpoint and api key it is running on, and \
+         stores it under <name>, with no browser flow. This is the way to adopt a login `claude` \
+         already minted, including the one a first account is refused over because no profile \
+         owns it. The first profile becomes the active \
          account; a later one needs `clauth switch <name>` to switch to. An existing name is \
          refused unless the login looks like that account's, which saves it into it. \
          Re-authenticating one is `clauth login <name>`."
@@ -11198,6 +11199,131 @@ mod a_cli_login_lands_on_its_own_account {
         assert_eq!(
             stored("work").and_then(|p| p.refresh_token().map(str::to_string)),
             Some("rt-minted".to_string())
+        );
+    }
+
+    #[test]
+    fn a_first_browser_login_reports_the_account_it_activated() {
+        let _home = HomeSandbox::new();
+        let mut config = profile::load_config().expect("config");
+
+        let report = land_new_profile(&mut config, &ProfileName::from("work"), &[], None, || {
+            Ok(minted())
+        })
+        .expect("the create lands");
+
+        assert_eq!(
+            report,
+            "clauth: captured into profile 'work'. It is the active account."
+        );
+    }
+
+    #[test]
+    fn a_later_browser_login_reports_the_switch() {
+        let _home = HomeSandbox::new();
+        create("keyed", None);
+        let mut state = profile::load_app_state().expect("state");
+        state.active_profile = Some(ProfileName::from("keyed"));
+        profile::save_app_state(&state).expect("a peer activates its account");
+        let mut config = profile::load_config().expect("config");
+
+        let report = land_new_profile(&mut config, &ProfileName::from("work"), &[], None, || {
+            Ok(minted())
+        })
+        .expect("the create lands");
+
+        assert_eq!(
+            report,
+            "clauth: captured into profile 'work'. Switch to it with:  clauth switch work"
+        );
+    }
+
+    /// The login the macOS prompt saves, created by the seam the prompt
+    /// creates through.
+    fn prompt_saves(config: &mut AppConfig, typed: &str) -> ProfileName {
+        let login = minted().credentials.expect("a login");
+        crate::actions::save_bare_item_as_profile_fresh(config, typed, login, None)
+            .expect("the prompt's save lands")
+    }
+
+    #[test]
+    fn a_new_login_whose_prompt_saved_the_name_ends_on_that_account() {
+        let _home = HomeSandbox::new();
+        let mut config = profile::load_config().expect("config");
+        let target = ProfileName::from("work");
+        let created = prompt_saves(&mut config, "work\n");
+
+        let report = land_new_profile(&mut config, &target, &[created], Some("opus"), || {
+            panic!("no browser trip runs")
+        })
+        .expect("the login ends on the account the prompt saved");
+
+        assert_eq!(
+            report,
+            "clauth: captured into profile 'work'. It is the active account."
+        );
+        let model = |p: &Profile| p.models.default.clone();
+        assert_eq!(
+            stored("work").as_ref().and_then(model),
+            Some("opus".to_string()),
+            "--model lands on disk"
+        );
+        assert_eq!(
+            config.find(&target).and_then(model),
+            Some("opus".to_string()),
+            "and in the config the login note reads"
+        );
+    }
+
+    #[test]
+    fn a_new_login_saved_beside_an_active_account_reports_the_switch() {
+        let _home = HomeSandbox::new();
+        create("keyed", None);
+        let mut state = profile::load_app_state().expect("state");
+        state.active_profile = Some(ProfileName::from("keyed"));
+        profile::save_app_state(&state).expect("a peer activates its account");
+        let mut config = profile::load_config().expect("config");
+        let created = prompt_saves(&mut config, "WORK\n");
+
+        let report = land_new_profile(
+            &mut config,
+            &ProfileName::from("work"),
+            &[created],
+            None,
+            || panic!("no browser trip runs"),
+        )
+        .expect("a case variant of the name is the account the name resolves to");
+
+        assert_eq!(
+            report,
+            "clauth: captured into profile 'WORK'. Switch to it with:  clauth switch WORK"
+        );
+    }
+
+    #[test]
+    fn a_new_login_leaves_a_peers_account_under_the_name_to_the_capture() {
+        let _home = HomeSandbox::new();
+        create("work", None);
+        let mut config = profile::load_config().expect("config");
+        let created = prompt_saves(&mut config, "other\n");
+        assert!(
+            config.find(&ProfileName::from("work")).is_some(),
+            "the save's fresh config shows the peer's account"
+        );
+
+        let err = land_new_profile(
+            &mut config,
+            &ProfileName::from("work"),
+            &[created],
+            None,
+            || Ok(minted()),
+        )
+        .expect_err("the capture refuses the peer's name");
+
+        assert_eq!(err.to_string(), "a profile named 'work' already exists");
+        assert!(
+            stored("work").is_some_and(|p| p.credentials.is_none()),
+            "the peer's account holds no login"
         );
     }
 

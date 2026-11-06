@@ -255,3 +255,131 @@ fn a_backticked_command_in_a_toast_stays_on_one_row() {
         ]
     );
 }
+
+/// A first account's refusal as the rollback raises it, wrapped by the toast
+/// at the 57-cell budget of any terminal 64 columns or wider.
+fn refusal_toast_rows(guard: crate::actions::FirstAccountGuard, note: &str) -> Vec<String> {
+    use crate::actions::{FirstAccountGuard, FirstAccountRefusal};
+    use crate::tui::app::{Toast, ToastKind, error_toast_detail, escape_control};
+    let refusal = FirstAccountRefusal::new(&"work".into(), guard, note.to_string());
+    let err = match guard {
+        FirstAccountGuard::KeychainItem => anyhow::Error::new(refusal),
+        FirstAccountGuard::LiveFile | FirstAccountGuard::LiveFileBesideItem => anyhow::anyhow!(
+            "refusing to replace .credentials.json: live file differs from profile 'work'"
+        )
+        .context(refusal),
+    };
+    let toast = Toast {
+        kind: ToastKind::Danger,
+        body: format!(
+            "create failed\n{}",
+            escape_control(&error_toast_detail(&err))
+        ),
+        born: Instant::now(),
+    };
+    super::toast_rows(&toast, 57)
+        .iter()
+        .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+        .collect()
+}
+
+/// A capture refused over an unread item keeps its whole sentence on a
+/// toast's rows; the cut falls in the read's cause.
+#[test]
+fn a_failed_item_read_keeps_its_refusal_whole_in_a_toast() {
+    use crate::tui::app::{Toast, ToastKind};
+    let toast = Toast {
+        kind: ToastKind::Danger,
+        body: "capture failed\ncould not read the macOS Keychain, so nothing was captured: \
+               Keychain read failed (security exit 36): the keychain is locked or cannot show a \
+               prompt (errSecInteractionNotAllowed). It clears once the keychain is unlocked. \
+               Retry once it has"
+            .to_string(),
+        born: Instant::now(),
+    };
+    let rows: Vec<String> = super::toast_rows(&toast, 57)
+        .iter()
+        .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "capture failed",
+            "could not read the macOS Keychain, so nothing was",
+            "captured: Keychain read failed (security exit 36): the…",
+        ]
+    );
+}
+
+const ROLLBACK_NOTE: &str =
+    " (rollback could not remove the profile directory: Permission denied (os error 13))";
+
+#[test]
+fn the_keychain_refusal_reads_whole_in_a_toast() {
+    use crate::actions::FirstAccountGuard;
+    assert_eq!(
+        refusal_toast_rows(FirstAccountGuard::KeychainItem, ""),
+        [
+            "create failed",
+            "save the macOS Keychain's login first: use the '+ capture",
+            "current login' row",
+        ]
+    );
+}
+
+#[test]
+fn the_file_refusal_beside_the_keychain_login_reads_whole_in_a_toast() {
+    use crate::actions::FirstAccountGuard;
+    assert_eq!(
+        refusal_toast_rows(FirstAccountGuard::LiveFileBesideItem, ""),
+        [
+            "create failed",
+            "move ~/.claude/.credentials.json away, then try again: it",
+            "differs from the macOS Keychain's login",
+        ]
+    );
+}
+
+#[test]
+fn the_file_refusal_reads_whole_in_a_toast() {
+    use crate::actions::FirstAccountGuard;
+    assert_eq!(
+        refusal_toast_rows(FirstAccountGuard::LiveFile, ""),
+        [
+            "create failed",
+            "save the live login first: use the '+ capture current",
+            "login' row",
+        ]
+    );
+}
+
+/// The way out stays whole, and the note starts on the row the cut keeps, so a
+/// rollback that left something still reads as one.
+#[test]
+fn a_rollback_note_follows_the_way_out_up_to_the_toast_cut() {
+    use crate::actions::FirstAccountGuard;
+    assert_eq!(
+        refusal_toast_rows(FirstAccountGuard::KeychainItem, ROLLBACK_NOTE),
+        [
+            "create failed",
+            "save the macOS Keychain's login first: use the '+ capture",
+            "current login' row (rollback could not remove the profil…",
+        ]
+    );
+    assert_eq!(
+        refusal_toast_rows(FirstAccountGuard::LiveFileBesideItem, ROLLBACK_NOTE),
+        [
+            "create failed",
+            "move ~/.claude/.credentials.json away, then try again: it",
+            "differs from the macOS Keychain's login (rollback could…",
+        ]
+    );
+    assert_eq!(
+        refusal_toast_rows(FirstAccountGuard::LiveFile, ROLLBACK_NOTE),
+        [
+            "create failed",
+            "save the live login first: use the '+ capture current",
+            "login' row (rollback could not remove the profile…",
+        ]
+    );
+}

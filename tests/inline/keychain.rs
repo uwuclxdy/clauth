@@ -9,21 +9,23 @@
 //! them on demand instead:
 //!     cargo test keychain -- --ignored
 //! All other credential/divergence tests stay on the file model
-//! (`keychain::enabled()` is false under `cfg(test)`), so `cargo test` never
-//! touches the Keychain.
+//! (`keychain::enabled()` is false under `cfg(test)` unless a test arms the
+//! in-memory `FakeKeychain` on its own thread), so `cargo test` never touches
+//! the Keychain.
 
+use super::fake::FakeKeychain;
 use super::{
     Keep, PutTransport, SECURITY_ARGV_VALUE_MAX, SECURITY_BIN, SECURITY_STDIN_LINE_MAX, SecurityOp,
     UnparseableItem, VerifyOutcome, WriteDisposition, account, add_generic_password_line,
     carried_raw, census_namespaced_items, classified_exit, delete_at, disposition_verdict,
-    dump_keychain, keychain_service_for_config_dir, login_blob_is_ours, merge_and_put_at,
-    merge_and_put_reporting_at, merge_write, merged_blob, put_blob_at, put_transport,
-    quarantine_path, quarantine_tail, read_blob_at, run_with_deadline,
+    dump_keychain, keychain_service_for_config_dir, login_blob_is_ours, login_values_equal,
+    merge_and_put_at, merge_and_put_reporting_at, merge_write, merged_blob, put_blob_at,
+    put_transport, quarantine_path, quarantine_tail, read_blob_at, run_with_deadline,
     salvage_delete_namespaced_item, security_deadline, security_error, security_quote, sign_out_at,
     sign_out_unless_at, verify_outcome, write_disposition,
 };
 use crate::logline::LogLines;
-use crate::profile::{ClaudeCredentials, OAuthToken};
+use crate::profile::{AppConfig, ClaudeCredentials, OAuthToken, ProfileName};
 use crate::testutil::{EnvPin, HomeSandbox};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -409,6 +411,118 @@ fn merge_write_always_writes_when_it_could_not_read_the_item() {
             "with nothing to compare against, the incoming store is written whole"
         );
     }
+}
+
+/// Two login blocks are equal ignoring null-valued keys, and only those: the
+/// typed round trip a captured store goes through drops a null-valued key the
+/// item's own block still holds. Everything else — a different token, a
+/// missing key, a non-object block — keeps the plain equality.
+#[test]
+fn login_values_equal_ignores_only_null_valued_keys() {
+    let null_subscription = serde_json::json!({
+        "accessToken": "live",
+        "subscriptionType": null,
+        "scopes": null
+    });
+    let typed = serde_json::json!({ "accessToken": "live" });
+    assert!(login_values_equal(&null_subscription, &typed));
+    assert!(login_values_equal(&typed, &null_subscription));
+    assert!(
+        login_values_equal(
+            &serde_json::json!({}),
+            &serde_json::json!({ "subscriptionType": null })
+        ),
+        "null-only blocks are one block"
+    );
+    assert!(
+        !login_values_equal(
+            &serde_json::json!({ "accessToken": "live" }),
+            &serde_json::json!({ "accessToken": "other" })
+        ),
+        "a real difference still differs"
+    );
+    assert!(
+        !login_values_equal(
+            &serde_json::json!({ "accessToken": "live" }),
+            &serde_json::json!({ "accessToken": "live", "scopes": ["user:inference"] })
+        ),
+        "a dropped non-null key still differs"
+    );
+    // A non-object block keeps the plain equality: it has no keys to drop.
+    assert!(login_values_equal(
+        &serde_json::json!("live"),
+        &serde_json::json!("live")
+    ));
+    assert!(!login_values_equal(
+        &serde_json::json!("live"),
+        &serde_json::json!("other")
+    ));
+    assert!(!login_values_equal(
+        &serde_json::json!({}),
+        &serde_json::json!("live")
+    ));
+}
+
+/// The item's login block differing from the store's only by a null-valued
+/// key is still the same login: the carry widens to everything, so the item's
+/// own blocks survive the merge, while the store's typed block wins inside
+/// the login itself.
+#[test]
+fn merged_blob_keeps_everything_when_only_a_null_key_differs() {
+    let incoming = serde_json::json!({
+        "claudeAiOauth": { "accessToken": "live", "refreshToken": "live-ref" }
+    });
+    let existing = serde_json::json!({
+        "claudeAiOauth": {
+            "accessToken": "live",
+            "refreshToken": "live-ref",
+            "subscriptionType": null
+        },
+        "organizationUuid": "org-outgoing",
+        "designOauth": { "accessToken": "d-acc" }
+    });
+
+    let merged = merged_blob(&incoming, Some(&existing), Keep::CarriedOnly);
+
+    assert_eq!(merged["organizationUuid"], "org-outgoing");
+    assert_eq!(merged["designOauth"]["accessToken"], "d-acc");
+    assert!(
+        merged["claudeAiOauth"].get("subscriptionType").is_none(),
+        "the login block the store carries wins inside the login"
+    );
+}
+
+/// A blob that differs from the item only by null-valued login keys costs no
+/// write: the widened merge's only remaining difference IS those keys, and a
+/// write would change nothing the item serves. Any other difference still
+/// writes.
+#[test]
+fn merge_write_skips_when_only_null_valued_login_keys_differ() {
+    let incoming = serde_json::json!({
+        "claudeAiOauth": { "accessToken": "live", "refreshToken": "live-ref" }
+    });
+    let existing = serde_json::json!({
+        "claudeAiOauth": {
+            "accessToken": "live",
+            "refreshToken": "live-ref",
+            "subscriptionType": null
+        },
+        "organizationUuid": "org-outgoing"
+    });
+
+    assert_eq!(
+        merge_write(&incoming, Some(&existing), Keep::CarriedOnly),
+        None,
+        "a null-only difference in the login block must not spend a write"
+    );
+
+    let rotated = serde_json::json!({
+        "claudeAiOauth": { "accessToken": "live", "refreshToken": "live-ref2" }
+    });
+    assert!(
+        merge_write(&rotated, Some(&existing), Keep::CarriedOnly).is_some(),
+        "a rotated pair still writes"
+    );
 }
 
 // ── TECH-3: `security` subprocess deadline (no Keychain touched) ───────────────
@@ -2024,5 +2138,775 @@ fn the_bare_item_leg_saves_a_siblings_successor_then_restores() {
         vec![
             "clauth: saved the Keychain login Claude Code wrote into b and put a back".to_string()
         ]
+    );
+}
+
+/// The item a Claude Code login leaves: the login beside an MCP-server login.
+fn unsaved_item() -> serde_json::Value {
+    serde_json::json!({
+        "claudeAiOauth": {
+            "accessToken": "item-acc",
+            "refreshToken": "item-ref",
+            "expiresAt": 1_900_000_000_000_u64,
+            "scopes": ["user:inference", "user:profile"],
+            "subscriptionType": "max"
+        },
+        "mcpOAuth": { "server": { "accessToken": "mcp-acc" } }
+    })
+}
+
+/// A profile `work` saved the item's login: it is the active account in
+/// `config` and on disk, among `roster`, the live path is the link to its
+/// store, and the armed item still holds what `unsaved_item` put there.
+fn assert_saved_and_active(config: &AppConfig, roster: &[&str], keychain: &FakeKeychain) {
+    let state = crate::profile::load_app_state().expect("state");
+    assert_eq!(state.active_profile.as_deref(), Some("work"));
+    assert_eq!(config.state.active_profile.as_deref(), Some("work"));
+    assert_eq!(
+        state
+            .profiles
+            .iter()
+            .map(ProfileName::as_str)
+            .collect::<Vec<_>>(),
+        roster
+    );
+    let store = crate::profile::profile_dir(&ProfileName::from("work"))
+        .expect("dir")
+        .join("credentials.json");
+    let saved: ClaudeCredentials =
+        serde_json::from_slice(&std::fs::read(&store).expect("read store")).expect("parse store");
+    assert_eq!(
+        saved
+            .claude_ai_oauth
+            .expect("login")
+            .refresh_token
+            .as_deref(),
+        Some("item-ref")
+    );
+    let live = crate::profile::claude_dir()
+        .expect("claude dir")
+        .join(".credentials.json");
+    assert_eq!(std::fs::read_link(&live).expect("the live link"), store);
+    assert_eq!(keychain.bare_item(), Some(format!("{}\n", unsaved_item())));
+}
+
+#[test]
+fn a_dropped_fake_keychain_disarms_and_gives_back_what_it_displaced() {
+    let outer = FakeKeychain::arm(Some(&unsaved_item()));
+    let inner = FakeKeychain::arm(None);
+    assert_eq!(inner.bare_item(), None);
+    drop(inner);
+    assert_eq!(outer.bare_item(), Some(format!("{}\n", unsaved_item())));
+    assert!(super::enabled(), "the outer guard still arms this thread");
+    drop(outer);
+    assert!(!super::enabled());
+
+    let unwound = std::panic::catch_unwind(|| {
+        let _keychain = FakeKeychain::arm(None);
+        std::panic::resume_unwind(Box::new("unwinds through the guard"));
+    });
+    assert!(unwound.is_err());
+    assert!(!super::enabled(), "an unwind disarms too");
+}
+
+#[test]
+fn a_first_capture_saves_the_login_the_item_holds() {
+    let _home = HomeSandbox::new();
+    let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+    let mut config = crate::profile::load_config().expect("config");
+
+    let became_active =
+        crate::actions::capture_current_login(&mut config, "work", false).expect("capture");
+
+    assert!(became_active);
+    assert_saved_and_active(&config, &["work"], &keychain);
+}
+
+/// The item's `designOauth` block follows the login a first capture takes out
+/// of it: the install saves what the item holds beside that login into the new
+/// profile's store.
+#[test]
+fn a_first_capture_saves_the_items_design_login_into_the_new_store() {
+    let _home = HomeSandbox::new();
+    crate::profile::save_app_state(&crate::profile::AppState {
+        preserve_non_login_keys: true,
+        ..Default::default()
+    })
+    .expect("persist state");
+    let design = serde_json::json!({
+        "accessToken": "design-acc",
+        "refreshToken": "design-ref",
+        "expiresAt": 4_102_444_800_000_i64
+    });
+    let mut item = unsaved_item();
+    item["designOauth"] = design.clone();
+    let _keychain = FakeKeychain::arm(Some(&item));
+    let mut config = crate::profile::load_config().expect("config");
+
+    let became_active =
+        crate::actions::capture_current_login(&mut config, "work", false).expect("capture");
+
+    assert!(became_active);
+    let store = crate::profile::profile_dir(&ProfileName::from("work"))
+        .expect("dir")
+        .join("credentials.json");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&store).expect("read store")).expect("parse store");
+    assert_eq!(saved["designOauth"], design);
+}
+
+#[test]
+fn a_capture_beside_only_an_api_key_profile_saves_the_login_the_item_holds() {
+    let _home = HomeSandbox::new();
+    crate::profile::save_profile(&crate::profile::Profile::new(
+        "keyed".to_string(),
+        None,
+        Some("sk-ant-api-key".to_string()),
+    ))
+    .expect("save");
+    crate::profile::save_app_state(&crate::profile::AppState {
+        profiles: vec!["keyed".into()],
+        ..Default::default()
+    })
+    .expect("persist state");
+    let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+    let mut config = crate::profile::load_config().expect("config");
+
+    let became_active =
+        crate::actions::capture_current_login(&mut config, "work", false).expect("capture");
+
+    assert!(became_active);
+    assert_saved_and_active(&config, &["keyed", "work"], &keychain);
+}
+
+#[test]
+fn saving_the_item_as_the_first_profile_activates_it() {
+    let _home = HomeSandbox::new();
+    let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+    let mut config = crate::profile::load_config().expect("config");
+    let login = crate::claude::unsaved_bare_item_login(&unsaved_item()).expect("unsaved login");
+
+    crate::actions::save_bare_item_as_profile(&mut config, "work", login, None).expect("save");
+
+    assert_saved_and_active(&config, &["work"], &keychain);
+}
+
+/// The guard's refusal survives the first-account allowance: the store holds a
+/// fresh login, so the item's unsaved one is what the install would destroy.
+#[test]
+fn a_first_create_with_another_login_leaves_an_unsaved_item_and_rolls_back() {
+    let _home = HomeSandbox::new();
+    let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+    let mut config = crate::profile::load_config().expect("config");
+
+    let err = crate::actions::create_profile_from_login(
+        &mut config,
+        "work".to_string(),
+        Default::default(),
+        None,
+        sample_creds("fresh-acc", "fresh-ref"),
+        None,
+        None,
+    )
+    .expect_err("the guard refuses");
+
+    assert_eq!(
+        err.to_string(),
+        "profile 'work' not created, the attempt was rolled back: the macOS Keychain holds a \
+         login no profile owns. Save it first with 'clauth capture <name>' under another name, \
+         or with the '+ capture current login' row on the '+ new' form"
+    );
+    assert_eq!(
+        format!("{err:#}"),
+        err.to_string(),
+        "the refusal carries no second cause line"
+    );
+    assert_eq!(
+        short_form(&err),
+        "save the macOS Keychain's login first: use the '+ capture current login' row"
+    );
+    assert!(
+        !crate::profile::profile_dir(&ProfileName::from("work"))
+            .expect("dir")
+            .exists(),
+        "no profile dir"
+    );
+    assert!(
+        crate::profile::load_app_state()
+            .expect("state")
+            .profiles
+            .is_empty(),
+        "no roster row"
+    );
+    assert!(config.profiles.is_empty(), "no in-memory record either");
+    assert_eq!(keychain.bare_item(), Some(format!("{}\n", unsaved_item())));
+}
+
+/// `unsaved_item` after a Claude Code refresh: the same login block shape with
+/// a rotated pair.
+fn rotated_item() -> serde_json::Value {
+    let mut rotated = unsaved_item();
+    rotated["claudeAiOauth"]["accessToken"] = "item-acc2".into();
+    rotated["claudeAiOauth"]["refreshToken"] = "item-ref2".into();
+    rotated
+}
+
+/// A first capture whose store's typed round trip dropped a null-valued key
+/// the item's login block still holds is the same login as the item's, so the
+/// install keeps the item's own blocks and the skip sees no other change: the
+/// item is not even rewritten.
+#[test]
+fn a_null_key_capture_keeps_the_items_own_blocks() {
+    let _home = HomeSandbox::new();
+    let mut item = unsaved_item();
+    item["claudeAiOauth"]["subscriptionType"] = serde_json::Value::Null;
+    item["designOauth"] = serde_json::json!({ "accessToken": "d-acc", "refreshToken": "d-ref" });
+    item["organizationUuid"] = "org-1".into();
+    let keychain = FakeKeychain::arm(Some(&item));
+    let mut config = crate::profile::load_config().expect("config");
+
+    let became_active =
+        crate::actions::capture_current_login(&mut config, "work", false).expect("capture");
+
+    assert!(became_active);
+    assert_eq!(
+        keychain.bare_item(),
+        Some(format!("{}\n", item)),
+        "a login block differing only by a null-valued key is the same login, so the \
+         item keeps organizationUuid and designOauth untouched"
+    );
+}
+
+/// With `preserve_non_login_keys` off the store never takes the item's design
+/// login, but the item still keeps it: the login is the item's own, so the
+/// install's carry preserves the block and the skip sees no other change.
+#[test]
+fn a_null_key_capture_keeps_the_design_login_with_preserve_off() {
+    let _home = HomeSandbox::new();
+    crate::profile::save_app_state(&crate::profile::AppState {
+        preserve_non_login_keys: false,
+        ..Default::default()
+    })
+    .expect("persist state");
+    let mut item = unsaved_item();
+    item["claudeAiOauth"]["subscriptionType"] = serde_json::Value::Null;
+    item["designOauth"] = serde_json::json!({ "accessToken": "d-acc", "refreshToken": "d-ref" });
+    let keychain = FakeKeychain::arm(Some(&item));
+    let mut config = crate::profile::load_config().expect("config");
+
+    crate::actions::capture_current_login(&mut config, "work", false).expect("capture");
+
+    assert_eq!(
+        keychain.bare_item(),
+        Some(format!("{}\n", item)),
+        "the item keeps its designOauth beside the login it serves"
+    );
+}
+
+/// The text a toast shows for a first account's refusal.
+fn short_form(err: &anyhow::Error) -> String {
+    err.downcast_ref::<crate::actions::FirstAccountRefusal>()
+        .expect("a first account's refusal")
+        .short_text()
+}
+
+/// A plain live file holding `login` at the live path, which Claude Code left
+/// or an undo detached.
+fn plain_live_file(login: &ClaudeCredentials) -> PathBuf {
+    let live = crate::profile::claude_dir()
+        .expect("claude dir")
+        .join(".credentials.json");
+    std::fs::create_dir_all(live.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&live, serde_json::to_string(login).expect("json")).expect("live file");
+    live
+}
+
+/// The item holds the login a first capture takes and a plain live file holds
+/// another: capturing again could never clear that, so the refusal names the
+/// file, and with the file gone the same capture succeeds.
+#[test]
+fn a_first_capture_beside_a_plain_file_with_another_login_names_the_file() {
+    let _home = HomeSandbox::new();
+    let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+    let live = plain_live_file(&sample_creds("file-acc", "file-ref"));
+    let file_bytes = std::fs::read(&live).expect("live bytes");
+    let mut config = crate::profile::load_config().expect("config");
+
+    let err = crate::actions::capture_current_login(&mut config, "work", false)
+        .expect_err("the file guard refuses");
+
+    assert_eq!(
+        format!("{err:#}"),
+        "profile 'work' not created, the attempt was rolled back: the live \
+         ~/.claude/.credentials.json holds a different login from the macOS Keychain, and Claude \
+         Code reads the Keychain first. Move that file out of ~/.claude, then run 'clauth \
+         capture work' again: refusing to replace .credentials.json: live file differs from \
+         profile 'work'"
+    );
+    assert_eq!(
+        short_form(&err),
+        "move ~/.claude/.credentials.json away, then try again: it differs from the macOS \
+         Keychain's login"
+    );
+    assert_eq!(
+        std::fs::read(&live).expect("live bytes"),
+        file_bytes,
+        "the refusal leaves the file's login where it was"
+    );
+    assert_eq!(
+        keychain.bare_item(),
+        Some(format!("{}\n", unsaved_item())),
+        "the item keeps its login"
+    );
+
+    std::fs::remove_file(&live).expect("move the file away");
+    assert!(
+        crate::actions::capture_current_login(&mut config, "work", false)
+            .expect("the capture the refusal promised"),
+        "the first account activates"
+    );
+}
+
+/// With no item in the Keychain there is nothing to read first, so a fresh
+/// login's refusal over a plain live file keeps its capture advice.
+#[test]
+fn a_first_create_over_a_plain_file_with_no_item_keeps_the_capture_advice() {
+    let _home = HomeSandbox::new();
+    let _keychain = FakeKeychain::arm(None);
+    plain_live_file(&sample_creds("file-acc", "file-ref"));
+    let mut config = crate::profile::load_config().expect("config");
+
+    let err = crate::actions::create_profile_from_login(
+        &mut config,
+        "work".to_string(),
+        Default::default(),
+        None,
+        sample_creds("fresh-acc", "fresh-ref"),
+        None,
+        None,
+    )
+    .expect_err("the file guard refuses");
+
+    assert_eq!(
+        format!("{err:#}"),
+        "profile 'work' not created, the attempt was rolled back: the live \
+         ~/.claude/.credentials.json holds a login no profile owns. Save it first with 'clauth \
+         capture work', or with the '+ capture current login' row on the '+ new' form: refusing \
+         to replace .credentials.json: live file differs from profile 'work'"
+    );
+}
+
+/// The undo removes a link only over the login its store holds, and only the
+/// link this create published: every other case is the detach's.
+#[test]
+fn the_undo_removes_the_link_only_over_the_login_its_store_holds() {
+    let _home = HomeSandbox::new();
+    let dir = crate::profile::profile_dir(&ProfileName::from("work")).expect("dir");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let store = dir.join("credentials.json");
+    std::fs::write(&store, unsaved_item().to_string()).expect("store");
+    let live = crate::profile::claude_dir()
+        .expect("claude dir")
+        .join(".credentials.json");
+    std::fs::create_dir_all(live.parent().expect("parent")).expect("mkdir");
+    std::os::unix::fs::symlink(&store, &live).expect("link");
+    let may = |absent| crate::claude::undo_may_remove_live_link(absent, &store);
+
+    let _keychain = FakeKeychain::arm(Some(&unsaved_item()));
+    assert!(may(true), "the item holds the store's login");
+    assert!(!may(false), "a live path that predates the create");
+
+    let moved = FakeKeychain::arm(Some(&rotated_item()));
+    assert!(!may(true), "the item holds another login");
+    drop(moved);
+
+    std::fs::remove_file(&live).expect("rm");
+    std::fs::write(&live, b"{}").expect("regular");
+    assert!(!may(true), "a regular file is another writer's");
+    std::fs::remove_file(&live).expect("rm");
+    let elsewhere = live.with_file_name("elsewhere.json");
+    std::os::unix::fs::symlink(&elsewhere, &live).expect("link");
+    assert!(!may(true), "a link to anywhere else is another writer's");
+}
+
+#[test]
+fn merge_write_still_writes_a_top_level_difference_beside_an_equal_login() {
+    let login = serde_json::json!({ "accessToken": "live", "refreshToken": "live-ref" });
+    let item = serde_json::json!({ "claudeAiOauth": login });
+    let richer =
+        serde_json::json!({ "claudeAiOauth": login, "designOauth": { "accessToken": "d" } });
+    assert!(
+        merge_write(&richer, Some(&item), Keep::CarriedOnly).is_some(),
+        "a store key the item lacks still writes"
+    );
+    let shell = serde_json::json!({ "accessToken": "", "refreshToken": "" });
+    let item = serde_json::json!({ "claudeAiOauth": shell, "organizationUuid": "org-item" });
+    let store = serde_json::json!({ "claudeAiOauth": shell, "organizationUuid": "org-store" });
+    assert!(
+        merge_write(&store, Some(&item), Keep::CarriedOnly).is_some(),
+        "a differing top-level value still writes"
+    );
+}
+
+/// A failed item read proves nothing about the login the store holds, so a
+/// refusal over a plain file keeps its capture advice, though this store holds
+/// the very login the item holds.
+#[test]
+fn a_first_create_over_a_plain_file_with_an_unreadable_item_keeps_the_capture_advice() {
+    let _home = HomeSandbox::new();
+    let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+    keychain.lock_reads();
+    plain_live_file(&sample_creds("file-acc", "file-ref"));
+    let mut config = crate::profile::load_config().expect("config");
+
+    let err = crate::actions::create_profile_from_login(
+        &mut config,
+        "work".to_string(),
+        Default::default(),
+        None,
+        sample_creds("item-acc", "item-ref"),
+        None,
+        None,
+    )
+    .expect_err("the file guard refuses");
+
+    assert_eq!(
+        format!("{err:#}"),
+        "profile 'work' not created, the attempt was rolled back: the live \
+         ~/.claude/.credentials.json holds a login no profile owns. Save it first with 'clauth \
+         capture work', or with the '+ capture current login' row on the '+ new' form: refusing \
+         to replace .credentials.json: live file differs from profile 'work'"
+    );
+    assert_eq!(
+        short_form(&err),
+        "save the live login first: use the '+ capture current login' row"
+    );
+}
+
+/// An item that cannot be read may hold an unsaved login, and the install a
+/// capture runs would replace it unread, so a failed read refuses every
+/// capture that holds a login, with the read's failure as the error.
+#[test]
+fn a_failed_item_read_refuses_a_capture_alone_and_beside_a_live_login() {
+    let _home = HomeSandbox::new();
+    let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+    keychain.lock_reads();
+    let mut config = crate::profile::load_config().expect("config");
+
+    let err = crate::actions::capture_current_login(&mut config, "work", false)
+        .expect_err("nothing readable to capture");
+
+    assert_eq!(
+        err.to_string(),
+        "could not read the macOS Keychain, so nothing was captured"
+    );
+    assert_eq!(
+        format!("{err:#}"),
+        "could not read the macOS Keychain, so nothing was captured: Keychain read failed \
+         (security exit 36): the keychain is locked or cannot show a prompt \
+         (errSecInteractionNotAllowed). It clears once the keychain is unlocked. Retry once it has"
+    );
+    assert!(
+        !crate::profile::profile_dir(&ProfileName::from("work"))
+            .expect("dir")
+            .exists(),
+        "no profile dir"
+    );
+
+    let live = plain_live_file(&sample_creds("file-acc", "file-ref"));
+    let file_bytes = std::fs::read(&live).expect("live bytes");
+    let err = crate::actions::capture_current_login(&mut config, "work", false)
+        .expect_err("the install would replace an item it never read");
+    assert_eq!(
+        err.to_string(),
+        "could not read the macOS Keychain, so nothing was captured"
+    );
+    assert_eq!(
+        keychain.bare_item(),
+        Some(format!("{}\n", unsaved_item())),
+        "the unread item keeps its login"
+    );
+    assert_eq!(
+        std::fs::read(&live).expect("live bytes"),
+        file_bytes,
+        "the file keeps its login"
+    );
+    assert!(
+        !crate::profile::profile_dir(&ProfileName::from("work"))
+            .expect("dir")
+            .exists(),
+        "no profile dir"
+    );
+}
+
+/// An endpoint and key with no login put nothing over the unread item, so a
+/// failed read leaves them to capture.
+#[test]
+fn a_failed_item_read_captures_an_endpoint_with_no_login() {
+    let _home = HomeSandbox::new();
+    let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+    keychain.lock_reads();
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir");
+    std::fs::write(
+        &settings,
+        serde_json::json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://api.example.com",
+                "ANTHROPIC_AUTH_TOKEN": "sk-endpoint",
+            }
+        })
+        .to_string(),
+    )
+    .expect("settings");
+    let mut config = crate::profile::load_config().expect("config");
+
+    crate::actions::capture_current_login(&mut config, "work", false)
+        .expect("no login to protect the item from");
+
+    let profile = config
+        .find(&ProfileName::from("work"))
+        .expect("the capture lands");
+    assert_eq!(
+        (profile.base_url.as_deref(), profile.api_key.as_deref()),
+        (Some("https://api.example.com"), Some("sk-endpoint"))
+    );
+    assert_eq!(
+        keychain.bare_item(),
+        Some(format!("{}\n", unsaved_item())),
+        "the unread item keeps its login"
+    );
+}
+
+/// A login beside an endpoint is still a login the install would put over the
+/// unread item.
+#[test]
+fn a_failed_item_read_refuses_a_login_beside_an_endpoint() {
+    let _home = HomeSandbox::new();
+    let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+    keychain.lock_reads();
+    plain_live_file(&sample_creds("file-acc", "file-ref"));
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir");
+    std::fs::write(
+        &settings,
+        serde_json::json!({ "env": { "ANTHROPIC_BASE_URL": "https://api.example.com" } })
+            .to_string(),
+    )
+    .expect("settings");
+    let mut config = crate::profile::load_config().expect("config");
+
+    let err = crate::actions::capture_current_login(&mut config, "work", false)
+        .expect_err("the install would replace an item it never read");
+
+    assert_eq!(
+        err.to_string(),
+        "could not read the macOS Keychain, so nothing was captured"
+    );
+    assert_eq!(keychain.bare_item(), Some(format!("{}\n", unsaved_item())));
+}
+
+/// The CLI's sentence ends in what the rollback left, for every guard.
+#[test]
+fn a_first_account_refusal_ends_in_what_the_rollback_left() {
+    use crate::actions::{FirstAccountGuard, FirstAccountRefusal};
+    let text = |guard| {
+        FirstAccountRefusal::new(
+            &"work".into(),
+            guard,
+            " (rollback could not remove the profile directory: denied)".to_string(),
+        )
+        .to_string()
+    };
+    assert_eq!(
+        text(FirstAccountGuard::KeychainItem),
+        "profile 'work' not created, the attempt was rolled back: the macOS Keychain holds a \
+         login no profile owns. Save it first with 'clauth capture <name>' under another name, \
+         or with the '+ capture current login' row on the '+ new' form (rollback could not \
+         remove the profile directory: denied)"
+    );
+    assert_eq!(
+        text(FirstAccountGuard::LiveFile),
+        "profile 'work' not created, the attempt was rolled back: the live \
+         ~/.claude/.credentials.json holds a login no profile owns. Save it first with 'clauth \
+         capture work', or with the '+ capture current login' row on the '+ new' form (rollback \
+         could not remove the profile directory: denied)"
+    );
+    assert_eq!(
+        text(FirstAccountGuard::LiveFileBesideItem),
+        "profile 'work' not created, the attempt was rolled back: the live \
+         ~/.claude/.credentials.json holds a different login from the macOS Keychain, and Claude \
+         Code reads the Keychain first. Move that file out of ~/.claude, then run 'clauth \
+         capture work' again (rollback could not remove the profile directory: denied)"
+    );
+}
+
+/// A failed read stops a capture alone: a switch, a sign-out and a relink read
+/// it as no item and go on, off the daemon's loop too.
+#[test]
+fn a_failed_item_read_settles_every_writer_but_a_capture() {
+    use crate::claude::{
+        BareItemSettle, BareItemSettled, BareItemWriter, settle_bare_keychain_item,
+        settle_bare_keychain_item_off_loop,
+    };
+    let _home = HomeSandbox::new();
+    let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+    keychain.lock_reads();
+
+    for writer in [
+        BareItemWriter::Switch,
+        BareItemWriter::SignOut,
+        BareItemWriter::Relink,
+    ] {
+        assert_eq!(
+            settle_bare_keychain_item(writer).expect("the write goes on"),
+            BareItemSettle::Settled(BareItemSettled::default())
+        );
+        assert_eq!(
+            settle_bare_keychain_item_off_loop(writer).expect("the write goes on"),
+            BareItemSettled::default()
+        );
+    }
+
+    let refused = "could not read the macOS Keychain, so nothing was captured: Keychain read \
+                   failed (security exit 36): the keychain is locked or cannot show a prompt \
+                   (errSecInteractionNotAllowed). It clears once the keychain is unlocked. \
+                   Retry once it has";
+    let err = settle_bare_keychain_item(BareItemWriter::Capture).expect_err("a capture refuses");
+    assert_eq!(format!("{err:#}"), refused);
+    let err =
+        settle_bare_keychain_item_off_loop(BareItemWriter::Capture).expect_err("a capture refuses");
+    assert_eq!(format!("{err:#}"), refused);
+}
+
+/// A failed read refuses the capture, but the live file's login is still
+/// unsaved: the row stays up for the press to explain, and no refresh toasts.
+#[test]
+fn a_failed_item_read_keeps_the_capture_row_up_without_a_toast() {
+    let _home = HomeSandbox::new();
+    let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+    keychain.lock_reads();
+    let mut app = crate::tui::App::new(crate::profile::load_config().expect("config"));
+
+    app.refresh_unsaved_live_login();
+    assert!(!app.unsaved_live_login, "no live login, nothing to offer");
+
+    plain_live_file(&sample_creds("file-acc", "file-ref"));
+    app.refresh_unsaved_live_login();
+    assert!(app.unsaved_live_login, "the file's login stays offered");
+    assert!(app.toasts.is_empty(), "a refresh never toasts");
+}
+
+/// A failed roster write on a first capture removes the live link it
+/// published instead of detaching it: the item already serves the login, and
+/// a detached plaintext file would read as a foreign login after Claude
+/// Code's next refresh and refuse every later capture. With no live file, a
+/// retry after the item rotates succeeds.
+#[test]
+fn a_failed_first_roster_write_removes_the_link_and_retry_after_rotation_succeeds() {
+    let home = HomeSandbox::new();
+    let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+    let mut config = crate::profile::load_config().expect("config");
+    {
+        let _fail = crate::profile::FailAppStateSave::new(&home);
+        crate::actions::capture_current_login(&mut config, "work", false).expect_err("fail");
+    }
+    let live = crate::profile::claude_dir()
+        .expect("claude dir")
+        .join(".credentials.json");
+    assert!(
+        live.symlink_metadata().is_err(),
+        "the undo removes the link: no live file remains"
+    );
+    assert!(
+        !crate::profile::profile_dir(&ProfileName::from("work"))
+            .expect("dir")
+            .exists(),
+        "no profile dir"
+    );
+    assert!(
+        crate::profile::load_app_state()
+            .expect("state")
+            .profiles
+            .is_empty(),
+        "no roster row"
+    );
+    assert_eq!(
+        keychain.bare_item(),
+        Some(format!("{}\n", unsaved_item())),
+        "the item still serves the login, untouched"
+    );
+
+    put_blob_at(super::SERVICE, "fake-keychain-account", &rotated_item()).expect("rotate");
+    let became_active =
+        crate::actions::capture_current_login(&mut config, "work", false).expect("retry");
+    assert!(
+        became_active,
+        "the retried capture activates the first account"
+    );
+    assert!(
+        live.symlink_metadata()
+            .expect("the link the retry published")
+            .file_type()
+            .is_symlink(),
+        "the live link is back after the retry"
+    );
+}
+
+/// A live regular file that predates the create keeps the detach: the undo
+/// does not remove a file the create did not make, and the login the live
+/// slot served stays readable as a regular file once its store is gone.
+#[test]
+fn a_live_file_that_predates_the_create_keeps_the_detach() {
+    let home = HomeSandbox::new();
+    let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+    let live = crate::profile::claude_dir()
+        .expect("claude dir")
+        .join(".credentials.json");
+    std::fs::create_dir_all(live.parent().expect("parent")).expect("mkdir");
+    std::fs::write(
+        &live,
+        serde_json::to_vec(&sample_creds("item-acc", "item-ref")).expect("serialize"),
+    )
+    .expect("pre-existing live file");
+    let mut config = crate::profile::load_config().expect("config");
+    {
+        let _fail = crate::profile::FailAppStateSave::new(&home);
+        crate::actions::capture_current_login(&mut config, "work", false).expect_err("fail");
+    }
+
+    let meta = live.symlink_metadata().expect("the live file remains");
+    assert!(
+        !meta.file_type().is_symlink(),
+        "the undo detached the link to a regular file"
+    );
+    let parsed: ClaudeCredentials =
+        serde_json::from_slice(&std::fs::read(&live).expect("read live")).expect("parse live");
+    assert_eq!(
+        parsed
+            .claude_ai_oauth
+            .expect("login")
+            .refresh_token
+            .as_deref(),
+        Some("item-ref"),
+        "the login the live slot served stays readable"
+    );
+    assert!(
+        !crate::profile::profile_dir(&ProfileName::from("work"))
+            .expect("dir")
+            .exists(),
+        "no profile dir"
+    );
+    assert!(
+        crate::profile::load_app_state()
+            .expect("state")
+            .profiles
+            .is_empty(),
+        "no roster row"
+    );
+    assert_eq!(
+        keychain.bare_item(),
+        Some(format!("{}\n", unsaved_item())),
+        "the item is untouched by the detach"
     );
 }

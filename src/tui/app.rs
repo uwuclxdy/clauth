@@ -24,15 +24,15 @@ use ratatui::text::Span;
 
 use crate::actions::{
     CaptureOwner, CaptureSnapshot, ChainEditRefusal, ChainRefusal, EnvKeyCollision,
-    RenamedButNotRelinked, capture_into_profile, capture_live_file_snapshot, capture_owner,
-    capture_snapshot, classify_env_key, clear_profile_api_key, clear_profile_credentials,
-    create_blank_profile, create_profile_from_login, delete_profile_taking_config,
-    duplicate_profile, edit_profile_effort, edit_profile_endpoint, edit_profile_env,
-    edit_profile_model, edit_profile_preset, find_matching_oauth_profile,
-    overwrite_captured_profile, rename_profile, reorder_profile, rotation_guard_for_mutation,
-    set_chain_order, set_member_threshold, set_wrap_off, snapshot_is_empty, switch_off,
-    switch_profile_gated, validate_foreign_harness_free, validate_name_chars,
-    validate_profile_name,
+    RenamedButNotRelinked, capture_into_profile, capture_live_file_snapshot,
+    capture_needs_item_read, capture_owner, capture_snapshot, classify_env_key,
+    clear_profile_api_key, clear_profile_credentials, create_blank_profile,
+    create_profile_from_login, delete_profile_taking_config, duplicate_profile,
+    edit_profile_effort, edit_profile_endpoint, edit_profile_env, edit_profile_model,
+    edit_profile_preset, find_matching_oauth_profile, overwrite_captured_profile, rename_profile,
+    reorder_profile, rotation_guard_for_mutation, set_chain_order, set_member_threshold,
+    set_wrap_off, snapshot_is_empty, switch_off, switch_profile_gated,
+    validate_foreign_harness_free, validate_name_chars, validate_profile_name,
 };
 use crate::claude::{
     LinkState, adopt_first_login, classify_credentials_link, claude_settings_env_keys,
@@ -2046,6 +2046,23 @@ impl BareItemWrite {
                 crate::claude::BareItemWriter::SignOut
             }
             Self::BootRelink(_) => crate::claude::BareItemWriter::Relink,
+            // A finished browser login's re-login confirm: a login, which keeps
+            // a switch's settle like `Login`.
+            Self::CaptureOverwrite {
+                from_divergence: None,
+                copy: OverwriteCopy::Overwrote,
+                ..
+            } => crate::claude::BareItemWriter::Switch,
+            Self::CaptureOverwrite { snapshot, .. }
+            | Self::AdoptDivergence { snapshot, .. }
+            | Self::CaptureName { snapshot, .. }
+                if capture_needs_item_read(snapshot) =>
+            {
+                crate::claude::BareItemWriter::Capture
+            }
+            // Reads the live file only once this write runs, and a divergence
+            // stands on a login.
+            Self::DivergenceOverwrite(..) => crate::claude::BareItemWriter::Capture,
             Self::Switch { .. }
             | Self::UseRollingToken(_)
             | Self::ClearSessionToken(_)
@@ -2054,7 +2071,6 @@ impl BareItemWrite {
             | Self::CaptureOverwrite { .. }
             | Self::AdoptDivergence { .. }
             | Self::DiscardDivergence(..)
-            | Self::DivergenceOverwrite(..)
             | Self::CaptureName { .. }
             | Self::Login { .. } => crate::claude::BareItemWriter::Switch,
         }
@@ -2337,8 +2353,8 @@ pub(crate) struct DivergenceNotice {
     /// profile (see [`DivergenceForm::sibling`]); drives the banner wording.
     pub(crate) sibling: Option<ProfileName>,
     /// SipHash of the live access token at identification time — the memo that
-    /// keeps the 1Hz poll from re-running the owner lookup while the live login
-    /// is unchanged.
+    /// keeps the 1Hz poll from re-running the owner lookup, or a configured
+    /// default, while the live login is unchanged.
     pub(crate) fingerprint: Option<u64>,
 }
 
@@ -8597,7 +8613,10 @@ impl App {
     pub(crate) fn refresh_unsaved_live_login(&mut self) {
         let config = Arc::clone(&self.config);
         let unsaved = move || {
-            capture_snapshot().is_ok_and(|snap| {
+            // A failed Keychain read refuses the capture, not the row: a live
+            // file's login keeps it up, and the press says why.
+            let snapshot = capture_snapshot().or_else(|_| capture_live_file_snapshot());
+            snapshot.is_ok_and(|snap| {
                 !snapshot_is_empty(&snap)
                     && find_matching_oauth_profile(
                         &Self::lock_config(&config),
@@ -19242,11 +19261,21 @@ pub(crate) fn pool_auth_label(auth: &crate::gateway_admin::PoolAuth) -> String {
     }
 }
 
+/// A first account's refusal in the short form a toast holds.
+fn first_account_refusal_text(err: &anyhow::Error) -> Option<String> {
+    err.downcast_ref::<crate::actions::FirstAccountRefusal>()
+        .map(crate::actions::FirstAccountRefusal::short_text)
+}
+
 /// A compact toast detail from an `anyhow::Error`: the root cause first (it
 /// must stay on screen), then the rest of the chain outermost-first, joined by
 /// ` · `. Paths stay in full there — they may clip, the cause may not. Logs
-/// and the CLI keep the full `{e:#}` Display.
-fn error_toast_detail(err: &anyhow::Error) -> String {
+/// and the CLI keep the full `{e:#}` Display. A first account's refusal shows
+/// its short form alone.
+pub(super) fn error_toast_detail(err: &anyhow::Error) -> String {
+    if let Some(short) = first_account_refusal_text(err) {
+        return short;
+    }
     let chain: Vec<String> = err.chain().map(ToString::to_string).collect();
     match chain.as_slice() {
         [] => String::new(),
@@ -20853,14 +20882,7 @@ fn snapshot_or_toast(app: &mut App, snapshot: Result<CaptureSnapshot>) -> Option
         }
     };
     if snapshot_is_empty(&snapshot) {
-        // The Keychain caveat only makes sense on macOS, where a live login can
-        // hide in the Keychain clauth doesn't read; elsewhere it's noise.
-        let msg = if cfg!(target_os = "macos") {
-            "no live login found\nnothing to capture (macos keychain isn't supported yet)"
-        } else {
-            "no live login found\nnothing to capture"
-        };
-        app.toast(ToastKind::Danger, msg);
+        app.toast(ToastKind::Danger, "no live login found\nnothing to capture");
         return None;
     }
     Some(snapshot)
@@ -20904,9 +20926,9 @@ fn drain_capture_login(app: &mut App) {
 fn land_capture_login(app: &mut App, snapshot: Result<CaptureSnapshot>) {
     // The row only renders on the `+ new` form, where a draft is always
     // open; the empty and owned states are what HIDE it, so hitting one
-    // here means the live login moved since the flag was computed.
+    // here means the live login moved since the flag was computed. A failed
+    // Keychain read lands here too, and the row stays up for its login.
     let Some(snapshot) = snapshot_or_toast(app, snapshot) else {
-        // The login emptied since the flag was computed; drop the row.
         app.refresh_unsaved_live_login();
         return;
     };
@@ -21809,6 +21831,8 @@ fn toggle_reduce_motion(app: &mut App) {
 fn cycle_divergence_default(app: &mut App) {
     let next = next_divergence_default(app.config().state.default_divergence);
     app.save_state_delta(|s, _held| s.default_divergence = next);
+    // The standing banner has only had the old default's go at this login.
+    app.divergence_pending = None;
     app.apply_forgets();
 }
 
@@ -30165,7 +30189,9 @@ fn handle_name_prompt_key(app: &mut App, key: KeyEvent) {
                     if let Err(e) = result {
                         // The prompt stays open on its own login for another name.
                         app.bare_item_naming = Some(naming);
-                        app.toast(ToastKind::Danger, escape_control(&format!("{e:#}")));
+                        let detail =
+                            first_account_refusal_text(&e).unwrap_or_else(|| format!("{e:#}"));
+                        app.toast(ToastKind::Danger, escape_control(&detail));
                         return;
                     }
                     let write = naming.write;
@@ -32058,8 +32084,9 @@ fn land_adopted_divergence(
 }
 
 /// Replace `name`'s login with `snapshot` (a capture the name prompt collided
-/// on, or a `save into` its account id matched), landing only while `name`
-/// still holds `account`; from a divergence about `from_divergence`, only
+/// on, a `save into` its account id matched, or a re-login's confirm), landing
+/// only while `name` still holds `account`; from a divergence about
+/// `from_divergence`, only
 /// while that divergence stands. `copy` words the outcome's toasts.
 fn run_capture_overwrite(
     app: &mut App,
@@ -32928,6 +32955,9 @@ fn run_divergence_choice(app: &mut App, active: &str, choice: DivergenceChoice, 
                 );
                 return;
             }
+            // Resolved: the banner must not paint until the next poll
+            // re-classifies.
+            app.divergence_pending = None;
             if let Some(owner) = saved_in {
                 // Nothing was saved into `active`, so no save is claimed and
                 // no quarantine lifts.
@@ -32975,8 +33005,8 @@ fn run_divergence_choice(app: &mut App, active: &str, choice: DivergenceChoice, 
 /// and relink `active`, in one hold with the check that disk still names
 /// `active` and the live login is still that one.
 fn run_discard_divergence(app: &mut App, active: &str, seen: Option<u64>) {
-    // Discarding drops the live file's login, never a Keychain login no store
-    // saved: the settle saves that into its owner first.
+    // Discarding drops the live file's login; a Keychain login no store saved
+    // goes first to its owner, where the settle can read it.
     let Some(_placed) = bare_item_gate(
         app,
         BareItemWrite::DiscardDivergence(active.to_string(), seen),
@@ -35608,9 +35638,9 @@ fn reconcile_decision(app: &mut App, active: &ProfileName) -> DivergenceVerdict 
     DivergenceVerdict::NeedsPrompt
 }
 
-/// Apply the configured `default_divergence`, or flag the non-blocking banner
-/// when nothing is configured — the shared tail of the startup reconcile and the
-/// 1Hz poll.
+/// Flag the non-blocking banner, then apply the configured `default_divergence`
+/// to a login new to it — the shared tail of the startup reconcile and the 1Hz
+/// poll.
 ///
 /// The default is owner-gated: it may only resolve a login no stored SIBLING
 /// owns. Owner-blind, an `Overwrite`/`NewProfile` default captures a sibling
@@ -35621,39 +35651,41 @@ fn reconcile_decision(app: &mut App, active: &ProfileName) -> DivergenceVerdict 
 /// The banner is never a modal: the user opens the resolver with <kbd>d</kbd>
 /// when they want it, and any switch-shaped action raises it itself. Startup and
 /// the poll must never lock the TUI.
+///
+/// A default acts once per live login on an account: its banner stands through
+/// the attempt, so a default the Keychain refuses, or a prompt it opened and the user
+/// dismissed, costs one read and one toast, and the banner and <kbd>d</kbd>
+/// stay. A new login tries again.
 fn resolve_or_note_divergence(app: &mut App, active: &str) {
-    if note_divergence(app, active) {
-        return;
-    }
-    if let Some(choice) = startup_default(app, active) {
-        // The default IS the resolution, so drop the banner it would otherwise
-        // paint for the tick between resolving and the next poll's re-classify.
-        app.divergence_pending = None;
+    if note_divergence(app, active)
+        && let Some(choice) = startup_default(app, active)
+    {
         // No prompt waits here: the login the default resolves is the one live now.
         run_divergence_choice(app, active, choice, live_creds_fingerprint());
     }
 }
 
-/// Set/refresh the non-blocking divergence banner; returns whether a SIBLING
-/// profile owns the live login. The (local) owner lookup runs only when the live
-/// login actually changed — the fingerprint memo keeps the 1Hz poll to a single
-/// file read in the steady state.
+/// Set/refresh the non-blocking divergence banner; returns whether a default
+/// may act on the live login: it is new to the banner and no SIBLING profile
+/// owns it. The (local) owner lookup runs only when the live login actually
+/// changed — the fingerprint memo keeps the 1Hz poll to a single file read in
+/// the steady state.
 fn note_divergence(app: &mut App, active: &str) -> bool {
     let fingerprint = live_creds_fingerprint();
     if let Some(p) = &app.divergence_pending
         && p.active == active
         && p.fingerprint == fingerprint
     {
-        return p.sibling.is_some();
+        return false;
     }
     let sibling = live_login_sibling_owner(app, active);
-    let sibling_owned = sibling.is_some();
+    let unowned = sibling.is_none();
     app.divergence_pending = Some(DivergenceNotice {
         active: active.to_string(),
         sibling,
         fingerprint,
     });
-    sibling_owned
+    unowned
 }
 
 /// The stored profile other than `active` that owns the live login, if any.

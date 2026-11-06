@@ -215,6 +215,11 @@ fn run_with_deadline_witnessing(
     stdin_payload: Option<&str>,
     on_spawn: impl FnOnce(u32) -> Result<()>,
 ) -> Result<Output> {
+    #[cfg(test)]
+    assert!(
+        !fake::armed(),
+        "a `security` call site reached a spawn with the fake Keychain armed"
+    );
     // A hold whose budget is spent clamps to zero. Refuse BEFORE the spawn: the
     // payload is written below before `deadline` even exists, so the write path
     // would otherwise hand the credential JSON to a process created only to be
@@ -428,9 +433,10 @@ fn put_transport(line_len: usize, value_len: usize) -> Result<PutTransport> {
 const EXIT_ITEM_NOT_FOUND: i32 = 44;
 
 /// Whether the live-credential paths in `claude.rs` route through the Keychain.
-/// `true` in the shipped binary; `false` under `cfg(test)` so the test suite
-/// keeps the file/symlink model and NEVER touches the operator's real
-/// `Claude Code-credentials` item. The CLI plumbing itself is covered by the KC-1
+/// `true` in the shipped binary; under `cfg(test)` only while
+/// `fake::FakeKeychain` is armed on the calling thread, so the test suite
+/// otherwise keeps the file/symlink model, and it NEVER touches the operator's
+/// real `Claude Code-credentials` item. The CLI plumbing itself is covered by the KC-1
 /// tests, which drive `read_blob_at` / `merge_and_put_at` / `put_blob_at` /
 /// `delete_at` on a throwaway service directly; the merge RULES they carry are
 /// pinned platform-independently where they live (`claude.rs`, `profile.rs`).
@@ -441,7 +447,120 @@ pub(crate) fn enabled() -> bool {
 
 #[cfg(test)]
 pub(crate) fn enabled() -> bool {
-    false
+    fake::armed()
+}
+
+/// The in-memory Keychain behind `cfg(test)`'s [`enabled`], for a test that
+/// drives a real entry point down the macOS path. Thread-local, so it arms the
+/// test's own thread and no other. The read, write and delete call sites
+/// consult it first; [`dump_keychain`] does not, so its census spawn trips
+/// [`run_with_deadline_witnessing`]'s panic while the fake is armed.
+#[cfg(test)]
+pub(crate) mod fake {
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::process::{ExitStatus, Output};
+
+    type Items = HashMap<String, String>;
+
+    thread_local! {
+        static ITEMS: RefCell<Option<Items>> = const { RefCell::new(None) };
+        static READS_LOCKED: Cell<bool> = const { Cell::new(false) };
+        static READS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Armed while alive. Restores what it displaced on drop, a panic unwind
+    /// included.
+    pub(crate) struct FakeKeychain {
+        prior: Option<Items>,
+        prior_reads_locked: bool,
+        prior_reads: usize,
+    }
+
+    impl FakeKeychain {
+        /// Arm with the bare item holding `item`, or absent.
+        pub(crate) fn arm(item: Option<&serde_json::Value>) -> Self {
+            let items = item
+                .map(|item| (super::SERVICE.to_string(), printed(&item.to_string())))
+                .into_iter()
+                .collect();
+            Self {
+                prior: ITEMS.replace(Some(items)),
+                prior_reads_locked: READS_LOCKED.replace(false),
+                prior_reads: READS.replace(0),
+            }
+        }
+
+        /// From here on every read fails as a locked keychain's does: exit 36,
+        /// nothing on stderr. Writes still land.
+        pub(crate) fn lock_reads(&self) {
+            READS_LOCKED.set(true);
+        }
+
+        /// The bare item's bytes, as `security -w` would print them.
+        pub(crate) fn bare_item(&self) -> Option<String> {
+            ITEMS.with_borrow(|items| items.as_ref()?.get(super::SERVICE).cloned())
+        }
+
+        /// How many reads this fake has answered, failed ones included.
+        pub(crate) fn reads(&self) -> usize {
+            READS.get()
+        }
+    }
+
+    impl Drop for FakeKeychain {
+        fn drop(&mut self) {
+            ITEMS.set(self.prior.take());
+            READS_LOCKED.set(self.prior_reads_locked);
+            READS.set(self.prior_reads);
+        }
+    }
+
+    /// `json` as `security -w` prints it.
+    fn printed(json: &str) -> String {
+        format!("{json}\n")
+    }
+
+    pub(super) fn armed() -> bool {
+        ITEMS.with_borrow(Option::is_some)
+    }
+
+    /// The read's answer at `service` when armed: an inner `None` is an absent
+    /// item.
+    pub(super) fn read(service: &str) -> Option<anyhow::Result<Option<String>>> {
+        let item = ITEMS.with_borrow(|items| Some(items.as_ref()?.get(service).cloned()))?;
+        READS.set(READS.get() + 1);
+        if READS_LOCKED.get() {
+            let locked = Output {
+                status: ExitStatus::from_raw(36 << 8),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            };
+            return Some(Err(super::security_error(super::SecurityOp::Read, &locked)));
+        }
+        Some(Ok(item))
+    }
+
+    /// Store `json` as the item at `service`; `false` when disarmed.
+    pub(super) fn write(service: &str, json: &str) -> bool {
+        ITEMS.with_borrow_mut(|items| {
+            items.as_mut().is_some_and(|items| {
+                items.insert(service.to_string(), printed(json));
+                true
+            })
+        })
+    }
+
+    /// Drop the item at `service`; `false` when disarmed.
+    pub(super) fn delete(service: &str) -> bool {
+        ITEMS.with_borrow_mut(|items| {
+            items.as_mut().is_some_and(|items| {
+                items.remove(service);
+                true
+            })
+        })
+    }
 }
 
 /// The Keychain `account` Claude Code stores its credential blob under: the OS
@@ -456,6 +575,10 @@ pub(crate) fn enabled() -> bool {
 /// `claudeAiOauth` inside it (traced on 2.1.210 and
 /// 2.1.227), which is what makes the read-modify-write below necessary.
 fn account() -> Result<String> {
+    #[cfg(test)]
+    if fake::armed() {
+        return Ok("fake-keychain-account".to_string());
+    }
     std::env::var("USER")
         .or_else(|_| std::env::var("LOGNAME"))
         .context("cannot determine macOS login name ($USER/$LOGNAME unset) for Keychain access")
@@ -498,6 +621,10 @@ fn read_raw_at_witnessing(
     account: &str,
     on_spawn: impl FnOnce(u32) -> Result<()>,
 ) -> Result<Option<String>> {
+    #[cfg(test)]
+    if let Some(read) = fake::read(service) {
+        return read;
+    }
     let mut cmd = Command::new(SECURITY_BIN);
     cmd.args(["find-generic-password", "-s", service, "-a", account, "-w"]);
     let output = run_with_deadline_witnessing(cmd, security_deadline(), None, on_spawn)
@@ -695,6 +822,31 @@ fn blob_to_merge_with(service: &str, account: &str) -> Option<Value> {
     }
 }
 
+/// The key both login blocks live under, and the one `merge_write`'s skip
+/// compares differently from every other key.
+const LOGIN: &str = "claudeAiOauth";
+
+/// Whether two login blocks are equal ignoring null-valued keys. A modelled
+/// `Option` field serializes with `skip_serializing_if`, so a captured store's
+/// typed round trip drops a null-valued key (`"subscriptionType": null`) the
+/// item's own block still holds, and a byte compare reads two blocks of the
+/// same login as different logins. A null-valued key models nothing, so the
+/// drop changes nothing the switch must respect. A non-object block keeps the
+/// plain equality: it carries no keys to drop, and its shape is whatever an
+/// unparseable or hand-edited item left.
+fn login_values_equal(a: &Value, b: &Value) -> bool {
+    let strip = |obj: &serde_json::Map<String, Value>| {
+        obj.iter()
+            .filter(|(_, v)| !v.is_null())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<serde_json::Map<String, Value>>()
+    };
+    match (a.as_object(), b.as_object()) {
+        (Some(a_obj), Some(b_obj)) => strip(a_obj) == strip(b_obj),
+        _ => a == b,
+    }
+}
+
 /// The object to write: `incoming`, plus whatever [`Keep`] lets the item it
 /// replaces hand over. Pure, and covered by `merged_blob_*` in this module's
 /// tests, which run in the ordinary macOS suite and touch no Keychain. The rules
@@ -702,14 +854,14 @@ fn blob_to_merge_with(service: &str, account: &str) -> Option<Value> {
 /// module still guards them.
 ///
 /// [`Keep::CarriedOnly`] widens to [`Keep::Everything`] when the item already
-/// holds the exact login being installed. That is a relink rather than a switch:
-/// the account cannot have changed, so dropping its own org id and device token
-/// would be a loss with no wrong-account risk to justify it. A login that
-/// DIFFERS still takes the allowlist, including a rotation of the same account,
-/// which this cannot recognise (`oauth.rs`'s mirror passes `Everything`
-/// explicitly because only it holds that knowledge).
+/// holds the login being installed, null-valued keys aside
+/// ([`login_values_equal`]). That is a relink rather than a switch: the account
+/// cannot have changed, so dropping its own org id and device token would be a
+/// loss with no wrong-account risk to justify it. A login that DIFFERS still
+/// takes the allowlist, including a rotation of the same account, which this
+/// cannot recognise (`oauth.rs`'s mirror passes `Everything` explicitly because
+/// only it holds that knowledge).
 fn merged_blob(incoming: &Value, existing: Option<&Value>, keep: Keep) -> Value {
-    const LOGIN: &str = "claudeAiOauth";
     let mut out = incoming.clone();
     // A NON-EMPTY access token on both sides, never mere key presence: Claude
     // Code's logged-out shell is a login block with the tokens blanked, and two
@@ -726,7 +878,12 @@ fn merged_blob(incoming: &Value, existing: Option<&Value>, keep: Keep) -> Value 
     };
     let same_login = live_token(Some(&out)).is_some()
         && live_token(Some(&out)) == live_token(existing)
-        && existing.and_then(|e| e.get(LOGIN)) == out.get(LOGIN);
+        && match (existing.and_then(|e| e.get(LOGIN)), out.get(LOGIN)) {
+            (Some(existing_login), Some(out_login)) => {
+                login_values_equal(existing_login, out_login)
+            }
+            _ => false,
+        };
     match keep {
         Keep::Everything => crate::profile::preserve_extra_blocks(&mut out, existing),
         Keep::CarriedOnly if same_login => {
@@ -779,9 +936,11 @@ fn merge_and_put_at(service: &str, account: &str, incoming: &Value, keep: Keep) 
 /// can save what the write is about to replace
 /// into the store of the account it belongs to (`claude::sync_item_into_its_store`)
 /// whether or not the write then lands, and refuse the write by returning
-/// `false` (`claude::bare_item_may_be_replaced`: the item holds a login no
-/// store has saved). Not called over an item that is absent or could not be
-/// read. `Ok(false)` when `on_read` refused, else `Ok(true)`.
+/// `false` (an install passes `claude::bare_item_may_take_source` — the
+/// store holds the item's own login, or `bare_item_may_be_replaced` finds one
+/// no store saved — and a sign-out passes `bare_item_may_be_replaced` alone).
+/// Not called over an item that is absent or could not be read. `Ok(false)`
+/// when `on_read` refused, else `Ok(true)`.
 fn merge_and_put_reporting_at(
     service: &str,
     account: &str,
@@ -811,7 +970,7 @@ fn merge_and_put_reporting_at(
 }
 
 /// The object [`merge_and_put_reporting_at`] must write, or `None` when the merge
-/// reproduces the item byte for byte and the write is skipped.
+/// reproduces the item and the write is skipped.
 ///
 /// Split out of the IO so the skip is pinned without a Keychain — it is the one
 /// decision in this module that costs nothing when wrong in the cheap direction
@@ -830,10 +989,32 @@ fn merge_and_put_reporting_at(
 /// completing the switch, and skipping the write would lose the LOGIN too.
 fn merge_write(incoming: &Value, existing: Option<&Value>, keep: Keep) -> Option<Value> {
     let blob = merged_blob(incoming, existing, keep);
-    if existing == Some(&blob) {
+    if existing.is_some_and(|item| blobs_equal_ignoring_null_login(item, &blob)) {
         return None;
     }
     Some(blob)
+}
+
+/// Whether two blobs are equal everywhere but for null-valued keys inside their
+/// login blocks: [`merged_blob`] widens the carry on a login that matches
+/// ignoring nulls, and writing the item only to drop those keys costs a
+/// subprocess and changes nothing the item serves. Everything outside the
+/// login block still compares byte for byte.
+fn blobs_equal_ignoring_null_login(a: &Value, b: &Value) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Some(a_obj), Some(b_obj)) = (a.as_object(), b.as_object()) else {
+        return false;
+    };
+    if a_obj.len() != b_obj.len() {
+        return false;
+    }
+    a_obj.iter().all(|(key, a_value)| match b_obj.get(key) {
+        Some(b_value) if key == LOGIN => login_values_equal(a_value, b_value),
+        Some(b_value) => a_value == b_value,
+        None => false,
+    })
 }
 
 /// The `security -i` command line that writes `json` at `(service, account)`:
@@ -1070,6 +1251,10 @@ fn verify_write(service: &str, account: &str, written: &str) -> Result<()> {
 /// that arm must not fail the write).
 fn put_blob_at(service: &str, account: &str, blob: &Value) -> Result<()> {
     let json = serde_json::to_string(blob).context("failed to serialize the Keychain item")?;
+    #[cfg(test)]
+    if fake::write(service, &json) {
+        return verify_write(service, account, &json);
+    }
     let line = add_generic_password_line(service, account, &json)?;
     // Past `-i`'s line ceiling the tokenizer truncates the value instead of
     // refusing, so the transport is chosen by size, not by preference.
@@ -1123,6 +1308,10 @@ fn delete_at_witnessing(
     account: &str,
     on_spawn: impl FnOnce(u32) -> Result<()>,
 ) -> Result<()> {
+    #[cfg(test)]
+    if fake::delete(service) {
+        return Ok(());
+    }
     let mut cmd = Command::new(SECURITY_BIN);
     cmd.args(["delete-generic-password", "-s", service, "-a", account]);
     let output = run_with_deadline_witnessing(cmd, security_deadline(), None, on_spawn)
