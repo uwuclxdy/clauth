@@ -84798,7 +84798,6 @@ mod failed_item_read {
                 .send(BareItemAnswer {
                     write: BareItemWrite::Switch(ProfileName::from("other")),
                     outcome,
-                    unattended: true,
                 })
                 .expect("send");
         };
@@ -85818,5 +85817,110 @@ mod failed_item_read {
             "no settle ran, so the one-shot holds no placement"
         );
         assert_eq!(SETTLE_READS.load(Ordering::SeqCst), 0, "no settle ran");
+    }
+
+    /// Clearing the session token of an account that stores no login settles
+    /// as a sign-out; when the write's own guard then refuses, its refusal
+    /// names the sign-out too.
+    #[test]
+    fn a_token_clear_refused_at_the_write_says_not_signing_out() {
+        let _home = HomeSandbox::new();
+        let work = {
+            let mut profile = Profile::new("work".to_string(), None, None);
+            profile.credentials = Some(login_creds("rt-work"));
+            profile
+        };
+        let api = Profile::new(
+            "api".to_string(),
+            Some("https://api.example.com".to_string()),
+            Some("sk-api".to_string()),
+        );
+        save_profile(&work).expect("save profile");
+        save_profile(&api).expect("save profile");
+        let state = AppState {
+            active_profile: Some("api".into()),
+            profiles: vec!["work".into(), "api".into()],
+            preset_binds_offered: Some(crate::presets::builtin_binds_digest()),
+            ..AppState::default()
+        };
+        save_app_state(&state).expect("save state");
+        crate::claude::force_link_profile_credentials(&ProfileName::from("api")).expect("link");
+        let sidecar = profile_dir(&ProfileName::from("api"))
+            .expect("dir")
+            .join("session-token.json");
+        std::fs::write(
+            &sidecar,
+            br#"{"claudeAiOauth":{"accessToken":"sk-sidecar"}}"#,
+        )
+        .expect("sidecar");
+        let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+        let mut app = App::new(AppConfig {
+            state,
+            profiles: vec![work, api],
+        });
+        app.bare_item_source = Some(super::super::BareItemSource {
+            settle: settled_then_changed,
+            read: no_item_read,
+            save: crate::claude::bare_item_save,
+            modified: unread_mdat,
+        });
+
+        super::super::perform_clear_session_token(&mut app, &ProfileName::from("api"));
+        land_bare_item_answers(&mut app);
+
+        let toasts: Vec<String> = app.toasts.iter().map(|t| t.body.clone()).collect();
+        assert!(
+            toasts.iter().any(|t| t
+                == "relink failed\nthe macOS Keychain holds a login no clauth account has saved; \
+                    not signing out, so that login is not lost; save it first with:  clauth \
+                    capture <name>"),
+            "the refusal names the sign-out: {toasts:?}"
+        );
+        assert!(
+            keychain
+                .bare_item()
+                .is_some_and(|item| item.contains("item-ref")),
+            "the item is untouched"
+        );
+    }
+
+    /// A switch onto an account that stores no login, with a first login
+    /// pending, asks as a sign-out over an unread item; when the item moves
+    /// after `replace`, the write's refusal names the sign-out the question
+    /// asked about.
+    #[test]
+    fn a_replace_on_a_sign_out_switch_refused_names_the_sign_out() {
+        let mut rig = Unread::first_login();
+        add_api_profile(&mut rig);
+        super::super::perform_switch(&mut rig.app, &ProfileName::from("api"));
+        rig.land();
+        rig.assert_asked("switch");
+        let asked_writer = match rig.app.modals.last() {
+            Some(Modal::BareItem(form)) => form.writer,
+            other => panic!("the question, got {other:?}"),
+        };
+        assert_eq!(asked_writer, crate::claude::BareItemWriter::SignOut);
+
+        rig.press(KeyCode::Char('p'));
+        rig.keychain.foreign_write(&serde_json::json!({
+            "claudeAiOauth": {
+                "accessToken": "theirs-acc",
+                "refreshToken": "theirs-ref",
+                "expiresAt": 1_900_000_000_000_u64,
+                "scopes": ["user:inference"],
+                "subscriptionType": "max"
+            }
+        }));
+        rig.land();
+
+        assert!(rig.item_holds("theirs-ref"), "the foreign login stays");
+        assert_eq!(
+            rig.danger_toasts(),
+            vec![format!(
+                "switch failed\n{UNREAD_LINE}; not signing out, so that login is not lost; run \
+                 the command again from a terminal to choose"
+            )],
+            "the refusal names the question's sign-out"
+        );
     }
 }

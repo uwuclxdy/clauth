@@ -2808,8 +2808,8 @@ pub(crate) fn bare_item_replace_permit() -> UnreadPermit {
 
 /// The writer a [`BareItemPlacement`] carries for a sink refusal's verb: the
 /// settle's own, or `Relink` for a capture whose store write landed before
-/// its relink. `Switch` where no placement stands; the daemon legs' permit
-/// leaves their sink refusals unreachable.
+/// its relink. `Switch` where no placement stands, and in the daemon legs,
+/// whose permit leaves only their changed-item refusals reachable.
 #[cfg_attr(
     not(target_os = "macos"),
     allow(

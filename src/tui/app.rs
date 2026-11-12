@@ -2103,7 +2103,7 @@ impl BareItemWrite {
     /// capture text stays true there.
     fn grant_writer(
         &self,
-        settled: Option<crate::claude::BareItemWriter>,
+        settle_writer: Option<crate::claude::BareItemWriter>,
     ) -> crate::claude::BareItemWriter {
         match self {
             Self::CaptureOverwrite { .. }
@@ -2113,7 +2113,7 @@ impl BareItemWrite {
             {
                 crate::claude::BareItemWriter::Relink
             }
-            _ => settled.unwrap_or_else(|| self.writer()),
+            _ => settle_writer.unwrap_or_else(|| self.writer()),
         }
     }
 
@@ -2428,17 +2428,17 @@ impl Default for BareItemGrant {
 pub(crate) struct BareItemAnswer {
     write: BareItemWrite,
     outcome: BareItemOutcome,
-    /// The write was queued by nobody at the keyboard (the scheduler's switch
-    /// or wrap-off): the unread question it raises must not open a modal, and
-    /// its raiser refuses that question before posting.
-    unattended: bool,
 }
 
 enum BareItemOutcome {
     /// A settle answered, the first or one after a save, under the writer it
-    /// ran as (`None` where the write's mirror arm leaves the item alone and
-    /// no settle ran): the write's placement carries it, so its sink refusal
-    /// names the operation the settle judged.
+    /// ran as; or a save whose owner's store keeps a later login placed the
+    /// item itself, under the writer the write's settle would run as. The
+    /// write's placement carries what [`BareItemWrite::grant_writer`] makes of
+    /// that writer, so its sink refusal names the operation the write
+    /// performs. `None` where neither happened: the write's mirror arm leaves
+    /// the item alone, the save before the settle failed, or the worker ended
+    /// before it could post its own answer.
     Settled {
         settled: Result<crate::claude::BareItemSettled>,
         writer: Option<crate::claude::BareItemWriter>,
@@ -7999,7 +7999,7 @@ impl App {
                 let write = BareItemWrite::BootRelink(active.clone());
                 let writer = settle_writer(&write);
                 let own_writer = write.grant_writer(None);
-                let answer = BareItemAnswerGuard::new(bare_item_tx.clone(), write.clone(), false);
+                let answer = BareItemAnswerGuard::new(bare_item_tx.clone(), write.clone());
                 let _check = check;
                 // One settle answers for the relink here and the startup
                 // one-shot's write after it. A login only the user can place
@@ -20505,7 +20505,7 @@ fn spawn_bare_item_settle(app: &mut App, write: BareItemWrite, unattended: bool)
     let tx = app.bare_item_tx.clone();
     spawn_worker(move || {
         let writer = settle_writer(&write);
-        let answer = BareItemAnswerGuard::new(tx, write, unattended);
+        let answer = BareItemAnswerGuard::new(tx, write);
         let _check = check;
         // The item's modified time read beside the settle, on this worker: a
         // refusal of an unattended write records it in the latch.
@@ -20583,7 +20583,7 @@ fn spawn_bare_item_question(
     let source = app.bare_item_source;
     let tx = app.bare_item_tx.clone();
     spawn_worker(move || {
-        let answer = BareItemAnswerGuard::new(tx, write, false);
+        let answer = BareItemAnswerGuard::new(tx, write);
         let _check = check;
         let as_of = source.and_then(|source| (source.modified)());
         answer.send(BareItemOutcome::Question {
@@ -20606,21 +20606,15 @@ const WORKER_PANICKED: &str = "clauth hit an internal error, restart clauth";
 struct BareItemAnswerGuard {
     tx: std::sync::mpsc::Sender<BareItemAnswer>,
     write: Option<BareItemWrite>,
-    unattended: bool,
     /// The outcome a dropped unsent answer posts.
     lost: fn() -> BareItemOutcome,
 }
 
 impl BareItemAnswerGuard {
-    fn new(
-        tx: std::sync::mpsc::Sender<BareItemAnswer>,
-        write: BareItemWrite,
-        unattended: bool,
-    ) -> Self {
+    fn new(tx: std::sync::mpsc::Sender<BareItemAnswer>, write: BareItemWrite) -> Self {
         Self {
             tx,
             write: Some(write),
-            unattended,
             lost: || BareItemOutcome::Settled {
                 settled: Err(anyhow::anyhow!(WORKER_PANICKED)),
                 writer: None,
@@ -20634,18 +20628,13 @@ impl BareItemAnswerGuard {
         Self {
             tx,
             write: Some(write),
-            unattended: true,
             lost: || BareItemOutcome::LatchProbeLost,
         }
     }
 
     fn send(mut self, outcome: BareItemOutcome) {
         if let Some(write) = self.write.take() {
-            let _ = self.tx.send(BareItemAnswer {
-                write,
-                outcome,
-                unattended: self.unattended,
-            });
+            let _ = self.tx.send(BareItemAnswer { write, outcome });
         }
     }
 
@@ -20661,7 +20650,6 @@ impl Drop for BareItemAnswerGuard {
             drop(self.tx.send(BareItemAnswer {
                 write,
                 outcome: (self.lost)(),
-                unattended: self.unattended,
             }));
         }
     }
@@ -20805,12 +20793,7 @@ fn drain_bare_item_answers(app: &mut App) {
         if blocking_modal_open(app) && !app.exit_wait {
             return;
         }
-        let Ok(BareItemAnswer {
-            write,
-            outcome,
-            unattended,
-        }) = app.bare_item_rx.try_recv()
-        else {
+        let Ok(BareItemAnswer { write, outcome }) = app.bare_item_rx.try_recv() else {
             return;
         };
         if let BareItemWrite::Switch { name, .. } = &write
@@ -20822,7 +20805,7 @@ fn drain_bare_item_answers(app: &mut App) {
             clear_activity(&app.activity, name);
         }
         if !app.exit_wait {
-            land_bare_item_outcome(app, write, outcome, unattended);
+            land_bare_item_outcome(app, write, outcome);
         }
     }
 }
@@ -20846,16 +20829,11 @@ fn abandon_bare_item_write(app: &mut App, write: &BareItemWrite) {
 
 /// A settle that lets the write go shows what it saved (its carry has
 /// landed) and runs the write again; one only the user can place asks; a
-/// failed one toasts the write's own failure. Every raiser that can answer
-/// unattended refuses an unread question before posting
-/// ([`spawn_bare_item_settle`], [`spawn_switch_gate`]), so the flag
-/// decides nothing here.
-fn land_bare_item_outcome(
-    app: &mut App,
-    write: BareItemWrite,
-    outcome: BareItemOutcome,
-    _unattended: bool,
-) {
+/// failed one toasts the write's own failure. A queued write's unread
+/// question is refused by its raiser before posting
+/// ([`spawn_bare_item_settle`], [`spawn_switch_gate`]); an unattended shell
+/// heal's is refused here.
+fn land_bare_item_outcome(app: &mut App, write: BareItemWrite, outcome: BareItemOutcome) {
     if let BareItemOutcome::RefusedUnread { mdat, writer } = &outcome {
         refuse_unattended_held_write(app, &write, mdat.clone(), *writer);
         return;
@@ -20972,7 +20950,6 @@ fn land_bare_item_outcome(
                         settled: Err(unclaimed),
                         writer: None,
                     },
-                    false,
                 );
             }
         }
@@ -20997,7 +20974,6 @@ fn post_bare_item_notice(
         let _ = tx.send(BareItemAnswer {
             write: write.clone(),
             outcome: BareItemOutcome::NotSaved(notice.clone()),
-            unattended: false,
         });
     }
 }
@@ -21243,7 +21219,7 @@ fn answer_bare_item(
         BareItemChoice::Save => {
             let check = begin_bare_item_check(app, &write);
             spawn_worker(move || {
-                let answer = BareItemAnswerGuard::new(tx, write.clone(), false);
+                let answer = BareItemAnswerGuard::new(tx, write.clone());
                 let _check = check;
                 let item = source.and_then(|source| (source.read)().map(|item| (source, item)));
                 let saved = match item {
@@ -21299,7 +21275,7 @@ fn answer_bare_item(
             let check = begin_bare_item_check(app, &write);
             let grant_writer = write.grant_writer(Some(writer));
             spawn_worker(move || {
-                let answer = BareItemAnswerGuard::new(tx, write, false);
+                let answer = BareItemAnswerGuard::new(tx, write);
                 let _check = check;
                 let placed = source
                     .and_then(|source| (source.read)())
@@ -21371,7 +21347,7 @@ fn save_bare_item_into_owner(
     let tx = app.bare_item_tx.clone();
     let check = begin_bare_item_check(app, &write);
     spawn_worker(move || {
-        let answer = BareItemAnswerGuard::new(tx, write.clone(), false);
+        let answer = BareItemAnswerGuard::new(tx, write.clone());
         let _check = check;
         let saved = match source.and_then(|source| (source.read)()) {
             Some(item) if login.is_some() && crate::claude::bare_item_login_key(&item) == login => {
@@ -30174,7 +30150,6 @@ fn finish_delete(app: &mut App, name: &ProfileName, force: bool) {
                                         unplaced,
                                         writer: crate::claude::BareItemWriter::SignOutOnly,
                                     },
-                                    unattended: false,
                                 });
                                 return Ok(DeleteRan::Held);
                             }
@@ -30365,7 +30340,6 @@ fn start_rolling_switch(app: &mut App, name: &ProfileName) {
                                     unplaced,
                                     writer: crate::claude::BareItemWriter::Switch,
                                 },
-                                unattended: false,
                             });
                             return Ok(RollingSwitchRan::Held {
                                 quarantined_misfill: pre.quarantined_misfill,
@@ -36191,12 +36165,7 @@ fn drain_switch_gates(app: &mut App) {
             } => (gate, settled, replacing_unread, writer),
             SwitchGate::Held(outcome) => {
                 if !app.exit_wait {
-                    land_bare_item_outcome(
-                        app,
-                        BareItemWrite::Switch { name, queued },
-                        outcome,
-                        queued,
-                    );
+                    land_bare_item_outcome(app, BareItemWrite::Switch { name, queued }, outcome);
                 }
                 continue;
             }

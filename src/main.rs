@@ -1598,9 +1598,10 @@ fn run_oauth(reauth: bool, target: &str) -> Result<actions::CaptureSnapshot> {
 /// settle writer: [`claude::sign_out_settle_writer`]'s or
 /// [`claude::leave_settle_writer`]'s verdict where the write's mirror arm
 /// decides between installing, signing the item out and leaving it (the
-/// login and clear routes), a fixed writer where the write always signs out
-/// (`clauth delete`) or installs (`clauth static-token`); `None` where the
-/// write's mirror arm leaves the item alone, and there is nothing to settle.
+/// reauth and clear routes), a fixed writer where the write always signs out
+/// (`clauth delete`) or installs (`clauth static-token`, a first account's
+/// browser login); `None` where the command writes no live slot, or the
+/// write's mirror arm leaves the item alone: there is nothing to settle.
 #[cfg(target_os = "macos")]
 fn settle_bare_item_for_cli(
     config: &mut AppConfig,
