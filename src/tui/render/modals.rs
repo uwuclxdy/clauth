@@ -1768,12 +1768,12 @@ fn draw_divergence(frame: &mut Frame<'_>, area: Rect, form: &DivergenceForm) {
 }
 
 /// The bare-item question: what to do with a macOS Keychain login no clauth
-/// account saved before the held write replaces it. Each choice is one pick
-/// row in the CLI prompt's columns (key, name, what it does), the picked
-/// row's name promoted.
+/// account saved before the held write replaces it, or with an item that could
+/// not be read at all. Each choice is one pick row in the CLI prompt's columns
+/// (key, name, what it does), the picked row's name promoted.
 fn draw_bare_item(frame: &mut Frame<'_>, area: Rect, form: &BareItemForm) {
-    let writer = form.write.writer();
-    let choices = BareItemChoice::ALL;
+    let writer = form.writer;
+    let choices = BareItemChoice::offered(&form.unplaced);
     let cursor = form.cursor.min(choices.len() - 1);
     let name_w = choices
         .iter()
@@ -1805,10 +1805,14 @@ fn draw_bare_item(frame: &mut Frame<'_>, area: Rect, form: &BareItemForm) {
                 with_bg(bold_when(theme::body(), selected), tint),
             ),
             Span::styled("  ", with_bg(theme::body(), tint)),
-            Span::styled(choice.description(writer), with_bg(theme::dim(), tint)),
+            Span::styled(
+                choice.description(writer, &form.unplaced),
+                with_bg(theme::dim(), tint),
+            ),
         ]));
     }
-    if let Some(tip) = form.unplaced.tip() {
+    // The unread item's tip speaks to a terminal command, not to this modal.
+    if let Some(tip) = form.unplaced.tip().filter(|_| form.unplaced.offers_save()) {
         lines.push(Line::from(Span::styled(format!("  {tip}"), theme::dim())));
     }
     draw_modal_focused(

@@ -22384,6 +22384,26 @@ fn a_store_write_refusal_reflects_as_its_sentence() {
     );
 }
 
+/// An unread item's refusal landing at the write, past a settle whose read
+/// worked, reflects as its sentence too.
+#[test]
+fn an_unread_item_refusal_at_the_write_reflects_as_its_sentence() {
+    use crate::claude::{BareItemUnplaced, BareItemWriter};
+    let err = SwitchError::Failed(
+        BareItemUnplaced::Unread
+            .refusal(BareItemWriter::Switch)
+            .context("failed to relink"),
+    );
+    assert_eq!(
+        err.deep_refusal().as_deref(),
+        Some(
+            "could not read the macOS Keychain, and it may hold a login no clauth account has \
+             saved; not switching, so that login is not lost; run the command again from a \
+             terminal to choose"
+        )
+    );
+}
+
 /// `clauth <active>` with nothing diverged switches nothing, so it prints
 /// nothing.
 #[test]

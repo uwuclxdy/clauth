@@ -553,6 +553,11 @@ impl super::Daemon {
             return;
         }
 
+        // An unattended switch must not strand every account on a spent one
+        // over an item nobody can answer for. Entered here, on the loop's own
+        // thread: a REST or MCP switch on a request thread gets no permit.
+        let _permit = crate::claude::BareItemPlacement::enter(None).replacing_unread();
+
         // Above the AUTH-1 gate: when the target owns the bare item's login,
         // the gate would refresh the target's consumed predecessor and
         // quarantine it, while the settle saves the live successor into it
@@ -904,6 +909,8 @@ impl super::Daemon {
             );
             return;
         }
+        // The loop's own thread, as in `drain_pending_switch`.
+        let _permit = crate::claude::BareItemPlacement::enter(None).replacing_unread();
         // Settled before the guard and the flock, off the loop, as in
         // `drain_pending_switch`. A pending lookup or a refusal drops this
         // switch-off: the scheduler's next scan queues it again while the

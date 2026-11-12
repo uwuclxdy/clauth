@@ -825,9 +825,11 @@ fn modal_cases() -> Vec<ModalCase> {
         },
         ModalCase {
             name: "bare item",
-            modal: Modal::BareItem(BareItemForm::new(
+            modal: Modal::BareItem(BareItemForm::new_as_of(
                 crate::claude::BareItemUnplaced::UnknownAccount,
+                None,
                 BareItemWrite::SwitchOff,
+                crate::claude::BareItemWriter::SignOut,
             )),
             row: Some("↑↓ pick   ↵ choose   q back"),
             row_45: None,
@@ -844,6 +846,7 @@ fn modal_cases() -> Vec<ModalCase> {
                 ],
                 None,
                 BareItemWrite::SwitchOff,
+                crate::claude::BareItemWriter::SignOut,
             )),
             row: Some("↑↓ pick   ↵ choose   q back"),
             row_45: None,

@@ -574,6 +574,43 @@ fn drains_exhausted_names_both_skip_triggers() {
     );
 }
 
+// ── the unattended legs on the calling thread ───────────────────────────────
+
+/// What the macOS Keychain's own tests drive: its fake is armed per thread, and
+/// each of these runs the daemon's leg on the caller's.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "the callers are the macOS Keychain tests")
+)]
+pub(crate) fn drain_queued_switch(target: &str) {
+    let mut daemon = daemon_for(crate::profile::load_config().expect("config"));
+    stage_switch(&daemon, target);
+    daemon.drain_pending_switch();
+}
+
+/// [`drain_queued_switch`] for a queued switch-off.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "the callers are the macOS Keychain tests")
+)]
+pub(crate) fn drain_queued_switch_off() {
+    let mut daemon = daemon_for(crate::profile::load_config().expect("config"));
+    *daemon
+        .pending_switch_off
+        .lock()
+        .expect("pending_switch_off") = true;
+    daemon.drain_pending_switch_off();
+}
+
+/// The boot relink, on the calling thread.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "the callers are the macOS Keychain tests")
+)]
+pub(crate) fn relink_at_boot(active: &str) {
+    super::relink_active_at_boot(&crate::profile::ProfileName::from(active));
+}
+
 // ── drain_pending_switch ──────────────────────────────────────────────────────
 
 /// A queued auto-switch to an idle, installable target with a clean (non-diverged)
@@ -12390,11 +12427,11 @@ fn an_own_rotations_reload_rebuilds_and_logs_once() {
 fn the_daemon_boot_settles_as_the_startup_relink() {
     let daemon = include_str!("../../src/daemon/mod.rs");
     let boot = daemon
-        .split_once("    fn boot(&self) {")
-        .expect("boot defined")
+        .split_once("fn relink_active_at_boot(")
+        .expect("boot's relink defined")
         .1
-        .split_once("\n    }\n")
-        .expect("boot closes")
+        .split_once("\n}\n")
+        .expect("boot's relink closes")
         .0;
     let settle = boot
         .split_once("crate::claude::settle_bare_keychain_item(writer)")

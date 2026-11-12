@@ -897,15 +897,63 @@ pub(crate) fn switch_profile_reconciled_for_gated(
 /// on a terminal ([`ask_bare_item_choice`]), else refuse with a `clauth:`
 /// line. A save lands in `config` and the settle runs again; a save whose
 /// owner's store kept a later login lets the write go on over the item. The
-/// placement names every profile a save created.
+/// placement names every profile a save created, and a `replace` lets the write
+/// go on over an item it could not read.
 #[cfg(target_os = "macos")]
 pub(crate) fn bare_item_placement_for_cli(
     config: &mut AppConfig,
     writer: crate::claude::BareItemWriter,
     settle: crate::claude::BareItemSettle,
 ) -> Result<crate::claude::BareItemPlacement> {
-    use crate::claude::{BareItemPlacement, BareItemSettle};
     use std::io::IsTerminal as _;
+
+    let mut typed = || {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        Ok(line)
+    };
+    // A test run from a shell has a terminal, and nobody at it.
+    let terminal = !cfg!(test) && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    bare_item_placement_answering(config, writer, settle, terminal.then_some(&mut typed))
+}
+
+/// One line typed at a prompt, empty at a closed stdin.
+#[cfg(target_os = "macos")]
+pub(crate) type PromptAnswers<'a> = &'a mut dyn FnMut() -> std::io::Result<String>;
+
+/// The placement a CLI write enters with: the settle's writer, except a
+/// reconcile's saved capture (`HeldCapture`), whose store write lands before
+/// its relink and nothing rolls it back — there the sink refuses in the
+/// relink's words, with no terminal advice, since none of its routes asks on
+/// a rerun.
+#[cfg(target_os = "macos")]
+fn cli_placement_sink(
+    placed: Option<[u8; 32]>,
+    writer: crate::claude::BareItemWriter,
+) -> crate::claude::BareItemPlacement {
+    let placement = crate::claude::BareItemPlacement::enter_for(
+        placed,
+        match writer {
+            crate::claude::BareItemWriter::HeldCapture => crate::claude::BareItemWriter::Relink,
+            other => other,
+        },
+    );
+    match writer {
+        crate::claude::BareItemWriter::HeldCapture => placement.without_terminal_advice(),
+        _ => placement,
+    }
+}
+
+/// [`bare_item_placement_for_cli`] with its terminal as `answers`: `None` where
+/// nobody can answer.
+#[cfg(target_os = "macos")]
+pub(crate) fn bare_item_placement_answering(
+    config: &mut AppConfig,
+    writer: crate::claude::BareItemWriter,
+    settle: crate::claude::BareItemSettle,
+    mut answers: Option<PromptAnswers<'_>>,
+) -> Result<crate::claude::BareItemPlacement> {
+    use crate::claude::{BareItemPlacement, BareItemSettle};
 
     let mut settle = settle;
     let mut created = Vec::new();
@@ -915,27 +963,38 @@ pub(crate) fn bare_item_placement_for_cli(
                 if let Some(notice) = &settled.notice {
                     crate::out::errln!("clauth: {notice}");
                 }
-                return Ok(BareItemPlacement::enter(settled.placed).having_created(created));
+                return Ok(cli_placement_sink(settled.placed, writer).having_created(created));
             }
             BareItemSettle::NeedsChoice(unplaced) => unplaced,
         };
-        if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+        let Some(answers) = answers.as_deref_mut() else {
             crate::out::errln!("{}", bare_item_refusal_line(&unplaced.refusal(writer)));
             return Err(anyhow::Error::new(crate::FailureReported));
-        }
-        match ask_bare_item_choice(&unplaced, writer)? {
+        };
+        // The modified time a `replace` answers for, read BEFORE the question
+        // shows and only once somebody can answer it: the sink lets the
+        // answer's write go only while the item's modified time still equals
+        // it or the record proves it clauth's own, so a login written after
+        // the answer reads as changed and refuses instead of being replaced
+        // unseen. A no-terminal refusal reads nothing: it cannot answer.
+        let as_of = crate::keychain::unread_bare_item_modified_at();
+        match ask_bare_item_choice(&unplaced, writer, answers)? {
             BareItemChoice::Save => {
                 if let Some(placed) = save_bare_keychain_item(config, writer, &mut created)
                     .map_err(report_failed_cli_settle)?
                 {
-                    return Ok(BareItemPlacement::enter(Some(placed)).having_created(created));
+                    return Ok(
+                        BareItemPlacement::enter_for(Some(placed), writer).having_created(created)
+                    );
                 }
             }
             BareItemChoice::Replace => {
                 let placed = crate::claude::read_bare_keychain_item()
                     .as_ref()
                     .and_then(crate::claude::bare_item_replacement);
-                return Ok(BareItemPlacement::enter(placed).having_created(created));
+                return Ok(BareItemPlacement::enter_for(placed, writer)
+                    .replacing_unread_as_of(as_of)
+                    .having_created(created));
             }
             BareItemChoice::Cancel => {
                 crate::out::errln!("clauth: aborted, no changes made");
@@ -991,36 +1050,86 @@ fn parse_bare_item_choice(line: &str) -> Option<BareItemChoice> {
     }
 }
 
-/// Ask on stderr what to do with the unplaced login, reading one line from
-/// stdin: a miss asks once more, a second miss or a closed stdin cancels.
+/// The lines a prompt shows for the unplaced login, and what it ends on. An
+/// unread login cannot be saved, so no `save` row stands for it.
+#[cfg(target_os = "macos")]
+pub(crate) fn bare_item_prompt(
+    unplaced: &crate::claude::BareItemUnplaced,
+    writer: crate::claude::BareItemWriter,
+) -> (Vec<String>, &'static str) {
+    let action = writer.action();
+    let mut lines = vec![format!("clauth: {}", unplaced.question())];
+    if unplaced.offers_save() {
+        lines.push(format!(
+            "  s  save     save it as an account (asks for a name if none matches), then {action}"
+        ));
+    }
+    lines.push(format!(
+        "  p  replace  {action} anyway; {}",
+        unplaced.replace_cost()
+    ));
+    lines.push("  c  cancel   leave everything as it is".to_string());
+    if let Some(tip) = unplaced.tip() {
+        lines.push(format!("  {tip}"));
+    }
+    let choose = if unplaced.offers_save() {
+        "choose [s/p/c]: "
+    } else {
+        "choose [p/c]: "
+    };
+    (lines, choose)
+}
+
+/// Ask on stderr what to do with the unplaced login, reading one line of
+/// `answers`: a miss asks once more, a second miss or a closed stdin cancels.
 #[cfg(target_os = "macos")]
 fn ask_bare_item_choice(
     unplaced: &crate::claude::BareItemUnplaced,
     writer: crate::claude::BareItemWriter,
+    answers: PromptAnswers<'_>,
 ) -> Result<BareItemChoice> {
-    let action = writer.action();
-    crate::out::errln!("clauth: {}", unplaced.question());
-    crate::out::errln!(
-        "  s  save     save it as an account (asks for a name if none matches), then {action}"
-    );
-    crate::out::errln!(
-        "  p  replace  {action} anyway; that account will need a browser login again"
-    );
-    crate::out::errln!("  c  cancel   leave everything as it is");
-    if let Some(tip) = unplaced.tip() {
-        crate::out::errln!("  {tip}");
+    let (lines, choose) = bare_item_prompt(unplaced, writer);
+    for line in lines {
+        crate::out::errln!("{line}");
     }
     for _ in 0..2 {
-        crate::out::err!("choose [s/p/c]: ");
-        let mut line = String::new();
-        if std::io::stdin().read_line(&mut line)? == 0 {
+        crate::out::err!("{choose}");
+        let line = answers()?;
+        if line.is_empty() {
             break;
         }
-        if let Some(choice) = parse_bare_item_choice(&line) {
+        let choice = parse_bare_item_choice(&line)
+            .filter(|choice| unplaced.offers_save() || *choice != BareItemChoice::Save);
+        if let Some(choice) = choice {
             return Ok(choice);
         }
     }
     Ok(BareItemChoice::Cancel)
+}
+
+/// Which writer settles a switch before it writes the bare item, `None` for a
+/// switch that writes no item. A switch onto the account already active writes
+/// one only when the live slot serves a login another account stores, or when
+/// it saves the live login into that account (`saves_live`), a login the caller
+/// holds. Every other switch settles as `switch_writer`, the target's mirror
+/// arm ([`crate::claude::switch_settle_writer`]): an install where its source
+/// is linkable, a sign-out where it holds no readable login, which adopts a
+/// pending first login. Over exit 36 the settle then goes on and leaves the
+/// item alone, exactly as the write's sink does, unless that adoption is
+/// pending.
+#[cfg(target_os = "macos")]
+fn switch_item_writer(
+    onto_active: bool,
+    saved_elsewhere: bool,
+    saves_live: bool,
+    switch_writer: crate::claude::BareItemWriter,
+) -> Option<crate::claude::BareItemWriter> {
+    use crate::claude::BareItemWriter;
+    match (onto_active && !saved_elsewhere, saves_live) {
+        (false, _) => Some(switch_writer),
+        (true, true) => Some(BareItemWriter::HeldCapture),
+        (true, false) => None,
+    }
 }
 
 /// The prompt's save: the bare item's unsaved login goes into the profile
@@ -1237,13 +1346,18 @@ pub(crate) fn switch_profile_cli(
     // would refresh the target's consumed predecessor and quarantine it,
     // while the settle saves the live successor into it first.
     #[cfg(target_os = "macos")]
-    let _placed = if outgoing.as_deref() == Some(canonical) {
-        None
-    } else {
-        let writer = crate::claude::BareItemWriter::Switch;
-        let settle =
-            crate::claude::settle_bare_keychain_item(writer).map_err(report_failed_cli_settle)?;
-        Some(bare_item_placement_for_cli(&mut config, writer, settle)?)
+    let _placed = match switch_item_writer(
+        outgoing.as_deref() == Some(canonical),
+        crate::claude::live_login_saved_elsewhere(canonical),
+        answered_login.is_some(),
+        crate::claude::switch_settle_writer(canonical),
+    ) {
+        None => None,
+        Some(writer) => {
+            let settle = crate::claude::settle_bare_keychain_item(writer)
+                .map_err(report_failed_cli_settle)?;
+            Some(bare_item_placement_for_cli(&mut config, writer, settle)?)
+        }
     };
 
     let config = Arc::new(RankedMutex::new(config));
@@ -1433,7 +1547,8 @@ impl SwitchError {
             Self::Failed(e) => e
                 .downcast_ref::<DeepRefusal>()
                 .map(|r| r.0.clone())
-                .or_else(|| crate::profile::ChainHeldElsewhere::find(e).map(ToString::to_string)),
+                .or_else(|| crate::profile::ChainHeldElsewhere::find(e).map(ToString::to_string))
+                .or_else(|| crate::claude::bare_item_unread_refusal_text(e)),
         }
     }
 }
@@ -1511,31 +1626,42 @@ pub(crate) fn switch_profile_noninteractive(
     // question here, so an item the settle cannot place refuses. The notice
     // rides the reply and the event log once its carry has landed.
     #[cfg(target_os = "macos")]
-    let (_placed, notice) = if previous.as_deref() == Some(target) {
-        (None, None)
-    } else {
-        let writer = crate::claude::BareItemWriter::Switch;
-        let settled = match crate::claude::settle_bare_keychain_item(writer)
-            .map_err(|e| SwitchError::Refused(format!("{e:#}")))?
-        {
-            crate::claude::BareItemSettle::Settled(settled) => settled,
-            crate::claude::BareItemSettle::NeedsChoice(unplaced) => {
-                return Err(SwitchError::Refused(format!(
-                    "{:#}",
-                    unplaced.refusal(writer)
-                )));
+    let (_placed, notice) = {
+        let onto_active = previous.as_deref() == Some(target);
+        let saves_live = onto_active
+            && on_divergence == Some(DivergenceChoice::Overwrite)
+            && live_diverged_and_unsaved(target)?;
+        match switch_item_writer(
+            onto_active,
+            crate::claude::live_login_saved_elsewhere(target),
+            saves_live,
+            crate::claude::switch_settle_writer(target),
+        ) {
+            None => (None, None),
+            Some(writer) => {
+                let settled = match crate::claude::settle_bare_keychain_item(writer)
+                    .map_err(|e| SwitchError::Refused(format!("{e:#}")))?
+                {
+                    crate::claude::BareItemSettle::Settled(settled) => settled,
+                    crate::claude::BareItemSettle::NeedsChoice(unplaced) => {
+                        return Err(SwitchError::Refused(format!(
+                            "{:#}",
+                            unplaced.refusal(writer)
+                        )));
+                    }
+                };
+                if let Some(notice) = &settled.notice {
+                    crate::logline::logline!(
+                        "{}: {notice}",
+                        crate::logline::role(crate::logline::stamped())
+                    );
+                }
+                (
+                    Some(cli_placement_sink(settled.placed, writer)),
+                    settled.notice.as_ref().map(ToString::to_string),
+                )
             }
-        };
-        if let Some(notice) = &settled.notice {
-            crate::logline::logline!(
-                "{}: {notice}",
-                crate::logline::role(crate::logline::stamped())
-            );
         }
-        (
-            Some(crate::claude::BareItemPlacement::enter(settled.placed)),
-            settled.notice.as_ref().map(ToString::to_string),
-        )
     };
     #[cfg(not(target_os = "macos"))]
     let notice = None;
@@ -5140,6 +5266,17 @@ pub(crate) fn capture_current_login(
 ) -> Result<bool> {
     let name = name.trim();
     if let Some(existing) = config.canonical_name(name) {
+        // A capture settles nothing (the snapshot's own read guards it), so
+        // the placement names the writer for the install's sink refusal.
+        // This overwrite's store write lands before its relink runs and
+        // nothing rolls it back, so a failed item read at the relink
+        // refuses in the relink's words, never "nothing was captured", with
+        // no terminal advice: a rerun of `clauth capture` never asks.
+        let _placement = crate::claude::BareItemPlacement::enter_for(
+            None,
+            crate::claude::BareItemWriter::Relink,
+        )
+        .without_terminal_advice();
         return save_into_id_matched_owner(config, existing, as_new);
     }
     let name = validate_capture_name(config, name)?;
@@ -5163,6 +5300,12 @@ pub(crate) fn capture_current_login(
         }
         CaptureOwner::LooksLike(_) | CaptureOwner::Unowned => {}
     }
+    // A capture settles nothing (the snapshot's own read guards it), so the
+    // placement names the writer for the install's sink refusal: a capture
+    // whose item read fails at the write refuses as a capture, and the
+    // create rolls the store back, so nothing was captured.
+    let _placement =
+        crate::claude::BareItemPlacement::enter_for(None, crate::claude::BareItemWriter::Capture);
     capture_into_profile(config, name.to_string(), Default::default(), None, snapshot)?;
     // `capture_into_profile` adopted the fresh saved state into `config.state`
     // on success; decide the activation verdict off THAT, not the pre-capture

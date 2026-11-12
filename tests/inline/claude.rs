@@ -7973,7 +7973,7 @@ fn the_off_loop_settle_refuses_on_a_remembered_failed_lookup() {
         format!("{err:#}"),
         "the macOS Keychain holds a login no clauth account has saved yet, and clauth could not \
          look up its owner (profile endpoint returned HTTP 503); not signing out, so that login \
-         is not lost; run the switch again once online"
+         is not lost; try again once online"
     );
 }
 
@@ -8540,8 +8540,9 @@ fn the_rotation_mirror_tells_its_caller_the_guard_refused() {
         .trim_start();
     assert_eq!(
         returned,
-        "merge_and_put_reporting_at(SERVICE, &account()?, &login, Keep::Everything, |item| {\n        \
-         crate::claude::bare_item_may_be_replaced(item, None)\n    })",
+        "put_merged_at(\n        SERVICE,\n        &account,\n        &login,\n        \
+         Keep::Everything,\n        existing,\n        \
+         |item| crate::claude::bare_item_may_be_replaced(item, None),\n    )",
         "the mirror returns the reporting write's own answer, the guard deciding it"
     );
 }
@@ -8908,7 +8909,31 @@ fn a_startup_relink_refusal_asks_for_no_switch() {
             bare_item_owner_refusal(&ProfileName::from("cld0"), BareItemWriter::SignOut)
         ),
         "the macOS Keychain holds cld0's login, but cld0's saved login is mid-rotation or \
-         unreadable; not signing out, so that login is not lost; run the switch again in a minute"
+         unreadable; not signing out, so that login is not lost; try again in a minute"
+    );
+}
+
+/// A sign-out that only signs the item out (a delete, a log-out, a token
+/// clear, a logged-out shell's heal) runs no switch, so its refusals say to
+/// try again, not to run a switch again.
+#[test]
+fn a_sign_out_only_refusal_says_to_try_again() {
+    assert_eq!(
+        format!(
+            "{:#}",
+            bare_item_unplaced_refusal(BareItemWriter::SignOutOnly, "offline")
+        ),
+        "the macOS Keychain holds a login no clauth account has saved yet, and clauth could not \
+         look up its owner (offline); not signing out, so that login is not lost; try again once \
+         online"
+    );
+    assert_eq!(
+        format!(
+            "{:#}",
+            bare_item_owner_refusal(&ProfileName::from("cld0"), BareItemWriter::SignOutOnly)
+        ),
+        "the macOS Keychain holds cld0's login, but cld0's saved login is mid-rotation or \
+         unreadable; not signing out, so that login is not lost; try again in a minute"
     );
 }
 

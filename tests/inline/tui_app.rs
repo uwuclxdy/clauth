@@ -37012,6 +37012,7 @@ fn app_prose_styles_keys_and_commands_on_every_surface() {
         active: "work".to_string(),
         sibling: Some(crate::profile::ProfileName::from("play")),
         fingerprint: None,
+        refused: false,
     };
     app.banner = Some(super::Banner {
         severity: super::BannerSeverity::Warning,
@@ -37139,6 +37140,7 @@ fn update_banner_and_row_text_prose_style_their_keys_and_commands() {
         active: "work".to_string(),
         sibling: None,
         fingerprint: None,
+        refused: false,
     };
     app.banner = Some(super::Banner {
         severity: super::BannerSeverity::Warning,
@@ -58800,6 +58802,7 @@ fn a_rename_of_the_login_owner_carries_the_name_the_banner_shows() {
         active: "a".to_string(),
         sibling: Some(ProfileName::from("b")),
         fingerprint: None,
+        refused: false,
     });
     let names = |app: &super::App| {
         app.divergence_pending
@@ -64420,6 +64423,7 @@ fn bare_item_app(settles: Vec<FakeSettle>, save: crate::claude::BareItemSave) ->
         settle: fake_settle,
         read: fake_read,
         save: fake_save,
+        modified: no_mdat,
     });
     app
 }
@@ -64452,15 +64456,17 @@ fn active_on_disk() -> Option<crate::profile::ProfileName> {
 fn the_bare_item_question_renders_every_choice() {
     let _home = crate::testutil::HomeSandbox::new();
     let mut app = bare_app();
-    app.open_modal(super::Modal::BareItem(super::BareItemForm::new(
+    app.open_modal(super::Modal::BareItem(super::BareItemForm::new_as_of(
         crate::claude::BareItemUnplaced::SharedBy(
             ProfileName::from("alpha"),
             ProfileName::from("beta"),
         ),
+        None,
         super::BareItemWrite::Switch {
             name: ProfileName::from("beta"),
             queued: false,
         },
+        crate::claude::BareItemWriter::Switch,
     )));
     let mut term =
         ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).expect("backend");
@@ -64499,12 +64505,14 @@ fn the_bare_item_question_renders_every_choice() {
 fn the_startup_bare_item_question_offers_a_relink() {
     let _home = crate::testutil::HomeSandbox::new();
     let mut app = bare_app();
-    app.open_modal(super::Modal::BareItem(super::BareItemForm::new(
+    app.open_modal(super::Modal::BareItem(super::BareItemForm::new_as_of(
         crate::claude::BareItemUnplaced::SharedBy(
             ProfileName::from("alpha"),
             ProfileName::from("beta"),
         ),
+        None,
         super::BareItemWrite::BootRelink(ProfileName::from("beta")),
+        crate::claude::BareItemWriter::Relink,
     )));
     let mut term =
         ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).expect("backend");
@@ -64527,12 +64535,102 @@ fn the_startup_bare_item_question_offers_a_relink() {
     );
 }
 
+/// A switch whose write only signs the item out asks in the sign-out's
+/// words: the rows name the writer the question was raised under, not the
+/// route's own.
+#[test]
+fn a_question_raised_as_a_sign_out_offers_a_sign_out() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let mut app = bare_app();
+    app.open_modal(super::Modal::BareItem(super::BareItemForm::new_as_of(
+        crate::claude::BareItemUnplaced::SharedBy(
+            ProfileName::from("alpha"),
+            ProfileName::from("beta"),
+        ),
+        None,
+        super::BareItemWrite::Switch {
+            name: ProfileName::from("api"),
+            queued: false,
+        },
+        crate::claude::BareItemWriter::SignOut,
+    )));
+    let mut term =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).expect("backend");
+    term.draw(|f| crate::tui::render::draw(f, &app))
+        .expect("draw");
+    let flat = crate::testutil::buffer_rows(term.backend().buffer())
+        .join("\n")
+        .replace('│', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        flat.contains(
+            "❯ s save save it as an account (asks for a name if none matches), then sign out \
+             p replace sign out anyway; that account will need a browser login again \
+             c cancel leave everything as it is"
+        ),
+        "{flat}"
+    );
+}
+
+/// An unread item offers no `save`, and the cursor opens on `cancel`.
+#[test]
+fn the_unread_item_question_renders_its_two_rows() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let mut app = bare_app();
+    app.open_modal(super::Modal::BareItem(super::BareItemForm::new_as_of(
+        crate::claude::BareItemUnplaced::Unread,
+        None,
+        super::BareItemWrite::Switch {
+            name: ProfileName::from("beta"),
+            queued: false,
+        },
+        crate::claude::BareItemWriter::Switch,
+    )));
+    let mut term =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 24)).expect("backend");
+    term.draw(|f| crate::tui::render::draw(f, &app))
+        .expect("draw");
+    let rows = crate::testutil::buffer_rows(term.backend().buffer()).join("\n");
+    let flat = rows
+        .replace('│', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for wanted in [
+        "KEYCHAIN LOGIN",
+        "could not read the macOS Keychain, and it may hold a login no clauth account has saved",
+        "p replace switch anyway; a login only the Keychain holds is lost for good",
+        "❯ c cancel leave everything as it is",
+    ] {
+        assert!(flat.contains(wanted), "{wanted}:\n{rows}");
+    }
+    assert!(!flat.contains("save it as an account"), "{rows}");
+    assert!(!flat.contains("tip:"), "{rows}");
+}
+
+/// A logged-out shell holds no login to capture, so its heal settles as the
+/// relink it is.
+#[test]
+fn a_shell_heal_settles_as_a_relink() {
+    let heal = super::BareItemWrite::ShellHeal {
+        active: "work".to_string(),
+        seen: None,
+        unattended: false,
+    };
+    assert_eq!(heal.writer(), crate::claude::BareItemWriter::Relink);
+    assert_eq!(heal.failed(), "overwrite failed");
+}
+
 /// A sign-out names its own operation in the choices.
 #[test]
 fn the_bare_item_choices_name_the_held_operation() {
     let sign_out = crate::claude::BareItemWriter::SignOut;
     assert_eq!(
-        super::BareItemChoice::ALL.map(|choice| choice.description(sign_out)),
+        super::BareItemChoice::ALL.map(|choice| {
+            choice.description(sign_out, &crate::claude::BareItemUnplaced::UnknownAccount)
+        }),
         [
             "save it as an account (asks for a name if none matches), then sign out",
             "sign out anyway; that account will need a browser login again",
@@ -64902,14 +65000,14 @@ fn replace_enters_the_placement_on_the_writing_thread() {
     );
     super::perform_switch_off(&mut app);
     land_bare_item_answers(&mut app);
-    *super::BARE_ITEM_PLACEMENTS.lock().unwrap() = Some((unsaved_item(), Vec::new()));
+    *super::BARE_ITEM_PLACEMENTS.lock().unwrap() = Some((unsaved_item(), Vec::new(), Vec::new()));
     super::handle_key(&mut app, key(KeyCode::Char('p')));
     land_bare_item_answers(&mut app);
     let seen = super::BARE_ITEM_PLACEMENTS
         .lock()
         .unwrap()
         .take()
-        .map(|(_, seen)| seen)
+        .map(|(_, seen, _)| seen)
         .unwrap_or_default();
     assert_eq!(
         seen,
@@ -64963,7 +65061,15 @@ fn install_fake_source(app: &mut App, settles: Vec<FakeSettle>) {
         settle: fake_settle,
         read: fake_read,
         save: fake_save,
+        // No fake keychain stands behind this source, so the question's
+        // modified-time read must not reach the real `security`.
+        modified: no_mdat,
     });
+}
+
+/// No modified time, for a source with no fake keychain behind it.
+fn no_mdat() -> Option<String> {
+    None
 }
 
 /// The switch settles above its AUTH-1 gate: a settle that must ask holds
@@ -64985,6 +65091,9 @@ fn a_switch_the_settle_holds_never_reaches_its_auth_gate() {
         false,
     );
     super::drain_switch_gates(&mut app);
+    // The question's modified-time read runs on its own worker before the
+    // modal shows.
+    land_bare_item_answers(&mut app);
     assert!(matches!(
         bare_item_form(&app).write,
         super::BareItemWrite::Switch { ref name, .. } if name.as_str() == "dead"
@@ -65019,7 +65128,10 @@ fn a_replaced_switch_gates_then_switches_holding_the_placement() {
         false,
     );
     super::drain_switch_gates(&mut app);
-    *super::BARE_ITEM_PLACEMENTS.lock().unwrap() = Some((unsaved_item(), Vec::new()));
+    // The question's modified-time read runs on its own worker before the
+    // modal shows.
+    land_bare_item_answers(&mut app);
+    *super::BARE_ITEM_PLACEMENTS.lock().unwrap() = Some((unsaved_item(), Vec::new(), Vec::new()));
     super::handle_key(&mut app, key(KeyCode::Char('p')));
     land_bare_item_answers(&mut app);
     super::drain_switch_gates(&mut app);
@@ -65027,7 +65139,7 @@ fn a_replaced_switch_gates_then_switches_holding_the_placement() {
         .lock()
         .unwrap()
         .take()
-        .map(|(_, seen)| seen)
+        .map(|(_, seen, _)| seen)
         .unwrap_or_default();
     assert!(
         app.config().is_active(&ProfileName::from("healthy")),
@@ -66135,6 +66247,7 @@ fn a_switch_settle_never_shows_the_keychain_check_toast() {
             name: ProfileName::from("work"),
             queued: false,
         },
+        false,
     );
     assert_eq!(
         toast_bodies_of(&app, super::ToastKind::Info),
@@ -66421,6 +66534,9 @@ fn held_switch_app(settles: Vec<FakeSettle>) -> App {
         false,
     );
     super::drain_switch_gates(&mut app);
+    // The question's modified-time read runs on its own worker before the
+    // modal shows.
+    land_bare_item_answers(&mut app);
     assert!(matches!(
         bare_item_form(&app).write,
         super::BareItemWrite::Switch { ref name, .. } if name.as_str() == "healthy"
@@ -66921,9 +67037,11 @@ fn only_the_expired_question_shows_the_refresh_tip() {
         (crate::claude::BareItemUnplaced::UnknownAccount, false),
     ] {
         let mut app = bare_app();
-        app.open_modal(super::Modal::BareItem(super::BareItemForm::new(
+        app.open_modal(super::Modal::BareItem(super::BareItemForm::new_as_of(
             unplaced.clone(),
+            None,
             super::BareItemWrite::SwitchOff,
+            crate::claude::BareItemWriter::SignOut,
         )));
         let rows = screen_rows(&app, 200, 40);
         let cancel = rows
@@ -66958,6 +67076,7 @@ fn the_owner_picker_renders_both_profiles() {
         ],
         None,
         super::BareItemWrite::SwitchOff,
+        crate::claude::BareItemWriter::SignOut,
     )));
     let rows = screen_rows(&app, 80, 24);
     let top = rows
@@ -72325,7 +72444,7 @@ fn a_held_rolling_switch_resumes_into_the_placement_and_arms_once() {
 
     // Answer Replace: the placement the answer bought must guard the
     // resumed worker's writes.
-    *super::BARE_ITEM_PLACEMENTS.lock().unwrap() = Some((unsaved_item(), Vec::new()));
+    *super::BARE_ITEM_PLACEMENTS.lock().unwrap() = Some((unsaved_item(), Vec::new(), Vec::new()));
     super::handle_key(&mut app, key(KeyCode::Char('p')));
     land_bare_item_answers(&mut app);
     super::drain_rolling_switch(&mut app);
@@ -72334,7 +72453,7 @@ fn a_held_rolling_switch_resumes_into_the_placement_and_arms_once() {
         .lock()
         .unwrap()
         .take()
-        .map(|(_, seen)| seen)
+        .map(|(_, seen, _)| seen)
         .unwrap_or_default();
     assert_eq!(seen.len(), 1, "the resumed worker entered the placement");
     assert_ne!(
@@ -83220,7 +83339,6 @@ fn a_write_settles_as_a_capture_only_when_it_captures_a_login() {
             queued: false,
         },
         BareItemWrite::ClearSessionToken(ProfileName::from("work")),
-        BareItemWrite::Rename,
         BareItemWrite::NewAccount,
         BareItemWrite::DiscardDivergence("work".to_string(), None),
         BareItemWrite::Login {
@@ -83259,6 +83377,91 @@ fn a_save_into_an_owner_settles_as_a_capture() {
             "{write:?}"
         );
     }
+}
+
+/// A rename's relink switches nothing, so its item refusal says so.
+#[test]
+fn a_renames_item_refusal_says_not_relinking() {
+    assert_eq!(
+        format!(
+            "{:#}",
+            crate::claude::bare_item_changed_refusal(super::BareItemWrite::Rename.writer())
+        ),
+        "the macOS Keychain holds a login no clauth account has saved; not relinking, so that \
+         login is not lost; save it first with:  clauth capture <name>"
+    );
+}
+
+/// A refused rename keeps its field open, so the two settle refusals that can
+/// stop it say to rename again; a startup relink retries on its own and keeps
+/// no retry advice.
+#[test]
+fn a_renames_retryable_refusals_say_to_rename_again() {
+    use crate::profile::{AccountId, AppState, Profile, ProfileName, profile_dir, save_profile};
+    let _home = crate::testutil::HomeSandbox::new();
+    let pair = |access: &str, refresh: &str| {
+        serde_json::json!({
+            "claudeAiOauth": {
+                "accessToken": access,
+                "refreshToken": refresh,
+                "expiresAt": 4_102_444_800_000_i64,
+            }
+        })
+    };
+    for (name, account) in [("a", "uuid-a"), ("b", "uuid-b")] {
+        save_profile(&Profile::new(name.to_string(), None, None)).expect("save");
+        let store = profile_dir(&ProfileName::from(name))
+            .expect("profile dir")
+            .join("credentials.json");
+        let login = pair(&format!("{name}-acc"), &format!("{name}-ref"));
+        std::fs::write(&store, serde_json::to_vec(&login).expect("ser")).expect("store");
+        std::fs::write(
+            store.with_file_name(crate::profile_cache::ACCOUNT_ID_CACHE_FILE),
+            serde_json::to_vec(&AccountId::from(account)).expect("ser"),
+        )
+        .expect("account id");
+        if name == "b" {
+            // b's store is mid-rotation, so it cannot take the item's login.
+            std::fs::write(store.with_file_name("credentials.json.staged"), b"{}").expect("stage");
+        }
+    }
+    crate::profile::save_app_state(&AppState {
+        active_profile: Some("a".into()),
+        profiles: vec![ProfileName::from("a"), ProfileName::from("b")],
+        ..Default::default()
+    })
+    .expect("state");
+    let item = pair("succ-acc", "succ-ref");
+    let refusal = |write: super::BareItemWrite, probed: Result<&'static str, &'static str>| {
+        let settle = crate::claude::settle_bare_item_before_write(&item, write.writer(), |_| {
+            probed
+                .map(AccountId::from)
+                .map_err(|cause| anyhow::anyhow!("{cause}"))
+        });
+        format!("{:#}", settle.expect_err("refused"))
+    };
+    let boot = || super::BareItemWrite::BootRelink(ProfileName::from("a"));
+    assert_eq!(
+        refusal(boot(), Ok("uuid-b")),
+        "the macOS Keychain holds b's login, but b's saved login is mid-rotation or unreadable; \
+         not relinking, so that login is not lost"
+    );
+    assert_eq!(
+        refusal(boot(), Err("offline")),
+        "the macOS Keychain holds a login no clauth account has saved yet, and clauth could not \
+         look up its owner (offline); not relinking, so that login is not lost"
+    );
+    assert_eq!(
+        refusal(super::BareItemWrite::Rename, Ok("uuid-b")),
+        "the macOS Keychain holds b's login, but b's saved login is mid-rotation or unreadable; \
+         not relinking, so that login is not lost; rename it again in a minute"
+    );
+    assert_eq!(
+        refusal(super::BareItemWrite::Rename, Err("offline")),
+        "the macOS Keychain holds a login no clauth account has saved yet, and clauth could not \
+         look up its owner (offline); not relinking, so that login is not lost; rename it again \
+         once online"
+    );
 }
 
 /// The divergence answers that capture the live file, with a Keychain whose
@@ -83312,6 +83515,20 @@ mod failed_item_read {
         let settled = crate::claude::settle_bare_keychain_item(writer);
         SETTLE_READS.fetch_add(keychain.reads(), Ordering::SeqCst);
         settled
+    }
+
+    /// A worker's read of the item after a `replace`: it holds no fake of its
+    /// own, and the item could not be read anyway.
+    fn no_item_read() -> Option<serde_json::Value> {
+        None
+    }
+
+    /// The item's modified time a question's raise reads, on its worker:
+    /// arms its own fake, like every settle.
+    fn unread_mdat() -> Option<String> {
+        let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+        keychain.fail_reads(1);
+        crate::keychain::unread_bare_item_modified_at()
     }
 
     /// The Keychain unlocked, with no item left to settle.
@@ -83385,8 +83602,9 @@ mod failed_item_read {
             let mut app = App::new(AppConfig { state, profiles });
             app.bare_item_source = Some(super::super::BareItemSource {
                 settle: locked_settle,
-                read: crate::claude::read_bare_keychain_item,
+                read: no_item_read,
                 save: crate::claude::bare_item_save,
+                modified: unread_mdat,
             });
             Self {
                 _home: home,
@@ -83570,7 +83788,7 @@ mod failed_item_read {
     }
 
     #[test]
-    fn a_failed_item_read_keeps_a_confirmed_re_login_of_the_active_account() {
+    fn a_failed_item_read_asks_before_a_confirmed_re_login_of_the_active_account() {
         let mut rig = Diverged::with_default(None);
         super::super::apply_login(
             &mut rig.app,
@@ -83579,6 +83797,12 @@ mod failed_item_read {
         );
         assert!(matches!(rig.app.modals.last(), Some(Modal::Confirm(_))));
         rig.confirm();
+        land_bare_item_answers(&mut rig.app);
+        assert_eq!(
+            rig.keychain.bare_item(),
+            Some(format!("{}\n", unsaved_item()))
+        );
+        rig.press(KeyCode::Char('p'));
         land_bare_item_answers(&mut rig.app);
         rig.assert_saved("overwrote 'work' with the captured login", "rt-new");
         let item: serde_json::Value =
@@ -83682,5 +83906,1917 @@ mod failed_item_read {
         rig.poll(1);
         rig.assert_saved("saved live credentials into 'work'", "rt-moved");
         assert!(rig.app.divergence_pending.is_none(), "the banner is gone");
+    }
+
+    // ── writes the rule asks about ──────────────────────────────────────────
+
+    const UNREAD_LINE: &str =
+        "could not read the macOS Keychain, and it may hold a login no clauth account has saved";
+
+    /// A settle over an item no record names, reads failing with exit 1: a
+    /// sign-out asks there too. On whatever thread settles, so it arms its own.
+    fn unread_settle(
+        writer: crate::claude::BareItemWriter,
+    ) -> anyhow::Result<crate::claude::BareItemSettle> {
+        let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+        keychain.fail_reads(1);
+        let settled = crate::claude::settle_bare_keychain_item(writer);
+        SETTLE_READS.fetch_add(keychain.reads(), Ordering::SeqCst);
+        settled
+    }
+
+    /// [`unread_settle`] over a locked keychain's exit 36, which a sign-out's
+    /// settle skips.
+    fn unread_settle_36(
+        writer: crate::claude::BareItemWriter,
+    ) -> anyhow::Result<crate::claude::BareItemSettle> {
+        let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+        keychain.lock_reads();
+        let settled = crate::claude::settle_bare_keychain_item(writer);
+        SETTLE_READS.fetch_add(keychain.reads(), Ordering::SeqCst);
+        settled
+    }
+
+    /// A settle over an item clauth wrote once, the modified time [`Unread::proved`]
+    /// records on the test's thread.
+    fn proved_settle(
+        writer: crate::claude::BareItemWriter,
+    ) -> anyhow::Result<crate::claude::BareItemSettle> {
+        let keychain = FakeKeychain::arm(None);
+        crate::keychain::keychain_install(&unsaved_item(), |_| true).expect("the write lands");
+        keychain.fail_reads(1);
+        crate::claude::settle_bare_keychain_item(writer)
+    }
+
+    /// `work` active and linked unless `live` says otherwise, `other` beside it,
+    /// and an item reads fail on.
+    struct Unread {
+        _home: HomeSandbox,
+        keychain: FakeKeychain,
+        app: App,
+        lives: Vec<Vec<u8>>,
+        /// The reads building the [`App`] made.
+        reads_at_start: usize,
+    }
+
+    impl Unread {
+        /// The item holds a login no store saved, and no record names it.
+        fn new() -> Self {
+            Self::build(None, None, false)
+        }
+
+        /// The active account stores no login, and the live file holds a first
+        /// one to adopt.
+        fn first_login() -> Self {
+            Self::build(Some(creds_ra("rt-live", "at-live")), None, false)
+        }
+
+        /// A logged-out shell at the live path, with `default` set.
+        fn shell(default: Option<DivergenceChoice>) -> Self {
+            Self::build(Some(creds_ra("", "")), default, false)
+        }
+
+        /// [`Unread::shell`] over an item clauth wrote.
+        fn proved_shell(default: Option<DivergenceChoice>) -> Self {
+            Self::build(Some(creds_ra("", "")), default, true)
+        }
+
+        fn build(
+            live: Option<ClaudeCredentials>,
+            default: Option<DivergenceChoice>,
+            proved: bool,
+        ) -> Self {
+            let home = HomeSandbox::new();
+            SETTLE_READS.store(0, Ordering::SeqCst);
+            let first_login = live
+                .as_ref()
+                .is_some_and(|live| live.access_token().is_some_and(|token| !token.is_empty()));
+            let mut profiles = Vec::new();
+            for name in ["work", "other"] {
+                let mut profile = Profile::new(name.to_string(), None, None);
+                if name != "work" || !first_login {
+                    profile.credentials = Some(login_creds(&format!("rt-{name}")));
+                }
+                save_profile(&profile).expect("save profile");
+                profiles.push(profile);
+            }
+            let state = AppState {
+                active_profile: Some("work".into()),
+                profiles: vec!["work".into(), "other".into()],
+                preset_binds_offered: Some(crate::presets::builtin_binds_digest()),
+                default_divergence: default,
+                ..AppState::default()
+            };
+            save_app_state(&state).expect("save state");
+            match &live {
+                Some(live) => write_live_creds(live),
+                None => crate::claude::force_link_profile_credentials(&ProfileName::from("work"))
+                    .expect("link"),
+            }
+            let keychain = if proved {
+                let keychain = FakeKeychain::arm(None);
+                crate::keychain::keychain_install(&unsaved_item(), |_| true)
+                    .expect("the write lands");
+                keychain
+            } else {
+                FakeKeychain::arm(Some(&unsaved_item()))
+            };
+            keychain.fail_reads(1);
+            let mut app = App::new(AppConfig { state, profiles });
+            app.bare_item_source = Some(super::super::BareItemSource {
+                settle: if proved { proved_settle } else { unread_settle },
+                read: no_item_read,
+                save: crate::claude::bare_item_save,
+                modified: unread_mdat,
+            });
+            let mut rig = Self {
+                _home: home,
+                reads_at_start: keychain.reads(),
+                keychain,
+                app,
+                lives: Vec::new(),
+            };
+            rig.lives = rig.bytes();
+            rig
+        }
+
+        /// Reads on the test's thread since the app was built.
+        fn reads(&self) -> usize {
+            self.keychain.reads() - self.reads_at_start
+        }
+
+        fn bytes(&self) -> Vec<Vec<u8>> {
+            let store = |name: &str| {
+                profile_dir(&ProfileName::from(name))
+                    .expect("dir")
+                    .join("credentials.json")
+            };
+            let live = crate::profile::claude_dir()
+                .expect("claude dir")
+                .join(".credentials.json");
+            [store("work"), store("other"), live]
+                .iter()
+                .map(|path| std::fs::read(path).unwrap_or_default())
+                .collect()
+        }
+
+        fn press(&mut self, code: KeyCode) {
+            super::super::handle_key(&mut self.app, key(code));
+        }
+
+        fn land(&mut self) {
+            for _ in 0..3 {
+                super::super::drain_switch_gates(&mut self.app);
+                land_bare_item_answers(&mut self.app);
+            }
+        }
+
+        fn poll(&mut self, polls: usize) {
+            for _ in 0..polls {
+                force_poll(&mut self.app);
+                land_bare_item_answers(&mut self.app);
+            }
+        }
+
+        fn danger_toasts(&self) -> Vec<String> {
+            self.app
+                .toasts
+                .iter()
+                .filter(|toast| toast.kind == ToastKind::Danger)
+                .map(|toast| toast.body.clone())
+                .collect()
+        }
+
+        fn assert_asked(&self, route: &str) {
+            let Some(Modal::BareItem(form)) = self.app.modals.last() else {
+                panic!("{route}: the question, got {:?}", self.app.modals.last());
+            };
+            assert_eq!(
+                form.unplaced,
+                crate::claude::BareItemUnplaced::Unread,
+                "{route}"
+            );
+        }
+
+        fn assert_nothing_moved(&self, route: &str) {
+            assert_eq!(
+                self.keychain.bare_item(),
+                Some(format!("{}\n", unsaved_item())),
+                "{route}: the item is what it was"
+            );
+            assert_eq!(self.bytes(), self.lives, "{route}: no store or link moved");
+            assert_eq!(
+                load_app_state().expect("state").active_profile.as_deref(),
+                Some("work"),
+                "{route}"
+            );
+        }
+
+        fn item_holds(&self, refresh: &str) -> bool {
+            self.keychain
+                .bare_item()
+                .is_some_and(|item| item.contains(refresh))
+        }
+    }
+
+    #[test]
+    fn a_switch_asks_with_no_save_row_and_cancel_is_one_enter_away() {
+        let mut rig = Unread::new();
+
+        super::super::perform_switch(&mut rig.app, &ProfileName::from("other"));
+        rig.land();
+
+        rig.assert_asked("switch");
+        rig.press(KeyCode::Char('s'));
+        rig.assert_asked("an `s` is a miss");
+        rig.press(KeyCode::Enter);
+        rig.land();
+        assert!(rig.app.modals.is_empty());
+        rig.assert_nothing_moved("switch");
+    }
+
+    #[test]
+    fn a_switchs_replace_lands_on_the_thread_that_writes() {
+        let mut rig = Unread::new();
+        super::super::perform_switch(&mut rig.app, &ProfileName::from("other"));
+        rig.land();
+
+        rig.press(KeyCode::Char('p'));
+        rig.land();
+
+        assert!(rig.item_holds("rt-other"), "{:?}", rig.keychain.bare_item());
+        assert_eq!(
+            load_app_state().expect("state").active_profile.as_deref(),
+            Some("other")
+        );
+        assert!(
+            !crate::claude::bare_item_replacing_unread(),
+            "the permit ended"
+        );
+    }
+
+    /// A stashed capture is a capture: it refuses outright, and the stash stays
+    /// for a retry.
+    #[test]
+    fn a_stashed_capture_refuses_its_create_outright() {
+        let home = HomeSandbox::new();
+        SETTLE_READS.store(0, Ordering::SeqCst);
+        let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+        keychain.lock_reads();
+        let mut app = App::new(AppConfig {
+            state: AppState::default(),
+            profiles: vec![],
+        });
+        app.bare_item_source = Some(super::super::BareItemSource {
+            settle: locked_settle,
+            read: no_item_read,
+            save: crate::claude::bare_item_save,
+            modified: unread_mdat,
+        });
+        let mut draft = super::super::build_draft_new();
+        draft.name = super::super::InputState::new("fresh");
+        draft.captured_login = Some(super::super::DraftLogin::LiveLogin(Box::new(
+            crate::actions::capture_snapshot_from_outcome(login_outcome("rt-stash", None)),
+        )));
+        app.config_draft = Some(draft);
+
+        super::super::commit_new_account(&mut app);
+        land_bare_item_answers(&mut app);
+
+        assert!(app.modals.is_empty(), "{:?}", app.modals.last());
+        let toast = app.toasts.back().expect("a toast");
+        assert_eq!(toast.body, format!("create failed\n{REFUSAL}"));
+        assert!(matches!(
+            app.config_draft
+                .as_ref()
+                .and_then(|d| d.captured_login.as_ref()),
+            Some(super::super::DraftLogin::LiveLogin(_))
+        ));
+        assert!(
+            !profile_dir(&ProfileName::from("fresh"))
+                .expect("dir")
+                .exists()
+        );
+        assert_eq!(keychain.bare_item(), Some(format!("{}\n", unsaved_item())));
+        drop(home);
+    }
+
+    #[test]
+    fn a_divergence_discard_asks_and_replace_relinks() {
+        let mut rig = Diverged::with_default(None);
+        let seen = super::super::live_creds_fingerprint();
+
+        super::super::run_discard_divergence(&mut rig.app, "work", seen);
+        land_bare_item_answers(&mut rig.app);
+
+        assert!(matches!(rig.app.modals.last(), Some(Modal::BareItem(_))));
+        assert_eq!(
+            rig.keychain.bare_item(),
+            Some(format!("{}\n", unsaved_item()))
+        );
+        rig.press(KeyCode::Char('p'));
+        land_bare_item_answers(&mut rig.app);
+        assert!(
+            rig.keychain
+                .bare_item()
+                .is_some_and(|item| item.contains("rt-work")),
+            "{:?}",
+            rig.keychain.bare_item()
+        );
+    }
+
+    /// Each UI-thread write a person starts, each with its own account store
+    /// and hold.
+    fn start_write(rig: &mut Unread, route: &str) {
+        let work = ProfileName::from("work");
+        match route {
+            "switch off" => super::super::perform_switch_off(&mut rig.app),
+            "clear token" => {
+                let sidecar = profile_dir(&work).expect("dir").join("session-token.json");
+                std::fs::write(sidecar, br#"{"claudeAiOauth":{"accessToken":"mint-work"}}"#)
+                    .expect("sidecar");
+                super::super::perform_clear_session_token(&mut rig.app, &work);
+            }
+            "rename" => {
+                let mut draft = super::super::build_draft_existing(&rig.app, &work);
+                draft.name = super::super::InputState::new("renamed");
+                rig.app.config_draft = Some(draft);
+                assert!(!super::super::commit_rename(&mut rig.app));
+            }
+            "log out" => super::super::run_confirm_action(
+                &mut rig.app,
+                super::super::ConfirmAction::BlankCredentials("work".to_string()),
+            ),
+            other => panic!("no route {other}"),
+        }
+    }
+
+    #[test]
+    fn every_held_write_asks_and_cancel_leaves_it_undone() {
+        for route in ["switch off", "clear token", "rename", "log out"] {
+            let mut rig = Unread::new();
+            start_write(&mut rig, route);
+            rig.land();
+
+            rig.assert_asked(route);
+            rig.press(KeyCode::Esc);
+            assert!(rig.app.modals.is_empty(), "{route}");
+            rig.assert_nothing_moved(route);
+        }
+    }
+
+    #[test]
+    fn every_held_writes_replace_lands_over_the_item() {
+        for (route, relinks) in [
+            ("switch off", false),
+            ("clear token", true),
+            ("rename", true),
+            ("log out", false),
+        ] {
+            let mut rig = Unread::new();
+            start_write(&mut rig, route);
+            rig.land();
+
+            rig.press(KeyCode::Char('p'));
+            rig.land();
+
+            assert_eq!(
+                rig.item_holds("rt-work"),
+                relinks,
+                "{route}: {:?} {:?}",
+                rig.keychain.bare_item(),
+                rig.app.toasts.back().map(|toast| toast.body.clone())
+            );
+            assert!(!rig.item_holds("item-ref"), "{route}: the old item is gone");
+        }
+    }
+
+    /// The delete settles and writes on its own worker: the answer's permit
+    /// crosses to that thread.
+    #[test]
+    fn a_deletes_replace_reaches_its_worker() {
+        let mut rig = Unread::new();
+        let work = ProfileName::from("work");
+
+        super::super::finish_delete(&mut rig.app, &work, false);
+        rig.land();
+        super::super::drain_profile_delete(&mut rig.app);
+        rig.assert_asked("delete");
+        rig.assert_nothing_moved("delete");
+
+        *super::super::BARE_ITEM_PLACEMENTS.lock().unwrap() =
+            Some((unsaved_item(), Vec::new(), Vec::new()));
+        rig.press(KeyCode::Char('p'));
+        rig.land();
+        super::super::join_test_workers();
+        super::super::drain_profile_delete(&mut rig.app);
+
+        let permits = super::super::BARE_ITEM_PLACEMENTS
+            .lock()
+            .unwrap()
+            .take()
+            .map(|(_, _, permits)| permits)
+            .unwrap_or_default();
+        assert!(permits.contains(&true), "the worker entered the permit");
+    }
+
+    #[test]
+    fn a_boot_relink_asks_and_replace_relinks() {
+        let mut rig = Unread::new();
+
+        rig.app.spawn_bootstrap();
+        rig.land();
+
+        rig.assert_asked("boot relink");
+        rig.assert_nothing_moved("boot relink");
+        assert_eq!(*rig.app.boot_bare_item.lock().unwrap(), None);
+        rig.press(KeyCode::Char('p'));
+        rig.land();
+        assert!(rig.item_holds("rt-work"), "{:?}", rig.keychain.bare_item());
+    }
+
+    /// The poll adopts a first login with no key pressed: over an unread item
+    /// it toasts once for the login, reads once, and leaves the banner.
+    #[test]
+    fn a_refused_adoption_toasts_and_reads_once_for_a_login() {
+        let mut rig = Unread::first_login();
+
+        rig.poll(5);
+
+        assert_eq!(
+            rig.danger_toasts(),
+            [format!("adopt failed\n{UNREAD_LINE}")]
+        );
+        assert_eq!(rig.reads(), 1, "one read for the login");
+        let notice = rig.app.divergence_pending.as_ref().expect("the banner");
+        assert_eq!(notice.active, "work");
+        assert!(rig.app.modals.is_empty());
+        rig.assert_nothing_moved("adoption");
+        rig.press(KeyCode::Char('d'));
+        assert!(matches!(rig.app.modals.last(), Some(Modal::Divergence(_))));
+    }
+
+    #[test]
+    fn a_new_login_tries_a_refused_adoption_again() {
+        let mut rig = Unread::first_login();
+        rig.poll(2);
+
+        write_live_creds(&creds_ra("rt-moved", "at-moved"));
+        rig.poll(2);
+
+        assert_eq!(rig.danger_toasts().len(), 2);
+        assert_eq!(rig.reads(), 2);
+    }
+
+    #[test]
+    fn a_startup_adoption_refuses_and_logs() {
+        let mut rig = Unread::first_login();
+        let lines = crate::logline::LogLines::new();
+        let capture = lines.capture_here();
+
+        super::super::reconcile_startup(&mut rig.app);
+
+        drop(capture);
+        assert_eq!(
+            rig.danger_toasts(),
+            [format!("adopt failed\n{UNREAD_LINE}")]
+        );
+        assert!(
+            lines.snapshot().iter().any(|line| line
+                == "clauth: adopt failed: could not read the macOS Keychain, and it may hold a \
+                    login no clauth account has saved"),
+            "{:?}",
+            lines.snapshot()
+        );
+        rig.assert_nothing_moved("startup adoption");
+    }
+
+    #[test]
+    fn a_shutdown_adoption_refuses_and_logs() {
+        let mut rig = Unread::first_login();
+        let lines = crate::logline::LogLines::new();
+        let capture = lines.capture_here();
+
+        super::super::shutdown(&mut rig.app).expect("shutdown goes on");
+
+        drop(capture);
+        assert_eq!(lines.snapshot().len(), 1, "{:?}", lines.snapshot());
+        assert!(lines.snapshot()[0].contains(UNREAD_LINE));
+        assert!(
+            lines.snapshot()[0].starts_with("clauth: adopt failed: "),
+            "{:?}",
+            lines.snapshot()
+        );
+        rig.assert_nothing_moved("shutdown adoption");
+    }
+
+    /// A default's heal over a shell has no key behind it: it toasts, never
+    /// asks, and the banner stands through the polls that would clear it.
+    /// `d` is where a person can answer.
+    #[test]
+    fn an_unproved_shell_heal_toasts_keeps_its_banner_and_d_asks() {
+        let mut rig = Unread::shell(Some(DivergenceChoice::Overwrite));
+
+        super::super::reconcile_startup(&mut rig.app);
+        super::super::drain_startup_signals(&mut rig.app);
+        land_bare_item_answers(&mut rig.app);
+        rig.poll(3);
+
+        assert_eq!(
+            rig.danger_toasts(),
+            [format!("overwrite failed\n{UNREAD_LINE}")]
+        );
+        assert!(rig.app.modals.is_empty(), "{:?}", rig.app.modals.last());
+        assert!(rig.app.divergence_pending.is_some(), "the banner stands");
+        rig.assert_nothing_moved("shell heal");
+
+        rig.press(KeyCode::Char('d'));
+        assert!(matches!(rig.app.modals.last(), Some(Modal::Divergence(_))));
+        rig.press(KeyCode::Enter);
+        rig.land();
+        rig.assert_asked("the heal a person started");
+        rig.press(KeyCode::Char('p'));
+        rig.land();
+        assert!(rig.item_holds("rt-work"), "{:?}", rig.keychain.bare_item());
+        assert!(rig.app.divergence_pending.is_none(), "the banner is gone");
+    }
+
+    #[test]
+    fn a_proved_shell_heal_lands_with_no_key() {
+        let mut rig = Unread::proved_shell(Some(DivergenceChoice::Overwrite));
+
+        super::super::reconcile_startup(&mut rig.app);
+        super::super::drain_startup_signals(&mut rig.app);
+        rig.land();
+
+        assert_eq!(rig.danger_toasts(), Vec::<String>::new());
+        assert!(rig.item_holds("rt-work"), "{:?}", rig.keychain.bare_item());
+    }
+
+    /// With no default nothing was refused, so the poll clears the shell's
+    /// notice as ever.
+    #[test]
+    fn a_shell_with_no_default_stays_banner_free() {
+        let mut rig = Unread::shell(None);
+
+        super::super::reconcile_startup(&mut rig.app);
+        super::super::drain_startup_signals(&mut rig.app);
+        rig.poll(1);
+
+        assert!(rig.app.divergence_pending.is_none());
+        assert_eq!(rig.danger_toasts(), Vec::<String>::new());
+    }
+
+    /// The scheduler's wrap-off with no key behind it: the refusal toasts the
+    /// write's label and the first line, once, five re-queues cost one read,
+    /// and the modal stack stays empty.
+    #[test]
+    fn a_queued_switch_off_over_an_unread_item_toasts_once_and_reads_once() {
+        let mut rig = Unread::new();
+        let mut refusals: Vec<String> = Vec::new();
+        for _ in 0..5 {
+            *rig.app.pending_switch_off.lock().expect("pending") = true;
+            super::super::on_tick(&mut rig.app);
+            land_bare_item_answers(&mut rig.app);
+            for toast in rig.danger_toasts() {
+                if !refusals.contains(&toast) {
+                    refusals.push(toast);
+                }
+            }
+        }
+
+        assert!(rig.app.modals.is_empty(), "{:?}", rig.app.modals.last());
+        assert_eq!(refusals, [format!("switch-off failed\n{UNREAD_LINE}")]);
+        assert_eq!(
+            SETTLE_READS.load(Ordering::SeqCst) + rig.reads(),
+            1,
+            "one read for the login"
+        );
+        rig.assert_nothing_moved("switch-off");
+    }
+
+    /// The scheduler's queued auto-switch with no key behind it: the same
+    /// toast, the same one-read latch, no modal across five ticks.
+    #[test]
+    fn a_queued_auto_switch_over_an_unread_item_toasts_once_and_reads_once() {
+        let mut rig = Unread::new();
+        let mut refusals: Vec<String> = Vec::new();
+        for _ in 0..5 {
+            rig.app.pending_switch.lock().expect("pending").insert(
+                crate::usage::PendingSwitchTarget {
+                    target: "other".to_string(),
+                    key_rejected_cause: None,
+                },
+            );
+            super::super::on_tick(&mut rig.app);
+            land_bare_item_answers(&mut rig.app);
+            for toast in rig.danger_toasts() {
+                if !refusals.contains(&toast) {
+                    refusals.push(toast);
+                }
+            }
+        }
+
+        assert!(rig.app.modals.is_empty(), "{:?}", rig.app.modals.last());
+        assert_eq!(refusals, [format!("switch failed\n{UNREAD_LINE}")]);
+        assert_eq!(
+            SETTLE_READS.load(Ordering::SeqCst) + rig.reads(),
+            1,
+            "one read for the login"
+        );
+        rig.assert_nothing_moved("auto-switch");
+    }
+
+    fn queue_auto_switch(app: &mut App) {
+        app.pending_switch
+            .lock()
+            .expect("pending")
+            .insert(crate::usage::PendingSwitchTarget {
+                target: "other".to_string(),
+                key_rejected_cause: None,
+            });
+    }
+
+    fn announcements(app: &App) -> usize {
+        app.toasts
+            .iter()
+            .filter(|toast| {
+                toast.kind == ToastKind::Warning && toast.body == "auto-switching to 'other'"
+            })
+            .count()
+    }
+
+    /// The item's modified time after another program wrote it.
+    fn moved_mdat() -> Option<String> {
+        Some("20261107000000Z".to_string())
+    }
+
+    /// A logged-out shell's live login has no fingerprint, and the latch
+    /// still holds across five re-queues: one read, one refusal, and the
+    /// switch is announced once, not once per re-queue.
+    #[test]
+    fn a_queued_auto_switch_over_a_logged_out_shell_toasts_once_and_reads_once() {
+        let mut rig = Unread::shell(None);
+        let mut refusals: Vec<String> = Vec::new();
+        let mut announced = 0;
+        for _ in 0..5 {
+            rig.app.toasts.clear();
+            queue_auto_switch(&mut rig.app);
+            super::super::on_tick(&mut rig.app);
+            land_bare_item_answers(&mut rig.app);
+            refusals.extend(rig.danger_toasts());
+            announced += announcements(&rig.app);
+        }
+
+        assert!(rig.app.modals.is_empty(), "{:?}", rig.app.modals.last());
+        assert_eq!(refusals, [format!("switch failed\n{UNREAD_LINE}")]);
+        assert_eq!(announced, 1, "the switch is announced once");
+        assert_eq!(
+            SETTLE_READS.load(Ordering::SeqCst) + rig.reads(),
+            1,
+            "one read for the login"
+        );
+    }
+
+    /// The latch answers for the item as the refusal found it: once another
+    /// program writes the item, the next re-queue reads it again and refuses
+    /// again, then holds.
+    #[test]
+    fn a_queued_auto_switch_reads_again_once_the_item_moves() {
+        let mut rig = Unread::new();
+        let mut refusals: Vec<String> = Vec::new();
+        for tick in 0..5 {
+            if tick == 2 {
+                rig.app.bare_item_source.as_mut().expect("source").modified = moved_mdat;
+            }
+            rig.app.toasts.clear();
+            queue_auto_switch(&mut rig.app);
+            super::super::on_tick(&mut rig.app);
+            land_bare_item_answers(&mut rig.app);
+            refusals.extend(rig.danger_toasts());
+        }
+
+        assert!(rig.app.modals.is_empty(), "{:?}", rig.app.modals.last());
+        let refusal = format!("switch failed\n{UNREAD_LINE}");
+        assert_eq!(refusals, [refusal.clone(), refusal]);
+        assert_eq!(
+            SETTLE_READS.load(Ordering::SeqCst) + rig.reads(),
+            2,
+            "one read per item state"
+        );
+        rig.assert_nothing_moved("auto-switch");
+    }
+
+    /// One scan of the queued auto-switch, its gate's answer landed: its
+    /// refusals and announcements.
+    fn auto_switch_scan(rig: &mut Unread) -> (Vec<String>, usize) {
+        rig.app.toasts.clear();
+        queue_auto_switch(&mut rig.app);
+        super::super::on_tick(&mut rig.app);
+        rig.land();
+        (rig.danger_toasts(), announcements(&rig.app))
+    }
+
+    /// Re-queues while a modal holds the answers back leave one item move
+    /// with one re-attempt: announced once, refused once, then latched.
+    #[test]
+    fn re_queues_held_behind_a_modal_reattempt_an_item_move_once() {
+        let mut rig = Unread::new();
+        let mut refusals: Vec<String> = Vec::new();
+        let mut announced = 0;
+        let mut scan = |rig: &mut Unread| {
+            let (danger, announce) = auto_switch_scan(rig);
+            refusals.extend(danger);
+            announced += announce;
+        };
+        scan(&mut rig);
+        rig.app.bare_item_source.as_mut().expect("source").modified = moved_mdat;
+        rig.app.modals.push(Modal::Help);
+        for _ in 0..3 {
+            scan(&mut rig);
+        }
+        rig.app.modals.clear();
+        for _ in 0..3 {
+            scan(&mut rig);
+        }
+
+        let refusal = format!("switch failed\n{UNREAD_LINE}");
+        assert_eq!(refusals, [refusal.clone(), refusal]);
+        assert_eq!(announced, 2, "the first attempt and the one re-attempt");
+        assert_eq!(
+            SETTLE_READS.load(Ordering::SeqCst) + rig.reads(),
+            2,
+            "one read per item state"
+        );
+        rig.assert_nothing_moved("auto-switch");
+    }
+
+    /// A re-attempt after the item moved goes through the scan's own checks:
+    /// a target whose stored login went away meanwhile is not switched to.
+    #[test]
+    fn a_reattempt_after_the_item_moves_rechecks_the_targets_stored_login() {
+        let mut rig = Unread::new();
+        let mut announced = 0;
+        let (danger, announce) = auto_switch_scan(&mut rig);
+        assert_eq!(danger, [format!("switch failed\n{UNREAD_LINE}")]);
+        announced += announce;
+        rig.app.bare_item_source.as_mut().expect("source").modified = moved_mdat;
+        rig.app.modals.push(Modal::Help);
+        announced += auto_switch_scan(&mut rig).1;
+        std::fs::remove_file(
+            profile_dir(&ProfileName::from("other"))
+                .expect("dir")
+                .join("credentials.json"),
+        )
+        .expect("the target's login goes away");
+        rig.app.modals.clear();
+        let mut late: Vec<String> = Vec::new();
+        for _ in 0..2 {
+            let (danger, announce) = auto_switch_scan(&mut rig);
+            late.extend(danger);
+            announced += announce;
+        }
+
+        assert_eq!(late, Vec::<String>::new(), "nothing attempted");
+        assert_eq!(announced, 1, "only the first attempt");
+        assert_eq!(SETTLE_READS.load(Ordering::SeqCst), 1, "no second settle");
+        // The removed login changes the account set, so the state reload
+        // re-reads the item once for the capture row.
+        assert_eq!(rig.reads(), 1, "one reload read, none per scan");
+        assert_eq!(
+            rig.keychain.bare_item(),
+            Some(format!("{}\n", unsaved_item())),
+            "the item is what it was"
+        );
+    }
+
+    /// The attribute reads a probe spawn's workers made, counted for the
+    /// in-flight cap.
+    static PROBE_READS: AtomicUsize = AtomicUsize::new(0);
+
+    /// A probe's modified-time read, counted: the item stands as the refusal
+    /// saw it.
+    fn counted_mdat() -> Option<String> {
+        PROBE_READS.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+
+    /// A latched re-queue keeps at most one probe in flight per route: while
+    /// a modal holds one probe's answer back, further re-queues spawn none,
+    /// so three held scans cost one attribute read.
+    #[test]
+    fn a_latched_re_queue_keeps_at_most_one_probe_in_flight() {
+        let mut rig = Unread::new();
+        rig.app.bare_item_source.as_mut().expect("source").modified = counted_mdat;
+        PROBE_READS.store(0, Ordering::SeqCst);
+        let mut refusals: Vec<String> = Vec::new();
+        let mut announced = 0;
+        let mut scan = |rig: &mut Unread| {
+            let (danger, announce) = auto_switch_scan(rig);
+            refusals.extend(danger);
+            announced += announce;
+        };
+        scan(&mut rig);
+        rig.app.modals.push(Modal::Help);
+        for _ in 0..3 {
+            scan(&mut rig);
+        }
+        rig.app.modals.clear();
+        for _ in 0..3 {
+            scan(&mut rig);
+        }
+        crate::tui::app::join_test_workers();
+
+        let refusal = format!("switch failed\n{UNREAD_LINE}");
+        assert_eq!(refusals, [refusal], "the pair never moved: no re-attempt");
+        assert_eq!(announced, 1, "only the first attempt announced");
+        assert_eq!(
+            PROBE_READS.load(Ordering::SeqCst),
+            5,
+            "one attribute read per probe, not one per latched scan"
+        );
+    }
+
+    /// The item's modified time after another move, past a probe's read.
+    fn moved_mdat_again() -> Option<String> {
+        Some("20261108000000Z".to_string())
+    }
+
+    /// While a modal holds a probe's answer, the item moves and the live login
+    /// changes. The held answer clears the latch it was spawned under, and
+    /// the next dispatch re-attempts once on the new login and re-latches; the
+    /// scans after it re-settle nothing.
+    #[test]
+    fn a_login_change_attempts_once_after_a_held_probe_clears_the_moved_latch() {
+        let mut rig = Unread::new();
+        let mut refusals: Vec<String> = Vec::new();
+        let mut announced = 0;
+        let mut scan = |rig: &mut Unread| {
+            let (danger, announce) = auto_switch_scan(rig);
+            refusals.extend(danger);
+            announced += announce;
+        };
+        scan(&mut rig);
+        rig.app.bare_item_source.as_mut().expect("source").modified = moved_mdat;
+        rig.app.modals.push(Modal::Help);
+        scan(&mut rig);
+        // The live login changes while the modal holds the probe's answer
+        // back, and the item moves once more: the next dispatch re-attempts
+        // and re-latches on the new pair.
+        write_live_creds(&creds_ra("rt-live2", "at-live2"));
+        rig.app.bare_item_source.as_mut().expect("source").modified = moved_mdat_again;
+        rig.app.modals.clear();
+        for _ in 0..3 {
+            scan(&mut rig);
+        }
+        crate::tui::app::join_test_workers();
+
+        let refusal = format!("switch failed\n{UNREAD_LINE}");
+        assert_eq!(refusals, [refusal.clone(), refusal]);
+        assert_eq!(announced, 2, "the login change's attempt, once");
+        assert_eq!(
+            SETTLE_READS.load(Ordering::SeqCst),
+            2,
+            "two settles: the first attempt and the login change's"
+        );
+    }
+
+    /// A probe whose worker answers after a newer refusal's worker lands on a
+    /// latch it was not spawned under: it changes nothing, though the item's
+    /// modified time it read differs from the newer latch's.
+    #[test]
+    fn a_probe_answer_landing_after_a_newer_refusal_leaves_that_latch() {
+        use super::super::{BareItemAnswer, BareItemOutcome, BareItemWrite};
+        let mut rig = Unread::new();
+        let (danger, _) = auto_switch_scan(&mut rig);
+        assert_eq!(danger, [format!("switch failed\n{UNREAD_LINE}")]);
+        let first = rig.app.unread_item_refusal.clone();
+        assert!(first.is_some(), "the first refusal latches");
+        let send = |rig: &Unread, outcome: BareItemOutcome| {
+            rig.app
+                .bare_item_tx
+                .send(BareItemAnswer {
+                    write: BareItemWrite::Switch(ProfileName::from("other")),
+                    outcome,
+                    unattended: true,
+                })
+                .expect("send");
+        };
+        send(
+            &rig,
+            BareItemOutcome::RefusedUnread {
+                mdat: moved_mdat(),
+                writer: crate::claude::BareItemWriter::Switch,
+            },
+        );
+        send(
+            &rig,
+            BareItemOutcome::LatchProbe {
+                mdat: moved_mdat_again(),
+                under: first.clone(),
+            },
+        );
+        rig.app.switch_probe_in_flight = true;
+        super::super::drain_bare_item_answers(&mut rig.app);
+
+        let newer = rig.app.unread_item_refusal.clone();
+        assert_ne!(newer, first, "the newer refusal re-latched");
+        assert_eq!(
+            newer.and_then(|latch| latch.item_modified),
+            moved_mdat(),
+            "the newer latch stands"
+        );
+        assert!(!rig.app.switch_probe_in_flight, "the probe's flight ended");
+    }
+
+    /// Set once the refusal's own read has passed, so only the probes panic.
+    static PROBES_PANIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// A modified-time read, counted, that panics while [`PROBES_PANIC`] is
+    /// set, as a bug in the worker would.
+    fn panicking_mdat() -> Option<String> {
+        PROBE_READS.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            !PROBES_PANIC.load(Ordering::SeqCst),
+            "the probe's read panics"
+        );
+        None
+    }
+
+    /// A probe whose worker panics still ends its flight and leaves the latch
+    /// as it was, so the next latched re-queue probes again.
+    #[test]
+    fn a_probe_whose_worker_panics_ends_its_flight() {
+        let mut rig = Unread::new();
+        rig.app.bare_item_source.as_mut().expect("source").modified = panicking_mdat;
+        PROBE_READS.store(0, Ordering::SeqCst);
+        PROBES_PANIC.store(false, Ordering::SeqCst);
+        let (danger, _) = auto_switch_scan(&mut rig);
+        assert_eq!(danger, [format!("switch failed\n{UNREAD_LINE}")]);
+        let latch = rig.app.unread_item_refusal.clone();
+        assert!(latch.is_some(), "the first refusal latches");
+        PROBES_PANIC.store(true, Ordering::SeqCst);
+        auto_switch_scan(&mut rig);
+        crate::tui::app::join_test_workers();
+        super::super::drain_bare_item_answers(&mut rig.app);
+        PROBES_PANIC.store(false, Ordering::SeqCst);
+
+        assert!(
+            !rig.app.switch_probe_in_flight,
+            "the panicked probe's flight ended"
+        );
+        assert_eq!(rig.app.unread_item_refusal, latch, "the latch stands");
+        assert_eq!(
+            rig.danger_toasts(),
+            Vec::<String>::new(),
+            "a lost probe toasts nothing"
+        );
+        auto_switch_scan(&mut rig);
+        crate::tui::app::join_test_workers();
+        assert_eq!(
+            PROBE_READS.load(Ordering::SeqCst),
+            3,
+            "the refusal's read, the panicked probe's, and the next probe's"
+        );
+    }
+
+    /// A capture into the active profile whose settle read the item but
+    /// whose relink then cannot: the store already took the login, so the
+    /// refusal speaks as a relink, never as a capture that saved nothing.
+    #[test]
+    fn a_capture_overwrite_whose_relink_read_fails_refuses_as_a_relink() {
+        let _home = crate::testutil::HomeSandbox::new();
+        let mut app = super::bare_item_app(
+            vec![super::FakeSettle::Settled],
+            crate::claude::BareItemSave::Nothing,
+        );
+        let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+        keychain.lock_reads();
+        super::super::run_capture_overwrite(
+            &mut app,
+            super::held_snapshot(),
+            "work".to_string(),
+            crate::testutil::profile_id("work"),
+            None,
+            super::super::OverwriteCopy::NewerLogin,
+        );
+        land_bare_item_answers(&mut app);
+
+        assert_eq!(
+            super::stored_refresh("work").as_deref(),
+            Some("held-ref"),
+            "the store took the login before the relink refused"
+        );
+        assert_eq!(
+            super::toast_bodies_of(&app, ToastKind::Danger),
+            [
+                "save failed\ncould not read the macOS Keychain, and it may hold a login no clauth \
+              account has saved; not relinking, so that login is not lost; run the command again \
+              from a terminal to choose"
+            ]
+        );
+        assert_eq!(
+            keychain.bare_item(),
+            Some(format!("{}\n", unsaved_item())),
+            "the item is what it was"
+        );
+    }
+
+    /// A queued auto-switch refused over exit 36 latches; the queued wrap-off
+    /// that follows is its own route, whose sign-out exit 36 lets go on, so
+    /// the switch's latch never holds it back.
+    #[test]
+    fn a_switch_latch_never_holds_back_a_queued_switch_off() {
+        let mut rig = Unread::new();
+        rig.app.bare_item_source.as_mut().expect("source").settle = unread_settle_36;
+        rig.keychain.lock_reads();
+        queue_auto_switch(&mut rig.app);
+        super::super::on_tick(&mut rig.app);
+        rig.land();
+        assert!(
+            rig.app.unread_item_refusal.is_some(),
+            "the queued switch latched"
+        );
+        for _ in 0..3 {
+            *rig.app.pending_switch_off.lock().expect("pending") = true;
+            super::super::on_tick(&mut rig.app);
+            rig.land();
+        }
+
+        assert_eq!(
+            load_app_state().expect("state").active_profile,
+            None,
+            "the wrap-off signed out over exit 36"
+        );
+    }
+
+    /// A key-pressed switch-off over exit 36 while the active account's live
+    /// file holds a first login asks, as any person-started write over an
+    /// unread item does.
+    #[test]
+    fn a_key_pressed_switch_off_over_exit_36_with_a_first_login_asks() {
+        let mut rig = Unread::first_login();
+        rig.app.bare_item_source.as_mut().expect("source").settle = unread_settle_36;
+        rig.keychain.lock_reads();
+        super::super::perform_switch_off(&mut rig.app);
+        rig.land();
+
+        assert!(
+            matches!(rig.app.modals.last(), Some(Modal::BareItem(_))),
+            "the question opened: {:?}",
+            rig.app.modals.last()
+        );
+        assert_eq!(rig.danger_toasts(), Vec::<String>::new(), "nothing refused");
+        assert_eq!(
+            load_app_state().expect("state").active_profile,
+            Some(ProfileName::from("work")),
+            "nothing signed out before the answer"
+        );
+    }
+
+    /// A key-pressed switch-off over exit 36 with a first login pending: a
+    /// `cancel` leaves the item, the store and the active account as they
+    /// were, and a `replace` answer's grant lets the adoption and the
+    /// sign-out both go on.
+    #[test]
+    fn a_replace_answer_lets_a_first_login_adoption_and_the_sign_out_go_on() {
+        let mut rig = Unread::first_login();
+        rig.app.bare_item_source.as_mut().expect("source").settle = unread_settle_36;
+        rig.keychain.lock_reads();
+        super::super::perform_switch_off(&mut rig.app);
+        rig.land();
+        rig.assert_asked("switch-off");
+
+        rig.press(KeyCode::Char('c'));
+        rig.land();
+        assert!(rig.app.modals.is_empty(), "the cancel closed the question");
+        assert!(
+            !crate::profile::profile_dir(&ProfileName::from("work"))
+                .expect("dir")
+                .join("credentials.json")
+                .exists(),
+            "the cancel left the store empty"
+        );
+        assert_eq!(
+            load_app_state().expect("state").active_profile,
+            Some(ProfileName::from("work")),
+            "the cancel left the active account"
+        );
+        assert!(
+            rig.keychain
+                .bare_item()
+                .is_some_and(|item| item.contains("item-ref")),
+            "the cancel left the item"
+        );
+
+        super::super::perform_switch_off(&mut rig.app);
+        rig.land();
+        rig.assert_asked("switch-off again");
+        rig.press(KeyCode::Char('p'));
+        rig.land();
+        assert_eq!(
+            rig.danger_toasts(),
+            Vec::<String>::new(),
+            "the replace landed with nothing refused"
+        );
+        assert_eq!(
+            load_app_state().expect("state").active_profile,
+            None,
+            "the sign-out landed"
+        );
+        assert_eq!(
+            super::stored_refresh("work").as_deref(),
+            Some("rt-live"),
+            "the adoption captured the live login"
+        );
+    }
+
+    /// A log-out of the active account over exit 36 while its live file
+    /// holds a first login: the log-out adopts nothing, so exit 36 leaves the
+    /// item alone and the log-out goes on with no question.
+    #[test]
+    fn a_log_out_over_exit_36_with_a_first_login_pending_goes_on() {
+        let mut rig = Unread::first_login();
+        rig.app.bare_item_source.as_mut().expect("source").settle = unread_settle_36;
+        rig.keychain.lock_reads();
+        start_write(&mut rig, "log out");
+        rig.land();
+
+        assert!(
+            rig.app.modals.is_empty(),
+            "no question: {:?}",
+            rig.app.modals.last()
+        );
+        assert_eq!(rig.danger_toasts(), Vec::<String>::new(), "nothing refused");
+        assert_eq!(
+            load_app_state().expect("state").active_profile,
+            None,
+            "the log-out landed"
+        );
+        assert_eq!(
+            rig.keychain.bare_item(),
+            Some(format!("{}\n", unsaved_item())),
+            "exit 36 left the item alone"
+        );
+    }
+
+    /// A delete of the active account over exit 36 while its live file holds
+    /// a first login: the delete adopts nothing, so exit 36 leaves the item
+    /// alone and the delete goes on with no question.
+    #[test]
+    fn a_delete_over_exit_36_with_a_first_login_pending_goes_on() {
+        let mut rig = Unread::first_login();
+        rig.app.bare_item_source.as_mut().expect("source").settle = unread_settle_36;
+        rig.keychain.lock_reads();
+        let work = ProfileName::from("work");
+
+        super::super::finish_delete(&mut rig.app, &work, false);
+        rig.land();
+        super::super::join_test_workers();
+        super::super::drain_profile_delete(&mut rig.app);
+
+        assert!(
+            rig.app.modals.is_empty(),
+            "no question: {:?}",
+            rig.app.modals.last()
+        );
+        assert_eq!(rig.danger_toasts(), Vec::<String>::new(), "nothing refused");
+        assert!(
+            !profile_dir(&work).expect("dir").exists(),
+            "the account is gone"
+        );
+        assert_eq!(
+            load_app_state().expect("state").active_profile,
+            None,
+            "the delete landed"
+        );
+        assert_eq!(
+            rig.keychain.bare_item(),
+            Some(format!("{}\n", unsaved_item())),
+            "the item is what it was"
+        );
+    }
+
+    /// The refusal a moved-store capture's relink renders over an item it
+    /// could not read.
+    const RELINK_REFUSAL: &str = "could not read the macOS Keychain, and it may hold a login no \
+                                  clauth account has saved; not relinking, so that login is not \
+                                  lost; run the command again from a terminal to choose";
+
+    /// A divergence adoption whose store write lands before its relink read
+    /// fails refuses as a relink, never as a capture that saved nothing.
+    #[test]
+    fn an_adopt_divergence_whose_relink_read_fails_refuses_as_a_relink() {
+        let _home = HomeSandbox::new();
+        let work = super::stored_oauth_profile("work", super::far_future());
+        let other = super::stored_oauth_profile("other", super::far_future());
+        save_app_state(&AppState {
+            active_profile: Some("work".into()),
+            profiles: vec!["work".into(), "other".into()],
+            preset_binds_offered: Some(crate::presets::builtin_binds_digest()),
+            ..AppState::default()
+        })
+        .expect("state");
+        write_live_creds(&login_creds("held-ref"));
+        let mut app = super::app_with(vec![work, other]);
+        app.config().state.active_profile = Some(ProfileName::from("work"));
+        super::install_fake_source(&mut app, vec![super::FakeSettle::Settled]);
+        let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+        keychain.lock_reads();
+
+        super::super::run_confirm_action(
+            &mut app,
+            super::super::ConfirmAction::AdoptDivergence(
+                super::held_snapshot(),
+                "other".to_string(),
+                crate::testutil::profile_id("other"),
+                "work".to_string(),
+            ),
+        );
+        land_bare_item_answers(&mut app);
+
+        assert_eq!(
+            super::stored_refresh("other").as_deref(),
+            Some("held-ref"),
+            "the store took the login before the relink refused"
+        );
+        assert_eq!(
+            super::toast_bodies_of(&app, ToastKind::Danger),
+            [format!("save failed\n{RELINK_REFUSAL}")]
+        );
+        assert_eq!(
+            keychain.bare_item(),
+            Some(format!("{}\n", unsaved_item())),
+            "the item is what it was"
+        );
+    }
+
+    /// A divergence overwrite whose capture lands before its relink read
+    /// fails refuses as a relink, never as a capture that saved nothing.
+    #[test]
+    fn a_divergence_overwrite_whose_relink_read_fails_refuses_as_a_relink() {
+        let _home = HomeSandbox::new();
+        let work = super::stored_oauth_profile("work", super::far_future());
+        let other = super::stored_oauth_profile("other", super::far_future());
+        save_app_state(&AppState {
+            active_profile: Some("work".into()),
+            profiles: vec!["work".into(), "other".into()],
+            preset_binds_offered: Some(crate::presets::builtin_binds_digest()),
+            ..AppState::default()
+        })
+        .expect("state");
+        write_live_creds(&creds_ra("rt-live", "at-live"));
+        let mut app = super::app_with(vec![work, other]);
+        app.config().state.active_profile = Some(ProfileName::from("work"));
+        super::install_fake_source(&mut app, vec![super::FakeSettle::Settled]);
+        let seen = super::super::live_creds_fingerprint();
+        let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+        keychain.lock_reads();
+
+        super::super::run_divergence_choice(&mut app, "work", DivergenceChoice::Overwrite, seen);
+        land_bare_item_answers(&mut app);
+
+        assert_eq!(
+            super::stored_refresh("work").as_deref(),
+            Some("rt-live"),
+            "the store took the live login before the relink refused"
+        );
+        assert_eq!(
+            super::toast_bodies_of(&app, ToastKind::Danger),
+            [format!("relink failed\n{RELINK_REFUSAL}")]
+        );
+        assert_eq!(
+            keychain.bare_item(),
+            Some(format!("{}\n", unsaved_item())),
+            "the item is what it was"
+        );
+    }
+
+    /// A switch onto a profile that stores no login settles as the sign-out
+    /// its write performs: over exit 36 the settle goes on, so nothing asks
+    /// and the item stays whole.
+    #[test]
+    fn a_switch_onto_a_loginless_target_asks_nothing_over_exit_36() {
+        let _home = HomeSandbox::new();
+        SETTLE_READS.store(0, Ordering::SeqCst);
+        let mut profiles = Vec::new();
+        for name in ["work", "empty"] {
+            let mut profile = Profile::new(name.to_string(), None, None);
+            if name == "work" {
+                profile.credentials = Some(login_creds("rt-work"));
+            }
+            save_profile(&profile).expect("save profile");
+            profiles.push(profile);
+        }
+        let state = AppState {
+            active_profile: Some("work".into()),
+            profiles: vec!["work".into(), "empty".into()],
+            preset_binds_offered: Some(crate::presets::builtin_binds_digest()),
+            ..AppState::default()
+        };
+        save_app_state(&state).expect("save state");
+        crate::claude::force_link_profile_credentials(&ProfileName::from("work")).expect("link");
+        let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+        keychain.lock_reads();
+        let mut app = App::new(AppConfig { state, profiles });
+        app.bare_item_source = Some(super::super::BareItemSource {
+            settle: unread_settle_36,
+            read: no_item_read,
+            save: crate::claude::bare_item_save,
+            modified: unread_mdat,
+        });
+
+        super::super::perform_switch(&mut app, &ProfileName::from("empty"));
+        super::super::drain_switch_gates(&mut app);
+        land_bare_item_answers(&mut app);
+
+        assert!(app.modals.is_empty(), "{:?}", app.modals.last());
+        assert!(
+            app.toasts
+                .iter()
+                .all(|toast| !toast.body.contains(UNREAD_LINE)),
+            "nothing asked: {:?}",
+            app.toasts.iter().map(|t| &t.body).collect::<Vec<_>>()
+        );
+        assert!(
+            keychain
+                .bare_item()
+                .is_some_and(|item| item.contains("item-ref")),
+            "exit 36 leaves the item alone"
+        );
+    }
+
+    /// A `replace` answered for the item as the question found it refuses
+    /// over a login written after the answer: the answer binds to the
+    /// question-time modified time, the newer login stays, and the switch
+    /// does not land.
+    #[test]
+    fn a_replace_answered_before_the_item_changed_refuses_at_the_write() {
+        let mut rig = Unread::new();
+        super::super::perform_switch(&mut rig.app, &ProfileName::from("other"));
+        rig.land();
+        rig.assert_asked("switch");
+
+        let newer = serde_json::to_value(login_creds("rt-newer")).expect("json");
+        rig.keychain.foreign_write(&newer);
+        rig.press(KeyCode::Char('p'));
+        rig.land();
+
+        assert!(
+            rig.item_holds("rt-newer"),
+            "the newer login stays: {:?}",
+            rig.keychain.bare_item()
+        );
+        assert!(
+            !rig.item_holds("rt-other"),
+            "the answer's write did not land"
+        );
+        assert_eq!(
+            load_app_state().expect("state").active_profile.as_deref(),
+            Some("work"),
+            "the switch did not land"
+        );
+    }
+
+    /// The adoption's gap: the check's read passed and the store took the
+    /// live login, then the write's sink read failed. The next polls must
+    /// keep the refused notice — the store holding the login must not read
+    /// as resolved, or no banner and no `d` would stand for the refusal.
+    #[test]
+    fn a_refused_adoption_survives_the_own_store_arm() {
+        let mut rig = Unread::first_login();
+        rig.poll(1);
+
+        // The gap's snapshot: the store takes the live login.
+        {
+            let mut cfg = rig.app.config();
+            crate::claude::force_snapshot_active_credentials(&mut cfg).expect("the snapshot lands");
+        }
+        rig.poll(2);
+        assert!(
+            rig.app
+                .divergence_pending
+                .as_ref()
+                .is_some_and(|notice| notice.refused && notice.active == "work"),
+            "the notice stands past the clean arm: {:?}",
+            rig.app.divergence_pending
+        );
+
+        // A session-token sidecar appears: the install source now holds a
+        // mint the live file does not, so the poll classifies a divergence
+        // and the own-store arm decides — and must keep the notice too.
+        let sidecar = profile_dir(&ProfileName::from("work"))
+            .expect("dir")
+            .join("session-token.json");
+        std::fs::write(
+            sidecar,
+            br#"{"claudeAiOauth":{"accessToken":"mint-elsewhere"}}"#,
+        )
+        .expect("sidecar");
+        rig.poll(1);
+
+        let notice = rig
+            .app
+            .divergence_pending
+            .as_ref()
+            .expect("the banner stands");
+        assert!(notice.refused, "the notice is the refused one");
+        assert_eq!(notice.active, "work");
+        rig.press(KeyCode::Char('d'));
+        assert!(
+            matches!(rig.app.modals.last(), Some(Modal::Divergence(_))),
+            "d opens the resolver, got {:?}",
+            rig.app.modals.last()
+        );
+    }
+
+    /// The one-shot's write runs under the boot settle's placement: a sink
+    /// refusal in the gap between the boot settle and the write lands a log
+    /// line instead of vanishing with the dropped error.
+    #[test]
+    fn a_startup_auto_switch_refused_at_the_write_logs_the_refusal() {
+        use crate::usage::{FetchStatus, UsageInfo};
+        let _home = HomeSandbox::new();
+        let mk = |name: &str| {
+            let mut p = Profile::new(name.to_string(), None, None);
+            p.credentials = Some(creds_ra(&format!("rt-{name}"), &format!("at-{name}")));
+            save_profile(&p).expect("save profile");
+            p
+        };
+        let spent = mk("spent");
+        let spare = mk("spare");
+        // The live file is the ACTIVE account's captured mirror, so the
+        // relink has no uncaptured login to strand and the decision lands.
+        write_live_creds(spent.credentials.as_ref().expect("spent credentials"));
+        let config = AppConfig {
+            state: AppState {
+                active_profile: Some("spent".into()),
+                profiles: vec!["spent".into(), "spare".into()],
+                fallback_chain: vec!["spent".into(), "spare".into()],
+                preset_binds_offered: Some(crate::presets::builtin_binds_digest()),
+                ..AppState::default()
+            },
+            profiles: vec![spent, spare],
+        };
+        crate::profile::save_app_state(&config.state).expect("persist state");
+        let mut app = App::new(config);
+        #[allow(clippy::expect_used, reason = "mutex poisoning is unrecoverable")]
+        {
+            let mut store = app.usage_store.lock().expect("usage_store mutex poisoned");
+            store.insert(
+                "spent".to_string(),
+                UsageInfo {
+                    five_hour: Some(super::boot_window(100.0)),
+                    ..UsageInfo::default()
+                },
+            );
+            store.insert(
+                "spare".to_string(),
+                UsageInfo {
+                    five_hour: Some(super::boot_window(1.0)),
+                    ..UsageInfo::default()
+                },
+            );
+        }
+        #[allow(clippy::expect_used, reason = "mutex poisoning is unrecoverable")]
+        {
+            let mut s = app
+                .usage_status
+                .lock()
+                .expect("usage_status mutex poisoned");
+            s.insert("spent".to_string(), FetchStatus::Fresh);
+            s.insert("spare".to_string(), FetchStatus::Fresh);
+        }
+        app.shutting_down.store(true, Ordering::SeqCst);
+        app.bare_item_source = Some(super::super::BareItemSource {
+            settle: proved_settle,
+            read: no_item_read,
+            save: crate::claude::bare_item_save,
+            modified: unread_mdat,
+        });
+        let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+        keychain.fail_reads(1);
+        let lines = crate::logline::LogLines::new();
+        let capture = lines.capture_here();
+
+        app.spawn_bootstrap();
+        super::super::join_test_workers();
+        // The item moved since the boot settle proved it: two writes, past
+        // the stamp the settle's own install recorded.
+        keychain.foreign_write(&unsaved_item());
+        keychain.foreign_write(&unsaved_item());
+        super::super::drain_startup_signals(&mut app);
+        drop(capture);
+
+        assert!(
+            lines
+                .snapshot()
+                .iter()
+                .any(|line| line.starts_with("clauth: the startup auto-switch skipped:")),
+            "{:?}",
+            lines.snapshot()
+        );
+        assert_eq!(
+            load_app_state().expect("state").active_profile.as_deref(),
+            Some("spent"),
+            "the refused switch did not land"
+        );
+    }
+
+    /// `api` beside the rig's accounts: an api-key account whose install
+    /// source holds no login.
+    fn add_api_profile(rig: &mut Unread) {
+        let api = Profile::new(
+            "api".to_string(),
+            Some("https://api.example.com".to_string()),
+            Some("sk-api".to_string()),
+        );
+        save_profile(&api).expect("save api");
+        let mut state = load_app_state().expect("state");
+        state.profiles.push("api".into());
+        save_app_state(&state).expect("save state");
+        let mut cfg = rig.app.config();
+        cfg.state.profiles.push("api".into());
+        cfg.profiles.push(api);
+    }
+
+    fn queue_switch(app: &mut App, target: &str) {
+        app.pending_switch
+            .lock()
+            .expect("pending")
+            .insert(crate::usage::PendingSwitchTarget {
+                target: target.to_string(),
+                key_rejected_cause: None,
+            });
+    }
+
+    /// Over exit 36 a queued switch onto a login account refuses and latches,
+    /// and the next queued switch, onto an account whose switch only signs the
+    /// item out, still goes on: the latch holds the writer it refused.
+    #[test]
+    fn a_latched_login_switch_lets_a_queued_sign_out_switch_on() {
+        let mut rig = Unread::new();
+        rig.app.bare_item_source.as_mut().expect("source").settle = unread_settle_36;
+        rig.keychain.lock_reads();
+        add_api_profile(&mut rig);
+        queue_switch(&mut rig.app, "other");
+        super::super::on_tick(&mut rig.app);
+        rig.land();
+        assert!(
+            rig.app.unread_item_refusal.is_some(),
+            "the login switch refused and latched"
+        );
+
+        for _ in 0..3 {
+            queue_switch(&mut rig.app, "api");
+            super::super::on_tick(&mut rig.app);
+            rig.land();
+        }
+
+        assert_eq!(
+            load_app_state().expect("state").active_profile.as_deref(),
+            Some("api"),
+            "exit 36 lets the sign-out switch on"
+        );
+        assert!(rig.item_holds("item-ref"), "the item is untouched");
+    }
+
+    /// The boot relink of an api-key account leaves the item alone, so an
+    /// unread item asks nothing there.
+    #[test]
+    fn a_boot_relink_of_an_api_key_account_asks_nothing_over_an_unread_item() {
+        let mut rig = Unread::new();
+        add_api_profile(&mut rig);
+        let mut state = load_app_state().expect("state");
+        state.active_profile = Some("api".into());
+        save_app_state(&state).expect("save state");
+        rig.app.config().state.active_profile = Some("api".into());
+        let before = rig.keychain.bare_item();
+
+        rig.app.spawn_bootstrap();
+        rig.land();
+
+        assert!(
+            rig.app.modals.is_empty(),
+            "no question for a write that leaves the item"
+        );
+        assert!(rig.danger_toasts().is_empty(), "{:?}", rig.danger_toasts());
+        assert_eq!(rig.keychain.bare_item(), before, "the item is untouched");
+    }
+
+    /// The clear of an api-key account's token relinks onto nothing: the write
+    /// only signs the item out, and over exit 36 the settle goes on with no
+    /// question, so the token clears.
+    #[test]
+    fn a_clear_of_an_api_key_accounts_token_asks_nothing_over_exit_36() {
+        let mut rig = Unread::new();
+        rig.app.bare_item_source.as_mut().expect("source").settle = unread_settle_36;
+        rig.keychain.lock_reads();
+        add_api_profile(&mut rig);
+        let mut state = load_app_state().expect("state");
+        state.active_profile = Some("api".into());
+        save_app_state(&state).expect("save state");
+        rig.app.config().state.active_profile = Some("api".into());
+        let sidecar = profile_dir(&ProfileName::from("api"))
+            .expect("dir")
+            .join("session-token.json");
+        std::fs::write(
+            &sidecar,
+            br#"{"claudeAiOauth":{"accessToken":"sk-sidecar"}}"#,
+        )
+        .expect("sidecar");
+        let before = rig.keychain.bare_item();
+
+        super::super::perform_clear_session_token(&mut rig.app, &ProfileName::from("api"));
+        rig.land();
+
+        assert!(
+            rig.app.modals.is_empty(),
+            "no question for a write that only signs the item out"
+        );
+        assert!(rig.danger_toasts().is_empty(), "{:?}", rig.danger_toasts());
+        assert_eq!(rig.keychain.bare_item(), before, "the item is untouched");
+        assert!(!sidecar.exists(), "the token cleared");
+    }
+
+    /// A rename of an api-key account links onto nothing: the write leaves
+    /// the item alone, so an unread item asks nothing there.
+    #[test]
+    fn a_rename_of_an_api_key_account_asks_nothing_over_an_unread_item() {
+        let mut rig = Unread::new();
+        add_api_profile(&mut rig);
+        let mut state = load_app_state().expect("state");
+        state.active_profile = Some("api".into());
+        save_app_state(&state).expect("save state");
+        rig.app.config().state.active_profile = Some("api".into());
+        let before = rig.keychain.bare_item();
+        let mut draft = super::super::build_draft_existing(&rig.app, &ProfileName::from("api"));
+        draft.name = super::super::InputState::new("api2");
+        rig.app.config_draft = Some(draft);
+
+        // The first call holds while the settle runs; the write lands on the
+        // resume.
+        super::super::commit_rename(&mut rig.app);
+        rig.land();
+
+        assert!(
+            rig.app.modals.is_empty(),
+            "no question for a write that leaves the item"
+        );
+        assert!(rig.danger_toasts().is_empty(), "{:?}", rig.danger_toasts());
+        assert_eq!(rig.keychain.bare_item(), before, "the item is untouched");
+        assert!(
+            rig.app.config().find(&ProfileName::from("api2")).is_some(),
+            "the account renamed"
+        );
+    }
+
+    /// Settles [`ask_then_locked_settle`] answered.
+    static ASKED_SETTLES: AtomicUsize = AtomicUsize::new(0);
+
+    /// The first settle finds a readable item holding a login no profile is
+    /// cached with, so it asks with a save row; every later one finds the
+    /// keychain locked (exit 36), as the save's own read did.
+    fn ask_then_locked_settle(
+        writer: crate::claude::BareItemWriter,
+    ) -> anyhow::Result<crate::claude::BareItemSettle> {
+        match ASKED_SETTLES.fetch_add(1, Ordering::SeqCst) {
+            0 => Ok(crate::claude::BareItemSettle::NeedsChoice(
+                crate::claude::BareItemUnplaced::UnknownAccount,
+            )),
+            _ => unread_settle_36(writer),
+        }
+    }
+
+    /// The rig with `api` beside its accounts, settling through
+    /// [`ask_then_locked_settle`] over a locked keychain.
+    fn ask_then_lock(rig: &mut Unread) {
+        ASKED_SETTLES.store(0, Ordering::SeqCst);
+        rig.app.bare_item_source.as_mut().expect("source").settle = ask_then_locked_settle;
+        rig.keychain.lock_reads();
+        add_api_profile(rig);
+    }
+
+    /// Opens on the question with a save row, then answers `save`.
+    fn answer_save(rig: &mut Unread, route: &str) {
+        let Some(Modal::BareItem(form)) = rig.app.modals.last() else {
+            panic!("{route}: the question, got {:?}", rig.app.modals.last());
+        };
+        assert_eq!(
+            form.unplaced,
+            crate::claude::BareItemUnplaced::UnknownAccount,
+            "{route}"
+        );
+        rig.press(KeyCode::Char('s'));
+        rig.land();
+    }
+
+    /// A `save` answered on a switch whose write only signs the item out
+    /// settles again as that sign-out: the save's read found the keychain
+    /// locked, and over exit 36 the switch goes on with no second question.
+    #[test]
+    fn a_save_on_a_sign_out_switch_settles_again_as_the_sign_out() {
+        let mut rig = Unread::new();
+        ask_then_lock(&mut rig);
+
+        super::super::perform_switch(&mut rig.app, &ProfileName::from("api"));
+        rig.land();
+        answer_save(&mut rig, "switch");
+
+        assert!(
+            rig.app.modals.is_empty(),
+            "no second question: {:?}",
+            rig.app.modals.last()
+        );
+        assert_eq!(
+            ASKED_SETTLES.load(Ordering::SeqCst),
+            2,
+            "the save settled once more"
+        );
+        assert_eq!(
+            load_app_state().expect("state").active_profile.as_deref(),
+            Some("api"),
+            "the switch went on"
+        );
+        assert!(rig.item_holds("item-ref"), "exit 36 leaves the item alone");
+    }
+
+    /// A `save` answered on the clear of an api-key account's token, whose
+    /// write only signs the item out, settles again as that sign-out: over
+    /// exit 36 the token clears with no second question.
+    #[test]
+    fn a_save_on_a_token_clear_settles_again_as_the_sign_out() {
+        let mut rig = Unread::new();
+        ask_then_lock(&mut rig);
+        let mut state = load_app_state().expect("state");
+        state.active_profile = Some("api".into());
+        save_app_state(&state).expect("save state");
+        rig.app.config().state.active_profile = Some("api".into());
+        let sidecar = profile_dir(&ProfileName::from("api"))
+            .expect("dir")
+            .join("session-token.json");
+        std::fs::write(
+            &sidecar,
+            br#"{"claudeAiOauth":{"accessToken":"sk-sidecar"}}"#,
+        )
+        .expect("sidecar");
+
+        super::super::perform_clear_session_token(&mut rig.app, &ProfileName::from("api"));
+        rig.land();
+        answer_save(&mut rig, "clear");
+
+        assert!(
+            rig.app.modals.is_empty(),
+            "no second question: {:?}",
+            rig.app.modals.last()
+        );
+        assert_eq!(
+            ASKED_SETTLES.load(Ordering::SeqCst),
+            2,
+            "the save settled once more"
+        );
+        assert!(!sidecar.exists(), "the token cleared");
+        assert!(rig.item_holds("item-ref"), "exit 36 leaves the item alone");
+    }
+
+    /// A `save` that names two owners, the picked owner's store mid-rotation:
+    /// the refusal names the operation of the question that asked for the
+    /// save (a sign-out for a switch whose target stores no login), not the
+    /// route's own writer.
+    #[test]
+    fn a_save_into_an_owner_refuses_in_the_questions_words() {
+        fn readable_item() -> Option<serde_json::Value> {
+            Some(unsaved_item())
+        }
+        fn two_owners(_: &serde_json::Value) -> crate::claude::BareItemSave {
+            crate::claude::BareItemSave::Owners(
+                ProfileName::from("work"),
+                ProfileName::from("other"),
+            )
+        }
+
+        let mut rig = Unread::new();
+        ask_then_lock(&mut rig);
+        {
+            let source = rig.app.bare_item_source.as_mut().expect("source");
+            source.read = readable_item;
+            source.save = two_owners;
+        }
+        std::fs::write(
+            profile_dir(&ProfileName::from("work"))
+                .expect("dir")
+                .join("credentials.json.pending"),
+            b"{}",
+        )
+        .expect("pending");
+
+        super::super::perform_switch(&mut rig.app, &ProfileName::from("api"));
+        rig.land();
+        rig.press(KeyCode::Char('s'));
+        rig.land();
+        rig.press(KeyCode::Enter);
+        rig.land();
+
+        let toast = rig
+            .danger_toasts()
+            .last()
+            .cloned()
+            .expect("a refusal toast");
+        assert!(toast.contains("not signing out"), "{toast}");
+        assert_eq!(
+            toast,
+            "switch failed\nthe macOS Keychain holds work's login, but work's saved login is \
+             mid-rotation or unreadable; not signing out, so that login is not lost; try again in \
+             a minute"
+        );
+    }
+
+    /// A settle that lets the write go on, while the item the write then meets
+    /// holds a login no record names: the write's own guard refuses there.
+    fn settled_then_changed(
+        _writer: crate::claude::BareItemWriter,
+    ) -> anyhow::Result<crate::claude::BareItemSettle> {
+        Ok(crate::claude::BareItemSettle::Settled(
+            crate::claude::BareItemSettled::default(),
+        ))
+    }
+
+    /// A switch onto an account that stores no login settles as a sign-out;
+    /// when the write's own guard then refuses, its refusal names the
+    /// sign-out too, as the question would have.
+    #[test]
+    fn a_sign_out_switch_refused_at_the_write_says_not_signing_out() {
+        let _home = HomeSandbox::new();
+        let mut profiles = Vec::new();
+        for name in ["work", "empty"] {
+            let mut profile = Profile::new(name.to_string(), None, None);
+            if name == "work" {
+                profile.credentials = Some(login_creds("rt-work"));
+            }
+            save_profile(&profile).expect("save profile");
+            profiles.push(profile);
+        }
+        let state = AppState {
+            active_profile: Some("work".into()),
+            profiles: vec!["work".into(), "empty".into()],
+            preset_binds_offered: Some(crate::presets::builtin_binds_digest()),
+            ..AppState::default()
+        };
+        save_app_state(&state).expect("save state");
+        crate::claude::force_link_profile_credentials(&ProfileName::from("work")).expect("link");
+        let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+        let mut app = App::new(AppConfig { state, profiles });
+        app.bare_item_source = Some(super::super::BareItemSource {
+            settle: settled_then_changed,
+            read: no_item_read,
+            save: crate::claude::bare_item_save,
+            modified: unread_mdat,
+        });
+
+        super::super::perform_switch(&mut app, &ProfileName::from("empty"));
+        super::super::drain_switch_gates(&mut app);
+        land_bare_item_answers(&mut app);
+
+        let toasts: Vec<String> = app.toasts.iter().map(|t| t.body.clone()).collect();
+        assert!(
+            toasts.iter().any(|t| t.contains("save it first")),
+            "the write's guard refused: {toasts:?}"
+        );
+        assert!(
+            toasts.iter().any(|t| t
+                == "switch failed\nthe macOS Keychain holds a login no clauth account has saved; \
+                    not signing out, so that login is not lost; save it first with:  clauth \
+                    capture <name>"),
+            "the refusal names the sign-out: {toasts:?}"
+        );
+        assert!(
+            keychain
+                .bare_item()
+                .is_some_and(|item| item.contains("item-ref")),
+            "the item is untouched"
+        );
+    }
+
+    /// A boot relink whose write leaves the item settles nothing, so it hands
+    /// the startup one-shot no placement and the one-shot writes nothing over
+    /// an item no settle read.
+    #[test]
+    fn a_boot_relink_that_settles_nothing_hands_the_one_shot_no_placement() {
+        let mut rig = Unread::new();
+        add_api_profile(&mut rig);
+        let mut state = load_app_state().expect("state");
+        state.active_profile = Some("api".into());
+        save_app_state(&state).expect("save state");
+        rig.app.config().state.active_profile = Some("api".into());
+
+        rig.app.spawn_bootstrap();
+        super::super::join_test_workers();
+
+        assert_eq!(
+            *rig.app.boot_bare_item.lock().expect("boot"),
+            None,
+            "no settle ran, so the one-shot holds no placement"
+        );
+        assert_eq!(SETTLE_READS.load(Ordering::SeqCst), 0, "no settle ran");
     }
 }

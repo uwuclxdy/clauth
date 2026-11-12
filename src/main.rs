@@ -1086,7 +1086,8 @@ fn reauth_confirmed(input: &str) -> bool {
 /// OAuth reauth contract.
 fn confirm_reauth(prompt: &str) -> Result<bool> {
     use std::io::IsTerminal as _;
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    // A test run from a shell has a terminal, and nobody at it.
+    if cfg!(test) || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Ok(true);
     }
     out!("{prompt}");
@@ -1536,6 +1537,10 @@ fn browser_fallback(url: &str) -> String {
 fn run_oauth(reauth: bool, target: &str) -> Result<actions::CaptureSnapshot> {
     use std::io::IsTerminal as _;
 
+    // A test past every settle stops here: no browser opens under a test.
+    if cfg!(test) {
+        anyhow::bail!("the browser would open for '{target}'");
+    }
     // CLI stderr: name the HTTP status too. This lands on the `errln!`
     // backstop below, a terminal with no companion log open, and a fresh login
     // failing on a 400 is the case that ruling exists for.
@@ -1587,19 +1592,23 @@ fn run_oauth(reauth: bool, target: &str) -> Result<actions::CaptureSnapshot> {
     Ok(actions::capture_snapshot_from_outcome(outcome))
 }
 
-/// macOS, CLI: when the command `writes` the bare Keychain item, settle it
-/// first ([`claude::settle_bare_keychain_item`]) and resolve the outcome
-/// through [`actions::bare_item_placement_for_cli`]; hold the placement
-/// until the write is done.
+/// macOS, CLI: settle the bare Keychain item for the command's write and
+/// resolve the outcome through [`actions::bare_item_placement_for_cli`];
+/// hold the placement until the write is done. `writer` is the write's
+/// settle writer: [`claude::sign_out_settle_writer`]'s or
+/// [`claude::leave_settle_writer`]'s verdict where the write's mirror arm
+/// decides between installing, signing the item out and leaving it (the
+/// login and clear routes), a fixed writer where the write always signs out
+/// (`clauth delete`) or installs (`clauth static-token`); `None` where the
+/// write's mirror arm leaves the item alone, and there is nothing to settle.
 #[cfg(target_os = "macos")]
 fn settle_bare_item_for_cli(
     config: &mut AppConfig,
-    writes: bool,
-    writer: claude::BareItemWriter,
+    writer: Option<claude::BareItemWriter>,
 ) -> Result<Option<claude::BareItemPlacement>> {
-    if !writes {
+    let Some(writer) = writer else {
         return Ok(None);
-    }
+    };
     let settle =
         claude::settle_bare_keychain_item(writer).map_err(actions::report_failed_cli_settle)?;
     actions::bare_item_placement_for_cli(config, writer, settle).map(Some)
@@ -1711,12 +1720,32 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
                 {
                     // Read after the confirm: the entry's config predates it.
                     let mut fresh = load_config()?;
-                    let writes = fresh.is_active(&target) || fresh.state.active_profile.is_none();
-                    _placed = settle_bare_item_for_cli(
-                        &mut fresh,
-                        writes,
-                        claude::BareItemWriter::Switch,
-                    )?;
+                    // The writer follows the write's own mirror arm: the
+                    // overwrite force-links the active target (absent arm
+                    // signs out) or guarded-links the first account (absent
+                    // arm leaves the item). An api-key reauth keeps the
+                    // stored login, so its settle-time source is the
+                    // write's; a browser reauth replaces the store, so an
+                    // unknown source reads as an install, which asks more,
+                    // never less.
+                    let source_path = if is_api {
+                        claude::install_source_path(&target).ok()
+                    } else {
+                        None
+                    };
+                    let source = source_path.as_deref();
+                    let writer = if fresh.is_active(&target) {
+                        Some(claude::sign_out_settle_writer(
+                            source,
+                            claude::BareItemWriter::Switch,
+                            claude::BareItemWriter::SignOutOnly,
+                        ))
+                    } else if fresh.state.active_profile.is_none() {
+                        claude::leave_settle_writer(source, claude::BareItemWriter::Switch)
+                    } else {
+                        None
+                    };
+                    _placed = settle_bare_item_for_cli(&mut fresh, writer)?;
                 }
                 if is_api {
                     use std::io::IsTerminal as _;
@@ -1777,8 +1806,15 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
         // Settled before the browser login, as the reauth arm is.
         #[cfg(target_os = "macos")]
         let placed = {
-            let writes = config.state.active_profile.is_none();
-            settle_bare_item_for_cli(&mut config, writes, claude::BareItemWriter::Switch)?
+            // The first account's link runs after the browser login lands
+            // the store, so its source cannot be read yet; an unknown
+            // source reads as an install, which asks more, never less.
+            let writer = config
+                .state
+                .active_profile
+                .is_none()
+                .then_some(claude::BareItemWriter::Switch);
+            settle_bare_item_for_cli(&mut config, writer)?
         };
         #[cfg(target_os = "macos")]
         let prompt_created = placed
@@ -2886,8 +2922,19 @@ fn cmd_static_token_clear(name: &str, yes: bool) -> Result<()> {
     #[cfg(target_os = "macos")]
     let _placed = {
         let mut fresh = load_config()?;
-        let writes = fresh.is_active(target);
-        settle_bare_item_for_cli(&mut fresh, writes, claude::BareItemWriter::Switch)?
+        // The write's mirror arm judges the POST-clear source: the sidecar
+        // is gone when the relink resolves it, so an account whose
+        // `credentials.json` is absent signs the item out.
+        let writer = fresh.is_active(target).then(|| {
+            claude::sign_out_settle_writer(
+                profile::profile_subpath(target, "credentials.json")
+                    .ok()
+                    .as_deref(),
+                claude::BareItemWriter::Switch,
+                claude::BareItemWriter::SignOutOnly,
+            )
+        });
+        settle_bare_item_for_cli(&mut fresh, writer)?
     };
     // Serialized on the rotation guard for the same reason the bare restore is:
     // a rotation in flight that still sees the flag set would re-stamp the
@@ -3215,12 +3262,14 @@ fn cmd_delete(name: &str, yes: bool, force: bool) -> Result<()> {
         return Ok(());
     }
     let was_active = config.is_active(&canonical);
-    // Deleting the active profile signs the live slot out. Settled ahead of a
-    // proxy account's upstream delete, so a refused or cancelled settle
-    // deletes nothing anywhere.
+    // Deleting the active profile signs the live slot out, adopting nothing.
+    // Settled ahead of a proxy account's upstream delete, so a refused or
+    // cancelled settle deletes nothing anywhere.
     #[cfg(target_os = "macos")]
-    let _placed =
-        settle_bare_item_for_cli(&mut config, was_active, claude::BareItemWriter::SignOut)?;
+    let _placed = settle_bare_item_for_cli(
+        &mut config,
+        was_active.then_some(claude::BareItemWriter::SignOutOnly),
+    )?;
     // A proxy account deletes through its proxy: every local refusal is
     // decided first, then the proxy deletes the account (unreachable →
     // refuse naming it, deleting NOTHING), then the profile goes
@@ -3389,8 +3438,10 @@ fn cmd_rename(name: &str, new_name: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     let _placed = {
         let was_active = config.is_active(&old);
-        let placed =
-            settle_bare_item_for_cli(&mut config, was_active, claude::BareItemWriter::Switch)?;
+        let placed = settle_bare_item_for_cli(
+            &mut config,
+            was_active.then_some(claude::BareItemWriter::Rename),
+        )?;
         // The settle's prompt can save an unplaced login under the name typed
         // here, so the check above may no longer hold.
         actions::validate_profile_name(
@@ -3761,7 +3812,10 @@ fn cmd_static_token(name: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     let _placed = {
         let writes = config.is_active(&canonical);
-        settle_bare_item_for_cli(&mut config, writes, claude::BareItemWriter::Switch)?
+        settle_bare_item_for_cli(
+            &mut config,
+            writes.then_some(claude::BareItemWriter::Switch),
+        )?
     };
     // The whole restore (flag flip + mint restore) serializes on the profile's
     // rotation guard: without it, a concurrent rotation that still sees the

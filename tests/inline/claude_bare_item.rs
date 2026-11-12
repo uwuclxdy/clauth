@@ -500,7 +500,12 @@ fn every_settle_runs_above_its_gate_and_no_drain_blocks_on_a_probe() {
         "the drain settles above its AUTH-1 gate"
     );
     assert!(
-        item_body(daemon, "    fn boot(&self) {", "\n    }\n").contains(SETTLE),
+        item_body(daemon, "    fn boot(&self) {", "\n    }\n")
+            .contains("relink_active_at_boot(&active)"),
+        "the daemon's boot takes its one relink"
+    );
+    assert!(
+        item_body(daemon, "fn relink_active_at_boot(", "\n}\n").contains(SETTLE),
         "the daemon settles the bare item at boot, before its first relink"
     );
 }
@@ -677,9 +682,9 @@ fn a_switch_whose_lookup_fails_refuses_and_writes_nothing() {
     roster(&["a"], "a");
     let before = fs::read(store("a")).expect("read");
     let item = pair("succ-acc", "succ-ref", 2000);
-    for (writer, verb) in [
-        (BareItemWriter::Switch, "switching"),
-        (BareItemWriter::SignOut, "signing out"),
+    for (writer, verb, retry) in [
+        (BareItemWriter::Switch, "switching", "run the switch again"),
+        (BareItemWriter::SignOut, "signing out", "try again"),
     ] {
         let err = settle(&item, writer, Err("connection refused")).expect_err("refused");
         assert_eq!(
@@ -687,7 +692,7 @@ fn a_switch_whose_lookup_fails_refuses_and_writes_nothing() {
             format!(
                 "the macOS Keychain holds a login no clauth account has saved yet, and clauth \
                  could not look up its owner (connection refused); not {verb}, so that login \
-                 is not lost; run the switch again once online"
+                 is not lost; {retry} once online"
             )
         );
     }
@@ -1276,4 +1281,38 @@ fn a_carry_never_copies_a_chain_another_store_holds() {
     assert_eq!(err.to_string(), "this login is already saved in 'b'");
     assert_eq!(read_json(&store("a")), pair("at-a", "rt-a", 1), "a's store");
     assert_eq!(read_json(&store("b")), pair("at-x", "rt-x", 1), "b's store");
+}
+
+/// The prompt, the tip and the refusal, whole.
+#[test]
+fn an_unread_item_asks_and_refuses_in_its_own_words() {
+    let unread = BareItemUnplaced::Unread;
+
+    assert_eq!(
+        unread.question(),
+        "could not read the macOS Keychain, and it may hold a login no clauth account has saved"
+    );
+    assert_eq!(
+        unread.tip(),
+        Some(
+            "tip: run this on the Mac's own screen and allow the Keychain dialog, then clauth \
+             can read it"
+        )
+    );
+    assert!(!unread.offers_save(), "an unread login cannot be saved");
+    assert_eq!(
+        format!("{:#}", unread.refusal(BareItemWriter::Switch)),
+        "could not read the macOS Keychain, and it may hold a login no clauth account has \
+         saved; not switching, so that login is not lost; run the command again from a \
+         terminal to choose"
+    );
+
+    for other in [
+        BareItemUnplaced::NotCached,
+        BareItemUnplaced::SharedBy("a".into(), "b".into()),
+        BareItemUnplaced::UnknownAccount,
+        BareItemUnplaced::Expired,
+    ] {
+        assert!(other.offers_save(), "{other:?}");
+    }
 }
