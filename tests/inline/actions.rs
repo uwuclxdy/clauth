@@ -1244,6 +1244,150 @@ fn an_explicit_switch_cannot_slip_between_the_auto_off_decision_and_its_dispatch
     assert_explicit_switch_waits_out_the_auto_transaction(crate::fallback::SwitchAction::Off, "c");
 }
 
+/// A rotating login pair, the shape a fresh `/login` leaves in the live file.
+fn rotating_login(refresh: &str, access: &str) -> crate::profile::ClaudeCredentials {
+    crate::profile::ClaudeCredentials {
+        claude_ai_oauth: Some(crate::profile::OAuthToken {
+            access_token: access.to_string(),
+            refresh_token: Some(refresh.to_string()),
+            expires_at: None,
+            scopes: None,
+            subscription_type: None,
+            ..crate::profile::OAuthToken::default_extra()
+        }),
+    }
+}
+
+/// A spent wrap-off chain whose active `a` holds `stored_a`, whose sibling `b`
+/// holds `stored_b`, and whose live file holds `live`, a file that differs
+/// from what `a` installs.
+fn diverged_wrap_off_fixture(
+    stored_a: Option<crate::profile::ClaudeCredentials>,
+    stored_b: Option<crate::profile::ClaudeCredentials>,
+    live: &crate::profile::ClaudeCredentials,
+) -> (AppConfig, HashMap<String, crate::usage::UsageInfo>) {
+    let (mut config, usage_map) = seed_auto_dispatch_fixture(96.0, 96.0, true);
+    for (name, stored) in [("a", stored_a), ("b", stored_b)] {
+        let profile = config
+            .profiles
+            .iter_mut()
+            .find(|p| p.name.as_str() == name)
+            .expect("the seed holds the profile");
+        profile.credentials = stored;
+        save_profile(profile).expect("persist the stored login");
+    }
+    crate::testutil::write_live_creds(live);
+    assert!(
+        matches!(
+            crate::claude::classify_credentials_link(&"a".into()),
+            Ok(crate::claude::LinkState::Diverged)
+        ),
+        "fixture control: the live file differs from what `a` installs"
+    );
+    (config, usage_map)
+}
+
+/// The startup one-shot's wrap-off over an unsaved login: the whole chain
+/// spent, `switch_off_when_spent` on, a fresh `/login` in the live file. The
+/// daemon's wrap-off drain skips that switch-off and the TUI's asks first; the
+/// one-shot skips it too, so the live file keeps the login.
+#[test]
+fn the_startup_one_shot_never_switches_off_over_an_unsaved_login() {
+    let _home = HomeSandbox::new();
+    let (config, usage_map) = diverged_wrap_off_fixture(
+        Some(rotating_login("rt-stored", "at-stored")),
+        None,
+        &rotating_login("rt-fresh", "at-fresh"),
+    );
+    assert!(
+        crate::claude::live_diverged_and_unsaved(&"a".into()).expect("classify the live login"),
+        "fixture control: the live login is unsaved"
+    );
+    let live = crate::claude::claude_credentials_path().expect("live path");
+    let before = std::fs::read(&live).expect("the fixture wrote a live login");
+    let stores = one_shot_stores(&config, &usage_map);
+
+    let (config, action) =
+        through_handle(config, |h| stores.run(h, None).expect("the one-shot runs"));
+
+    assert!(
+        std::fs::read(&live).ok() == Some(before),
+        "the unsaved login stays in the live file, byte for byte"
+    );
+    assert_eq!(action, None, "the one-shot skips the switch-off");
+    assert!(config.is_active(&crate::profile::ProfileName::from("a")));
+    assert_eq!(persisted_active(), "a");
+}
+
+/// Run the one-shot over a fixture and expect the wrap-off to land.
+fn assert_the_one_shot_switches_off(
+    config: AppConfig,
+    usage_map: &HashMap<String, crate::usage::UsageInfo>,
+) {
+    let stores = one_shot_stores(&config, usage_map);
+    let (config, action) =
+        through_handle(config, |h| stores.run(h, None).expect("the one-shot runs"));
+    assert_eq!(action, Some(crate::fallback::SwitchAction::Off));
+    assert!(!config.is_active(&crate::profile::ProfileName::from("a")));
+}
+
+/// The near misses the skip must let through: a live file that differs from
+/// `a`'s store but whose login the switch-off cannot lose still switches off
+/// at startup. A logged-out shell holds no login.
+#[test]
+fn the_startup_one_shot_switches_off_over_a_logged_out_shell() {
+    let _home = HomeSandbox::new();
+    let (config, usage_map) = diverged_wrap_off_fixture(
+        Some(rotating_login("rt-stored", "at-stored")),
+        None,
+        &rotating_login("", ""),
+    );
+    assert!(crate::claude::live_credentials_are_shell());
+
+    assert_the_one_shot_switches_off(config, &usage_map);
+}
+
+/// A first login on a login-less `a` is adopted into `a`'s store before the
+/// clear.
+#[test]
+fn the_startup_one_shot_switches_off_over_a_first_login_and_adopts_it() {
+    let _home = HomeSandbox::new();
+    let (config, usage_map) =
+        diverged_wrap_off_fixture(None, None, &rotating_login("rt-first", "at-first"));
+    assert!(crate::claude::is_first_login(&"a".into()).expect("classify the first login"));
+
+    assert_the_one_shot_switches_off(config, &usage_map);
+
+    let stored = load_profile(&"a".into()).expect("reload a").credentials;
+    assert_eq!(
+        stored.as_ref().and_then(|c| c.refresh_token()),
+        Some("rt-first"),
+        "the first login now lives in `a`'s store"
+    );
+}
+
+/// A login `b` already stores survives the clear in `b`'s store.
+#[test]
+fn the_startup_one_shot_switches_off_over_a_login_another_account_stores() {
+    let _home = HomeSandbox::new();
+    let held = rotating_login("rt-b", "at-b");
+    let (config, usage_map) = diverged_wrap_off_fixture(
+        Some(rotating_login("rt-stored", "at-stored")),
+        Some(held.clone()),
+        &held,
+    );
+    assert!(crate::claude::live_login_saved_elsewhere(&"a".into()));
+
+    assert_the_one_shot_switches_off(config, &usage_map);
+
+    let stored = load_profile(&"b".into()).expect("reload b").credentials;
+    assert_eq!(
+        stored.as_ref().and_then(|c| c.refresh_token()),
+        Some("rt-b"),
+        "`b` keeps the login in its store"
+    );
+}
+
 /// The decide-then-hold gap's DISK half: a cross-process switch (the shape
 /// `clauth switch` / MCP takes) writes only the on-disk active marker, never
 /// this process's in-memory config. Landed after the decision but before the

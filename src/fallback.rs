@@ -3775,6 +3775,12 @@ pub(crate) struct StartupSwitch {
 /// is spent and no sink exists, turn off all accounts. Returns the action taken
 /// with the account it left, or None.
 ///
+/// A switch-off over a live login no store holds
+/// ([`crate::claude::live_diverged_and_unsaved`]) is skipped and returns None,
+/// as the daemon's wrap-off drain skips it: the switch-off would clear that
+/// login's only copy. The scheduler's next scan queues the switch-off again,
+/// and the TUI's drain raises the divergence prompt over it.
+///
 /// The decision is the scheduler walk's ([`next_auto_switch_target_with_usage`])
 /// over a [`ChainSnapshot`] + usage map built from the caller's stores, with the
 /// caller's in-memory burn rate (`active_burn_pct_per_hour`, ignored unless
@@ -3794,7 +3800,10 @@ pub(crate) struct StartupSwitch {
 /// this call already holds — and the guard is dropped before the feed republish
 /// below, so that sweep runs under no config guard. A caller holding a guard
 /// across this call self-deadlocks.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the scheduler's stores are separate handles, one parameter each"
+)]
 pub(crate) fn auto_switch_if_needed(
     config: &crate::profile::ConfigHandle,
     active_burn_pct_per_hour: Option<f64>,
@@ -3808,7 +3817,7 @@ pub(crate) fn auto_switch_if_needed(
 ) -> Result<Option<StartupSwitch>> {
     let (decided_active, decision) = {
         let (mut snapshot, third_party_names, polled, key_rejected) = {
-            #[allow(
+            #[expect(
                 clippy::expect_used,
                 reason = "config mutex poisoning is unrecoverable"
             )]
@@ -3829,7 +3838,6 @@ pub(crate) fn auto_switch_if_needed(
             let polled = crate::usage::polled_third_party_names(&cfg);
             (snapshot, third_party_names, polled, key_rejected)
         };
-        let active = snapshot.active.clone();
         let usage = crate::usage::fill_chain_snapshot_stores(
             &mut snapshot,
             store,
@@ -3852,14 +3860,14 @@ pub(crate) fn auto_switch_if_needed(
             false,
             false,
         );
-        (active, decision)
+        (snapshot.active, decision)
     };
     let Some(action) = decision else {
         return Ok(None);
     };
     #[cfg(test)]
     auto_decision_gap(&action);
-    #[allow(
+    #[expect(
         clippy::expect_used,
         reason = "config mutex poisoning is unrecoverable"
     )]
@@ -3890,7 +3898,8 @@ pub(crate) fn auto_switch_if_needed(
                 // next scan handles it. Lock-free; the state flock above is
                 // already held for the dispatch, and `stored_login` takes no
                 // lock of its own.
-                match crate::profile::stored_login(&ProfileName::from(target.clone())) {
+                let target = ProfileName::from(target.as_str());
+                match crate::profile::stored_login(&target) {
                     crate::profile::StoredLogin::HoldsLogin => {
                         // No AUTH-1 gate runs at the one-shot, and `gated: true`
                         // only keeps the hold from refusing every switch with a
@@ -3898,11 +3907,7 @@ pub(crate) fn auto_switch_if_needed(
                         // the members flagged in this process's config copy
                         // (`snapshot.broken`); a flag that copy lacks is not
                         // re-checked in this hold.
-                        let outcome = switch_profile_locked_gated(
-                            config,
-                            &ProfileName::from(target.clone()),
-                            true,
-                        )?;
+                        let outcome = switch_profile_locked_gated(config, &target, true)?;
                         (outcome.left, outcome.changed)
                     }
                     crate::profile::StoredLogin::HoldsNone
@@ -3912,6 +3917,16 @@ pub(crate) fn auto_switch_if_needed(
                 }
             }
             SwitchAction::Off => {
+                // The daemon drain's twin: a live login no store holds is never
+                // cleared at startup (no log line, no toast), since the
+                // switch-off would delete its only copy; the next scan queues
+                // the switch-off and the TUI drain asks first. Checked inside the
+                // hold, right before the clear; the predicate reads files alone
+                // and takes no ranked lock. A read that errors proceeds, as at
+                // every boolean gate on it.
+                if crate::claude::live_diverged_and_unsaved(&decided_active).unwrap_or(false) {
+                    return Ok((None, None, false));
+                }
                 let departed = switch_off_locked(config)?;
                 let changed = departed.is_some();
                 (departed, changed)

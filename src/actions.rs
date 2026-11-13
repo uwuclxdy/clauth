@@ -1794,12 +1794,14 @@ pub(crate) fn switch_profile_noninteractive(
 /// written logs one line and leaves the covers live until the next apply that
 /// lands, but never keeps the account active. A diverged live file is cleared
 /// WITHOUT being snapshotted (`snapshot_active_credentials` skips it, keeping
-/// the stored identity), so a fresh `/login` is dropped: the TUI gates that on
-/// the divergence prompt, while the automatic wrap-off leg accepts the drop,
-/// unattended by design. A first login over an unclassifiable account is no
-/// such drop: the switch-off holds ([`switch_off_locked`]). Returns the
-/// account `profiles.toml` named active under its hold — the one the
-/// switch-off departed — or `None` when it named none (nothing switched off).
+/// the stored identity), so a fresh `/login` here is dropped. Every automatic
+/// wrap-off leg therefore asks [`crate::claude::live_diverged_and_unsaved`]
+/// before reaching this or [`switch_off_locked`]: the daemon drain and the
+/// startup one-shot skip the switch-off, the TUI drain raises the divergence
+/// prompt. A first login over an unclassifiable account is no such drop: the
+/// switch-off holds ([`switch_off_locked`]). Returns the account
+/// `profiles.toml` named active under its hold — the one the switch-off
+/// departed — or `None` when it named none (nothing switched off).
 pub(crate) fn switch_off(config: &ConfigHandle) -> Result<Option<ProfileName>> {
     #[expect(
         clippy::expect_used,
