@@ -4034,6 +4034,27 @@ fn the_daemons_switch_drain_writes_over_an_unread_item() {
     );
 }
 
+/// A queued switch onto the account already active writes no item, so the
+/// drain settles none: every Keychain read can raise a dialog on the Mac's
+/// screen.
+#[test]
+fn the_daemons_switch_drain_onto_the_active_account_reads_no_item() {
+    let route = UnreadRoute::new(36);
+    let reads = route.keychain.reads();
+    let attribute_reads = route.keychain.attribute_reads();
+
+    let queued = crate::daemon::tests::drain_queued_switch("work");
+
+    assert_eq!(queued, Vec::<String>::new(), "the no-op switch landed");
+    assert_eq!(route.keychain.reads(), reads, "the drain read no item");
+    assert_eq!(
+        route.keychain.attribute_reads(),
+        attribute_reads,
+        "the drain read no modified time"
+    );
+    route.assert_nothing_moved();
+}
+
 #[test]
 fn the_daemons_switch_off_drain_signs_out_an_unread_item() {
     let route = UnreadRoute::new(1);

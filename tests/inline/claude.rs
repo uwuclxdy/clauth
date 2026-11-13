@@ -7977,6 +7977,123 @@ fn the_off_loop_settle_refuses_on_a_remembered_failed_lookup() {
     );
 }
 
+/// A queued switch onto an account that stores no login signs the bare item
+/// out, so the daemon's drain settles it as a sign-out, as the CLI and REST
+/// switches do: its refusal says so.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_daemons_switch_drain_onto_a_loginless_target_refuses_as_a_sign_out() {
+    let _home = crate::testutil::HomeSandbox::new();
+    roster_holding(&[("a", live_pair("a-acc", "a-ref"), "uuid-a")]);
+    save_profile(&crate::profile::Profile::new(
+        "k".to_string(),
+        Some("https://api.example.com".to_string()),
+        Some("sk-k".to_string()),
+    ))
+    .expect("save the key-only account");
+    crate::profile::save_app_state(&crate::profile::AppState {
+        active_profile: Some("a".into()),
+        profiles: vec![ProfileName::from("a"), ProfileName::from("k")],
+        ..Default::default()
+    })
+    .expect("persist state");
+    crate::claude::force_link_profile_credentials(&ProfileName::from("a")).expect("link a");
+    let _keychain = crate::keychain::fake::FakeKeychain::arm(Some(&live_pair(
+        "drain-loginless-acc",
+        "drain-loginless-ref",
+    )));
+    memoize_bare_item_probe(
+        crate::usage::identity_key("drain-loginless-acc"),
+        Err(BareItemProbeFailure {
+            cause: "profile endpoint returned HTTP 503".to_string(),
+            unauthorized: false,
+        }),
+    );
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+
+    let queued = crate::daemon::tests::drain_queued_switch("k");
+
+    drop(capture);
+    assert_eq!(
+        queued,
+        vec!["k".to_string()],
+        "the refused switch stays queued"
+    );
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            "clauth daemon: deferring switch to 'k': the macOS Keychain holds a login no clauth \
+             account has saved yet, and clauth could not look up its owner (profile endpoint \
+             returned HTTP 503); not signing out, so that login is not lost; try again once online"
+                .to_string()
+        ]
+    );
+}
+
+/// The same drain's write runs under the settle's writer too: the item
+/// settles clean (it holds the active account's own login), a login nobody
+/// saved lands in it before the hold, and the sign-out refuses in sign-out
+/// words.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_daemons_switch_drain_onto_a_loginless_target_refuses_its_write_as_a_sign_out() {
+    let _home = crate::testutil::HomeSandbox::new();
+    roster_holding(&[("a", live_pair("a-acc", "a-ref"), "uuid-a")]);
+    save_profile(&crate::profile::Profile::new(
+        "k".to_string(),
+        Some("https://api.example.com".to_string()),
+        Some("sk-k".to_string()),
+    ))
+    .expect("save the key-only account");
+    crate::profile::save_app_state(&crate::profile::AppState {
+        active_profile: Some("a".into()),
+        profiles: vec![ProfileName::from("a"), ProfileName::from("k")],
+        ..Default::default()
+    })
+    .expect("persist state");
+    crate::claude::force_link_profile_credentials(&ProfileName::from("a")).expect("link a");
+    let keychain = std::rc::Rc::new(crate::keychain::fake::FakeKeychain::arm(Some(&live_pair(
+        "a-acc", "a-ref",
+    ))));
+    let peer = std::rc::Rc::clone(&keychain);
+    crate::testutil::switch_race_seam::plant(move || {
+        peer.foreign_write(&live_pair("drain-foreign-acc", "drain-foreign-ref"));
+    });
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+    // The drain runs inside the daemon, whose lines carry its role.
+    let _daemon = crate::logline::StampOverride::new(true);
+
+    let queued = crate::daemon::tests::drain_queued_switch("k");
+
+    drop(capture);
+    assert_eq!(
+        queued,
+        vec!["k".to_string()],
+        "the refused switch stays queued"
+    );
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            "clauth daemon: the macOS Keychain holds a login no clauth account claims; left it in \
+             place"
+                .to_string(),
+            "clauth daemon: deferring switch to 'k': switch failed: the macOS Keychain holds a \
+             login no clauth account has saved; not signing out, so that login is not lost; save \
+             it first with:  clauth capture <name>"
+                .to_string(),
+        ]
+    );
+    assert!(
+        keychain
+            .bare_item()
+            .is_some_and(|item| item.contains("drain-foreign-ref")),
+        "the refused sign-out left the unsaved login in the item"
+    );
+    crate::testutil::switch_race_seam::assert_empty();
+}
+
 /// The prompt's save carries the login into the profile cached with the
 /// account its lookup proved, asks which when two are, and otherwise saves
 /// into a new profile carrying that proof (or none, with no remembered

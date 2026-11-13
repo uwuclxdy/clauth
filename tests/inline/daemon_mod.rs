@@ -486,6 +486,13 @@ fn tick_skips_the_second_drain_once_a_wedged_flock_spends_the_budget() {
         Some("alpha"),
         "no switch landed"
     );
+    assert!(
+        daemon
+            .switch_backoff
+            .as_ref()
+            .is_some_and(|b| b.target == "beta" && b.reason.starts_with("switch failed: ")),
+        "the wedged switch backs off as a failure, so it retries spaced, not every tick"
+    );
 
     crate::lock::set_subprocess_budget_override(None);
     crate::lock::set_state_lock_timeout_override(None);
@@ -582,10 +589,11 @@ fn drains_exhausted_names_both_skip_triggers() {
     not(target_os = "macos"),
     allow(dead_code, reason = "the callers are the macOS Keychain tests")
 )]
-pub(crate) fn drain_queued_switch(target: &str) {
+pub(crate) fn drain_queued_switch(target: &str) -> Vec<String> {
     let mut daemon = daemon_for(crate::profile::load_config().expect("config"));
     stage_switch(&daemon, target);
     daemon.drain_pending_switch();
+    queued_targets(&daemon)
 }
 
 /// [`drain_queued_switch`] for a queued switch-off.
@@ -628,14 +636,57 @@ fn drain_pending_switch_executes_when_idle_and_clean() {
     );
     link_active_clean("alpha");
     let mut daemon = daemon_for(config);
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
 
     stage_switch(&daemon, "beta");
     daemon.drain_pending_switch();
 
+    drop(capture);
     assert_eq!(
         active_of(&daemon).as_deref(),
         Some("beta"),
         "an idle, clean, installable target must be switched to"
+    );
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            "clauth daemon: auto-switched to 'beta' from 'alpha'; 'alpha' read nothing".to_string()
+        ],
+        "a switch that moved says so"
+    );
+}
+
+/// A queued switch that lands on the preferred (home) account says it
+/// returned there.
+#[test]
+fn drain_pending_switch_onto_the_home_account_says_it_returned() {
+    let _home = HomeSandbox::new();
+    let mut beta = profile_with_creds("beta", "at-beta");
+    beta.preferred = true;
+    let mut config = persist(
+        vec![profile_with_creds("alpha", "at-alpha"), beta],
+        Some("alpha"),
+        90_000,
+    );
+    config.state.fallback_chain = vec!["alpha".into(), "beta".into()];
+    save_app_state(&config.state).expect("persist the chain");
+    link_active_clean("alpha");
+    let mut daemon = daemon_for(config);
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+
+    stage_switch(&daemon, "beta");
+    daemon.drain_pending_switch();
+
+    drop(capture);
+    assert_eq!(active_of(&daemon).as_deref(), Some("beta"));
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            "clauth daemon: returned to preferred account 'beta' from 'alpha'; 'alpha' read nothing"
+                .to_string()
+        ]
     );
 }
 
@@ -2715,6 +2766,295 @@ fn drain_pending_switch_leaves_an_expiring_target_queued_while_stopping() {
         daemon.switch_backoff.is_none(),
         "a refusal at stop sets no backoff"
     );
+}
+
+/// A queued switch onto the account already active, whose live slot serves
+/// that account's own login, installs nothing: the drain skips the AUTH-1
+/// gate as every other switch entry point does. Its stored pair is expired
+/// and the token endpoint answers it as a spent refresh token, so a gate that
+/// ran would send it and mark the account a dead login.
+#[test]
+fn drain_pending_switch_onto_the_active_account_sends_no_token_request() {
+    let home = HomeSandbox::new();
+    let config = persist(
+        vec![
+            profile_with_creds("alpha", "at-alpha"),
+            expired_profile_with_creds("beta", "at-beta"),
+        ],
+        Some("beta"),
+        90_000,
+    );
+    link_active_clean("beta");
+    // Zero requests expected: the stub takes one more than a gated drain
+    // sends.
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (
+            400,
+            r#"{"error":"invalid_grant","error_description":"Refresh token not found or invalid"}"#
+                .to_string(),
+        )
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let mut daemon = daemon_for(config);
+    stage_switch(&daemon, "beta");
+
+    daemon.drain_pending_switch();
+
+    drop(endpoints);
+    assert_eq!(
+        server.join().expect("listener"),
+        Vec::<String>::new(),
+        "a switch onto the active account sends no token request"
+    );
+    assert_eq!(active_of(&daemon).as_deref(), Some("beta"));
+    assert!(
+        !crate::profile::load_app_state()
+            .expect("load state")
+            .is_auth_broken(&crate::profile::ProfileName::from("beta")),
+        "the active account is not marked a dead login"
+    );
+    assert_eq!(
+        queued_targets(&daemon),
+        Vec::<String>::new(),
+        "the no-op switch leaves nothing queued"
+    );
+    assert!(
+        daemon.switch_backoff.is_none(),
+        "the no-op switch sets no backoff"
+    );
+}
+
+/// The exemption's other side: a queued switch onto the active account while
+/// the live slot serves another account's saved login relinks the target's
+/// STORED login, so the drain still runs the AUTH-1 gate on it first: the
+/// expired pair is refreshed once and the live slot ends on the refreshed
+/// login.
+#[test]
+fn drain_pending_switch_onto_the_active_account_gates_a_relink() {
+    let home = HomeSandbox::new();
+    let config = persist(
+        vec![
+            profile_with_creds("alpha", "at-alpha"),
+            expired_profile_with_creds("beta", "at-beta"),
+        ],
+        Some("beta"),
+        90_000,
+    );
+    link_active_clean("alpha");
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (
+            200,
+            r#"{"access_token":"at-new","refresh_token":"rt-new","expires_in":28800}"#.to_string(),
+        )
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let mut daemon = daemon_for(config);
+    stage_switch(&daemon, "beta");
+
+    daemon.drain_pending_switch();
+
+    drop(endpoints);
+    assert_eq!(
+        server.join().expect("listener"),
+        vec!["/v1/oauth/token".to_string()],
+        "the relink's gate refreshes the target's expired login once"
+    );
+    assert_eq!(active_of(&daemon).as_deref(), Some("beta"));
+    let live = crate::claude::read_claude_credentials()
+        .expect("read the live slot")
+        .and_then(|c| c.claude_ai_oauth)
+        .map(|o| o.access_token);
+    assert_eq!(
+        live.as_deref(),
+        Some("at-new"),
+        "the live slot serves the target's refreshed login"
+    );
+}
+
+/// A hand switch onto the target landing after the tick's reload: the daemon's
+/// in-memory active still names the old account while disk names the target.
+/// The drain reads the active off disk, so it exempts the switch: no token
+/// request, and the target is not marked a dead login.
+#[test]
+fn drain_pending_switch_reads_the_active_account_off_disk() {
+    let home = HomeSandbox::new();
+    let mut config = persist(
+        vec![
+            profile_with_creds("alpha", "at-alpha"),
+            expired_profile_with_creds("beta", "at-beta"),
+        ],
+        Some("beta"),
+        90_000,
+    );
+    link_active_clean("beta");
+    config.state.active_profile = Some("alpha".into());
+    // Zero requests expected: the stub takes one more than a gated drain
+    // sends.
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (
+            400,
+            r#"{"error":"invalid_grant","error_description":"Refresh token not found or invalid"}"#
+                .to_string(),
+        )
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let mut daemon = daemon_for(config);
+    stage_switch(&daemon, "beta");
+
+    daemon.drain_pending_switch();
+
+    drop(endpoints);
+    assert_eq!(
+        server.join().expect("listener"),
+        Vec::<String>::new(),
+        "a switch onto the account disk names active sends no token request"
+    );
+    assert_eq!(active_of(&daemon).as_deref(), Some("beta"));
+    assert!(
+        !crate::profile::load_app_state()
+            .expect("load state")
+            .is_auth_broken(&crate::profile::ProfileName::from("beta")),
+        "the active account is not marked a dead login"
+    );
+    assert_eq!(queued_targets(&daemon), Vec::<String>::new());
+}
+
+/// A peer switch landing between the drain's decision and its hold: the drain
+/// exempts the switch onto the active account, then a peer moves disk's active
+/// away. The ungated hold refuses, so the drain re-queues the switch with no
+/// request, no line and no backoff; the next drain reads the moved active,
+/// runs the gate and lands the switch.
+#[test]
+fn drain_pending_switch_requeues_an_exemption_a_peer_switch_undid() {
+    let home = HomeSandbox::new();
+    let config = persist(
+        vec![
+            profile_with_creds("alpha", "at-alpha"),
+            expired_profile_with_creds("beta", "at-beta"),
+        ],
+        Some("beta"),
+        90_000,
+    );
+    link_active_clean("beta");
+    crate::testutil::switch_race_seam::plant(|| {
+        let mut state = crate::profile::load_app_state().expect("peer state");
+        state.active_profile = Some("alpha".into());
+        crate::profile::save_app_state(&state).expect("peer persist");
+    });
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (
+            200,
+            r#"{"access_token":"at-new","refresh_token":"rt-new","expires_in":28800}"#.to_string(),
+        )
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let mut daemon = daemon_for(config);
+    stage_switch(&daemon, "beta");
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+
+    daemon.drain_pending_switch();
+
+    assert_eq!(
+        lines.snapshot(),
+        Vec::<String>::new(),
+        "the refused hold logs nothing"
+    );
+    assert_eq!(queued_targets(&daemon), vec!["beta".to_string()]);
+    assert!(
+        daemon.switch_backoff.is_none(),
+        "the refused hold sets no backoff"
+    );
+    assert_eq!(active_of(&daemon).as_deref(), Some("alpha"));
+
+    daemon.drain_pending_switch();
+
+    drop(capture);
+    drop(endpoints);
+    assert_eq!(
+        server.join().expect("listener"),
+        vec!["/v1/oauth/token".to_string()],
+        "only the second drain runs the gate"
+    );
+    assert_eq!(active_of(&daemon).as_deref(), Some("beta"));
+    assert_eq!(queued_targets(&daemon), Vec::<String>::new());
+    crate::testutil::switch_race_seam::assert_empty();
+}
+
+/// A queued switch onto the account already active moves nothing, so the
+/// drain says nothing: no switch line, nothing left queued.
+#[test]
+fn drain_pending_switch_onto_the_active_account_logs_nothing() {
+    let _home = HomeSandbox::new();
+    let config = persist(
+        vec![
+            profile_with_creds("alpha", "at-alpha"),
+            profile_with_creds("beta", "at-beta"),
+        ],
+        Some("beta"),
+        90_000,
+    );
+    link_active_clean("beta");
+    let mut daemon = daemon_for(config);
+    stage_switch(&daemon, "beta");
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+
+    daemon.drain_pending_switch();
+
+    drop(capture);
+    assert_eq!(lines.snapshot(), Vec::<String>::new());
+    assert_eq!(active_of(&daemon).as_deref(), Some("beta"));
+    assert_eq!(queued_targets(&daemon), Vec::<String>::new());
+}
+
+/// A gated switch whose hold finds the target already active, with the live
+/// slot serving the target's own login, moves nothing either: a peer switched
+/// onto it between the drain's gate and its hold. The gate's one refresh of
+/// the expired target proves the drain took the gated path; the drain says
+/// nothing.
+#[test]
+fn drain_pending_switch_logs_nothing_when_its_hold_finds_the_target_active() {
+    let home = HomeSandbox::new();
+    let config = persist(
+        vec![
+            profile_with_creds("alpha", "at-alpha"),
+            expired_profile_with_creds("beta", "at-beta"),
+        ],
+        Some("alpha"),
+        90_000,
+    );
+    link_active_clean("beta");
+    crate::testutil::switch_race_seam::plant(|| {
+        let mut state = crate::profile::load_app_state().expect("peer state");
+        state.active_profile = Some("beta".into());
+        crate::profile::save_app_state(&state).expect("peer persist");
+    });
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (
+            200,
+            r#"{"access_token":"at-new","refresh_token":"rt-new","expires_in":28800}"#.to_string(),
+        )
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let mut daemon = daemon_for(config);
+    stage_switch(&daemon, "beta");
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+
+    daemon.drain_pending_switch();
+
+    drop(capture);
+    drop(endpoints);
+    assert_eq!(
+        server.join().expect("listener"),
+        vec!["/v1/oauth/token".to_string()],
+        "the gated path refreshed the expired target once"
+    );
+    assert_eq!(lines.snapshot(), Vec::<String>::new());
+    assert_eq!(active_of(&daemon).as_deref(), Some("beta"));
+    assert_eq!(queued_targets(&daemon), Vec::<String>::new());
+    crate::testutil::switch_race_seam::assert_empty();
 }
 
 /// Q1 (repair direction): a queued switch-away whose record carries the

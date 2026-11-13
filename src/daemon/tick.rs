@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use crate::actions::{switch_off_locked, switch_profile_locked_gated};
+use crate::actions::{GateNeeded, switch_off_locked, switch_profile_locked_gated};
 use crate::logline::logline;
 use crate::profile::{ProfileName, load_config, reload_fingerprint};
 use crate::usage::{
@@ -32,13 +32,14 @@ impl super::Daemon {
     /// tests). The initial `status.json` write and the watchdog heartbeat stay in
     /// `run`, so this method is exactly the observable per-tick work.
     pub(super) fn tick(&mut self) {
-        // One shared window for the WHOLE tick: the two drains below each take
-        // their own state-lock acquisition, and per-acquisition arming handed
-        // a tick draining a queued switch AND a queued switch-off a fresh
-        // budget apiece — 40 s of stuck-keychain shell-outs, or two full
-        // flock waits (2 × `STATE_LOCK_TIMEOUT` = 50 s), against the 30 s
-        // watchdog that aborts the daemon mid-switch. The window bounds both:
-        // this clamped scope caps each drain's flock wait to what the window
+        // One shared window for the WHOLE tick: the two drains below take
+        // state-lock acquisitions of their own (the switch drain two, its
+        // decision read and its hold), and per-acquisition arming handed a
+        // tick draining a queued switch AND a queued switch-off a fresh budget
+        // apiece — 40 s of stuck-keychain shell-outs, or a full
+        // `STATE_LOCK_TIMEOUT` (25 s) flock wait per acquisition, against the
+        // 30 s watchdog that aborts the daemon mid-switch. The window bounds
+        // both: this clamped scope caps each flock wait to what the window
         // leaves, and once the window or the watchdog deadline is spent the
         // next drain is SKIPPED rather than handed a wait — its queue is
         // untouched, so the next tick retries with a fresh window. Inner holds
@@ -387,7 +388,16 @@ impl super::Daemon {
     /// outgoing active has unsaved diverged credentials (the daemon can't
     /// prompt), or a transient refresh failure — is RE-QUEUED until it lands or
     /// its retry window closes, rather than dropped after one attempt. Every
-    /// skip/failure logs once per distinct reason (see [`SwitchBackoff`]).
+    /// failure logs once per distinct reason (see [`SwitchBackoff`]); a stop
+    /// signal parking the AUTH-1 gate, and an ungated hold answering
+    /// [`GateNeeded`], re-queue with no line, and a switch that moves nothing
+    /// (the target already active) logs nothing.
+    ///
+    /// A target already active whose live slot serves no login another account
+    /// stores skips the bare-item settle and the AUTH-1 gate, as every other
+    /// switch entry point does: the switch installs nothing, and the gate would
+    /// refresh a stored token Claude Code may already have spent through the
+    /// live slot, quarantining a healthy login.
     pub(super) fn drain_pending_switch(&mut self) {
         // The generation this drain started under: the gate's ticket is built
         // from it, so a release landing anywhere after the guard — including
@@ -531,16 +541,34 @@ impl super::Daemon {
             return;
         }
 
+        // The outgoing active comes off disk, under the config guard and the
+        // state flock, as every other switch entry point reads it: this tick's
+        // reload can predate a peer switch, and the read decides the divergence
+        // below and the AUTH-1 exemption. Both drop before the settle and the
+        // gate.
+        let outgoing = {
+            #[allow(
+                clippy::expect_used,
+                reason = "config mutex poisoning is unrecoverable"
+            )]
+            let mut cfg = self.config.lock().expect("config poisoned");
+            match crate::lock::with_state_lock(|held| {
+                crate::actions::mirror_active_on_disk(&mut cfg, held)
+            }) {
+                Ok(active) => active,
+                Err(e) => {
+                    drop(cfg);
+                    self.fail_switch(&decision, now, &format!("switch failed: {e}"));
+                    return;
+                }
+            }
+        };
+
         // Outgoing active has an uncaptured re-login — the daemon can't prompt, so
         // leave it for the operator; the divergence may resolve, so keep retrying.
-        let outgoing = self
-            .config
-            .lock()
-            .ok()
-            .and_then(|c| Option::clone(&c.state.active_profile));
-        if let Some(active) = outgoing
-            && active != target
-            && active_diverged_unsaved(&active)
+        if let Some(active) = &outgoing
+            && *active != target
+            && active_diverged_unsaved(active)
         {
             self.fail_switch(
                 &decision,
@@ -553,6 +581,16 @@ impl super::Daemon {
             return;
         }
 
+        // A switch onto the account already active installs the target's
+        // STORED login only when the live slot serves a login another account
+        // stores (the hold's relink), so that case stays settled and gated.
+        // `outgoing` above is disk's active as of that read, so only a peer
+        // switch landing after it leaves the decision stale: one onto the
+        // target keeps the gate, as at the CLI and REST, and one off it meets
+        // the hold, which re-checks.
+        let gated = outgoing.as_ref() != Some(&target)
+            || crate::claude::live_login_saved_elsewhere(&target);
+
         // An unattended switch must not strand every account on a spent one
         // over an item nobody can answer for. Entered here, on the loop's own
         // thread: a REST or MCP switch on a request thread gets no permit.
@@ -563,25 +601,37 @@ impl super::Daemon {
         // quarantine it, while the settle saves the live successor into it
         // first. Off the loop: a `/profile` lookup it needs runs on a worker,
         // and the switch defers quietly until it answers. A refusal defers
-        // like any other failure, retried inside the backoff window.
+        // like any other failure, retried inside the backoff window. An
+        // ungated switch writes no item, and every Keychain read can raise a
+        // dialog on the Mac's screen.
         #[cfg(target_os = "macos")]
-        let _placed = match crate::claude::settle_bare_keychain_item_off_loop(
-            crate::claude::BareItemWriter::Switch,
-        ) {
-            Ok(settled) => {
-                if let Some(notice) = &settled.notice {
-                    logline!("clauth daemon: {notice}");
+        let _placed = if gated {
+            // A switch onto an account whose install source holds no login
+            // signs the bare item out, so the settle and the placement the
+            // write runs under take `switch_settle_writer`, as the CLI and
+            // REST switches do.
+            let writer = crate::claude::switch_settle_writer(&target);
+            match crate::claude::settle_bare_keychain_item_off_loop(writer) {
+                Ok(settled) => {
+                    if let Some(notice) = &settled.notice {
+                        logline!("clauth daemon: {notice}");
+                    }
+                    Some(crate::claude::BareItemPlacement::enter_for(
+                        settled.placed,
+                        writer,
+                    ))
                 }
-                crate::claude::BareItemPlacement::enter(settled.placed)
+                Err(e) if crate::claude::is_bare_item_lookup_pending(&e) => {
+                    self.defer_switch_quietly(&decision, now);
+                    return;
+                }
+                Err(e) => {
+                    self.fail_switch(&decision, now, &format!("{e:#}"));
+                    return;
+                }
             }
-            Err(e) if crate::claude::is_bare_item_lookup_pending(&e) => {
-                self.defer_switch_quietly(&decision, now);
-                return;
-            }
-            Err(e) => {
-                self.fail_switch(&decision, now, &format!("{e:#}"));
-                return;
-            }
+        } else {
+            None
         };
 
         // AUTH-1 (Incident C): never install a stale/dead token. Refresh an expiring
@@ -595,53 +645,60 @@ impl super::Daemon {
         // switch stays queued rather than failing. The claim carries this
         // instance's lease ticket, so a watchdog release in that same window
         // refuses the refresh too.
-        let gate = crate::usage::SpendGate::new(
-            self.shutting_down.as_ref(),
-            Some(self.fetch_lease.ticket_at(generation)),
-        );
-        let answer = crate::oauth::ensure_installable_from_main_loop(
-            &self.config,
-            &target,
-            crate::oauth::refresh_result,
-            Some((&self.activity, gate)),
-        );
-        // The decision came from the queue, not from the user: a lease this
-        // instance lost while the gate ran must not execute the switch — the
-        // holder that took over decides. The record clears with the skip, as
-        // on the guard above.
-        if !self.fetch_lease.fetches_here() {
-            self.switch_backoff = None;
-            return;
-        }
-        match answer {
-            crate::oauth::AuthGate::Ready | crate::oauth::AuthGate::Refreshed => {}
-            crate::oauth::AuthGate::Stopping => {
-                self.requeue_quiet(&decision);
-                return;
-            }
-            crate::oauth::AuthGate::Broken => {
-                // Terminal failure (drop, not retry) — clear any backoff. The
-                // quarantine write is left unadopted: the next tick's reload
-                // re-reads disk and rebuilds the token list with the flag.
-                logline!(
-                    "clauth daemon: {}",
-                    crate::format::login_expired(&target).line()
-                );
+        if gated {
+            let gate = crate::usage::SpendGate::new(
+                self.shutting_down.as_ref(),
+                Some(self.fetch_lease.ticket_at(generation)),
+            );
+            let answer = crate::oauth::ensure_installable_from_main_loop(
+                &self.config,
+                &target,
+                crate::oauth::refresh_result,
+                Some((&self.activity, gate)),
+            );
+            // The decision came from the queue, not from the user: a lease
+            // this instance lost while the gate ran must not execute the
+            // switch — the holder that took over decides. The record clears
+            // with the skip, as on the guard above.
+            if !self.fetch_lease.fetches_here() {
                 self.switch_backoff = None;
                 return;
             }
-            crate::oauth::AuthGate::Transient(e) => {
-                // The daemon log is an operator surface with no companion log of
-                // its own, so it names the status like CLI stderr does.
-                let reason = if e.is_login_change() {
-                    e.text()
-                } else {
-                    format!("refresh failed transiently ({})", e.text_with_status())
-                };
-                self.fail_switch(&decision, now, &reason);
-                return;
+            match answer {
+                crate::oauth::AuthGate::Ready | crate::oauth::AuthGate::Refreshed => {}
+                crate::oauth::AuthGate::Stopping => {
+                    self.requeue_quiet(&decision);
+                    return;
+                }
+                crate::oauth::AuthGate::Broken => {
+                    // Terminal failure (drop, not retry) — clear any backoff. The
+                    // quarantine write is left unadopted: the next tick's reload
+                    // re-reads disk and rebuilds the token list with the flag.
+                    logline!(
+                        "clauth daemon: {}",
+                        crate::format::login_expired(&target).line()
+                    );
+                    self.switch_backoff = None;
+                    return;
+                }
+                crate::oauth::AuthGate::Transient(e) => {
+                    // The daemon log is an operator surface with no companion log
+                    // of its own, so it names the status like CLI stderr does.
+                    let reason = if e.is_login_change() {
+                        e.text()
+                    } else {
+                        format!("refresh failed transiently ({})", e.text_with_status())
+                    };
+                    self.fail_switch(&decision, now, &reason);
+                    return;
+                }
             }
         }
+
+        // Test seam: a race test plants the peer write here, between the gate
+        // decision above and the switch's hold below.
+        #[cfg(test)]
+        crate::testutil::switch_race_seam::run();
 
         // The config guard is taken FIRST (Config ranks outer of the state
         // flock — the order `lockorder` asserts), held across the switch, and
@@ -689,8 +746,10 @@ impl super::Daemon {
             // caught by `switch_profile`'s own fresh membership gate
             // (`ensure_switch_target_ok`), which runs inside this same flock.
             crate::lock::with_state_lock(|_held| {
-                // The AUTH-1 gate ran above (`ensure_installable_from_main_loop`).
-                let outcome = switch_profile_locked_gated(&mut cfg, &target, true)?;
+                // Ungated, the hold re-checks the exemption: a peer switch or
+                // login landing since the read above answers `GateNeeded`
+                // rather than install a stored login no gate vouched for.
+                let outcome = switch_profile_locked_gated(&mut cfg, &target, gated)?;
                 // The account left is the one `profiles.toml` named under the
                 // switch's own hold, never this process's copy read before it:
                 // a peer switch can land between the two, and a profile it
@@ -717,28 +776,34 @@ impl super::Daemon {
                 // landed on another profile is picked up instead of swallowed.
                 self.apply_forgets();
                 self.switch_backoff = None;
-                match switched_from {
-                    Some((left, cached, chain_weekly)) => {
-                        let line = self.auto_switch_log_line(
-                            left.as_ref(),
-                            cached,
-                            &target,
-                            returning,
-                            chain_weekly,
-                        );
-                        logline!("{line}");
-                    }
-                    None if returning => {
-                        logline!("clauth daemon: returned to preferred account '{target}'");
-                    }
-                    None => logline!("clauth daemon: switched to '{target}'"),
-                }
                 // The `cfg` guard is dropped at the block's end above, so this
                 // republish holds no config lock. A no-op switch (target already
-                // active) skips it: the feed on disk already names this account.
+                // active) moves nothing: it logs nothing, and the feed on disk
+                // already names this account.
                 if changed {
+                    match switched_from {
+                        Some((left, cached, chain_weekly)) => {
+                            let line = self.auto_switch_log_line(
+                                left.as_ref(),
+                                cached,
+                                &target,
+                                returning,
+                                chain_weekly,
+                            );
+                            logline!("{line}");
+                        }
+                        None if returning => {
+                            logline!("clauth daemon: returned to preferred account '{target}'");
+                        }
+                        None => logline!("clauth daemon: switched to '{target}'"),
+                    }
                     crate::daemon::publish_status(&self.config);
                 }
+            }
+            // The refusal precedes every side effect; the next drain re-derives
+            // the exemption from fresh state.
+            Err(e) if !gated && e.downcast_ref::<GateNeeded>().is_some() => {
+                self.requeue_quiet(&decision);
             }
             Err(e) => {
                 // Apply so a half-switched capture does not leave the old

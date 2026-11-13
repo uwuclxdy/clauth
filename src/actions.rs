@@ -203,8 +203,10 @@ impl std::error::Error for DeepRefusal {}
 
 /// A switch that skipped the AUTH-1 gate and then, under its state hold, found
 /// it would install the target's STORED login (the relink fires, or the target
-/// is no longer active on disk): the caller must run the gate and retry once.
-/// Carried through [`anyhow::Error`], downcast by the three entry points.
+/// is no longer active on disk): the CLI, REST/MCP and TUI callers run the
+/// gate and retry once; the daemon's switch drain re-queues for its next drain
+/// to re-derive. Carried through [`anyhow::Error`], downcast by each entry
+/// point that skips the gate.
 #[derive(Debug)]
 pub(crate) struct GateNeeded;
 
@@ -470,8 +472,10 @@ pub(crate) fn switch_profile_locked(config: &mut AppConfig, name: &ProfileName) 
 /// wrapper. `gated` names whether the caller ran the AUTH-1 gate: under the
 /// hold a `gated: false` switch that would install `name`'s STORED login (the
 /// relink fires, or the target is no longer active on disk) changes nothing
-/// and returns [`GateNeeded`]; the entry points then run the gate and retry
-/// once with `gated: true`. The daemon's tick drain and
+/// and returns [`GateNeeded`]; the CLI, REST/MCP and TUI entry points then run
+/// the gate and retry once with `gated: true`, and the daemon's tick drain
+/// re-queues the switch for its next drain to re-derive the exemption. The
+/// daemon's tick drain and
 /// `fallback::auto_switch_if_needed` are the cross-module callers: each takes
 /// the guard first and holds it across this fn's flock (the fallback so its
 /// decision and dispatch share one state hold), keeping the config guard
