@@ -349,7 +349,8 @@ fn owner_hints(
                 Modal::ActionMenu(_)
                 | Modal::BareItem(_)
                 | Modal::BareItemOwner(_)
-                | Modal::CaptureOwner(_),
+                | Modal::CaptureOwner(_)
+                | Modal::UnsavedLogin(_),
             ) => Some(LIST_KEYS),
             // `d delete` drops on a built-in row, whose `d` only toasts a
             // refusal — the same predicate the `d` handler reads.

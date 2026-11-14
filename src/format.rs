@@ -921,6 +921,35 @@ pub(crate) fn strip_ansi_csi(text: &str) -> String {
     out
 }
 
+/// The TUI prose markers, private-use code points no literal copy holds: the
+/// renderer reads them as styling, so untrusted text must escape them.
+pub(crate) const KEY_OPEN: char = '\u{E000}';
+pub(crate) const CMD_OPEN: char = '\u{E001}';
+pub(crate) const CLOSE: char = '\u{E002}';
+pub(crate) const NAME_OPEN: char = '\u{E003}';
+
+/// Whether `ch` is one of the prose markers ([`KEY_OPEN`], [`CMD_OPEN`],
+/// [`NAME_OPEN`], [`CLOSE`]).
+pub(crate) fn is_prose_marker(ch: char) -> bool {
+    matches!(ch, KEY_OPEN | CMD_OPEN | NAME_OPEN | CLOSE)
+}
+
+/// Untrusted text with every character a surface must not draw as itself
+/// spelled out: a control or display-reordering character could retitle the
+/// terminal or reorder the line, and a prose marker would style the cells
+/// after it.
+pub(crate) fn escape_control(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if unsafe_on_terminal(c) || is_prose_marker(c) {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
 /// Unicode's `Bidi_Control` property, all twelve codepoints: the embeddings and
 /// overrides (`U+202A..=U+202E`), the isolates (`U+2066..=U+2069`), and the
 /// three directional marks — `U+200E` LRM, `U+200F` RLM, and `U+061C` ALM, the

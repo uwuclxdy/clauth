@@ -17,12 +17,12 @@ use super::super::app::{
     LoginMethod, LoginStage, LossWarningButton, LossWarningState, MainItemKind, Modal,
     NamePromptForm, PageAction, PaneState, PresetApplyButton, PresetApplyForm, PresetPickerForm,
     RebindForm, ScrollStamp, ServicesFocus, SetupSelection, StatusFocus, Tab, TokenPickerForm,
-    TokenView, TranscriptCleanupForm, action_menu_opens, chain_candidates, chain_enter_acts,
-    chain_items, chain_reorder_moves, config_rows, config_step_lands, dash_walks, detail_scrolls,
-    fallback_hint, fallback_row_acts, fallback_row_steps, global_config_row_live, herdr_space_acts,
-    main_reorder_moves, minted_key_row, overview_edit_acts, overview_enter_switches, page_keys_act,
-    pane_state, services_fix_keys_act, setup_card_row_count, shunt_esc_folds, token_model_count,
-    walk_moves,
+    TokenView, TranscriptCleanupForm, UnsavedLoginChoice, UnsavedLoginForm, action_menu_opens,
+    chain_candidates, chain_enter_acts, chain_items, chain_reorder_moves, config_rows,
+    config_step_lands, dash_walks, detail_scrolls, fallback_hint, fallback_row_acts,
+    fallback_row_steps, global_config_row_live, herdr_space_acts, main_reorder_moves,
+    minted_key_row, overview_edit_acts, overview_enter_switches, page_keys_act, pane_state,
+    services_fix_keys_act, setup_card_row_count, shunt_esc_folds, token_model_count, walk_moves,
 };
 use super::super::theme;
 use super::chain::reason_marker;
@@ -38,6 +38,7 @@ use super::panes::{
 };
 use super::prose::{self, key_lit};
 use crate::fallback::BlockedReason;
+use crate::format::{grapheme_cells, pad_cells};
 
 /// The stamp a published scroll bound carries: the frame area it was computed
 /// for plus the modal-open generation, so the footer can tell this frame's
@@ -111,7 +112,72 @@ pub(super) fn draw(
             app.transcript_cleanup.set_drawn_live(live);
             draw_transcript_cleanup(frame, area, form, live);
         }
+        Modal::UnsavedLogin(form) => draw_unsaved_login(frame, area, form),
     }
+}
+
+/// The unsaved-login question: the head naming the operation, the two
+/// accounts' addresses in the CLI prompt's columns, then one pick row per
+/// choice, each description in one column past the widest label.
+fn draw_unsaved_login(frame: &mut Frame<'_>, area: Rect, form: &UnsavedLoginForm) {
+    let choices = UnsavedLoginChoice::ALL;
+    let cursor = form.cursor.min(choices.len() - 1);
+    let label_w = choices
+        .iter()
+        .filter(|choice| choice.description().is_some())
+        .map(|choice| grapheme_cells(choice.label(form.op)))
+        .max()
+        .unwrap_or(0);
+    let mut lines: Vec<Line<'static>> = vec![Line::from(Span::styled(form.head(), theme::body()))];
+    lines.extend(
+        form.email_rows()
+            .map(|row| Line::from(Span::styled(row, theme::body()))),
+    );
+    lines.push(Line::from(""));
+    let first = lines.len();
+    for (i, choice) in choices.iter().enumerate() {
+        let selected = i == cursor;
+        let tint = selected.then(theme::bg_hover);
+        let caret = if selected {
+            Span::styled("\u{276f} ", with_bg(theme::accent().bold(), tint))
+        } else {
+            Span::raw("  ")
+        };
+        let label = choice.label(form.op);
+        let mut spans = vec![caret];
+        match choice.description() {
+            Some(description) => {
+                spans.push(Span::styled(
+                    pad_cells(label, label_w + 2, false),
+                    with_bg(bold_when(theme::body(), selected), tint),
+                ));
+                spans.push(Span::styled(description, with_bg(theme::dim(), tint)));
+            }
+            None => spans.push(Span::styled(
+                label,
+                with_bg(bold_when(theme::body(), selected), tint),
+            )),
+        }
+        lines.push(Line::from(spans));
+    }
+    draw_modal_focused(
+        frame,
+        area,
+        "UNSAVED LOGIN",
+        BodyLine::all(lines),
+        first + cursor..first + cursor + 1,
+        ModalFollow {
+            saved: &form.scroll,
+            viewport: &form.viewport,
+            geometry: Some(ModalGeometry {
+                base: first,
+                count: choices.len(),
+                starts: &form.starts,
+                block_ends: &form.block_ends,
+                total: &form.total,
+            }),
+        },
+    );
 }
 
 /// In-flight login progress. Renders live from `App::login` (the stage, the
@@ -1329,7 +1395,7 @@ fn draw_confirm(frame: &mut Frame<'_>, area: Rect, state: &ConfirmState) {
             | ConfirmAction::CaptureOverwrite(..)
             | ConfirmAction::AdoptDivergence(..)
             | ConfirmAction::BlankCredentials(_)
-            | ConfirmAction::DeleteLiveSession(_)
+            | ConfirmAction::DeleteLiveSession(..)
             | ConfirmAction::AddAdminTable
             | ConfirmAction::StopShunt
             | ConfirmAction::RestartBind { .. }

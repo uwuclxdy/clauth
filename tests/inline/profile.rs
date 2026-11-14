@@ -10076,7 +10076,12 @@ fn a_logout_then_a_toggle_keeps_an_ignored_base_url() {
     crate::testutil::register_names(&["lt"]);
     let name = ProfileName::from("lt");
     let mut config = load_config().unwrap();
-    crate::actions::clear_profile_credentials(&mut config, &name).unwrap();
+    crate::actions::clear_profile_credentials(
+        &mut config,
+        &name,
+        crate::actions::UnsavedLoginAnswer::Unasked,
+    )
+    .unwrap();
     let p = config.find_mut(&name).unwrap();
     p.check_weekly = false;
     save_profile_config(p).unwrap();

@@ -1641,6 +1641,58 @@ pub(crate) fn creds_fingerprint(creds: Option<&ClaudeCredentials>) -> Option<u64
     Some(hasher.finish())
 }
 
+/// The live file read once: its bytes' fingerprint and the login they parse
+/// to, so a question names the same login it shows and answers for.
+pub(crate) struct LiveLoginFile {
+    /// SipHash of the bytes; `None` when there is no file to read or the live
+    /// path cannot be resolved.
+    pub(crate) fingerprint: Option<u64>,
+    pub(crate) creds: Option<ClaudeCredentials>,
+}
+
+/// Identity of the live file's bytes: which login sits in
+/// `~/.claude/.credentials.json`, for a question about removing it. Unlike
+/// [`live_creds_fingerprint`] it needs no access token to name a login, so two
+/// different refresh-only or unparseable logins never share an identity.
+/// `None` when there is no file to read or the live path cannot be resolved;
+/// a file that cannot be read hashes its error, so an answer about it cannot
+/// cover a readable login landing later.
+pub(crate) fn read_live_login_file() -> LiveLoginFile {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    let Ok(path) = claude_credentials_path() else {
+        return LiveLoginFile {
+            fingerprint: None,
+            creds: None,
+        };
+    };
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            bytes.hash(&mut hasher);
+            LiveLoginFile {
+                fingerprint: Some(hasher.finish()),
+                creds: serde_json::from_slice(&bytes).ok(),
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => LiveLoginFile {
+            fingerprint: None,
+            creds: None,
+        },
+        Err(e) => {
+            (e.raw_os_error(), e.kind()).hash(&mut hasher);
+            LiveLoginFile {
+                fingerprint: Some(hasher.finish()),
+                creds: None,
+            }
+        }
+    }
+}
+
+/// [`read_live_login_file`]'s fingerprint alone.
+pub(crate) fn live_file_fingerprint() -> Option<u64> {
+    read_live_login_file().fingerprint
+}
+
 /// True when the credentials hold NO usable login: no OAuth block, or one whose
 /// access AND refresh tokens are both absent/blank — Claude Code's logged-out
 /// shell (it blanks the tokens and zeroes `expiresAt` when its own refresh
@@ -1673,10 +1725,25 @@ pub(crate) fn live_credentials_are_shell() -> bool {
 /// so it reaches the stored exemption rather than a capture. Routing every gate through this one
 /// predicate keeps the exemptions from drifting apart. The underlying reads
 /// propagate their error; a boolean gate maps that to `false` with `.unwrap_or(false)`.
+/// The delete and log out gate on [`live_login_would_be_lost`] instead: they
+/// capture nothing, so a first login is no exemption for them.
 pub(crate) fn live_diverged_and_unsaved(active: &ProfileName) -> Result<bool> {
     Ok(
         matches!(classify_credentials_link(active)?, LinkState::Diverged)
             && !is_first_login(active)?
+            && !live_credentials_are_shell()
+            && !live_login_is_stored(active),
+    )
+}
+
+/// The destroy-path gate for a delete or log out of `active`: whether clearing
+/// the live slot would remove a login no account stores. It is
+/// [`live_diverged_and_unsaved`] without the first-login exemption — a switch
+/// adopts a first login, while a delete or log out captures nothing, so the
+/// login's only copy would go with it.
+pub(crate) fn live_login_would_be_lost(active: &ProfileName) -> Result<bool> {
+    Ok(
+        matches!(classify_credentials_link(active)?, LinkState::Diverged)
             && !live_credentials_are_shell()
             && !live_login_is_stored(active),
     )

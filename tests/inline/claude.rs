@@ -5334,8 +5334,9 @@ fn force_snapshot_does_not_resurrect_a_deleted_profile() {
     )
     .expect("write live");
 
-    // CLI account mutation on a config where `gone` is NOT active, so the delete
-    // leaves the live file alone.
+    // CLI account mutation: the delete's hold reads fresh disk state, where
+    // `gone` is active, so it removes the live file; the answer covers that
+    // login. Clearing the in-memory copy's marker does not reach that read.
     let mut disk = crate::profile::load_config().expect("load disk config");
     disk.state.active_profile = None;
     let guard = crate::runtime::RotationGuard::acquire(&crate::profile::ProfileName::from("gone"))
@@ -5345,6 +5346,7 @@ fn force_snapshot_does_not_resurrect_a_deleted_profile() {
         &crate::profile::ProfileName::from("gone"),
         false,
         &guard,
+        crate::actions::UnsavedLoginAnswer::Discard(crate::claude::live_file_fingerprint()),
     )
     .expect("delete");
     drop(guard);

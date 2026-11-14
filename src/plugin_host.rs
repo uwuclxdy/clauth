@@ -185,7 +185,7 @@ pub(crate) fn repoint_registry() -> anyhow::Result<RepointOutcome> {
     }
     // The registry is another program's file: a decoded `\u001b` would reach
     // the terminal live, so control and bidi characters print escaped.
-    let line = crate::tui::escape_control(&format!("clauth self-heal: {}", parts.join("; ")));
+    let line = crate::format::escape_control(&format!("clauth self-heal: {}", parts.join("; ")));
     Ok(RepointOutcome {
         line: Some(line),
         changed,

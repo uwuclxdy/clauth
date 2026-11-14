@@ -520,7 +520,7 @@ fn modal_cases() -> Vec<ModalCase> {
         ConfirmState, Dirty, DivergenceForm, DivergenceTargetForm, EnvCollisionForm, InputState,
         LossWarningButton, LossWarningDrop, LossWarningState, LossWarningTarget, NamePromptAction,
         NamePromptForm, PresetApplyButton, PresetApplyForm, PresetPickerForm, PresetTarget,
-        RebindForm, TokenPickerForm,
+        RebindForm, TokenPickerForm, UnsavedLoginForm,
     };
     use std::cell::{Cell, RefCell};
 
@@ -880,6 +880,25 @@ fn modal_cases() -> Vec<ModalCase> {
             prep: |_| {},
         },
         ModalCase {
+            name: "unsaved login",
+            modal: Modal::UnsavedLogin(UnsavedLoginForm {
+                // `cancel`, so ↵ only closes it, never a delete.
+                cursor: 2,
+                ..UnsavedLoginForm::new(
+                    "work".into(),
+                    crate::actions::UnsavedLoginOp::Delete,
+                    None,
+                    None,
+                    0,
+                    None,
+                )
+            }),
+            row: Some("↑↓ pick   ↵ choose   q back"),
+            row_45: None,
+            hints: &[("↑↓", "pick"), ("↵", "choose"), ("q", "back")],
+            prep: |_| {},
+        },
+        ModalCase {
             name: "env collision",
             modal: collision(false),
             row: Some("↑↓ pick   ↵ choose   q back"),
@@ -1027,6 +1046,7 @@ fn modal_index(modal: &Modal) -> usize {
         Modal::CaptureOwner(_) => 18,
         Modal::LimitReset(_) => 19,
         Modal::TranscriptCleanup(_) => 20,
+        Modal::UnsavedLogin(_) => 21,
     }
 }
 
@@ -1034,7 +1054,7 @@ fn modal_index(modal: &Modal) -> usize {
 /// Bumped with `modal_index` — the coverage test reds when an index has no
 /// case. That guard fires only once `MODAL_COUNT` is bumped past the new arm's
 /// index.
-const MODAL_COUNT: usize = 21;
+const MODAL_COUNT: usize = 22;
 
 /// Every `Modal` variant has a case driving its row; the two login modals are
 /// the variants a case cannot cover (their login-in-flight lines own the
@@ -1080,6 +1100,7 @@ fn modal_selection(app: &App) -> String {
         Some(Modal::BareItemOwner(f)) => format!("{}", f.cursor),
         Some(Modal::CaptureOwner(f)) => format!("{}", f.cursor),
         Some(Modal::LimitReset(f)) => format!("{}:{}:{:?}", f.cursor, f.on_use, f.phase),
+        Some(Modal::UnsavedLogin(f)) => format!("{}", f.cursor),
         Some(Modal::EnvCollision(f)) => format!(
             "{}:{}:{}:{}",
             f.cursor,

@@ -4552,15 +4552,20 @@ fn a_reconcile_save_whose_relink_read_fails_refuses_as_a_relink() {
 }
 
 /// `clauth delete <active>` over exit 36 while the active account's live file
-/// holds a first login: the delete's sign-out never adopts that login, so
-/// exit 36 leaves the item alone and the delete goes on with no terminal, as
-/// it does over ssh.
+/// holds a first login, answered `d` at the unsaved-login question: the
+/// delete's sign-out never adopts that login, so exit 36 leaves the item alone
+/// and the delete goes on. An unattended run over the same login refuses at
+/// the question instead.
 #[test]
 fn a_delete_over_exit_36_with_a_first_login_pending_goes_on() {
     use crate::profile::{
         AppState, Profile, load_app_state, profile_dir, save_app_state, save_profile,
     };
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    // The question probes `/profile` for the live login's address; a 404
+    // renders it `unknown`, which this test does not read.
+    let (base, _served) = crate::testutil::serve_endpoints(4, |_, _| (404, String::new()));
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     for name in ["work", "other"] {
         save_profile(&Profile::new(name.to_string(), None, None)).expect("save profile");
     }
@@ -4578,7 +4583,7 @@ fn a_delete_over_exit_36_with_a_first_login_pending_goes_on() {
     let keychain = FakeKeychain::arm(Some(&unread_login("theirs")));
     keychain.fail_reads(36);
 
-    let deleted = crate::cmd_delete("work", true, true);
+    let deleted = crate::delete_confirmed("work", true, crate::DeleteConfirm::Prompt(&b"d\n"[..]));
 
     assert!(
         deleted.is_ok(),

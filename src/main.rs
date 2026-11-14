@@ -374,7 +374,7 @@ fn dispatch(cli: Cli) -> Result<()> {
             profile,
             yes,
             force,
-        } => cmd_delete(&profile, yes, force),
+        } => report_delete_refusal(cmd_delete(&profile, yes, force)),
         Command::Rename { profile, new_name } => cmd_rename(&profile, &new_name),
         Command::Disable { profile, yes } => cmd_disable(&profile, yes),
         Command::StaticToken {
@@ -3221,21 +3221,52 @@ fn codex_collision_note(canonical: &ProfileName, verb: &str) -> String {
     format!("clauth: note: '{canonical}' also names a codex profile. This {verb} the CLAUDE one")
 }
 
+/// How `clauth delete` confirms: `--yes`, a prompt read off a terminal's stdin
+/// (`R`), or neither, which refuses: a delete is an irreversible
+/// `remove_dir_all`, so unlike a reauth a non-TTY stdin or stdout gets no
+/// implicit yes.
+enum DeleteConfirm<R> {
+    Yes,
+    Prompt(R),
+    Unattended,
+}
+
 /// `clauth delete <name> [--yes] [--force]` — remove a profile and all its
 /// credentials (the whole on-disk profile dir + state + caches), OAuth or
-/// API-key. Prompts `[y/N]` on a TTY unless `--yes`. Delete is an irreversible
-/// `remove_dir_all`, so unlike a reauth a non-TTY stdin or stdout does NOT get
-/// an implicit yes: it must pass `--yes`, else the delete is refused. A profile
-/// held by a live `clauth start` session is refused unless `--force`
-/// (independent of `--yes`). If the deleted profile was active, its live
-/// `~/.claude/.credentials.json` link and settings.json endpoint are cleared.
+/// API-key. Prompts `[y/N]` on a TTY unless `--yes`; a non-TTY stdin or stdout
+/// must pass `--yes`. A profile held by a live `clauth start` session is
+/// refused unless `--force` (independent of `--yes`). If the deleted profile
+/// was active, its live `~/.claude/.credentials.json` link and settings.json
+/// endpoint are cleared.
 fn cmd_delete(name: &str, yes: bool, force: bool) -> Result<()> {
+    use std::io::IsTerminal as _;
+    // A `BufReader` over `Stdin`, never `StdinLock`: the macOS settle below
+    // reads stdin itself, and a lock held across it would block.
+    let confirm = if yes {
+        DeleteConfirm::Yes
+    } else if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        DeleteConfirm::Prompt(std::io::BufReader::new(std::io::stdin()))
+    } else {
+        DeleteConfirm::Unattended
+    };
+    delete_confirmed(name, force, confirm)
+}
+
+/// [`cmd_delete`] past its terminal check. Over a live login no clauth account
+/// stores, which deleting the active account would remove, the prompt asks
+/// about that login instead of `[y/N]` while `--yes` and a piped run refuse,
+/// all naming the two accounts by email.
+fn delete_confirmed(
+    name: &str,
+    force: bool,
+    mut confirm: DeleteConfirm<impl std::io::BufRead>,
+) -> Result<()> {
     platform::init();
     let mut config = load_config()?;
     let Some(canonical) = config.canonical_name(name) else {
         // Not a claude name — a codex profile deletes through its own state
         // file, same confirm gate, same flags.
-        return cmd_delete_codex(&config, name, yes, force);
+        return cmd_delete_codex(&config, name, &mut confirm, force);
     };
     let canonical = ProfileName::from(canonical);
     // Same collision note as `cmd_switch`, and it matters more here: the verb
@@ -3259,10 +3290,29 @@ fn cmd_delete(name: &str, yes: bool, force: bool) -> Result<()> {
             return Err(actions::unclassifiable_proxy_config(&canonical));
         }
     };
-    if !confirm_profile_delete(&canonical, proxy.as_ref(), yes)? {
+    let was_active = config.is_active(&canonical);
+    // A read error asks nothing here: the delete's hold reads again and fails
+    // closed on it.
+    let mut answer = if was_active && claude::live_login_would_be_lost(&canonical).unwrap_or(false)
+    {
+        match confirm_unsaved_login_delete(&canonical, &mut confirm)? {
+            Some(answer) => answer,
+            None => return Ok(()),
+        }
+    } else if confirm_profile_delete(&canonical, proxy.as_ref(), &mut confirm)? {
+        actions::UnsavedLoginAnswer::Unasked
+    } else {
+        return Ok(());
+    };
+    // The unsaved-login question does not name a proxy account's upstream
+    // delete, so its `d` still meets that confirm.
+    if proxy.is_some()
+        && answer != actions::UnsavedLoginAnswer::Unasked
+        && !confirm_profile_delete(&canonical, proxy.as_ref(), &mut confirm)?
+    {
         return Ok(());
     }
-    let was_active = config.is_active(&canonical);
+    let yes = matches!(confirm, DeleteConfirm::Yes);
     // Deleting the active profile signs the live slot out, adopting nothing.
     // Settled ahead of a proxy account's upstream delete, so a refused or
     // cancelled settle deletes nothing anywhere.
@@ -3271,57 +3321,80 @@ fn cmd_delete(name: &str, yes: bool, force: bool) -> Result<()> {
         &mut config,
         was_active.then_some(claude::BareItemWriter::SignOutOnly),
     )?;
-    // A proxy account deletes through its proxy: every local refusal is
-    // decided first, then the proxy deletes the account (unreachable →
-    // refuse naming it, deleting NOTHING), then the profile goes
-    // ([`actions::delete_proxy_profile`]).
-    if let Some(record) = proxy {
+    loop {
+        // Taken per attempt and dropped before the re-ask below: the question's
+        // `/profile` probe and the human's wait must not keep a peer's token
+        // rotation out.
         let rotation = actions::rotation_guard_for_mutation(&canonical)?;
-        actions::delete_proxy_profile(&mut config, &canonical, force, &rotation, &record)?;
-        if was_active {
-            outln!(
-                "clauth: deleted profile '{canonical}' and its account on proxy {:?} (was \
-                 active; live credentials cleared).",
-                record.service.as_str()
-            );
-        } else {
-            outln!(
-                "clauth: deleted profile '{canonical}' and its account on proxy {:?}.",
-                record.service.as_str()
-            );
+        // A proxy account deletes through its proxy: every local refusal is
+        // decided first, then the proxy deletes the account (unreachable →
+        // refuse naming it, deleting NOTHING), then the profile goes
+        // ([`actions::delete_proxy_profile`]).
+        let outcome = match &proxy {
+            Some(record) => actions::delete_proxy_profile(
+                &mut config,
+                &canonical,
+                force,
+                &rotation,
+                record,
+                answer,
+            ),
+            None => actions::delete_profile(&mut config, &canonical, force, &rotation, answer),
+        };
+        drop(rotation);
+        match outcome {
+            Ok(()) => break,
+            // A login landed after the question. `--yes` refuses as it would
+            // have there; a terminal asks about the new login, the way the
+            // switch prompt re-asks, and a closed stdin aborts.
+            Err(e) => match e.downcast::<actions::UnsavedLiveLogin>() {
+                Ok(refused) if yes => {
+                    return Err(anyhow::Error::new(UnsavedLoginYesRefusal::read(
+                        &refused.name,
+                    )));
+                }
+                Ok(_) => match confirm_unsaved_login_delete(&canonical, &mut confirm)? {
+                    Some(next) => answer = next,
+                    None => return Ok(()),
+                },
+                Err(e) => return Err(e),
+            },
         }
-        return Ok(());
     }
-    let rotation = actions::rotation_guard_for_mutation(&canonical)?;
-    actions::delete_profile(&mut config, &canonical, force, &rotation)?;
-    if was_active {
-        outln!("clauth: deleted profile '{canonical}' (was active; live credentials cleared).");
-    } else {
-        outln!("clauth: deleted profile '{canonical}'.");
+    match (&proxy, was_active) {
+        (Some(record), true) => outln!(
+            "clauth: deleted profile '{canonical}' and its account on proxy {:?} (was \
+             active; live credentials cleared).",
+            record.service.as_str()
+        ),
+        (Some(record), false) => outln!(
+            "clauth: deleted profile '{canonical}' and its account on proxy {:?}.",
+            record.service.as_str()
+        ),
+        (None, true) => {
+            outln!("clauth: deleted profile '{canonical}' (was active; live credentials cleared).")
+        }
+        (None, false) => outln!("clauth: deleted profile '{canonical}'."),
     }
     Ok(())
 }
 
-/// The `delete` confirm gate, one spelling for both harnesses: refuse a
-/// promptless non-TTY delete, prompt on a TTY, `--yes` skips. `Ok(false)` is
-/// the clean abort.
+/// The `delete` confirm gate, one spelling for both harnesses: `--yes` skips,
+/// a terminal prompts `[y/N]`, anything else refuses. `Ok(false)` is the clean
+/// abort.
 fn confirm_profile_delete(
     canonical: &str,
     proxy: Option<&crate::profile::ProxyAccount>,
-    yes: bool,
+    confirm: &mut DeleteConfirm<impl std::io::BufRead>,
 ) -> Result<bool> {
-    if yes {
-        return Ok(true);
-    }
-    use std::io::IsTerminal as _;
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        anyhow::bail!(
-            "refusing to delete '{canonical}' without confirmation; pass --yes for a non-interactive delete"
-        );
-    }
+    let input = match confirm {
+        DeleteConfirm::Yes => return Ok(true),
+        DeleteConfirm::Unattended => return Err(unattended_delete_refusal(canonical)),
+        DeleteConfirm::Prompt(input) => input,
+    };
     out!("{}", delete_prompt(canonical, proxy));
     let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer)?;
+    input.read_line(&mut answer)?;
     if !reauth_confirmed(&answer) {
         outln!("clauth: aborted. '{canonical}' left in place.");
         return Ok(false);
@@ -3342,6 +3415,101 @@ fn delete_prompt(canonical: &str, proxy: Option<&crate::profile::ProxyAccount>) 
         ),
     }
 }
+
+/// The refusal of a delete with no terminal to prompt on and no `--yes`.
+fn unattended_delete_refusal(canonical: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "refusing to delete '{canonical}' without confirmation; pass --yes for a non-interactive delete"
+    )
+}
+
+/// `clauth delete`'s unsaved-login refusal prints as the approved `clauth: `
+/// sentence and exits 1 with no `Error:` line; every other error keeps
+/// [`exit_code`]'s rendering.
+fn report_delete_refusal(outcome: Result<()>) -> Result<()> {
+    outcome.map_err(|e| match e.downcast::<UnsavedLoginYesRefusal>() {
+        Ok(refusal) => {
+            errln!("clauth: {refusal}");
+            anyhow::Error::new(FailureReported)
+        }
+        Err(e) => e,
+    })
+}
+
+/// The `delete` gate over a live login no clauth account stores: `--yes` and a
+/// piped run refuse naming both accounts and the terminal route, a terminal
+/// asks `d`/`c` about that login, and anything else refuses as
+/// [`confirm_profile_delete`] does. The emails are read before anything
+/// prints. `d` answers for the login the question read; `c`, any other line or
+/// a closed stdin is the clean abort (`None`).
+fn confirm_unsaved_login_delete(
+    canonical: &ProfileName,
+    confirm: &mut DeleteConfirm<impl std::io::BufRead>,
+) -> Result<Option<actions::UnsavedLoginAnswer>> {
+    let input = match confirm {
+        // A piped run has no terminal to ask on; the `--yes` sentence names
+        // the terminal route as the way to choose.
+        DeleteConfirm::Yes | DeleteConfirm::Unattended => {
+            anyhow::bail!(UnsavedLoginYesRefusal::read(canonical));
+        }
+        DeleteConfirm::Prompt(input) => input,
+    };
+    let live = claude::read_live_login_file();
+    let emails = actions::UnsavedLoginEmails::read(canonical, live.creds.as_ref());
+    outln!(
+        "clauth: ~/.claude holds a login no clauth account has saved, and deleting '{canonical}' removes it"
+    );
+    for row in emails.rows(canonical) {
+        outln!("{row}");
+    }
+    outln!("  d  delete   delete '{canonical}' anyway; the unsaved login is lost for good");
+    outln!("  c  cancel   leave everything as it is");
+    outln!("  tip: save it first with:  clauth capture <name>");
+    out!("choose [d/c]: ");
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    if answer.trim().eq_ignore_ascii_case("d") {
+        return Ok(Some(actions::UnsavedLoginAnswer::Discard(live.fingerprint)));
+    }
+    outln!("clauth: aborted. '{canonical}' left in place.");
+    Ok(None)
+}
+
+/// `clauth delete <name> --yes` refused over a live login no clauth account
+/// stores: the delete would remove that login's only copy. Its `Display` is the
+/// whole sentence.
+#[derive(Debug)]
+struct UnsavedLoginYesRefusal {
+    name: ProfileName,
+    emails: actions::UnsavedLoginEmails,
+}
+
+impl UnsavedLoginYesRefusal {
+    /// The refusal over the live login as it reads now.
+    fn read(name: &ProfileName) -> Self {
+        let live = claude::read_claude_credentials().ok().flatten();
+        Self {
+            emails: actions::UnsavedLoginEmails::read(name, live.as_ref()),
+            name: name.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for UnsavedLoginYesRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { name, emails } = self;
+        write!(
+            f,
+            "~/.claude holds a login no clauth account has saved (live login: {}; '{name}': {}); \
+             not deleting '{name}', so that login is not lost; save it first with:  clauth \
+             capture <name>, or run the delete in a terminal without --yes to choose",
+            emails.live_or_unknown(),
+            emails.account_or_unknown(),
+        )
+    }
+}
+
+impl std::error::Error for UnsavedLoginYesRefusal {}
 
 /// The CLI's `--force` tail on the codex live-session refusal: the typed
 /// refusal plus the escape hatch, as one leaf sentence. The wrapped refusal
@@ -3364,11 +3532,16 @@ impl std::error::Error for CodexLiveSessionTail {}
 /// postscript names what a codex profile installs globally — the slot(s) clauth
 /// linked onto it — when the delete detached them, saying per slot what became
 /// of the operator's own codex.
-fn cmd_delete_codex(config: &AppConfig, name: &str, yes: bool, force: bool) -> Result<()> {
+fn cmd_delete_codex(
+    config: &AppConfig,
+    name: &str,
+    confirm: &mut DeleteConfirm<impl std::io::BufRead>,
+    force: bool,
+) -> Result<()> {
     let Some(canonical) = codex_profiles::CodexState::load()?.canonical_name(name) else {
         return Err(unknown_profile_error(config, name));
     };
-    if !confirm_profile_delete(&canonical, None, yes)? {
+    if !confirm_profile_delete(&canonical, None, confirm)? {
         return Ok(());
     }
     let rotation = actions::rotation_guard_for_mutation(&ProfileName::from(canonical.as_str()))?;

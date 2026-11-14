@@ -24,15 +24,16 @@ use ratatui::text::Span;
 
 use crate::actions::{
     CaptureOwner, CaptureSnapshot, ChainEditRefusal, ChainRefusal, EnvKeyCollision,
-    RenamedButNotRelinked, capture_into_profile, capture_live_file_snapshot,
-    capture_needs_item_read, capture_owner, capture_snapshot, classify_env_key,
-    clear_profile_api_key, clear_profile_credentials, create_blank_profile,
-    create_profile_from_login, delete_profile_taking_config, duplicate_profile,
-    edit_profile_effort, edit_profile_endpoint, edit_profile_env, edit_profile_model,
-    edit_profile_preset, find_matching_oauth_profile, overwrite_captured_profile, rename_profile,
-    reorder_profile, rotation_guard_for_mutation, set_chain_order, set_member_threshold,
-    set_wrap_off, snapshot_is_empty, switch_off, switch_profile_gated,
-    validate_foreign_harness_free, validate_name_chars, validate_profile_name,
+    RenamedButNotRelinked, UnsavedLiveLogin, UnsavedLoginAnswer, UnsavedLoginOp,
+    capture_into_profile, capture_live_file_snapshot, capture_needs_item_read, capture_owner,
+    capture_snapshot, classify_env_key, clear_profile_api_key, clear_profile_credentials,
+    create_blank_profile, create_profile_from_login, delete_profile_taking_config,
+    duplicate_profile, edit_profile_effort, edit_profile_endpoint, edit_profile_env,
+    edit_profile_model, edit_profile_preset, find_matching_oauth_profile,
+    overwrite_captured_profile, rename_profile, reorder_profile, rotation_guard_for_mutation,
+    set_chain_order, set_member_threshold, set_wrap_off, snapshot_is_empty, switch_off,
+    switch_profile_gated, validate_foreign_harness_free, validate_name_chars,
+    validate_profile_name,
 };
 use crate::claude::{
     LinkState, adopt_first_login, classify_credentials_link, claude_settings_env_keys,
@@ -1553,7 +1554,7 @@ pub(crate) enum ConfirmAction {
     /// Delete row on a profile with a live `clauth start` session: the unforced
     /// guard in `delete_profile_taking_config` refuses this, so confirm the deauth risk here
     /// and re-run the delete with `force`.
-    DeleteLiveSession(String),
+    DeleteLiveSession(String, UnsavedLoginAnswer),
     /// Fallback tab `+ add`: the candidate would mix api-key and oauth accounts
     /// in the chain. Confirm carries the add through; cancel returns to the
     /// picker. Non-destructive — the member can be removed after adding.
@@ -2014,6 +2015,7 @@ pub(crate) enum BareItemWrite {
     Delete {
         name: ProfileName,
         force: bool,
+        answer: UnsavedLoginAnswer,
     },
     CaptureOverwrite {
         snapshot: Box<CaptureSnapshot>,
@@ -2028,7 +2030,7 @@ pub(crate) enum BareItemWrite {
         account: ProfileId,
         from: String,
     },
-    BlankCredentials(String),
+    BlankCredentials(ProfileName, UnsavedLoginAnswer),
     DiscardDivergence(String, Option<u64>),
     /// The divergence prompt's `overwrite` of the active profile, with the
     /// live login's fingerprint the prompt read.
@@ -2058,7 +2060,7 @@ impl BareItemWrite {
     pub(crate) fn writer(&self) -> crate::claude::BareItemWriter {
         match self {
             Self::SwitchOff => crate::claude::BareItemWriter::SignOut,
-            Self::Delete { .. } | Self::BlankCredentials(_) => {
+            Self::Delete { .. } | Self::BlankCredentials(..) => {
                 crate::claude::BareItemWriter::SignOutOnly
             }
             Self::BootRelink(_) | Self::ShellHeal { .. } => crate::claude::BareItemWriter::Relink,
@@ -2137,7 +2139,7 @@ impl BareItemWrite {
                 copy: OverwriteCopy::NewerLogin,
                 ..
             } => "save failed",
-            Self::BlankCredentials(_) => "log out failed",
+            Self::BlankCredentials(..) => "log out failed",
             Self::DiscardDivergence(..) => "discard failed",
             Self::CaptureName { .. } => "capture failed",
             Self::Login { .. } => "login failed",
@@ -2372,6 +2374,134 @@ impl CaptureOwnerForm {
             total: std::cell::Cell::new(0),
         }
     }
+}
+
+/// An answer to [`Modal::UnsavedLogin`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnsavedLoginChoice {
+    /// Save the live login into another account through the divergence
+    /// picker, then go on with the operation.
+    SaveElsewhere,
+    /// Go on with the operation, losing the live login.
+    Anyway,
+    Cancel,
+}
+
+impl UnsavedLoginChoice {
+    pub(crate) const ALL: [Self; 3] = [Self::SaveElsewhere, Self::Anyway, Self::Cancel];
+
+    pub(crate) fn label(self, op: UnsavedLoginOp) -> &'static str {
+        match (self, op) {
+            (Self::SaveElsewhere, _) => "save it to another account…",
+            (Self::Anyway, UnsavedLoginOp::Delete) => "delete anyway",
+            (Self::Anyway, UnsavedLoginOp::LogOut) => "log out anyway",
+            (Self::Cancel, _) => "cancel",
+        }
+    }
+
+    pub(crate) fn description(self) -> Option<&'static str> {
+        match self {
+            Self::SaveElsewhere => None,
+            Self::Anyway => Some("the unsaved login is lost for good"),
+            Self::Cancel => Some("leave everything as it is"),
+        }
+    }
+}
+
+/// The live login's address as [`Modal::UnsavedLogin`] shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LiveEmail {
+    /// The `/profile` probe is still out: the row's value is blank.
+    Probing,
+    /// The probe answered; `None` when it could not learn an address.
+    Landed(Option<String>),
+}
+
+/// A delete or log out of the active account `name` would remove a live login
+/// no account stores: save it into another account first, go on anyway, or
+/// cancel. Every answer covers the login the question read (`seen`).
+#[derive(Debug, Clone)]
+pub(crate) struct UnsavedLoginForm {
+    pub(crate) name: ProfileName,
+    pub(crate) op: UnsavedLoginOp,
+    /// The live login's token fingerprint when the question opened, for the
+    /// save-elsewhere picker's own change check.
+    pub(crate) seen: Option<u64>,
+    /// The live file's byte fingerprint when the question opened: the login a
+    /// `delete anyway` / `log out anyway` answer names, which the hold re-reads.
+    pub(crate) live_file: Option<u64>,
+    /// The tag of the probe whose answer fills `live_email`.
+    pub(crate) probe: u64,
+    pub(crate) live_email: LiveEmail,
+    pub(crate) account_email: Option<String>,
+    pub(crate) cursor: usize,
+    pub(crate) scroll: std::cell::Cell<usize>,
+    pub(crate) viewport: std::cell::Cell<usize>,
+    pub(crate) starts: std::cell::RefCell<Vec<usize>>,
+    pub(crate) block_ends: std::cell::RefCell<Vec<usize>>,
+    pub(crate) total: std::cell::Cell<usize>,
+}
+
+impl UnsavedLoginForm {
+    /// The question with the live address still probing; the cursor opens on
+    /// the row that loses nothing.
+    pub(crate) fn new(
+        name: ProfileName,
+        op: UnsavedLoginOp,
+        seen: Option<u64>,
+        live_file: Option<u64>,
+        probe: u64,
+        account_email: Option<String>,
+    ) -> Self {
+        Self {
+            name,
+            op,
+            seen,
+            live_file,
+            probe,
+            live_email: LiveEmail::Probing,
+            account_email,
+            cursor: 0,
+            scroll: std::cell::Cell::new(0),
+            viewport: std::cell::Cell::new(0),
+            starts: std::cell::RefCell::new(Vec::new()),
+            block_ends: std::cell::RefCell::new(Vec::new()),
+            total: std::cell::Cell::new(0),
+        }
+    }
+
+    /// The question's head, naming the operation.
+    pub(crate) fn head(&self) -> String {
+        let verb = match self.op {
+            UnsavedLoginOp::Delete => "deleting",
+            UnsavedLoginOp::LogOut => "logging out",
+        };
+        format!(
+            "~/.claude holds a login no clauth account has saved, and {verb} '{}' removes it.",
+            self.name
+        )
+    }
+
+    /// The two email rows: the live address blank while its probe is out.
+    pub(crate) fn email_rows(&self) -> [String; 2] {
+        let live = match &self.live_email {
+            LiveEmail::Probing => "",
+            LiveEmail::Landed(email) => email.as_deref().unwrap_or(crate::actions::UNKNOWN_EMAIL),
+        };
+        let account = self
+            .account_email
+            .as_deref()
+            .unwrap_or(crate::actions::UNKNOWN_EMAIL);
+        crate::actions::unsaved_login_rows(&self.name, live, account)
+    }
+}
+
+/// An operation waiting on the save its [`Modal::UnsavedLogin`] question
+/// started: once a divergence save from `name` lands, the operation goes on.
+#[derive(Debug, Clone)]
+pub(crate) struct UnsavedLoginResume {
+    pub(crate) name: ProfileName,
+    pub(crate) op: UnsavedLoginOp,
 }
 
 /// What a capture overwrite says it did: the name prompt's overwrite of a
@@ -2979,6 +3109,9 @@ pub(crate) enum Modal {
     /// clauth put a lost `cleanupPeriodDays` back: keep the number or remove
     /// it.
     TranscriptCleanup(TranscriptCleanupForm),
+    /// A delete or log out of the active account would remove a live login
+    /// no account stores: save it elsewhere first, go on anyway, or cancel.
+    UnsavedLogin(UnsavedLoginForm),
 }
 
 /// The `TRANSCRIPT CLEANUP` question over the number clauth put back.
@@ -6908,6 +7041,20 @@ pub(crate) struct App {
     /// drained in `on_tick`.
     capture_probe_rx: std::sync::mpsc::Receiver<CaptureProbeAnswer>,
     capture_probe_tx: std::sync::mpsc::Sender<CaptureProbeAnswer>,
+    /// Capture probes not yet answered: a divergence save waiting on one still
+    /// runs. The count drops when the drain receives the answer, or when a
+    /// worker exits without sending one, so a panicked probe never leaves it up.
+    capture_probes_pending: Arc<AtomicUsize>,
+    /// [`Modal::UnsavedLogin`]'s live-address probe answers, tagged with the
+    /// question they fill ([`open_unsaved_login_question`]); drained in
+    /// `on_tick`.
+    unsaved_login_probe_rx: std::sync::mpsc::Receiver<(u64, Option<String>)>,
+    unsaved_login_probe_tx: std::sync::mpsc::Sender<(u64, Option<String>)>,
+    /// The last probe tag handed out.
+    unsaved_login_probe: u64,
+    /// The delete or log out a `save it to another account…` answer holds
+    /// until its save lands; dropped once the save's flow ends without one.
+    unsaved_login_resume: Option<UnsavedLoginResume>,
     /// The login [`NamePromptAction::SaveBareItem`]'s prompt names a new
     /// profile for, the account its lookup proved, and the write it holds.
     pub(crate) bare_item_naming: Option<BareItemNaming>,
@@ -7288,6 +7435,7 @@ impl App {
         let (unsaved_login_tx, unsaved_login_rx) = std::sync::mpsc::channel();
         let (capture_login_tx, capture_login_rx) = std::sync::mpsc::channel();
         let (capture_probe_tx, capture_probe_rx) = std::sync::mpsc::channel();
+        let (unsaved_login_probe_tx, unsaved_login_probe_rx) = std::sync::mpsc::channel();
         let (codex_login_url_tx, codex_login_url_rx) = std::sync::mpsc::channel();
         let (codex_login_result_tx, codex_login_result_rx) = std::sync::mpsc::channel();
         let (codex_new_login_result_tx, codex_new_login_result_rx) = std::sync::mpsc::channel();
@@ -7671,6 +7819,11 @@ impl App {
             capture_login_tx,
             capture_probe_rx,
             capture_probe_tx,
+            capture_probes_pending: Arc::new(AtomicUsize::new(0)),
+            unsaved_login_probe_rx,
+            unsaved_login_probe_tx,
+            unsaved_login_probe: 0,
+            unsaved_login_resume: None,
             bare_item_naming: None,
         };
         // A dead login survives a restart: the live mirror starts from the
@@ -19461,24 +19614,10 @@ fn run_admin_edit(
     }
 }
 
-/// Escapes an untrusted value for a detail line or toast slot: a control
-/// character, a bidi formatting character, or a prose marker code point is
-/// spelled as its visible `\u{…}` form so an untrusted string off the feed, a
-/// tool's stdout or stderr, or a record read off another program's file can
-/// neither inject into the terminal, reorder a line, nor style the cells after
-/// it; every other character passes through unchanged. Applied at the producer
-/// where the untrusted value enters the copy.
-pub(crate) fn escape_control(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_control() || crate::format::reorders_display(c) || prose::is_marker(c) {
-                c.escape_default().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
-}
+// Every surface escapes untrusted copy through one helper (`crate::format`),
+// so the non-TUI layers need no path into this module. Kept re-exported here
+// for the many in-module and render-module call sites.
+pub(crate) use crate::format::escape_control;
 
 /// A pool provider's auth mode as the pool detail's `family` row reads it:
 /// the family name, or the unknown mode's own string (control-escaped).
@@ -20420,7 +20559,7 @@ fn settle_writer(write: &BareItemWrite) -> Option<crate::claude::BareItemWriter>
         // A fixed-writer route names its writer here, so a new variant cannot
         // inherit another route's settle.
         BareItemWrite::SwitchOff => Some(crate::claude::BareItemWriter::SignOut),
-        BareItemWrite::Delete { .. } | BareItemWrite::BlankCredentials(_) => {
+        BareItemWrite::Delete { .. } | BareItemWrite::BlankCredentials(..) => {
             Some(crate::claude::BareItemWriter::SignOutOnly)
         }
         BareItemWrite::NewCapturedAccount => Some(crate::claude::BareItemWriter::HeldCapture),
@@ -21074,7 +21213,11 @@ fn resume_bare_item_write(app: &mut App, write: BareItemWrite, grant: BareItemGr
             commit_rename(app);
         }
         BareItemWrite::NewAccount | BareItemWrite::NewCapturedAccount => commit_new_account(app),
-        BareItemWrite::Delete { name, force } => finish_delete(app, &name, force),
+        BareItemWrite::Delete {
+            name,
+            force,
+            answer,
+        } => finish_delete(app, &name, force, answer),
         BareItemWrite::CaptureOverwrite {
             snapshot,
             name,
@@ -21093,9 +21236,7 @@ fn resume_bare_item_write(app: &mut App, write: BareItemWrite, grant: BareItemGr
                 ConfirmAction::AdoptDivergence(snapshot, name, account, from),
             );
         }
-        BareItemWrite::BlankCredentials(name) => {
-            run_confirm_action(app, ConfirmAction::BlankCredentials(name));
-        }
+        BareItemWrite::BlankCredentials(name, answer) => log_out(app, &name, answer),
         BareItemWrite::DiscardDivergence(name, seen) => run_discard_divergence(app, &name, seen),
         BareItemWrite::DivergenceOverwrite(active, seen) => {
             run_divergence_choice(app, &active, DivergenceChoice::Overwrite, seen);
@@ -21714,16 +21855,47 @@ fn spawn_capture_probe(
         .map(|oauth| oauth.access_token.clone())
         .unwrap_or_default();
     let tx = app.capture_probe_tx.clone();
+    let pending = Arc::clone(&app.capture_probes_pending);
+    pending.fetch_add(1, Ordering::AcqRel);
     spawn_worker(move || {
+        // The worker keeps the count only until it hands the answer over: an
+        // unwind before the send still drops it, while a sent answer is
+        // counted down by the drain that receives it, never early.
+        let mut counted = CaptureProbeGuard::new(pending);
         let uuid = crate::usage::fetch_account_uuid(&access_token);
-        let _ = tx.send(CaptureProbeAnswer {
+        let sent = tx.send(CaptureProbeAnswer {
             matched,
             profile,
             snapshot: Box::new(snapshot),
             origin,
             uuid,
         });
+        if sent.is_ok() {
+            counted.disarm();
+        }
     });
+}
+
+/// One running capture probe; decrements the count on drop, panic included,
+/// unless the answer reached the channel — its receive is the drain's.
+struct CaptureProbeGuard(Option<Arc<AtomicUsize>>);
+
+impl CaptureProbeGuard {
+    fn new(pending: Arc<AtomicUsize>) -> Self {
+        Self(Some(pending))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for CaptureProbeGuard {
+    fn drop(&mut self) {
+        if let Some(pending) = &self.0 {
+            pending.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
 }
 
 /// Open [`Modal::CaptureOwner`] about `matched` on the account `profile` the
@@ -21760,6 +21932,8 @@ pub(crate) fn drain_capture_probe(app: &mut App) {
         let Ok(answer) = app.capture_probe_rx.try_recv() else {
             return;
         };
+        // The count follows the answer, not the worker: this tick received it.
+        app.capture_probes_pending.fetch_sub(1, Ordering::AcqRel);
         if !app.exit_wait {
             land_capture_probe(app, answer);
         }
@@ -24243,6 +24417,7 @@ fn handle_modal_key(app: &mut App, key: KeyEvent) {
         Modal::BareItemOwner(_) => handle_bare_item_owner_key(app, key),
         Modal::CaptureOwner(_) => handle_capture_owner_key(app, key),
         Modal::TranscriptCleanup(_) => handle_transcript_cleanup_key(app, key),
+        Modal::UnsavedLogin(_) => handle_unsaved_login_key(app, key),
     }
 }
 
@@ -30016,6 +30191,17 @@ fn commit_new_account(app: &mut App) {
 }
 
 fn perform_delete(app: &mut App, name: &ProfileName) {
+    delete_answered(app, name, UnsavedLoginAnswer::Unasked);
+}
+
+/// The delete past whatever `answer` says about an unsaved live login: with
+/// nothing asked, a delete of the active account that would remove one asks
+/// first ([`Modal::UnsavedLogin`]), before any other question it raises.
+fn delete_answered(app: &mut App, name: &ProfileName, answer: UnsavedLoginAnswer) {
+    if answer == UnsavedLoginAnswer::Unasked && removes_unsaved_live_login(app, name) {
+        open_unsaved_login_question(app, name, UnsavedLoginOp::Delete);
+        return;
+    }
     // The unforced guard in `delete_profile_taking_config` refuses a live-session profile,
     // which would otherwise dead-end the TUI on a danger toast with no way
     // forward. Confirm the deauth risk instead of attempting (and failing)
@@ -30030,11 +30216,151 @@ fn perform_delete(app: &mut App, name: &ProfileName) {
             ),
             choice: false,
             scroll: ConfirmScroll::default(),
-            on_confirm: ConfirmAction::DeleteLiveSession(name.to_string()),
+            on_confirm: ConfirmAction::DeleteLiveSession(name.to_string(), answer),
         }));
         return;
     }
-    finish_delete(app, name, false);
+    finish_delete(app, name, false, answer);
+}
+
+/// Whether removing `name`'s live link would remove a login no account
+/// stores: `name` is the active account and the live file holds one. A read
+/// error asks nothing here; the operation's hold reads again and fails closed.
+fn removes_unsaved_live_login(app: &App, name: &ProfileName) -> bool {
+    app.config().is_active(name) && crate::claude::live_login_would_be_lost(name).unwrap_or(false)
+}
+
+/// Open [`Modal::UnsavedLogin`] about `op` on `name` at once, with the live
+/// address blank: `/profile` is a network call, so the live login's own probe
+/// runs on a worker and lands through [`drain_unsaved_login_probe`].
+fn open_unsaved_login_question(app: &mut App, name: &ProfileName, op: UnsavedLoginOp) {
+    let live_file = crate::claude::read_live_login_file();
+    let live_file_seen = live_file.fingerprint;
+    let live = live_file.creds;
+    let seen = creds_fingerprint(live.as_ref());
+    app.unsaved_login_probe = app.unsaved_login_probe.wrapping_add(1);
+    let probe = app.unsaved_login_probe;
+    let tx = app.unsaved_login_probe_tx.clone();
+    spawn_worker(move || {
+        let _ = tx.send((probe, crate::actions::live_login_email(live.as_ref())));
+    });
+    let account_email = crate::actions::cached_account_email(name);
+    app.open_modal(Modal::UnsavedLogin(UnsavedLoginForm::new(
+        name.clone(),
+        op,
+        seen,
+        live_file_seen,
+        probe,
+        account_email,
+    )));
+}
+
+/// Fill each open [`Modal::UnsavedLogin`]'s live address from the probe that
+/// answers it; an answer for a question already closed is dropped.
+pub(crate) fn drain_unsaved_login_probe(app: &mut App) {
+    while let Ok((probe, email)) = app.unsaved_login_probe_rx.try_recv() {
+        for modal in &mut app.modals {
+            if let Modal::UnsavedLogin(form) = modal
+                && form.probe == probe
+            {
+                form.live_email = LiveEmail::Landed(email.clone());
+            }
+        }
+    }
+}
+
+/// [`Modal::UnsavedLogin`]: `↑`/`↓` pick (wrapping), `↵` answers the picked
+/// choice, `esc`/`q` cancel.
+fn handle_unsaved_login_key(app: &mut App, key: KeyEvent) {
+    let Some(Modal::UnsavedLogin(form)) = app.modals.last_mut() else {
+        return;
+    };
+    let last = UnsavedLoginChoice::ALL.len() - 1;
+    let choice = match key.code {
+        KeyCode::Up => {
+            form.cursor = if form.cursor == 0 {
+                last
+            } else {
+                form.cursor - 1
+            };
+            return;
+        }
+        KeyCode::Down => {
+            form.cursor = if form.cursor >= last {
+                0
+            } else {
+                form.cursor + 1
+            };
+            return;
+        }
+        KeyCode::Enter => UnsavedLoginChoice::ALL[form.cursor.min(last)],
+        KeyCode::Esc | KeyCode::Char('q') => UnsavedLoginChoice::Cancel,
+        _ => return,
+    };
+    let Some(Modal::UnsavedLogin(form)) = app.pop_modal() else {
+        return;
+    };
+    let UnsavedLoginForm {
+        name,
+        op,
+        seen,
+        live_file,
+        ..
+    } = form;
+    match choice {
+        UnsavedLoginChoice::Cancel => {}
+        UnsavedLoginChoice::Anyway => {
+            continue_unsaved_login_op(app, &name, op, UnsavedLoginAnswer::Discard(live_file));
+        }
+        UnsavedLoginChoice::SaveElsewhere => {
+            app.unsaved_login_resume = Some(UnsavedLoginResume {
+                name: name.clone(),
+                op,
+            });
+            open_divergence_target_picker(app, name.as_str(), seen);
+        }
+    }
+}
+
+/// Run `op` on `name` with `answer`.
+fn continue_unsaved_login_op(
+    app: &mut App,
+    name: &ProfileName,
+    op: UnsavedLoginOp,
+    answer: UnsavedLoginAnswer,
+) {
+    match op {
+        UnsavedLoginOp::Delete => delete_answered(app, name, answer),
+        UnsavedLoginOp::LogOut => log_out(app, name, answer),
+    }
+}
+
+/// A divergence save from `from` landed: the operation its question held goes
+/// on, asking again only if the live login is still one no account stores.
+fn resume_after_unsaved_login_save(app: &mut App, from: Option<&str>) {
+    let Some(from) = from else {
+        return;
+    };
+    if app
+        .unsaved_login_resume
+        .as_ref()
+        .is_some_and(|resume| resume.name.as_str() == from)
+        && let Some(resume) = app.unsaved_login_resume.take()
+    {
+        continue_unsaved_login_op(app, &resume.name, resume.op, UnsavedLoginAnswer::Unasked);
+    }
+}
+
+/// Drop a held operation whose save flow ended without a save: no modal of
+/// that flow is open and no capture probe or Keychain check it waits on runs.
+fn drop_ended_unsaved_login_resume(app: &mut App) {
+    if app.unsaved_login_resume.is_some()
+        && app.modals.is_empty()
+        && app.capture_probes_pending.load(Ordering::Acquire) == 0
+        && app.bare_item_checks.load(Ordering::Acquire) == 0
+    {
+        app.unsaved_login_resume = None;
+    }
 }
 
 /// How a delete worker ended.
@@ -30056,7 +30382,8 @@ enum DeleteRan {
 /// Run the delete on a worker: its rescue walks the account's dead runtime
 /// trees and can wait on another process's rescue lock, and the UI thread
 /// waits on neither. The outcome lands through [`drain_profile_delete`].
-fn finish_delete(app: &mut App, name: &ProfileName, force: bool) {
+/// `answer` is what the user said about an unsaved live login.
+fn finish_delete(app: &mut App, name: &ProfileName, force: bool, answer: UnsavedLoginAnswer) {
     if app.deleting.is_some() {
         app.toast(
             ToastKind::Info,
@@ -30079,6 +30406,7 @@ fn finish_delete(app: &mut App, name: &ProfileName, force: bool) {
             &BareItemWrite::Delete {
                 name: name.clone(),
                 force,
+                answer,
             },
         )
     } else {
@@ -30130,6 +30458,7 @@ fn finish_delete(app: &mut App, name: &ProfileName, force: bool) {
                                         &BareItemWrite::Delete {
                                             name: name.clone(),
                                             force,
+                                            answer,
                                         },
                                         notice,
                                     );
@@ -30145,6 +30474,7 @@ fn finish_delete(app: &mut App, name: &ProfileName, force: bool) {
                                     write: BareItemWrite::Delete {
                                         name: name.clone(),
                                         force,
+                                        answer,
                                     },
                                     outcome: BareItemOutcome::NeedsChoice {
                                         unplaced,
@@ -30170,6 +30500,7 @@ fn finish_delete(app: &mut App, name: &ProfileName, force: bool) {
                         force,
                         false,
                         &rotation,
+                        answer,
                     )
                 })
                 .map(|()| DeleteRan::Deleted)
@@ -30644,6 +30975,11 @@ pub(crate) fn drain_profile_delete(app: &mut App) {
                     app.reset_setup_detail_unless_on(held.as_ref());
                 }
                 app.toast(ToastKind::Success, format!("deleted '{name}'"));
+            }
+            // A login landed after the question, or with none asked: ask
+            // about it.
+            DeleteResult::Ran(name, Err(e)) if e.downcast_ref::<UnsavedLiveLogin>().is_some() => {
+                open_unsaved_login_question(app, &name, UnsavedLoginOp::Delete);
             }
             DeleteResult::Ran(_, Err(e)) => {
                 app.toast(
@@ -32959,6 +33295,7 @@ fn run_capture_overwrite(
                 app.refresh_unsaved_live_login();
             }
             app.toast(ToastKind::Success, copy.success(&name));
+            resume_after_unsaved_login_save(app, from_divergence.as_deref());
         }
         Err(e) => match chain_held_skipped(copy.verb(), &e) {
             Some(skipped) => app.toast(ToastKind::Warning, skipped),
@@ -32971,6 +33308,71 @@ fn run_capture_overwrite(
                 ),
             ),
         },
+    }
+}
+
+/// Setup's `log out` past whatever `answer` says about an unsaved live login.
+/// OAuth accounts drop the whole login; API accounts drop only the api key,
+/// keeping the base-url shell and the live file. So do proxy accounts, whose
+/// stored chain stays. With nothing asked, an OAuth log out of the active
+/// account that would remove a login no account stores asks first
+/// ([`Modal::UnsavedLogin`]), before the bare-item settle.
+fn log_out(app: &mut App, name: &ProfileName, answer: UnsavedLoginAnswer) {
+    let is_oauth = app
+        .config()
+        .find(name)
+        .map(|p| p.login_is_oauth())
+        .unwrap_or(true)
+        && crate::profile::stored_proxy_claim_failing_closed(name)
+            == crate::profile::ProxyClaim::None;
+    if is_oauth && answer == UnsavedLoginAnswer::Unasked && removes_unsaved_live_login(app, name) {
+        open_unsaved_login_question(app, name, UnsavedLoginOp::LogOut);
+        return;
+    }
+    // Logging the active profile out signs the live slot out.
+    let _placed = if app.config().is_active(name) {
+        let Some(placed) = bare_item_gate(
+            app,
+            BareItemWrite::BlankCredentials(name.clone(), answer),
+            false,
+        ) else {
+            return;
+        };
+        Some(placed)
+    } else {
+        None
+    };
+    let result = {
+        let mut cfg = app.config();
+        if is_oauth {
+            clear_profile_credentials(&mut cfg, name, answer)
+        } else {
+            clear_profile_api_key(&mut cfg, name)
+        }
+    };
+    match result {
+        Ok(()) => {
+            app.refresh_tokens();
+            // No leg ever fetches a keyless profile, so a stale
+            // `[ key rejected ]` verdict would render forever — the drain
+            // forgets the changed provider half with the credential.
+            app.apply_forgets();
+            app.refresh_unsaved_live_login();
+            app.toast(ToastKind::Success, format!("logged out of '{name}'"));
+        }
+        // A login landed after the question, or with none asked: ask about it.
+        Err(e) if e.downcast_ref::<UnsavedLiveLogin>().is_some() => {
+            open_unsaved_login_question(app, name, UnsavedLoginOp::LogOut);
+        }
+        Err(e) => {
+            app.toast(
+                ToastKind::Danger,
+                format!(
+                    "log out failed\n{}",
+                    escape_control(&error_toast_detail(&e))
+                ),
+            );
+        }
     }
 }
 
@@ -33090,6 +33492,7 @@ fn run_confirm_action(app: &mut App, action: ConfirmAction) {
                         ToastKind::Success,
                         format!("saved the login into '{name}', now active"),
                     );
+                    resume_after_unsaved_login_save(app, Some(from.as_str()));
                 }
                 Err(e) => app.toast(
                     ToastKind::Danger,
@@ -33301,55 +33704,7 @@ fn run_confirm_action(app: &mut App, action: ConfirmAction) {
             }
         }
         ConfirmAction::BlankCredentials(name) => {
-            let name = ProfileName::from(name);
-            // Logging the active profile out signs the live slot out.
-            let _placed = if app.config().is_active(&name) {
-                let Some(placed) = bare_item_gate(
-                    app,
-                    BareItemWrite::BlankCredentials(name.to_string()),
-                    false,
-                ) else {
-                    return;
-                };
-                Some(placed)
-            } else {
-                None
-            };
-            let result = {
-                let mut cfg = app.config();
-                // OAuth accounts drop the whole login; API accounts drop only
-                // the api key, keeping the base-url shell. So do proxy accounts,
-                // whose stored chain stays.
-                let is_oauth = cfg.find(&name).map(|p| p.login_is_oauth()).unwrap_or(true)
-                    && crate::profile::stored_proxy_claim_failing_closed(&name)
-                        == crate::profile::ProxyClaim::None;
-                if is_oauth {
-                    clear_profile_credentials(&mut cfg, &name)
-                } else {
-                    clear_profile_api_key(&mut cfg, &name)
-                }
-            };
-            match result {
-                Ok(()) => {
-                    app.refresh_tokens();
-                    // No leg ever fetches a keyless profile, so a stale
-                    // `[ key rejected ]` verdict would render forever — the
-                    // drain forgets the changed provider half with the
-                    // credential.
-                    app.apply_forgets();
-                    app.refresh_unsaved_live_login();
-                    app.toast(ToastKind::Success, format!("logged out of '{name}'"));
-                }
-                Err(e) => {
-                    app.toast(
-                        ToastKind::Danger,
-                        format!(
-                            "log out failed\n{}",
-                            escape_control(&error_toast_detail(&e))
-                        ),
-                    );
-                }
-            }
+            log_out(app, &ProfileName::from(name), UnsavedLoginAnswer::Unasked);
         }
         ConfirmAction::RestartLogin(name, is_new) => start_login(app, name, is_new),
         ConfirmAction::CaptureOverMintStash(snapshot) => {
@@ -33367,8 +33722,8 @@ fn run_confirm_action(app: &mut App, action: ConfirmAction) {
             cancel_staged_new_login(app);
             set_account_type(app, next);
         }
-        ConfirmAction::DeleteLiveSession(name) => {
-            finish_delete(app, &ProfileName::from(name), true)
+        ConfirmAction::DeleteLiveSession(name, answer) => {
+            finish_delete(app, &ProfileName::from(name), true, answer);
         }
         ConfirmAction::AddChainCandidate(name) => commit_chain_add(app, &ProfileName::from(name)),
         ConfirmAction::OverwritePreset(preset, source) => save_preset_from(app, &source, &preset),
@@ -34331,6 +34686,7 @@ fn commit_capture_name(
             app.apply_forgets();
             app.refresh_unsaved_live_login();
             app.toast(ToastKind::Success, format!("captured '{name}'"));
+            resume_after_unsaved_login_save(app, from_divergence.as_deref());
         }
         Err(e) => match chain_held_skipped("capture", &e) {
             Some(skipped) => app.toast(ToastKind::Warning, skipped),
@@ -34928,6 +35284,8 @@ pub(crate) fn on_tick(app: &mut App) {
     drain_unsaved_live_login(app);
     drain_capture_login(app);
     drain_capture_probe(app);
+    drain_unsaved_login_probe(app);
+    drop_ended_unsaved_login_resume(app);
 
     refresh_shunt_mark(app);
     if app.reload_if_state_changed() {

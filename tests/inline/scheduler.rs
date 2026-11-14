@@ -12790,7 +12790,14 @@ fn delete_profile_like_clauth(config: &crate::profile::ConfigHandle, name: &str)
     let rotation =
         crate::actions::rotation_guard_for_mutation(&name).expect("uncontended rotation lock");
     let mut cfg = config.lock().unwrap();
-    crate::actions::delete_profile(&mut cfg, &name, false, &rotation).expect("delete");
+    crate::actions::delete_profile(
+        &mut cfg,
+        &name,
+        false,
+        &rotation,
+        crate::actions::UnsavedLoginAnswer::Unasked,
+    )
+    .expect("delete");
 }
 
 /// A row this clauth wrote records its boot transport, and the leg judges
@@ -27095,6 +27102,7 @@ fn a_refused_rotation_persist_on_a_cleared_login_drops_the_token_list_entry() {
             crate::actions::clear_profile_credentials(
                 &mut cfg,
                 &crate::profile::ProfileName::from(name),
+                crate::actions::UnsavedLoginAnswer::Unasked,
             )
             .expect("blank the login");
             (
@@ -27546,8 +27554,12 @@ fn a_kick_refused_on_a_cleared_login_drops_the_entry_through_run_fetch() {
     let (base, server) = crate::testutil::serve_endpoints(6, move |path, _| {
         if path.starts_with("/v1/oauth/token") {
             let mut cfg = crate::profile::load_config().expect("load config");
-            crate::actions::clear_profile_credentials(&mut cfg, &chain_pn(name))
-                .expect("blank the login");
+            crate::actions::clear_profile_credentials(
+                &mut cfg,
+                &chain_pn(name),
+                crate::actions::UnsavedLoginAnswer::Unasked,
+            )
+            .expect("blank the login");
             (200, CHAIN_MINTED.to_string())
         } else if path.starts_with("/v1/messages") {
             (401, r#"{"error":"unauthorized"}"#.to_string())

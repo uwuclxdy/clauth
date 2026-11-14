@@ -7225,7 +7225,7 @@ fn perform_delete_with_live_session_arms_a_confirm_modal() {
         })
         .expect("a live session arms a confirm modal");
     assert!(
-        matches!(&confirm.on_confirm, ConfirmAction::DeleteLiveSession(n) if n == "busy"),
+        matches!(&confirm.on_confirm, ConfirmAction::DeleteLiveSession(n, _) if n == "busy"),
         "the confirm carries the delete-live-session action for the right profile"
     );
 
@@ -7354,6 +7354,792 @@ fn a_tui_delete_of_an_account_whose_config_cannot_be_classified_is_refused() {
         "(the danger toasts, the account kept, its store, its config.toml) for a directory and \
          a noted header"
     );
+}
+
+/// `a` active with a stored login, the live file holding a fresh `/login` no
+/// store holds, every endpoint on a loopback stub whose `/profile` names
+/// `b@example.com`. Returns the app (its state saved to disk, as the delete
+/// and the log out read it fresh), the stub's guard, the live file's path and
+/// its bytes.
+fn unsaved_live_login_app(
+    home: &crate::testutil::HomeSandbox,
+) -> (
+    App,
+    crate::testutil::EndpointSandbox<'_>,
+    std::path::PathBuf,
+    Vec<u8>,
+) {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let (base, _served) = crate::testutil::serve_endpoints(16, |path, _| {
+        if path.starts_with("/api/oauth/profile") {
+            (
+                200,
+                r#"{"account":{"uuid":"u-live","email":"b@example.com"}}"#.to_string(),
+            )
+        } else {
+            (404, String::new())
+        }
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(home, &base);
+    crate::testutil::register_names(&["a"]);
+    let mut a = Profile::new("a".to_string(), None, None);
+    a.credentials = Some(login_creds("rt-stored"));
+    crate::profile::save_profile(&a).expect("store a's login");
+    let state = AppState {
+        profiles: vec![ProfileName::from("a")],
+        active_profile: Some(ProfileName::from("a")),
+        preset_binds_offered: Some(crate::presets::builtin_binds_digest()),
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("activate a");
+    crate::testutil::write_live_creds(&crate::testutil::oauth_pair("at-fresh"));
+    assert!(
+        crate::claude::live_diverged_and_unsaved(&ProfileName::from("a"))
+            .expect("classify the live login"),
+        "fixture control: the live login is one no store holds"
+    );
+    let live = crate::profile::claude_dir()
+        .expect("claude dir")
+        .join(".credentials.json");
+    let bytes = std::fs::read(&live).expect("read the live file");
+    let app = App::new(AppConfig {
+        state,
+        profiles: vec![a],
+    });
+    (app, endpoints, live, bytes)
+}
+
+/// A TUI delete of the active account while the live file holds a login no
+/// account stores asks first (`UNSAVED LOGIN`) instead of removing that
+/// login's only copy: nothing is deleted while the question is open.
+#[test]
+fn deleting_the_active_account_over_an_unsaved_login_asks_first() {
+    use super::perform_delete;
+    let home = crate::testutil::HomeSandbox::new();
+    let (mut app, _endpoints, live, before) = unsaved_live_login_app(&home);
+
+    perform_delete(&mut app, &crate::profile::ProfileName::from("a"));
+    drain_delete(&mut app);
+
+    assert_eq!(
+        std::fs::read(&live).ok(),
+        Some(before),
+        "the live file keeps the unsaved login"
+    );
+    assert!(
+        app.config()
+            .find(&crate::profile::ProfileName::from("a"))
+            .is_some(),
+        "the account stays while the question is open"
+    );
+    for needle in [
+        "UNSAVED LOGIN",
+        "deleting 'a' removes it.",
+        "save it to another account…",
+        "delete anyway",
+        "leave everything as it is",
+    ] {
+        assert!(renders(&app, needle), "the question shows {needle:?}");
+    }
+}
+
+/// A TUI log out of the active account while the live file holds a login no
+/// account stores asks first (`UNSAVED LOGIN`): the stored login and the live
+/// file both stay while the question is open.
+#[test]
+fn logging_out_the_active_account_over_an_unsaved_login_asks_first() {
+    use super::{ConfirmAction, run_confirm_action};
+    let home = crate::testutil::HomeSandbox::new();
+    let (mut app, _endpoints, live, before) = unsaved_live_login_app(&home);
+
+    run_confirm_action(&mut app, ConfirmAction::BlankCredentials("a".into()));
+
+    assert_eq!(
+        std::fs::read(&live).ok(),
+        Some(before),
+        "the live file keeps the unsaved login"
+    );
+    assert!(
+        crate::profile::load_profile(&crate::profile::ProfileName::from("a"))
+            .expect("reload a")
+            .credentials
+            .is_some(),
+        "a's stored login stays while the question is open"
+    );
+    for needle in [
+        "UNSAVED LOGIN",
+        "logging out 'a' removes it.",
+        "save it to another account…",
+        "log out anyway",
+        "leave everything as it is",
+    ] {
+        assert!(renders(&app, needle), "the question shows {needle:?}");
+    }
+}
+
+/// `a` active with NO stored login, the live file holding a first `/login` no
+/// store holds. Same stub and guards as [`unsaved_live_login_app`].
+fn first_login_app(
+    home: &crate::testutil::HomeSandbox,
+) -> (
+    App,
+    crate::testutil::EndpointSandbox<'_>,
+    std::path::PathBuf,
+    Vec<u8>,
+) {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let (base, _served) = crate::testutil::serve_endpoints(16, |path, _| {
+        if path.starts_with("/api/oauth/profile") {
+            (
+                200,
+                r#"{"account":{"uuid":"u-live","email":"b@example.com"}}"#.to_string(),
+            )
+        } else {
+            (404, String::new())
+        }
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(home, &base);
+    crate::testutil::register_names(&["a"]);
+    let a = Profile::new("a".to_string(), None, None);
+    crate::profile::save_profile(&a).expect("store a");
+    let state = AppState {
+        profiles: vec![ProfileName::from("a")],
+        active_profile: Some(ProfileName::from("a")),
+        preset_binds_offered: Some(crate::presets::builtin_binds_digest()),
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("activate a");
+    crate::testutil::write_live_creds(&crate::testutil::oauth_pair("at-fresh"));
+    assert!(
+        crate::claude::is_first_login(&ProfileName::from("a")).expect("classify the first login"),
+        "fixture control: the live file holds a first login"
+    );
+    let live = crate::profile::claude_dir()
+        .expect("claude dir")
+        .join(".credentials.json");
+    let bytes = std::fs::read(&live).expect("read the live file");
+    let app = App::new(AppConfig {
+        state,
+        profiles: vec![a],
+    });
+    (app, endpoints, live, bytes)
+}
+
+/// A first login is no exemption for a delete: no switch follows to adopt it,
+/// so the TUI asks before removing its only copy.
+#[test]
+fn deleting_the_active_account_over_a_first_login_asks_first() {
+    use super::perform_delete;
+    let home = crate::testutil::HomeSandbox::new();
+    let (mut app, _endpoints, live, before) = first_login_app(&home);
+
+    perform_delete(&mut app, &ProfileName::from("a"));
+    drain_delete(&mut app);
+
+    assert_eq!(
+        std::fs::read(&live).ok(),
+        Some(before),
+        "the live file keeps the first login"
+    );
+    assert!(
+        app.config().find(&ProfileName::from("a")).is_some(),
+        "the account stays while the question is open"
+    );
+    assert!(unsaved_question_open(&app), "the question opens");
+}
+
+/// A first login is no exemption for a log out either.
+#[test]
+fn logging_out_the_active_account_over_a_first_login_asks_first() {
+    use super::{ConfirmAction, run_confirm_action};
+    let home = crate::testutil::HomeSandbox::new();
+    let (mut app, _endpoints, live, before) = first_login_app(&home);
+
+    run_confirm_action(&mut app, ConfirmAction::BlankCredentials("a".into()));
+
+    assert_eq!(
+        std::fs::read(&live).ok(),
+        Some(before),
+        "the live file keeps the first login"
+    );
+    assert!(unsaved_question_open(&app), "the question opens");
+}
+
+/// Logging out an account that is not active clears no live login, so an
+/// unsaved one does not make it ask.
+#[test]
+fn logging_out_an_inactive_account_asks_nothing() {
+    use super::{ConfirmAction, run_confirm_action};
+    use crate::profile::{Profile, load_app_state, save_app_state};
+    let home = crate::testutil::HomeSandbox::new();
+    let (mut app, _endpoints, live, before) = unsaved_live_login_app(&home);
+    let mut b = Profile::new("b".to_string(), None, None);
+    b.credentials = Some(crate::testutil::oauth_pair("at-b"));
+    crate::profile::save_profile(&b).expect("save b");
+    crate::testutil::register_names(&["b"]);
+    app.config().profiles.push(b);
+    let mut state = load_app_state().expect("state");
+    state.profiles.push(ProfileName::from("b"));
+    save_app_state(&state).expect("b joins the roster");
+
+    run_confirm_action(&mut app, ConfirmAction::BlankCredentials("b".into()));
+
+    assert!(!unsaved_question_open(&app), "nothing asked");
+    assert_eq!(
+        std::fs::read(&live).ok(),
+        Some(before),
+        "the live file is untouched"
+    );
+    assert!(
+        crate::profile::load_profile(&ProfileName::from("b"))
+            .expect("reload b")
+            .credentials
+            .is_none(),
+        "b's login is gone"
+    );
+}
+
+/// A capture probe worker that panics still clears the count a held
+/// `save it to another account…` waits on, so the tick drops the held op
+/// rather than firing it at a later divergence save.
+#[test]
+fn a_panicking_capture_probe_drops_a_held_unsaved_login_resume() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let _home = crate::testutil::HomeSandbox::new();
+    crate::testutil::register_names(&["a"]);
+    let mut a = Profile::new("a".to_string(), None, None);
+    a.credentials = Some(crate::testutil::oauth_pair("at-stored"));
+    crate::profile::save_profile(&a).expect("store a's login");
+    let state = AppState {
+        profiles: vec![ProfileName::from("a")],
+        active_profile: Some(ProfileName::from("a")),
+        preset_binds_offered: Some(crate::presets::builtin_binds_digest()),
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("activate a");
+    crate::testutil::write_live_creds(&crate::testutil::oauth_pair("at-fresh"));
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![a],
+    });
+    app.unsaved_login_resume = Some(super::UnsavedLoginResume {
+        name: ProfileName::from("a"),
+        op: crate::actions::UnsavedLoginOp::Delete,
+    });
+
+    let workers_before = super::TEST_WORKERS
+        .lock()
+        .map(|workers| workers.len())
+        .unwrap_or_default();
+    // No endpoint stub: the test build's resolver panics inside the probe.
+    super::spawn_capture_probe(
+        &mut app,
+        crate::actions::AccountIdMatch {
+            owner: ProfileName::from("a"),
+            account: crate::profile::AccountId::from("u-a"),
+        },
+        crate::actions::capture_snapshot_from_outcome(login_outcome("rt-live", Some("u-a"))),
+        super::CaptureOrigin::NewForm,
+    );
+    // The registry push happens before the spawn returns, so this cannot race
+    // the worker's own exit (the count can drop before the test reads it).
+    assert_eq!(
+        super::TEST_WORKERS
+            .lock()
+            .map(|workers| workers.len())
+            .unwrap_or_default(),
+        workers_before + 1,
+        "the probe spawned a worker"
+    );
+    super::join_test_workers();
+    assert_eq!(
+        app.capture_probes_pending.load(Ordering::Acquire),
+        0,
+        "the worker's guard clears the count on unwind"
+    );
+    assert_eq!(
+        app.capture_probe_rx.try_recv().err(),
+        Some(std::sync::mpsc::TryRecvError::Empty),
+        "the panicking probe delivered no answer"
+    );
+    super::drop_ended_unsaved_login_resume(&mut app);
+
+    assert!(
+        app.unsaved_login_resume.is_none(),
+        "the tick drops the held operation"
+    );
+}
+
+/// A probe that sent its answer and exited keeps the count up until the drain
+/// receives that answer: a tick whose drain ran before the send must not drop a
+/// held `save it to another account…` op.
+#[test]
+fn a_sent_capture_probe_keeps_a_held_unsaved_login_resume_until_its_answer_lands() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _served) = crate::testutil::serve_endpoints(2, |path, _| {
+        if path.starts_with("/api/oauth/profile") {
+            (200, r#"{"account":{"uuid":"u-a"}}"#.to_string())
+        } else {
+            (404, String::new())
+        }
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    crate::testutil::register_names(&["a"]);
+    let mut a = Profile::new("a".to_string(), None, None);
+    a.credentials = Some(crate::testutil::oauth_pair("at-stored"));
+    crate::profile::save_profile(&a).expect("store a's login");
+    let state = AppState {
+        profiles: vec![ProfileName::from("a")],
+        active_profile: Some(ProfileName::from("a")),
+        preset_binds_offered: Some(crate::presets::builtin_binds_digest()),
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("activate a");
+    crate::testutil::write_live_creds(&crate::testutil::oauth_pair("at-fresh"));
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![a],
+    });
+    app.unsaved_login_resume = Some(super::UnsavedLoginResume {
+        name: ProfileName::from("a"),
+        op: crate::actions::UnsavedLoginOp::Delete,
+    });
+
+    super::spawn_capture_probe(
+        &mut app,
+        crate::actions::AccountIdMatch {
+            owner: ProfileName::from("a"),
+            account: crate::profile::AccountId::from("u-a"),
+        },
+        crate::actions::capture_snapshot_from_outcome(login_outcome("rt-live", Some("u-a"))),
+        super::CaptureOrigin::NewForm,
+    );
+    // The worker sent and exited, and the tick's drain has already run empty:
+    // only the receive is still to come.
+    super::join_test_workers();
+
+    super::drop_ended_unsaved_login_resume(&mut app);
+    assert!(
+        app.unsaved_login_resume.is_some(),
+        "a sent answer keeps the held operation alive until the drain receives it"
+    );
+
+    super::drain_capture_probe(&mut app);
+    assert_eq!(
+        app.capture_probes_pending.load(Ordering::Acquire),
+        0,
+        "the drain takes the count down with the answer"
+    );
+    assert!(
+        app.unsaved_login_resume.is_some(),
+        "the answer's question keeps the held operation"
+    );
+}
+
+/// Cache `address` as `name`'s `/profile` address, read for the account its
+/// anchor names.
+fn cache_login_email(name: &str, address: &str) {
+    let name = ProfileName::from(name);
+    let account = crate::profile::AccountId::from(format!("u-{name}"));
+    crate::profile_cache::write_profile_cache(
+        &name,
+        crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        &account,
+    );
+    crate::profile_cache::write_profile_cache(
+        &name,
+        crate::profile_cache::PROFILE_FETCHED_CACHE_FILE,
+        &1_u64,
+    );
+    crate::profile_cache::write_profile_cache(
+        &name,
+        crate::profile_cache::USAGE_CACHE_FILE,
+        &crate::usage::UsageInfo {
+            plan: Some(crate::usage::PlanInfo {
+                email: Some(crate::usage::AccountEmail {
+                    address: address.to_string(),
+                    account,
+                }),
+                ..crate::usage::PlanInfo::default()
+            }),
+            ..crate::usage::UsageInfo::default()
+        },
+    );
+}
+
+/// Every non-blank cell run between two `│` borders on screen, trimmed: a
+/// modal row's interior is one whole entry.
+fn bordered_segments(app: &App) -> Vec<String> {
+    render_rows(app)
+        .iter()
+        .flat_map(|row| {
+            row.split('│')
+                .map(|s| s.trim().to_string())
+                .collect::<Vec<_>>()
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn press(app: &mut App, code: ratatui::crossterm::event::KeyCode) {
+    super::handle_key(app, crate::testutil::key(code));
+}
+
+fn unsaved_question_open(app: &App) -> bool {
+    matches!(app.modals.last(), Some(super::Modal::UnsavedLogin(_)))
+}
+
+/// The question opens with the live address blank and fills it once the live
+/// login's own `/profile` probe lands; both labels pad to `live login` plus two.
+#[test]
+fn the_unsaved_login_question_fills_the_live_address_once_its_probe_lands() {
+    let home = crate::testutil::HomeSandbox::new();
+    let (mut app, _endpoints, _live, _before) = unsaved_live_login_app(&home);
+    cache_login_email("a", "a@example.com");
+
+    super::perform_delete(&mut app, &ProfileName::from("a"));
+
+    let segments = bordered_segments(&app);
+    for row in ["live login", "'a'         a@example.com"] {
+        assert!(
+            segments.iter().any(|s| s == row),
+            "before the probe: {row:?} in {segments:?}"
+        );
+    }
+    super::join_test_workers();
+    super::drain_unsaved_login_probe(&mut app);
+    let segments = bordered_segments(&app);
+    for row in [
+        "live login  b@example.com",
+        "'a'         a@example.com",
+        "❯ save it to another account…",
+        "delete anyway  the unsaved login is lost for good",
+        "cancel         leave everything as it is",
+    ] {
+        assert!(
+            segments.iter().any(|s| s == row),
+            "after the probe: {row:?} in {segments:?}"
+        );
+    }
+}
+
+/// The log out's rows: `log out anyway` widens the description column, and
+/// `cancel` pads to it.
+#[test]
+fn the_log_out_question_pads_its_rows_past_log_out_anyway() {
+    let home = crate::testutil::HomeSandbox::new();
+    let (mut app, _endpoints, _live, _before) = unsaved_live_login_app(&home);
+
+    super::run_confirm_action(&mut app, super::ConfirmAction::BlankCredentials("a".into()));
+
+    let segments = bordered_segments(&app);
+    for row in [
+        "log out anyway  the unsaved login is lost for good",
+        "cancel          leave everything as it is",
+    ] {
+        assert!(segments.iter().any(|s| s == row), "{row:?} in {segments:?}");
+    }
+}
+
+/// A probe that learned no address and an account with none on record both
+/// read `unknown`; a name wider than `live login` widens both labels.
+#[test]
+fn the_unsaved_login_rows_read_unknown_and_widen_past_a_long_name() {
+    let _home = crate::testutil::HomeSandbox::new();
+    for (name, live, account, rows) in [
+        (
+            "a",
+            None,
+            None,
+            ["live login  unknown", "'a'         unknown"],
+        ),
+        (
+            "longer-name",
+            Some("b@example.com"),
+            Some("a@example.com"),
+            [
+                "live login     b@example.com",
+                "'longer-name'  a@example.com",
+            ],
+        ),
+    ] {
+        let mut app = bare_app();
+        app.open_modal(super::Modal::UnsavedLogin(super::UnsavedLoginForm {
+            live_email: super::LiveEmail::Landed(live.map(str::to_string)),
+            ..super::UnsavedLoginForm::new(
+                ProfileName::from(name),
+                crate::actions::UnsavedLoginOp::Delete,
+                None,
+                None,
+                0,
+                account.map(str::to_string),
+            )
+        }));
+        let segments = bordered_segments(&app);
+        for row in rows {
+            assert!(segments.iter().any(|s| s == row), "{row:?} in {segments:?}");
+        }
+    }
+}
+
+/// `delete anyway` deletes the account and the unsaved login with it.
+#[test]
+fn delete_anyway_deletes_the_account_and_the_unsaved_login() {
+    use ratatui::crossterm::event::KeyCode;
+    let home = crate::testutil::HomeSandbox::new();
+    let (mut app, _endpoints, live, _before) = unsaved_live_login_app(&home);
+    super::perform_delete(&mut app, &ProfileName::from("a"));
+
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    drain_delete(&mut app);
+
+    assert!(live.symlink_metadata().is_err(), "the live file is gone");
+    assert!(
+        app.config().find(&ProfileName::from("a")).is_none(),
+        "the account is gone"
+    );
+}
+
+/// `log out anyway` logs the account out and removes the unsaved login.
+#[test]
+fn log_out_anyway_logs_out_and_removes_the_unsaved_login() {
+    use ratatui::crossterm::event::KeyCode;
+    let home = crate::testutil::HomeSandbox::new();
+    let (mut app, _endpoints, live, _before) = unsaved_live_login_app(&home);
+    super::run_confirm_action(&mut app, super::ConfirmAction::BlankCredentials("a".into()));
+
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+
+    assert!(live.symlink_metadata().is_err(), "the live file is gone");
+    assert!(
+        crate::profile::load_profile(&ProfileName::from("a"))
+            .expect("reload a")
+            .credentials
+            .is_none(),
+        "a is logged out"
+    );
+}
+
+/// `cancel` and `esc` close the question and keep both the account's login
+/// and the unsaved one, for the delete and the log out alike.
+#[test]
+fn cancel_and_esc_keep_the_account_and_the_unsaved_login() {
+    use ratatui::crossterm::event::KeyCode;
+    for keys in [
+        &[KeyCode::Down, KeyCode::Down, KeyCode::Enter][..],
+        &[KeyCode::Esc][..],
+    ] {
+        for log_out in [false, true] {
+            let home = crate::testutil::HomeSandbox::new();
+            let (mut app, _endpoints, live, before) = unsaved_live_login_app(&home);
+            if log_out {
+                super::run_confirm_action(
+                    &mut app,
+                    super::ConfirmAction::BlankCredentials("a".into()),
+                );
+            } else {
+                super::perform_delete(&mut app, &ProfileName::from("a"));
+            }
+
+            for &key in keys {
+                press(&mut app, key);
+            }
+            drain_delete(&mut app);
+
+            let case = format!("keys {keys:?}, log out {log_out}");
+            assert!(!unsaved_question_open(&app), "{case}: the question closed");
+            assert_eq!(
+                std::fs::read(&live).ok(),
+                Some(before),
+                "{case}: the live file keeps the unsaved login"
+            );
+            assert!(
+                crate::profile::load_profile(&ProfileName::from("a"))
+                    .expect("reload a")
+                    .credentials
+                    .is_some(),
+                "{case}: a keeps its account and stored login"
+            );
+        }
+    }
+}
+
+/// The question comes before the live-session confirm, and `delete anyway`
+/// carries its answer into it: confirming deletes the account and the login.
+#[test]
+fn the_unsaved_login_question_comes_before_the_live_session_confirm() {
+    use ratatui::crossterm::event::KeyCode;
+    let home = crate::testutil::HomeSandbox::new();
+    let (mut app, _endpoints, live, _before) = unsaved_live_login_app(&home);
+    let _session = crate::testutil::arm_live_session(home.home(), "a");
+
+    super::perform_delete(&mut app, &ProfileName::from("a"));
+    assert!(unsaved_question_open(&app), "the question asks first");
+    assert_eq!(app.modals.len(), 1, "nothing else is open beneath it");
+
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    let action = match app.modals.last() {
+        Some(super::Modal::Confirm(state)) => state.on_confirm.clone(),
+        _ => panic!("the live-session confirm follows the answer"),
+    };
+    assert!(
+        matches!(
+            &action,
+            super::ConfirmAction::DeleteLiveSession(n, crate::actions::UnsavedLoginAnswer::Discard(_))
+                if n == "a"
+        ),
+        "the confirm carries the answer"
+    );
+    app.pop_modal();
+    super::run_confirm_action(&mut app, action);
+    drain_delete(&mut app);
+
+    assert!(live.symlink_metadata().is_err(), "the live file is gone");
+    assert!(
+        app.config().find(&ProfileName::from("a")).is_none(),
+        "the account is gone"
+    );
+}
+
+/// A `/login` landing while the question was open is one the answer never
+/// covered: the delete keeps it and the question asks about it again.
+#[test]
+fn an_answer_for_a_login_replaced_meanwhile_asks_again() {
+    use ratatui::crossterm::event::KeyCode;
+    let home = crate::testutil::HomeSandbox::new();
+    let (mut app, _endpoints, live, _before) = unsaved_live_login_app(&home);
+    super::perform_delete(&mut app, &ProfileName::from("a"));
+    write_live_creds(&crate::testutil::oauth_pair("at-later"));
+    let later = std::fs::read(&live).expect("read the later login");
+
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    drain_delete(&mut app);
+
+    assert_eq!(
+        std::fs::read(&live).ok(),
+        Some(later),
+        "the later login stays"
+    );
+    assert!(
+        app.config().find(&ProfileName::from("a")).is_some(),
+        "the account stays"
+    );
+    assert!(unsaved_question_open(&app), "the question asks again");
+}
+
+/// `save it to another account…` opens the divergence picker; saving into a
+/// new account there lets the delete go on, and the new account holds the
+/// login.
+#[test]
+fn save_elsewhere_saves_the_login_then_the_delete_goes_on() {
+    use crate::profile::Profile;
+    use ratatui::crossterm::event::KeyCode;
+    let home = crate::testutil::HomeSandbox::new();
+    let (mut app, _endpoints, _live, _before) = unsaved_live_login_app(&home);
+    let other = Profile::new("c".to_string(), None, None);
+    crate::profile::save_profile(&other).expect("save c");
+    crate::testutil::register_names(&["c"]);
+    app.config().profiles.push(other);
+    let asked = crate::claude::live_creds_fingerprint();
+    super::perform_delete(&mut app, &ProfileName::from("a"));
+
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(app.modals.last(), Some(super::Modal::DivergenceTarget(_))),
+        "the picker opens"
+    );
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('b'));
+    press(&mut app, KeyCode::Enter);
+    drain_delete(&mut app);
+
+    assert!(
+        app.config().find(&ProfileName::from("a")).is_none(),
+        "the delete went on"
+    );
+    assert_eq!(
+        crate::profile::load_profile(&ProfileName::from("b"))
+            .expect("load b")
+            .credentials
+            .as_ref()
+            .and_then(|c| c.refresh_token().map(str::to_string)),
+        Some("at-fresh-refresh".to_string()),
+        "b holds the saved login"
+    );
+    assert_eq!(
+        crate::claude::live_creds_fingerprint(),
+        asked,
+        "the live login is the one saved"
+    );
+}
+
+/// The near misses the question must let through: a delete that removes no
+/// login no account stores asks nothing.
+#[test]
+fn a_delete_that_loses_no_login_asks_nothing() {
+    type Pose = fn();
+    let poses: [(&str, &str, Pose); 4] = [
+        ("the live link intact", "a", || {
+            std::fs::remove_file(crate::claude::claude_credentials_path().expect("live path"))
+                .expect("drop the unsaved login");
+            crate::claude::link_profile_credentials(&ProfileName::from("a")).expect("link a");
+        }),
+        ("a login c stores", "a", || {
+            let held = crate::testutil::oauth_pair("at-c");
+            let mut c = crate::profile::Profile::new("c".to_string(), None, None);
+            c.credentials = Some(held.clone());
+            crate::profile::save_profile(&c).expect("save c");
+            crate::testutil::register_names(&["c"]);
+            write_live_creds(&held);
+        }),
+        ("a logged-out shell", "a", || {
+            write_live_creds(&crate::profile::ClaudeCredentials {
+                claude_ai_oauth: Some(crate::profile::OAuthToken {
+                    access_token: String::new(),
+                    refresh_token: Some(String::new()),
+                    expires_at: None,
+                    scopes: None,
+                    subscription_type: None,
+                    ..crate::profile::OAuthToken::default_extra()
+                }),
+            });
+        }),
+        ("an account that is not active", "c", || {
+            let mut c = crate::profile::Profile::new("c".to_string(), None, None);
+            c.credentials = Some(crate::testutil::oauth_pair("at-c"));
+            crate::profile::save_profile(&c).expect("save c");
+            crate::testutil::register_names(&["c"]);
+            assert!(
+                crate::claude::live_diverged_and_unsaved(&ProfileName::from("c"))
+                    .expect("classify the live login"),
+                "fixture control: were c active, the live login would be unsaved"
+            );
+        }),
+    ];
+    for (pose_name, target, pose) in poses {
+        let home = crate::testutil::HomeSandbox::new();
+        let (mut app, _endpoints, _live, _before) = unsaved_live_login_app(&home);
+        pose();
+        if let Ok(c) = crate::profile::load_profile(&ProfileName::from("c")) {
+            app.config().profiles.push(c);
+        }
+        assert!(
+            target != "a"
+                || !crate::claude::live_diverged_and_unsaved(&ProfileName::from("a"))
+                    .expect("classify the live login"),
+            "{pose_name}: fixture control, nothing unsaved"
+        );
+
+        super::perform_delete(&mut app, &ProfileName::from(target));
+
+        assert!(!unsaved_question_open(&app), "{pose_name}: nothing asked");
+        drain_delete(&mut app);
+    }
 }
 
 /// A TUI delete refused because a runtime tree's supervisor outlives its stop
@@ -63780,8 +64566,14 @@ fn n24_name(name: &str) -> crate::profile::ProfileName {
 /// Deletes `name` through the production delete, under its rotation guard.
 fn n24_delete(app: &App, name: &str) {
     let guard = crate::actions::rotation_guard_for_mutation(&n24_name(name)).expect("guard");
-    crate::actions::delete_profile(&mut app.config(), &n24_name(name), false, &guard)
-        .expect("delete");
+    crate::actions::delete_profile(
+        &mut app.config(),
+        &n24_name(name),
+        false,
+        &guard,
+        crate::actions::UnsavedLoginAnswer::Unasked,
+    )
+    .expect("delete");
 }
 
 /// Renames `old` to `new` through the production rename, under `old`'s guard.
@@ -65365,12 +66157,17 @@ fn a_first_accounts_create_is_held_as_itself() {
 fn an_active_delete_is_held_as_itself() {
     let _home = crate::testutil::HomeSandbox::new();
     let mut app = asking_app();
-    super::finish_delete(&mut app, &ProfileName::from("work"), false);
+    super::finish_delete(
+        &mut app,
+        &ProfileName::from("work"),
+        false,
+        crate::actions::UnsavedLoginAnswer::Unasked,
+    );
     let write = held_write(&mut app);
     super::drain_profile_delete(&mut app);
     assert!(matches!(
         write,
-        super::BareItemWrite::Delete { ref name, force: false } if name.as_str() == "work"
+        super::BareItemWrite::Delete { ref name, force: false, .. } if name.as_str() == "work"
     ));
     assert!(has_profile(&app, "work"));
     assert_eq!(stored_refresh("work").as_deref(), Some("rt-work"));
@@ -65384,7 +66181,12 @@ fn an_active_delete_shows_the_keychain_check_while_it_settles() {
     let _home = crate::testutil::HomeSandbox::new();
     let mut app = asking_app();
     *FAKE_SETTLES.lock().unwrap() = [FakeSettle::Settled].into_iter().collect();
-    super::finish_delete(&mut app, &ProfileName::from("work"), false);
+    super::finish_delete(
+        &mut app,
+        &ProfileName::from("work"),
+        false,
+        crate::actions::UnsavedLoginAnswer::Unasked,
+    );
     assert_eq!(
         toast_bodies_of(&app, super::ToastKind::Info),
         vec!["checking the macOS Keychain login…".to_string()]
@@ -65416,7 +66218,12 @@ fn an_active_delete_whose_settle_panicked_toasts_the_delete_failure() {
     let _home = crate::testutil::HomeSandbox::new();
     let mut app = asking_app();
     *FAKE_SETTLES.lock().unwrap() = [FakeSettle::Panic].into_iter().collect();
-    super::finish_delete(&mut app, &ProfileName::from("work"), false);
+    super::finish_delete(
+        &mut app,
+        &ProfileName::from("work"),
+        false,
+        crate::actions::UnsavedLoginAnswer::Unasked,
+    );
     super::join_test_workers();
     super::drain_profile_delete(&mut app);
     assert_eq!(
@@ -65434,7 +66241,12 @@ fn an_active_delete_whose_settle_failed_toasts_its_whole_cause() {
     let _home = crate::testutil::HomeSandbox::new();
     let mut app = asking_app();
     *FAKE_SETTLES.lock().unwrap() = [FakeSettle::Fail].into_iter().collect();
-    super::finish_delete(&mut app, &ProfileName::from("work"), false);
+    super::finish_delete(
+        &mut app,
+        &ProfileName::from("work"),
+        false,
+        crate::actions::UnsavedLoginAnswer::Unasked,
+    );
     super::join_test_workers();
     super::drain_profile_delete(&mut app);
     assert_eq!(
@@ -65450,7 +66262,12 @@ fn an_active_delete_whose_settle_failed_toasts_its_whole_cause() {
 fn an_inactive_delete_shows_no_keychain_check() {
     let _home = crate::testutil::HomeSandbox::new();
     let mut app = asking_app();
-    super::finish_delete(&mut app, &ProfileName::from("spare"), false);
+    super::finish_delete(
+        &mut app,
+        &ProfileName::from("spare"),
+        false,
+        crate::actions::UnsavedLoginAnswer::Unasked,
+    );
     assert_eq!(
         toast_bodies_of(&app, super::ToastKind::Info),
         Vec::<String>::new()
@@ -65564,7 +66381,7 @@ fn an_active_log_out_is_held_as_itself() {
     );
     assert!(matches!(
         held_write(&mut app),
-        super::BareItemWrite::BlankCredentials(ref name) if name == "work"
+        super::BareItemWrite::BlankCredentials(ref name, _) if name.as_str() == "work"
     ));
     assert_eq!(stored_refresh("work").as_deref(), Some("rt-work"));
 }
@@ -66125,7 +66942,12 @@ fn an_active_delete_settle_skipping_a_proxy_owner_toasts_login_not_saved() {
     *FAKE_SETTLES.lock().unwrap() = [FakeSettle::Real("uuid-spare-active-delete")]
         .into_iter()
         .collect();
-    super::finish_delete(&mut app, &ProfileName::from("work"), false);
+    super::finish_delete(
+        &mut app,
+        &ProfileName::from("work"),
+        false,
+        crate::actions::UnsavedLoginAnswer::Unasked,
+    );
     super::join_test_workers();
     super::drain_profile_delete(&mut app);
     land_bare_item_answers(&mut app);
@@ -66505,7 +67327,12 @@ fn an_active_deletes_settle_holds_the_keychain_check_while_it_runs() {
     let (held, heard, release) = gate();
     let mut app = asking_app();
     *FAKE_SETTLES.lock().unwrap() = [FakeSettle::Gated(held)].into_iter().collect();
-    super::finish_delete(&mut app, &ProfileName::from("work"), false);
+    super::finish_delete(
+        &mut app,
+        &ProfileName::from("work"),
+        false,
+        crate::actions::UnsavedLoginAnswer::Unasked,
+    );
     assert_the_check_holds_at_the_gate(&mut app, &heard, &release);
     super::join_test_workers();
     super::drain_profile_delete(&mut app);
@@ -83971,6 +84798,12 @@ mod failed_item_read {
             Self::build(Some(creds_ra("rt-live", "at-live")), None, false)
         }
 
+        /// The active account stores a login and the live file holds a
+        /// different unsaved one, so the log out's blank has a login to clear.
+        fn stored_beside_unsaved() -> Self {
+            Self::build(Some(creds_ra("rt-live", "")), None, false)
+        }
+
         /// A logged-out shell at the live path, with `default` set.
         fn shell(default: Option<DivergenceChoice>) -> Self {
             Self::build(Some(creds_ra("", "")), default, false)
@@ -84298,7 +85131,12 @@ mod failed_item_read {
         let mut rig = Unread::new();
         let work = ProfileName::from("work");
 
-        super::super::finish_delete(&mut rig.app, &work, false);
+        super::super::finish_delete(
+            &mut rig.app,
+            &work,
+            false,
+            crate::actions::UnsavedLoginAnswer::Unasked,
+        );
         rig.land();
         super::super::drain_profile_delete(&mut rig.app);
         rig.assert_asked("delete");
@@ -84318,6 +85156,79 @@ mod failed_item_read {
             .map(|(_, _, permits)| permits)
             .unwrap_or_default();
         assert!(permits.contains(&true), "the worker entered the permit");
+    }
+
+    /// `log out anyway` answered the unsaved-login question before the unread
+    /// item held the log out: the answer the gate carries reaches the sink, so
+    /// the resumed log out removes the live login instead of asking again.
+    #[test]
+    fn a_log_out_anyway_reaches_the_held_blank_credentials() {
+        let mut rig = Unread::stored_beside_unsaved();
+        let work = ProfileName::from("work");
+        let seen = crate::claude::live_file_fingerprint();
+
+        super::super::log_out(
+            &mut rig.app,
+            &work,
+            crate::actions::UnsavedLoginAnswer::Discard(seen),
+        );
+        rig.land();
+        rig.assert_asked("log out anyway");
+        rig.press(KeyCode::Char('p'));
+        rig.land();
+
+        assert!(rig.app.modals.is_empty(), "{:?}", rig.app.modals.last());
+        assert!(
+            crate::claude::claude_credentials_path()
+                .expect("live path")
+                .symlink_metadata()
+                .is_err(),
+            "the live login is gone"
+        );
+        assert!(
+            crate::profile::load_profile(&work)
+                .expect("reload work")
+                .credentials
+                .is_none(),
+            "the stored login is gone"
+        );
+    }
+
+    /// `delete anyway` answered the unsaved-login question before the unread
+    /// item held the delete: the answer the gate carries reaches the delete
+    /// worker, which removes the account and the live login.
+    #[test]
+    fn a_delete_anyway_reaches_the_held_delete() {
+        let mut rig = Unread::first_login();
+        let work = ProfileName::from("work");
+        let seen = crate::claude::live_file_fingerprint();
+
+        super::super::finish_delete(
+            &mut rig.app,
+            &work,
+            false,
+            crate::actions::UnsavedLoginAnswer::Discard(seen),
+        );
+        rig.land();
+        super::super::drain_profile_delete(&mut rig.app);
+        rig.assert_asked("delete anyway");
+        rig.press(KeyCode::Char('p'));
+        rig.land();
+        super::super::join_test_workers();
+        super::super::drain_profile_delete(&mut rig.app);
+
+        assert!(rig.app.modals.is_empty(), "{:?}", rig.app.modals.last());
+        assert!(
+            !profile_dir(&work).expect("dir").exists(),
+            "the account is gone"
+        );
+        assert!(
+            crate::claude::claude_credentials_path()
+                .expect("live path")
+                .symlink_metadata()
+                .is_err(),
+            "the live login is gone"
+        );
     }
 
     #[test]
@@ -85031,14 +85942,23 @@ mod failed_item_read {
     }
 
     /// A log-out of the active account over exit 36 while its live file
-    /// holds a first login: the log-out adopts nothing, so exit 36 leaves the
-    /// item alone and the log-out goes on with no question.
+    /// holds a first login, answered `log out anyway` at the unsaved-login
+    /// question: the log-out adopts nothing, so exit 36 leaves the item alone
+    /// and the log-out goes on with no Keychain question.
     #[test]
     fn a_log_out_over_exit_36_with_a_first_login_pending_goes_on() {
         let mut rig = Unread::first_login();
         rig.app.bare_item_source.as_mut().expect("source").settle = unread_settle_36;
         rig.keychain.lock_reads();
         start_write(&mut rig, "log out");
+        rig.land();
+        assert!(
+            super::unsaved_question_open(&rig.app),
+            "the first login is asked about first: {:?}",
+            rig.app.modals.last()
+        );
+        rig.press(KeyCode::Down);
+        rig.press(KeyCode::Enter);
         rig.land();
 
         assert!(
@@ -85060,8 +85980,9 @@ mod failed_item_read {
     }
 
     /// A delete of the active account over exit 36 while its live file holds
-    /// a first login: the delete adopts nothing, so exit 36 leaves the item
-    /// alone and the delete goes on with no question.
+    /// a first login, its unsaved-login question answered `delete anyway`:
+    /// the delete adopts nothing, so exit 36 leaves the item alone and the
+    /// delete goes on with no Keychain question.
     #[test]
     fn a_delete_over_exit_36_with_a_first_login_pending_goes_on() {
         let mut rig = Unread::first_login();
@@ -85069,7 +85990,12 @@ mod failed_item_read {
         rig.keychain.lock_reads();
         let work = ProfileName::from("work");
 
-        super::super::finish_delete(&mut rig.app, &work, false);
+        super::super::finish_delete(
+            &mut rig.app,
+            &work,
+            false,
+            crate::actions::UnsavedLoginAnswer::Discard(crate::claude::live_file_fingerprint()),
+        );
         rig.land();
         super::super::join_test_workers();
         super::super::drain_profile_delete(&mut rig.app);

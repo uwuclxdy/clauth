@@ -10997,8 +10997,14 @@ mod a_cli_login_lands_on_its_own_account {
     fn delete(name: &str) {
         let name = ProfileName::from(name);
         let guard = crate::actions::rotation_guard_for_mutation(&name).expect("guard");
-        crate::actions::delete_profile(&mut load_config().expect("config"), &name, false, &guard)
-            .expect("delete");
+        crate::actions::delete_profile(
+            &mut load_config().expect("config"),
+            &name,
+            false,
+            &guard,
+            crate::actions::UnsavedLoginAnswer::Unasked,
+        )
+        .expect("delete");
     }
 
     fn stored(name: &str) -> Option<Profile> {
@@ -12239,4 +12245,785 @@ fn a_capture_beside_an_active_account_prints_the_switch_command() {
         String::from_utf8(out.snapshot()).expect("utf-8 stdout"),
         "clauth: captured into profile 'work'. Switch to it with:  clauth switch work\n"
     );
+}
+
+// ── cmd_delete keeps a live login no account stores ─────────────────────────
+
+mod unsaved_login_delete {
+    use super::*;
+    use crate::profile::{AccountId, ProfileName};
+    use crate::testutil::{EndpointSandbox, HomeSandbox};
+
+    /// `a` active with a stored login and its cached `/profile` address
+    /// `a@example.com` (read for the account its anchor names), the live file
+    /// holding a fresh `/login` no store holds. Returns the live file's path
+    /// and bytes.
+    fn seed_unsaved_live_login() -> (std::path::PathBuf, Vec<u8>) {
+        let mut config = crate::profile::AppConfig {
+            state: crate::profile::AppState::default(),
+            profiles: Vec::new(),
+        };
+        seed_blank_profile(&mut config, "a");
+        let name = ProfileName::from("a");
+        let mut a = crate::profile::load_profile(&name).expect("load a");
+        a.credentials = Some(crate::testutil::oauth_pair("at-stored"));
+        crate::profile::save_profile(&a).expect("store a's login");
+        let mut state = load_config().expect("reload").state;
+        state.active_profile = Some(name.clone());
+        crate::profile::save_app_state(&state).expect("activate a");
+        crate::profile_cache::write_profile_cache(
+            &name,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+            &AccountId::from("u-a"),
+        );
+        crate::profile_cache::write_profile_cache(
+            &name,
+            crate::profile_cache::PROFILE_FETCHED_CACHE_FILE,
+            &1_u64,
+        );
+        crate::profile_cache::write_profile_cache(
+            &name,
+            crate::profile_cache::USAGE_CACHE_FILE,
+            &crate::usage::UsageInfo {
+                plan: Some(crate::usage::PlanInfo {
+                    email: Some(crate::usage::AccountEmail {
+                        address: "a@example.com".to_string(),
+                        account: AccountId::from("u-a"),
+                    }),
+                    ..crate::usage::PlanInfo::default()
+                }),
+                ..crate::usage::UsageInfo::default()
+            },
+        );
+        crate::testutil::write_live_creds(&crate::testutil::oauth_pair("at-fresh"));
+        assert!(
+            crate::claude::live_diverged_and_unsaved(&name).expect("classify the live login"),
+            "fixture control: the live login is one no store holds"
+        );
+        let live = crate::profile::claude_dir()
+            .expect("claude dir")
+            .join(".credentials.json");
+        let bytes = std::fs::read(&live).expect("read the live file");
+        (live, bytes)
+    }
+
+    /// `clauth delete a --yes` while the live file holds a login no account
+    /// stores refuses instead of removing that login's only copy, naming both
+    /// accounts by email: the live login's from its own `/profile` answer, `a`'s
+    /// from its cached `/profile` read.
+    #[test]
+    fn a_yes_delete_over_an_unsaved_live_login_refuses_naming_both_accounts() {
+        let home = HomeSandbox::new();
+        let (base, _served) = crate::testutil::serve_endpoints(4, |path, _| {
+            if path.starts_with("/api/oauth/profile") {
+                (
+                    200,
+                    r#"{"account":{"uuid":"u-live","email":"b@example.com"}}"#.to_string(),
+                )
+            } else {
+                (404, String::new())
+            }
+        });
+        let _endpoints = EndpointSandbox::new(&home, &base);
+        let (live, before) = seed_unsaved_live_login();
+
+        let outcome = cmd_delete("a", true, false);
+
+        // Untouched state first: on a delete that went through, the error
+        // assert would abort before these could name what was lost.
+        assert_eq!(
+            std::fs::read(&live).ok(),
+            Some(before),
+            "the live file keeps the unsaved login"
+        );
+        assert!(
+            load_config()
+                .expect("reload")
+                .find(&ProfileName::from("a"))
+                .is_some(),
+            "the refused delete keeps the account"
+        );
+        let err = outcome.expect_err("a --yes delete over an unsaved login refuses");
+        assert_eq!(
+            err.to_string(),
+            "~/.claude holds a login no clauth account has saved (live login: b@example.com; \
+             'a': a@example.com); not deleting 'a', so that login is not lost; save it first \
+             with:  clauth capture <name>, or run the delete in a terminal without --yes to choose"
+        );
+    }
+
+    /// The `--yes` refusal prints the approved sentence with the `clauth: `
+    /// prefix on stderr and exits 1 with no `Error:` line.
+    #[test]
+    fn a_yes_refusal_prints_the_approved_line_on_stderr() {
+        let home = HomeSandbox::new();
+        let (base, _served) = crate::testutil::serve_endpoints(4, |path, _| {
+            if path.starts_with("/api/oauth/profile") {
+                (
+                    200,
+                    r#"{"account":{"uuid":"u-live","email":"b@example.com"}}"#.to_string(),
+                )
+            } else {
+                (404, String::new())
+            }
+        });
+        let _endpoints = EndpointSandbox::new(&home, &base);
+        seed_unsaved_live_login();
+
+        let err =
+            cmd_delete("a", true, false).expect_err("a --yes delete over an unsaved login refuses");
+        let stderr = crate::out::ErrCapture::new();
+        let code = {
+            let _capture = stderr.capture_here();
+            crate::exit_code(crate::report_delete_refusal(Err(err)))
+        };
+
+        assert_eq!(code, 1, "the refusal exits 1 like a reported failure");
+        assert_eq!(
+            String::from_utf8(stderr.snapshot()).expect("utf8 stderr"),
+            "clauth: ~/.claude holds a login no clauth account has saved (live login: \
+             b@example.com; 'a': a@example.com); not deleting 'a', so that login is not lost; \
+             save it first with:  clauth capture <name>, or run the delete in a terminal \
+             without --yes to choose\n"
+        );
+    }
+
+    /// An active account storing no login is a first login for a switch, but
+    /// the delete captures nothing: `--yes` refuses all the same.
+    #[test]
+    fn a_yes_delete_over_a_first_login_refuses() {
+        let home = HomeSandbox::new();
+        let (base, _served) = crate::testutil::serve_endpoints(4, |path, _| {
+            if path.starts_with("/api/oauth/profile") {
+                (
+                    200,
+                    r#"{"account":{"uuid":"u-live","email":"b@example.com"}}"#.to_string(),
+                )
+            } else {
+                (404, String::new())
+            }
+        });
+        let _endpoints = EndpointSandbox::new(&home, &base);
+        let mut config = crate::profile::AppConfig {
+            state: crate::profile::AppState::default(),
+            profiles: Vec::new(),
+        };
+        seed_blank_profile(&mut config, "a");
+        let mut state = load_config().expect("reload").state;
+        state.active_profile = Some(ProfileName::from("a"));
+        crate::profile::save_app_state(&state).expect("activate a");
+        crate::testutil::write_live_creds(&crate::testutil::oauth_pair("at-fresh"));
+        let live = crate::profile::claude_dir()
+            .expect("claude dir")
+            .join(".credentials.json");
+        let before = std::fs::read(&live).expect("read the live file");
+        assert!(
+            crate::claude::is_first_login(&ProfileName::from("a"))
+                .expect("classify the live login"),
+            "fixture control: the live file holds a first login"
+        );
+
+        let err = cmd_delete("a", true, false).expect_err("a --yes delete refuses");
+
+        assert_eq!(
+            std::fs::read(&live).ok(),
+            Some(before),
+            "the live file keeps the first login"
+        );
+        assert!(
+            load_config()
+                .expect("reload")
+                .find(&ProfileName::from("a"))
+                .is_some(),
+            "the refused delete keeps the account"
+        );
+        assert_eq!(
+            err.to_string(),
+            "~/.claude holds a login no clauth account has saved (live login: b@example.com; \
+             'a': unknown); not deleting 'a', so that login is not lost; save it first with:  \
+             clauth capture <name>, or run the delete in a terminal without --yes to choose"
+        );
+    }
+
+    /// The dispatch arm composes and prints the approved refusal: the wrapper
+    /// is what keeps `exit_code` from printing `Error:` over the sentence.
+    #[test]
+    fn a_yes_refusal_through_dispatch_prints_the_approved_line() {
+        let home = HomeSandbox::new();
+        let (base, _served) = crate::testutil::serve_endpoints(4, |path, _| {
+            if path.starts_with("/api/oauth/profile") {
+                (
+                    200,
+                    r#"{"account":{"uuid":"u-live","email":"b@example.com"}}"#.to_string(),
+                )
+            } else {
+                (404, String::new())
+            }
+        });
+        let _endpoints = EndpointSandbox::new(&home, &base);
+        seed_unsaved_live_login();
+        let stderr = crate::out::ErrCapture::new();
+
+        let code = {
+            let _capture = stderr.capture_here();
+            crate::exit_code(crate::dispatch(
+                parse(&["delete", "a", "--yes"]).expect("the delete parses"),
+            ))
+        };
+
+        assert_eq!(code, 1, "the refusal exits 1 like a reported failure");
+        assert_eq!(
+            String::from_utf8(stderr.snapshot()).expect("utf8 stderr"),
+            "clauth: ~/.claude holds a login no clauth account has saved (live login: \
+             b@example.com; 'a': a@example.com); not deleting 'a', so that login is not lost; \
+             save it first with:  clauth capture <name>, or run the delete in a terminal \
+             without --yes to choose\n"
+        );
+    }
+}
+
+// ── cmd_delete's question about a live login no account stores ─────────────
+
+mod unsaved_login_delete_question {
+    use super::*;
+    use crate::profile::{AccountId, ClaudeCredentials, ProfileName};
+    use crate::testutil::{EndpointSandbox, HomeSandbox};
+
+    /// Every `/profile` call answers `status` with `body`.
+    fn profile_stub<'a>(
+        home: &'a HomeSandbox,
+        status: u16,
+        body: &'static str,
+    ) -> EndpointSandbox<'a> {
+        let (base, _served) = crate::testutil::serve_endpoints(4, move |path, _| {
+            if path.starts_with("/api/oauth/profile") {
+                (status, body.to_string())
+            } else {
+                (404, String::new())
+            }
+        });
+        EndpointSandbox::new(home, &base)
+    }
+
+    /// `/profile` naming `b@example.com` for any token.
+    fn live_is_b(home: &HomeSandbox) -> EndpointSandbox<'_> {
+        profile_stub(
+            home,
+            200,
+            r#"{"account":{"uuid":"u-live","email":"b@example.com"}}"#,
+        )
+    }
+
+    /// A blank account `name` storing a login, with `email` as its cached
+    /// `/profile` address read for the account its anchor names.
+    fn seed_account(name: &str, login: &ClaudeCredentials, email: Option<&str>) {
+        let mut config = load_config().expect("load");
+        seed_blank_profile(&mut config, name);
+        let name = ProfileName::from(name);
+        let mut profile = crate::profile::load_profile(&name).expect("load the account");
+        profile.credentials = Some(login.clone());
+        crate::profile::save_profile(&profile).expect("store the login");
+        let Some(address) = email else {
+            return;
+        };
+        let account = AccountId::from(format!("u-{name}"));
+        crate::profile_cache::write_profile_cache(
+            &name,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+            &account,
+        );
+        crate::profile_cache::write_profile_cache(
+            &name,
+            crate::profile_cache::PROFILE_FETCHED_CACHE_FILE,
+            &1_u64,
+        );
+        crate::profile_cache::write_profile_cache(
+            &name,
+            crate::profile_cache::USAGE_CACHE_FILE,
+            &crate::usage::UsageInfo {
+                plan: Some(crate::usage::PlanInfo {
+                    email: Some(crate::usage::AccountEmail {
+                        address: address.to_string(),
+                        account,
+                    }),
+                    ..crate::usage::PlanInfo::default()
+                }),
+                ..crate::usage::UsageInfo::default()
+            },
+        );
+    }
+
+    fn activate(name: &str) {
+        let mut state = load_config().expect("reload").state;
+        state.active_profile = Some(ProfileName::from(name));
+        crate::profile::save_app_state(&state).expect("activate");
+    }
+
+    fn live_path() -> std::path::PathBuf {
+        crate::profile::claude_dir()
+            .expect("claude dir")
+            .join(".credentials.json")
+    }
+
+    /// `name` active, storing `at-stored`, its cached address `email`, the live
+    /// file holding a fresh `/login` no store holds. Returns the live file's
+    /// bytes.
+    fn seed_unsaved(name: &str, email: Option<&str>) -> Vec<u8> {
+        seed_account(name, &crate::testutil::oauth_pair("at-stored"), email);
+        activate(name);
+        crate::testutil::write_live_creds(&crate::testutil::oauth_pair("at-fresh"));
+        assert!(
+            crate::claude::live_diverged_and_unsaved(&ProfileName::from(name))
+                .expect("classify the live login"),
+            "fixture control: the live login is one no store holds"
+        );
+        std::fs::read(live_path()).expect("read the live file")
+    }
+
+    /// Run the delete of `name` at a terminal answering `input`, returning its
+    /// outcome and stdout.
+    fn delete_at_prompt(name: &str, input: &str) -> (Result<()>, String) {
+        let out = crate::out::OutCapture::new();
+        let outcome = {
+            let _capture = out.capture_here();
+            crate::delete_confirmed(
+                name,
+                false,
+                crate::DeleteConfirm::Prompt(std::io::Cursor::new(input.to_string())),
+            )
+        };
+        (
+            outcome,
+            String::from_utf8(out.snapshot()).expect("utf8 stdout"),
+        )
+    }
+
+    fn account_kept(name: &str) -> bool {
+        load_config()
+            .expect("reload")
+            .find(&ProfileName::from(name))
+            .is_some()
+    }
+
+    const QUESTION_A: &str = concat!(
+        "clauth: ~/.claude holds a login no clauth account has saved, and deleting 'a' removes it\n",
+        "  live login  b@example.com\n",
+        "  'a'         a@example.com\n",
+        "  d  delete   delete 'a' anyway; the unsaved login is lost for good\n",
+        "  c  cancel   leave everything as it is\n",
+        "  tip: save it first with:  clauth capture <name>\n",
+        "choose [d/c]: ",
+    );
+
+    /// `c`, an unknown answer and a closed stdin each abort the delete the
+    /// question asked about, keeping the live login and the account.
+    #[test]
+    fn anything_but_d_keeps_the_unsaved_login_and_the_account() {
+        for input in ["c\n", "x\n", ""] {
+            let home = HomeSandbox::new();
+            let _endpoints = live_is_b(&home);
+            let before = seed_unsaved("a", Some("a@example.com"));
+
+            let (outcome, stdout) = delete_at_prompt("a", input);
+
+            outcome.expect("an abort is no failure");
+            assert_eq!(
+                stdout,
+                format!("{QUESTION_A}clauth: aborted. 'a' left in place.\n"),
+                "answer {input:?}"
+            );
+            assert_eq!(
+                std::fs::read(live_path()).ok(),
+                Some(before),
+                "answer {input:?}: the live file keeps the unsaved login"
+            );
+            assert!(account_kept("a"), "answer {input:?}: the account stays");
+        }
+    }
+
+    /// `d` deletes the account and the unsaved login with it.
+    #[test]
+    fn d_deletes_the_account_and_the_unsaved_login() {
+        let home = HomeSandbox::new();
+        let _endpoints = live_is_b(&home);
+        seed_unsaved("a", Some("a@example.com"));
+
+        let (outcome, stdout) = delete_at_prompt("a", "d\n");
+
+        outcome.expect("the answered delete runs");
+        assert_eq!(
+            stdout,
+            format!(
+                "{QUESTION_A}clauth: deleted profile 'a' (was active; live credentials cleared).\n"
+            )
+        );
+        assert!(
+            live_path().symlink_metadata().is_err(),
+            "the live file is gone"
+        );
+        assert!(!account_kept("a"), "the account is gone");
+    }
+
+    /// A name wider than `live login` widens both labels to itself plus two
+    /// spaces.
+    #[test]
+    fn a_name_wider_than_live_login_widens_both_labels() {
+        let home = HomeSandbox::new();
+        let _endpoints = live_is_b(&home);
+        seed_unsaved("longer-name", Some("a@example.com"));
+
+        let (_, stdout) = delete_at_prompt("longer-name", "c\n");
+
+        let rows: Vec<&str> = stdout.lines().skip(1).take(2).collect();
+        assert_eq!(
+            rows,
+            [
+                "  live login     b@example.com",
+                "  'longer-name'  a@example.com"
+            ]
+        );
+    }
+
+    /// A live login whose own `/profile` answers 401 names no address.
+    #[test]
+    fn a_yes_refusal_renders_a_refused_live_login_as_unknown() {
+        let home = HomeSandbox::new();
+        let _endpoints = profile_stub(&home, 401, r#"{"error":"unauthorized"}"#);
+        seed_unsaved("a", Some("a@example.com"));
+
+        let err = cmd_delete("a", true, false).expect_err("a --yes delete refuses");
+
+        assert_eq!(
+            err.to_string(),
+            "~/.claude holds a login no clauth account has saved (live login: unknown; \
+             'a': a@example.com); not deleting 'a', so that login is not lost; save it first \
+             with:  clauth capture <name>, or run the delete in a terminal without --yes to choose"
+        );
+    }
+
+    /// An account with no cached address renders as `unknown`.
+    #[test]
+    fn a_yes_refusal_renders_an_account_with_no_email_as_unknown() {
+        let home = HomeSandbox::new();
+        let _endpoints = live_is_b(&home);
+        seed_unsaved("a", None);
+
+        let err = cmd_delete("a", true, false).expect_err("a --yes delete refuses");
+
+        assert_eq!(
+            err.to_string(),
+            "~/.claude holds a login no clauth account has saved (live login: b@example.com; \
+             'a': unknown); not deleting 'a', so that login is not lost; save it first \
+             with:  clauth capture <name>, or run the delete in a terminal without --yes to choose"
+        );
+    }
+
+    const PLAIN_CONFIRM_A: &str = "clauth: delete profile 'a' and all its credentials? [y/N] \
+                                   clauth: deleted profile 'a' (was active; live credentials \
+                                   cleared).\n";
+
+    /// The near misses the question must let through to the plain `[y/N]`:
+    /// the live link intact, a live login another account stores, and a
+    /// logged-out shell lose no login.
+    #[test]
+    fn a_live_login_nothing_would_lose_gets_the_plain_confirm() {
+        type Pose = fn();
+        let poses: [(&str, Pose); 3] = [
+            ("the live link intact", || {
+                crate::claude::link_profile_credentials(&ProfileName::from("a")).expect("link a");
+            }),
+            ("a login b stores", || {
+                let held = crate::testutil::oauth_pair("at-b");
+                seed_account("b", &held, None);
+                crate::testutil::write_live_creds(&held);
+            }),
+            ("a logged-out shell", || {
+                crate::testutil::write_live_creds(&ClaudeCredentials {
+                    claude_ai_oauth: Some(crate::profile::OAuthToken {
+                        access_token: String::new(),
+                        refresh_token: Some(String::new()),
+                        expires_at: None,
+                        scopes: None,
+                        subscription_type: None,
+                        ..crate::profile::OAuthToken::default_extra()
+                    }),
+                });
+            }),
+        ];
+        for (pose_name, pose) in poses {
+            let home = HomeSandbox::new();
+            let _endpoints = live_is_b(&home);
+            seed_account(
+                "a",
+                &crate::testutil::oauth_pair("at-stored"),
+                Some("a@example.com"),
+            );
+            activate("a");
+            pose();
+            assert!(
+                !crate::claude::live_diverged_and_unsaved(&ProfileName::from("a"))
+                    .expect("classify the live login"),
+                "{pose_name}: fixture control, nothing unsaved"
+            );
+
+            let (outcome, stdout) = delete_at_prompt("a", "y\n");
+
+            outcome.unwrap_or_else(|e| panic!("{pose_name}: the delete runs: {e:#}"));
+            assert_eq!(stdout, PLAIN_CONFIRM_A, "{pose_name}");
+        }
+    }
+
+    /// Deleting an account that is not active removes no live login, so it
+    /// asks the plain `[y/N]` and leaves the live file alone.
+    #[test]
+    fn deleting_an_inactive_account_gets_the_plain_confirm() {
+        let home = HomeSandbox::new();
+        let _endpoints = live_is_b(&home);
+        let before = seed_unsaved("a", Some("a@example.com"));
+        seed_account("b", &crate::testutil::oauth_pair("at-b"), None);
+
+        let (outcome, stdout) = delete_at_prompt("b", "y\n");
+
+        outcome.expect("the delete runs");
+        assert_eq!(
+            stdout,
+            "clauth: delete profile 'b' and all its credentials? [y/N] clauth: deleted profile \
+             'b'.\n"
+        );
+        assert_eq!(
+            std::fs::read(live_path()).ok(),
+            Some(before),
+            "the live file keeps the unsaved login"
+        );
+    }
+
+    /// A terminal whose first line, once read, runs `on_first_line`: a peer's
+    /// `/login` landing between the answer and the hold. [`Self::with_second_line`]
+    /// adds a callback on the second line, which the re-ask reads.
+    struct LandingReader {
+        input: Vec<u8>,
+        pos: usize,
+        lines_seen: usize,
+        on_first_line: Option<Box<dyn FnOnce()>>,
+        on_second_line: Option<Box<dyn FnOnce()>>,
+    }
+
+    impl LandingReader {
+        fn new(input: &str, on_first_line: impl FnOnce() + 'static) -> Self {
+            Self {
+                input: input.as_bytes().to_vec(),
+                pos: 0,
+                lines_seen: 0,
+                on_first_line: Some(Box::new(on_first_line)),
+                on_second_line: None,
+            }
+        }
+
+        fn with_second_line(mut self, on_second_line: impl FnOnce() + 'static) -> Self {
+            self.on_second_line = Some(Box::new(on_second_line));
+            self
+        }
+    }
+
+    impl std::io::Read for LandingReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = (self.input.len() - self.pos).min(buf.len());
+            buf[..n].copy_from_slice(&self.input[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    impl std::io::BufRead for LandingReader {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            Ok(&self.input[self.pos..])
+        }
+
+        fn consume(&mut self, amt: usize) {
+            let start = self.pos;
+            self.pos = (self.pos + amt).min(self.input.len());
+            if self.input[start..self.pos].contains(&b'\n') {
+                self.lines_seen += 1;
+                let callback = match self.lines_seen {
+                    1 => self.on_first_line.take(),
+                    2 => self.on_second_line.take(),
+                    _ => None,
+                };
+                if let Some(callback) = callback {
+                    callback();
+                }
+            }
+        }
+    }
+
+    /// A `/login` landing between `d` and the hold is asked about again, with a
+    /// fresh probe naming the new login; a closed stdin on the re-ask aborts
+    /// and keeps everything.
+    #[test]
+    fn a_login_landing_after_d_is_asked_about_again() {
+        for second in ["c\n", ""] {
+            let home = HomeSandbox::new();
+            let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (base, _served) = crate::testutil::serve_endpoints(8, {
+                let calls = std::sync::Arc::clone(&calls);
+                move |path, _| {
+                    if path.starts_with("/api/oauth/profile") {
+                        let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let email = if n == 0 {
+                            "b@example.com"
+                        } else {
+                            "c@example.com"
+                        };
+                        (
+                            200,
+                            format!(r#"{{"account":{{"uuid":"u-live","email":"{email}"}}}}"#),
+                        )
+                    } else {
+                        (404, String::new())
+                    }
+                }
+            });
+            let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+            seed_unsaved("a", Some("a@example.com"));
+
+            let reader = LandingReader::new(&format!("d\n{second}"), || {
+                crate::testutil::write_live_creds(&crate::testutil::oauth_pair("at-second"));
+            });
+            let out = crate::out::OutCapture::new();
+            let outcome = {
+                let _capture = out.capture_here();
+                crate::delete_confirmed("a", false, crate::DeleteConfirm::Prompt(reader))
+            };
+            let stdout = String::from_utf8(out.snapshot()).expect("utf8 stdout");
+
+            outcome.expect("the abort is no failure");
+            let second_question = QUESTION_A.replace("b@example.com", "c@example.com");
+            assert_eq!(
+                stdout,
+                format!("{QUESTION_A}{second_question}clauth: aborted. 'a' left in place.\n"),
+                "second answer {second:?}"
+            );
+            let live: crate::profile::ClaudeCredentials =
+                serde_json::from_slice(&std::fs::read(live_path()).expect("the live file stays"))
+                    .expect("the live login parses");
+            assert_eq!(
+                live.refresh_token(),
+                Some("at-second-refresh"),
+                "second answer {second:?}: the live file keeps the login landed since"
+            );
+            assert!(account_kept("a"), "second answer {second:?}");
+        }
+    }
+
+    /// A re-ask holds no rotation guard: while the second question waits for
+    /// its answer, another holder takes the account's guard.
+    #[test]
+    fn a_re_ask_holds_no_rotation_guard() {
+        let home = HomeSandbox::new();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (base, _served) = crate::testutil::serve_endpoints(8, {
+            let calls = std::sync::Arc::clone(&calls);
+            move |path, _| {
+                if path.starts_with("/api/oauth/profile") {
+                    let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let email = if n == 0 {
+                        "b@example.com"
+                    } else {
+                        "c@example.com"
+                    };
+                    (
+                        200,
+                        format!(r#"{{"account":{{"uuid":"u-live","email":"{email}"}}}}"#),
+                    )
+                } else {
+                    (404, String::new())
+                }
+            }
+        });
+        let _endpoints = EndpointSandbox::new(&home, &base);
+        seed_unsaved("a", Some("a@example.com"));
+        let acquired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let recorded = std::sync::Arc::clone(&acquired);
+
+        let reader = LandingReader::new("d\nc\n", || {
+            crate::testutil::write_live_creds(&crate::testutil::oauth_pair("at-second"));
+        })
+        .with_second_line(move || {
+            recorded.store(
+                crate::actions::rotation_guard_for_mutation(&ProfileName::from("a")).is_ok(),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+        });
+        let out = crate::out::OutCapture::new();
+        let outcome = {
+            let _capture = out.capture_here();
+            crate::delete_confirmed("a", false, crate::DeleteConfirm::Prompt(reader))
+        };
+
+        outcome.expect("the abort is no failure");
+        assert!(
+            acquired.load(std::sync::atomic::Ordering::SeqCst),
+            "a peer takes the account's rotation guard while the re-ask waits"
+        );
+    }
+
+    /// With no terminal and no `--yes`, a piped delete over an unsaved login
+    /// refuses with the approved `--yes` sentence, never a dead-end `pass
+    /// --yes`.
+    #[test]
+    fn a_piped_delete_over_an_unsaved_login_refuses_with_the_yes_line() {
+        let home = HomeSandbox::new();
+        let _endpoints = live_is_b(&home);
+        let before = seed_unsaved("a", Some("a@example.com"));
+        let confirm: crate::DeleteConfirm<std::io::Cursor<Vec<u8>>> =
+            crate::DeleteConfirm::Unattended;
+
+        let err = crate::delete_confirmed("a", false, confirm)
+            .expect_err("a piped delete over an unsaved login refuses");
+
+        assert_eq!(
+            err.to_string(),
+            "~/.claude holds a login no clauth account has saved (live login: b@example.com; \
+             'a': a@example.com); not deleting 'a', so that login is not lost; save it first \
+             with:  clauth capture <name>, or run the delete in a terminal without --yes to choose"
+        );
+        assert_eq!(
+            std::fs::read(live_path()).ok(),
+            Some(before),
+            "the live file keeps the unsaved login"
+        );
+        assert!(account_kept("a"), "the account stays");
+    }
+
+    /// A saved live login costs nothing, so a piped delete keeps the plain
+    /// `pass --yes` refusal.
+    #[test]
+    fn a_piped_delete_over_a_saved_live_login_keeps_the_plain_refusal() {
+        let home = HomeSandbox::new();
+        let _endpoints = live_is_b(&home);
+        seed_account(
+            "a",
+            &crate::testutil::oauth_pair("at-stored"),
+            Some("a@example.com"),
+        );
+        activate("a");
+        crate::claude::link_profile_credentials(&ProfileName::from("a")).expect("link a");
+        let before = std::fs::read(live_path()).expect("read the live file");
+        let confirm: crate::DeleteConfirm<std::io::Cursor<Vec<u8>>> =
+            crate::DeleteConfirm::Unattended;
+
+        let err = crate::delete_confirmed("a", false, confirm)
+            .expect_err("a piped delete without --yes refuses");
+
+        assert_eq!(
+            err.to_string(),
+            "refusing to delete 'a' without confirmation; pass --yes for a non-interactive delete"
+        );
+        assert_eq!(
+            std::fs::read(live_path()).ok(),
+            Some(before),
+            "the live file is untouched"
+        );
+        assert!(account_kept("a"), "the account stays");
+    }
 }

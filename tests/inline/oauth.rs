@@ -2670,9 +2670,10 @@ mod adopt_live_rotation {
         let name = "adopt-resurrect";
         let handle = setup(name, future_expiry(), future_expiry() + 3_600_000);
 
-        // CLI account mutation on a config where `name` is NOT active, so the
-        // delete leaves the live mirror file alone (the adopt's classify gate
-        // still reads it as Diverged rather than Missing).
+        // CLI account mutation: the delete's hold reads fresh disk state, where
+        // `name` is active, so it removes the live mirror file (the adopt's
+        // classify gate then reads it as Missing); the answer covers that
+        // login. Clearing the in-memory copy's marker does not reach that read.
         let mut disk = crate::profile::load_config().expect("load disk config");
         disk.state.active_profile = None;
         let rotation = guard(name);
@@ -2681,6 +2682,7 @@ mod adopt_live_rotation {
             &crate::profile::ProfileName::from(name),
             false,
             &rotation,
+            crate::actions::UnsavedLoginAnswer::Discard(crate::claude::live_file_fingerprint()),
         )
         .expect("delete");
         assert!(
@@ -6601,6 +6603,7 @@ fn rotated_tokens_do_not_resurrect_a_deleted_profile() {
         &crate::profile::ProfileName::from(name),
         false,
         &guard,
+        crate::actions::UnsavedLoginAnswer::Unasked,
     )
     .expect("delete");
     drop(guard);
@@ -6720,6 +6723,7 @@ fn mark_auth_broken_does_not_resurrect_a_deleted_profiles_row() {
         &crate::profile::ProfileName::from("victim-row"),
         false,
         &guard,
+        crate::actions::UnsavedLoginAnswer::Unasked,
     )
     .expect("delete");
     drop(guard);
@@ -7985,6 +7989,7 @@ fn a_logout_during_a_rotation_stays_logged_out() {
             crate::actions::clear_profile_credentials(
                 &mut cfg,
                 &crate::profile::ProfileName::from(name),
+                crate::actions::UnsavedLoginAnswer::Unasked,
             )
             .expect("blank the login");
         }
@@ -8835,7 +8840,12 @@ fn a_logout_during_the_gates_refresh_answers_as_a_logged_out_gate_does() {
     let name = "gate-logout-mid";
     let (gate, config, _home) = gate_with_install_mid_refresh(name, false, move || {
         let mut cfg = crate::profile::load_config().expect("load config");
-        crate::actions::clear_profile_credentials(&mut cfg, &pn(name)).expect("log out");
+        crate::actions::clear_profile_credentials(
+            &mut cfg,
+            &pn(name),
+            crate::actions::UnsavedLoginAnswer::Unasked,
+        )
+        .expect("log out");
     });
     let raced = gate_verdict(&gate);
     assert!(!store_path(name).exists(), "the log out stays");
@@ -10412,7 +10422,12 @@ fn a_logged_out_rolling_profile_with_a_dying_bearer_is_not_due() {
     let due_with_chain =
         rolling_sidecar_restamp_due(&handle, &pn(name), crate::usage::now_ms() as i64);
     let mut cfg = crate::profile::load_config().expect("load config");
-    crate::actions::clear_profile_credentials(&mut cfg, &pn(name)).expect("log out");
+    crate::actions::clear_profile_credentials(
+        &mut cfg,
+        &pn(name),
+        crate::actions::UnsavedLoginAnswer::Unasked,
+    )
+    .expect("log out");
 
     assert_eq!(
         (

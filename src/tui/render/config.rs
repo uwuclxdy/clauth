@@ -9,8 +9,6 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use crate::profile_cache::{ACCOUNT_ID_CACHE_FILE, PROFILE_FETCHED_CACHE_FILE, load_profile_cache};
-
 use super::super::app::{
     App, BandEntry, CodexDetailRow, ConfigDraft, ConfigFocus, ConfigRow, DraftLogin,
     EFFORT_PRESETS, HarnessFilter, InputState, MODEL_PRESETS, MainItemKind, PoolDetailRow,
@@ -677,7 +675,11 @@ fn build_snap(app: &App, readings: &ReadingsSnapshot, with_text: bool) -> Snap {
                 token_rejected: key_rejected.contains(&p.name)
                     && crate::usage::dead_login_is_setup_token(p),
                 has_static_backup: crate::claude::has_static_backup(&p.name),
-                email: login_email(p, readings.usage_of(&p.name).and_then(|u| u.plan.as_ref())),
+                // Read per frame for the selected profile only (two small files).
+                email: crate::actions::login_email(
+                    p,
+                    readings.usage_of(&p.name).and_then(|u| u.plan.as_ref()),
+                ),
                 mint_armed: false,
                 account_type: crate::tui::app::NewAccountType::Claude,
                 family: crate::gateway_admin::PoolFamily::Claude,
@@ -690,25 +692,6 @@ fn build_snap(app: &App, readings: &ReadingsSnapshot, with_text: bool) -> Snap {
         }
         None => Snap::blank("settings"),
     }
-}
-
-/// The cached `/profile` address, only while it still belongs to the account's
-/// login: the account holds an OAuth login, the address was read for the
-/// account its identity anchor names (a login install rewrites or removes the
-/// anchor), and no copy-back has replaced the login since the last `/profile`
-/// attempt (a copy-back keeps the anchor and removes the durable stamp until
-/// the next read re-anchors). A plan carried over from an earlier login, here
-/// or in another process, names no one. Read per frame for the selected
-/// profile only (two small files).
-fn login_email(
-    p: &crate::profile::Profile,
-    plan: Option<&crate::usage::PlanInfo>,
-) -> Option<String> {
-    p.credentials.as_ref()?.claude_ai_oauth.as_ref()?;
-    let email = plan?.email.as_ref()?;
-    load_profile_cache::<u64>(&p.name, PROFILE_FETCHED_CACHE_FILE)?;
-    let anchor = load_profile_cache::<crate::profile::AccountId>(&p.name, ACCOUNT_ID_CACHE_FILE)?;
-    (email.account == anchor).then(|| escape_control(&email.address))
 }
 
 fn draw_settings(

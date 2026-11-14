@@ -2845,6 +2845,168 @@ pub(crate) fn repoint_link_into_moved_dir(
     crate::claude::publish_credential_link(&link, &new_dir.join(rest))
 }
 
+/// What a delete or log out of the active account was told about a live
+/// `~/.claude` login no account stores. The operation's hold re-reads that
+/// login and removes it only when the answer covers it, so a caller that asked
+/// nothing cannot remove it either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnsavedLoginAnswer {
+    /// Nothing was asked: an unsaved live login refuses the operation.
+    Unasked,
+    /// The user chose to lose the live login the question read
+    /// ([`crate::claude::live_file_fingerprint`]): the answer covers that
+    /// login alone, so one landing while the question was open refuses.
+    Discard(Option<u64>),
+}
+
+/// Which operation would remove the unsaved live login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnsavedLoginOp {
+    Delete,
+    LogOut,
+}
+
+/// A delete or log out of the active account refused in its hold: the live
+/// login is one no account stores and the caller's answer does not cover it.
+/// Nothing was removed. Its `Display` is the question's head.
+#[derive(Debug)]
+pub(crate) struct UnsavedLiveLogin {
+    pub(crate) name: ProfileName,
+    pub(crate) op: UnsavedLoginOp,
+}
+
+impl std::fmt::Display for UnsavedLiveLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let verb = match self.op {
+            UnsavedLoginOp::Delete => "deleting",
+            UnsavedLoginOp::LogOut => "logging out",
+        };
+        write!(
+            f,
+            "~/.claude holds a login no clauth account has saved, and {verb} '{}' removes it",
+            self.name
+        )
+    }
+}
+
+impl std::error::Error for UnsavedLiveLogin {}
+
+/// Whether the hold may remove the live file: `unsaved` is its read of
+/// [`crate::claude::live_login_would_be_lost`], `live` its read of the live
+/// file's fingerprint. A read error propagates, so the operation fails closed: it
+/// destroys the file, and a login the read could not classify is no login it
+/// may assume saved.
+fn live_login_may_go(
+    unsaved: Result<bool>,
+    live: Option<u64>,
+    answer: UnsavedLoginAnswer,
+) -> Result<bool> {
+    Ok(!unsaved? || answer == UnsavedLoginAnswer::Discard(live))
+}
+
+/// Refuse, inside the caller's state-flock hold and before its first write, a
+/// delete or log out of the active account `name` whose live login no account
+/// stores, unless `answer` covers that very login.
+fn refuse_unsaved_live_login(
+    name: &ProfileName,
+    op: UnsavedLoginOp,
+    answer: UnsavedLoginAnswer,
+) -> Result<()> {
+    let unsaved = crate::claude::live_login_would_be_lost(name);
+    if live_login_may_go(unsaved, crate::claude::live_file_fingerprint(), answer)? {
+        return Ok(());
+    }
+    bail!(UnsavedLiveLogin {
+        name: name.clone(),
+        op,
+    })
+}
+
+/// The cached `/profile` address, only while it still belongs to the account's
+/// login: the account holds an OAuth login, the address was read for the
+/// account its identity anchor names (a login install rewrites or removes the
+/// anchor), and no copy-back has replaced the login since the last `/profile`
+/// attempt (a copy-back keeps the anchor and removes the durable stamp until
+/// the next read re-anchors). A plan carried over from an earlier login, here
+/// or in another process, names no one. Control-escaped for any surface.
+pub(crate) fn login_email(p: &Profile, plan: Option<&PlanInfo>) -> Option<String> {
+    use crate::profile_cache::{
+        ACCOUNT_ID_CACHE_FILE, PROFILE_FETCHED_CACHE_FILE, load_profile_cache,
+    };
+    p.credentials.as_ref()?.claude_ai_oauth.as_ref()?;
+    let email = plan?.email.as_ref()?;
+    load_profile_cache::<u64>(&p.name, PROFILE_FETCHED_CACHE_FILE)?;
+    let anchor = load_profile_cache::<AccountId>(&p.name, ACCOUNT_ID_CACHE_FILE)?;
+    (email.account == anchor).then(|| crate::format::escape_control(&email.address))
+}
+
+/// The address `/profile` answers for `live`'s own access token, control-escaped:
+/// fresh proof of whose login it is. `None` on no token, a failed or refused
+/// call, or a body naming no address.
+pub(crate) fn live_login_email(live: Option<&ClaudeCredentials>) -> Option<String> {
+    let token = live?.access_token().filter(|t| !t.is_empty())?;
+    let profile = crate::usage::probe_login_profile(token).ok()?;
+    profile
+        .plan
+        .email
+        .map(|email| crate::format::escape_control(&email.address))
+}
+
+/// `name`'s [`login_email`] as disk holds the account and its cached plan.
+pub(crate) fn cached_account_email(name: &ProfileName) -> Option<String> {
+    let plan = crate::profile_cache::load_profile_cache::<crate::usage::UsageInfo>(
+        name,
+        crate::profile_cache::USAGE_CACHE_FILE,
+    )
+    .and_then(|usage| usage.plan);
+    login_email(&crate::profile::load_profile(name).ok()?, plan.as_ref())
+}
+
+/// The address an unlearnable email renders as.
+pub(crate) const UNKNOWN_EMAIL: &str = "unknown";
+
+/// An unsaved-login question's two rows, `  live login  <live>` then
+/// `  '<name>'  <account>`, each label padded to the wider one plus two spaces.
+pub(crate) fn unsaved_login_rows(name: &ProfileName, live: &str, account: &str) -> [String; 2] {
+    const LIVE: &str = "live login";
+    let quoted = format!("'{name}'");
+    let width = crate::format::col_width(LIVE, std::iter::once(quoted.as_str())) + 2;
+    [(LIVE, live), (quoted.as_str(), account)]
+        .map(|(label, email)| format!("  {}{email}", crate::format::pad_cells(label, width, false)))
+}
+
+/// The two accounts an unsaved-login question names, each `None` where
+/// unlearnable: the live login's address ([`live_login_email`]) and the
+/// account's ([`cached_account_email`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct UnsavedLoginEmails {
+    pub(crate) live: Option<String>,
+    pub(crate) account: Option<String>,
+}
+
+impl UnsavedLoginEmails {
+    /// Both addresses for `name` with `live` as the live login.
+    pub(crate) fn read(name: &ProfileName, live: Option<&ClaudeCredentials>) -> Self {
+        Self {
+            live: live_login_email(live),
+            account: cached_account_email(name),
+        }
+    }
+
+    pub(crate) fn live_or_unknown(&self) -> &str {
+        self.live.as_deref().unwrap_or(UNKNOWN_EMAIL)
+    }
+
+    pub(crate) fn account_or_unknown(&self) -> &str {
+        self.account.as_deref().unwrap_or(UNKNOWN_EMAIL)
+    }
+
+    /// The question's two rows ([`unsaved_login_rows`]).
+    pub(crate) fn rows(&self, name: &ProfileName) -> [String; 2] {
+        unsaved_login_rows(name, self.live_or_unknown(), self.account_or_unknown())
+    }
+}
+
 /// The CLI's delete: its live-session, supervisor and unrescued-files refusals
 /// offer `--force`.
 pub(crate) fn delete_profile(
@@ -2852,23 +3014,26 @@ pub(crate) fn delete_profile(
     name: &ProfileName,
     force: bool,
     rotation: &RotationGuard,
+    answer: UnsavedLoginAnswer,
 ) -> Result<()> {
-    delete_profile_offering(config, name, force, true, rotation)
+    delete_profile_offering(config, name, force, true, rotation, answer)
 }
 
 /// `rotation` is [`rotation_guard_for_mutation`]'s guard for `name`, and
 /// `force` does not waive it: `force` waives the live-session gate, while an
 /// in-flight rotation is a different hazard that no confirmation makes safe.
 /// `offers_force` is false for a caller with no `--force` flag (the TUI), so no
-/// refusal names the flag.
+/// refusal names the flag. `answer` is what the caller asked about a live login
+/// no account stores, which deleting the active account would remove.
 pub(crate) fn delete_profile_offering(
     config: &mut AppConfig,
     name: &ProfileName,
     force: bool,
     offers_force: bool,
     rotation: &RotationGuard,
+    answer: UnsavedLoginAnswer,
 ) -> Result<()> {
-    delete_profile_taking_config(move || config, name, force, offers_force, rotation)
+    delete_profile_taking_config(move || config, name, force, offers_force, rotation, answer)
 }
 
 /// [`delete_profile_offering`] for a caller that shares its config with other
@@ -2888,6 +3053,7 @@ pub(crate) fn delete_profile_taking_config<C: std::ops::DerefMut<Target = AppCon
     force: bool,
     offers_force: bool,
     _rotation: &RotationGuard,
+    answer: UnsavedLoginAnswer,
 ) -> Result<()> {
     refuse_delete_of_proxy_claim(name)?;
     // The gateway reads the last-token guard needs happen outside the flock.
@@ -2900,6 +3066,7 @@ pub(crate) fn delete_profile_taking_config<C: std::ops::DerefMut<Target = AppCon
         _rotation,
         token.as_ref(),
         ProxyAccountAtRemoval::Refused,
+        answer,
     )
 }
 
@@ -3072,13 +3239,16 @@ fn active_env_keys(config: &AppConfig, name: &ProfileName) -> Vec<String> {
 ///
 /// The local removal is [`delete_profile`]'s: the whole profile dir goes, its
 /// usage and wallet series included, and the account's token and cost counts
-/// stay in the global token ledger, as after any delete.
+/// stay in the global token ledger, as after any delete. `answer` is
+/// [`delete_profile_offering`]'s: a live login no account stores refuses
+/// before the proxy deletes anything, and again in the removal's hold.
 pub(crate) fn delete_proxy_profile(
     config: &mut AppConfig,
     name: &ProfileName,
     force: bool,
     rotation: &RotationGuard,
     record: &crate::profile::ProxyAccount,
+    answer: UnsavedLoginAnswer,
 ) -> Result<()> {
     let token = crate::gateway_tokens::plan_profile_delete(name.as_str())?;
     with_state_lock(|held| {
@@ -3087,6 +3257,7 @@ pub(crate) fn delete_proxy_profile(
         }
         crate::gateway_tokens::refuse_profile_delete(token.as_ref(), name.as_str(), held)?;
         if config.is_active(name) {
+            refuse_unsaved_live_login(name, UnsavedLoginOp::Delete, answer)?;
             let blank = Profile::new(name.to_string(), None, None);
             let env_keys = active_env_keys(config, name);
             crate::claude::refuse_live_apply_build(&blank, &env_keys)?;
@@ -3103,6 +3274,7 @@ pub(crate) fn delete_proxy_profile(
         rotation,
         token.as_ref(),
         ProxyAccountAtRemoval::DeletedOnProxy,
+        answer,
     )
     .map_err(|e| {
         crate::usage_error(format!(
@@ -3179,6 +3351,7 @@ fn delete_profile_inner<C: std::ops::DerefMut<Target = AppConfig>>(
     _rotation: &RotationGuard,
     token: Option<&crate::gateway_tokens::ProfileTokenPlan>,
     proxy_account: ProxyAccountAtRemoval,
+    answer: UnsavedLoginAnswer,
 ) -> Result<()> {
     #[cfg(test)]
     crate::gateway_tokens::run_pre_hold_hook(name.as_str());
@@ -3229,9 +3402,10 @@ fn delete_profile_inner<C: std::ops::DerefMut<Target = AppConfig>>(
             // An active API profile's base_url + api_key (and model-tier keys)
             // live in ~/.claude/settings.json, not the credentials link. Capture
             // its custom env keys before removal so the unwire can strip those
-            // too. The apply's own refusals are decided before the link goes:
-            // a refused delete leaves it wired.
+            // too. The apply's own refusals and an unsaved live login's are
+            // decided before the link goes: a refused delete leaves it wired.
             let env_keys = active_env_keys(&config, name);
+            refuse_unsaved_live_login(name, UnsavedLoginOp::Delete, answer)?;
             let blank = Profile::new(name.to_string(), None, None);
             crate::claude::refuse_live_apply_build(&blank, &env_keys)?;
             clear_claude_credentials()?;
@@ -3521,7 +3695,7 @@ pub(crate) fn codex_detach_postscript(
         .slots
         .iter()
         .map(|detached| {
-            let slot = crate::tui::escape_control(&detached.slot.display().to_string());
+            let slot = crate::format::escape_control(&detached.slot.display().to_string());
             let notice = match (detached.under_operator_home, operator_detached) {
                 (true, _) => CodexDetachNotice::LoggedOut,
                 (false, true) => CodexDetachNotice::LoggedOutToo,
@@ -3538,7 +3712,7 @@ pub(crate) fn codex_detach_postscript(
                 CodexDetachNotice::Unaffected => format!(
                     "{slot} followed that profile's chain and is detached now; your own codex \
                      reads {} and is unaffected",
-                    crate::tui::escape_control(&detach.operator_home.display().to_string())
+                    crate::format::escape_control(&detach.operator_home.display().to_string())
                 ),
             };
             (notice, body)
@@ -6285,13 +6459,19 @@ pub(crate) fn overwrite_captured_profile_held(
 /// produces. Keeps name, model, env, and chain slot. When it's the active
 /// profile, clear the live `~/.claude` link and deactivate — a credential-less
 /// profile can't be meaningfully active, and the honest state is "no active".
+/// `answer` is what the caller asked about a live login no account stores,
+/// which that clear would remove.
 ///
 /// An account with a proxy claim keeps its stored chain: the log out blanks its
 /// api key instead ([`clear_profile_api_key`]), the claim read under this hold
 /// because the record's writers take the same flock, so a record landing after
 /// the caller picked this arm is seen. A key blank needs no refusal sentence,
 /// and a config it cannot load fails it with that load's own error.
-pub(crate) fn clear_profile_credentials(config: &mut AppConfig, name: &ProfileName) -> Result<()> {
+pub(crate) fn clear_profile_credentials(
+    config: &mut AppConfig,
+    name: &ProfileName,
+    answer: UnsavedLoginAnswer,
+) -> Result<()> {
     let blanked_login = with_state_lock(|held| {
         if crate::profile::stored_proxy_claim_failing_closed(name)
             != crate::profile::ProxyClaim::None
@@ -6314,6 +6494,10 @@ pub(crate) fn clear_profile_credentials(config: &mut AppConfig, name: &ProfileNa
             bail!("profile '{name}' not found");
         }
         let was_active = state.active_profile.as_ref() == Some(name);
+        // Before the blank below, so a refusal leaves the stored login too.
+        if was_active {
+            refuse_unsaved_live_login(name, UnsavedLoginOp::LogOut, answer)?;
+        }
         let profile = config
             .find_mut(name)
             .with_context(|| format!("profile '{name}' not found"))?;

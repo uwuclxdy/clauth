@@ -5820,6 +5820,7 @@ fn drain_pending_switch_drops_a_target_deleted_after_enqueue() {
         &crate::profile::ProfileName::from("beta"),
         false,
         &guard,
+        crate::actions::UnsavedLoginAnswer::Unasked,
     )
     .expect("delete");
     drop(guard);
@@ -5871,6 +5872,7 @@ fn drain_pending_switch_does_not_resurrect_a_deleted_row() {
         &crate::profile::ProfileName::from("gamma"),
         false,
         &guard,
+        crate::actions::UnsavedLoginAnswer::Unasked,
     )
     .expect("delete");
     drop(guard);
@@ -5921,6 +5923,7 @@ fn drain_pending_switch_off_does_not_resurrect_a_deleted_row() {
         &crate::profile::ProfileName::from("gamma"),
         false,
         &guard,
+        crate::actions::UnsavedLoginAnswer::Unasked,
     )
     .expect("delete");
     drop(guard);
@@ -6693,7 +6696,12 @@ fn a_probe_reading_after_a_log_out_logs_no_credit_cap_clear() {
     daemon.write_status();
     assert_eq!(spent_lines(), 1, "the login's reading logs the cap");
 
-    crate::actions::clear_profile_credentials(&mut elsewhere, &name).expect("log out elsewhere");
+    crate::actions::clear_profile_credentials(
+        &mut elsewhere,
+        &name,
+        crate::actions::UnsavedLoginAnswer::Unasked,
+    )
+    .expect("log out elsewhere");
     set_mtime(&config_toml, SystemTime::now() + Duration::from_secs(5));
     daemon.reload_if_changed();
     assert!(

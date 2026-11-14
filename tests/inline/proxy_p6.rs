@@ -2099,9 +2099,15 @@ fn the_shared_delete_refuses_a_proxy_account_and_sends_nothing() {
     let before = config_bytes("px");
     let delete = |config: &mut crate::profile::AppConfig| {
         let rotation = crate::actions::rotation_guard_for_mutation(&name).unwrap();
-        crate::actions::delete_profile(config, &name, false, &rotation)
-            .expect_err("the shared delete refuses")
-            .to_string()
+        crate::actions::delete_profile(
+            config,
+            &name,
+            false,
+            &rotation,
+            crate::actions::UnsavedLoginAnswer::Unasked,
+        )
+        .expect_err("the shared delete refuses")
+        .to_string()
     };
 
     assert_eq!(
@@ -2158,8 +2164,14 @@ fn the_shared_delete_refuses_an_account_whose_config_cannot_be_classified() {
             shape.pose("px");
             let tree = profile_tree("px");
             let rotation = crate::actions::rotation_guard_for_mutation(&name).unwrap();
-            let outcome = crate::actions::delete_profile(&mut config, &name, false, &rotation)
-                .map_err(|e| format!("{e:#}"));
+            let outcome = crate::actions::delete_profile(
+                &mut config,
+                &name,
+                false,
+                &rotation,
+                crate::actions::UnsavedLoginAnswer::Unasked,
+            )
+            .map_err(|e| format!("{e:#}"));
             drop(rotation);
             let requests = stub.state().requests.clone();
             (
@@ -9734,7 +9746,7 @@ fn work_store_refresh() -> Option<String> {
 /// diverged login into work before switching, and adopts a first login; the
 /// headless switch refuses a diverged login under no default, saves it under
 /// overwrite and drops it under discard, and adopts a first login under each;
-/// the shared delete deletes work.
+/// the shared delete, answered for the unsaved login, deletes work.
 #[test]
 fn a_plain_readable_account_switches_and_deletes_over_an_unsaved_login() {
     use crate::profile::DivergenceChoice;
@@ -9795,8 +9807,16 @@ fn a_plain_readable_account_switches_and_deletes_over_an_unsaved_login() {
             let mut config = work_loaded_mentioning_proxy(login);
             let work = ProfileName::from("work");
             let rotation = crate::actions::rotation_guard_for_mutation(&work).unwrap();
-            let deleted = crate::actions::delete_profile(&mut config, &work, false, &rotation)
-                .map_err(|e| format!("{e:#}"));
+            // The delete answered for the unsaved login it removes, as the
+            // CLI's `d` does.
+            let deleted = crate::actions::delete_profile(
+                &mut config,
+                &work,
+                false,
+                &rotation,
+                crate::actions::UnsavedLoginAnswer::Discard(crate::claude::live_file_fingerprint()),
+            )
+            .map_err(|e| format!("{e:#}"));
             drop(rotation);
             deletes.push((
                 deleted,

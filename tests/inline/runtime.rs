@@ -4349,8 +4349,14 @@ fn delete_proceeds_when_the_supervisor_exits_before_the_kill() {
         let _capture = lines.capture_here();
         let name = crate::profile::ProfileName::from("victim");
         let guard = crate::actions::rotation_guard_for_mutation(&name).expect("rotation guard");
-        crate::actions::delete_profile(&mut config, &name, false, &guard)
-            .expect("the supervisor exiting before the kill lets the delete proceed");
+        crate::actions::delete_profile(
+            &mut config,
+            &name,
+            false,
+            &guard,
+            crate::actions::UnsavedLoginAnswer::Unasked,
+        )
+        .expect("the supervisor exiting before the kill lets the delete proceed");
         drop(guard);
         crate::runtime::set_signal_send_hook(None);
 
@@ -5513,6 +5519,7 @@ fn acquire_refuses_a_profile_deleted_after_the_config_load() {
             &crate::profile::ProfileName::from("vanishes"),
             false,
             &guard,
+            crate::actions::UnsavedLoginAnswer::Unasked,
         )
         .expect("delete");
         drop(guard);
@@ -5706,6 +5713,7 @@ fn acquire_refuses_a_deleted_account_whose_directory_came_back() {
             &crate::profile::ProfileName::from("resurrected"),
             false,
             &guard,
+            crate::actions::UnsavedLoginAnswer::Unasked,
         )
         .expect("delete");
         drop(guard);
@@ -13880,6 +13888,7 @@ fn gc_keeps_a_swapped_row_after_its_launch_profile_is_force_deleted() {
             &crate::profile::ProfileName::from("rowgc-a"),
             true,
             &rotation,
+            crate::actions::UnsavedLoginAnswer::Unasked,
         )
         .expect("force-delete");
         assert!(
