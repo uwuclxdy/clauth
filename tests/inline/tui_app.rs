@@ -68758,6 +68758,146 @@ fn app_with_a_relogged() -> (App, crate::actions::CaptureSnapshot) {
     (app, snapshot)
 }
 
+/// The live `settings.json`'s `model` and `advisorModel`.
+fn live_model_and_advisor() -> (Option<String>, Option<String>) {
+    let path = crate::claude::claude_settings_path().expect("settings path");
+    let live: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("read settings"))
+            .expect("parse settings");
+    let value = |key: &str| live.get(key).and_then(|v| v.as_str()).map(str::to_string);
+    (value("model"), value("advisorModel"))
+}
+
+/// [`app_with_a_relogged`], with `a` (`model = "a-model"`, `advisor =
+/// "a-advisor"`) over the live file its rows wrote, `b` holding `b-model` and
+/// `b-advisor`, and the user's `/advisor` pick equal to `b`'s own row. The
+/// record then goes back to what a clauth from before the upgrade left: none
+/// (`drop_record`), or one without `models`.
+fn a_relogged_over_its_rows_as_of_the_upgrade(
+    drop_record: bool,
+) -> (App, crate::actions::CaptureSnapshot) {
+    let (_, snapshot) = app_with_a_relogged();
+    for name in ["a", "b"] {
+        crate::profile::update_profile_config(&ProfileName::from(name), |p| {
+            p.models.default = Some(format!("{name}-model"));
+            p.models.advisor = Some(format!("{name}-advisor"));
+            Ok(())
+        })
+        .expect("give rows")
+        .expect("on roster");
+    }
+    let a = crate::profile::read_profile(&ProfileName::from("a")).expect("read a");
+    crate::claude::apply_profile_to_claude_settings(&a, &[]).expect("a's rows go live");
+    let path = crate::claude::claude_settings_path().expect("settings path");
+    let mut live: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("read settings"))
+            .expect("parse settings");
+    live["advisorModel"] = serde_json::json!("b-advisor");
+    crate::profile::atomic_write(&path, live.to_string()).expect("the user's pick");
+    let record = crate::claude::saved_base_env_path().expect("record path");
+    if drop_record {
+        std::fs::remove_file(&record).expect("drop the record");
+    } else {
+        let mut saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&record).expect("read record"))
+                .expect("parse record");
+        saved
+            .as_object_mut()
+            .expect("record object")
+            .remove("models")
+            .expect("control: models recorded");
+        std::fs::write(&record, saved.to_string()).expect("write record");
+    }
+    let app = App::new(crate::profile::load_config().expect("the app's read"));
+    (app, snapshot)
+}
+
+/// The divergence adopt into `x`, as the first apply after the upgrade that
+/// judges the model keys, removes the values `a`'s rows wrote and keeps the
+/// user's pick, which equals `b`'s own row.
+#[test]
+fn a_divergence_adopt_first_after_the_upgrade_judges_the_previous_accounts_rows() {
+    let got = [true, false].map(|drop_record| {
+        let _home = crate::testutil::HomeSandbox::new();
+        let (mut app, snapshot) = a_relogged_over_its_rows_as_of_the_upgrade(drop_record);
+        super::run_confirm_action(
+            &mut app,
+            super::ConfirmAction::AdoptDivergence(
+                Box::new(snapshot),
+                "x".to_string(),
+                crate::testutil::profile_id("x"),
+                "a".to_string(),
+            ),
+        );
+        assert_eq!(
+            active_on_disk(),
+            Some(ProfileName::from("x")),
+            "no record: {drop_record}: control: the adopt activated x"
+        );
+        (drop_record, live_model_and_advisor())
+    });
+    assert_eq!(
+        got,
+        [true, false].map(|drop_record| (drop_record, (None, Some("b-advisor".to_string()))))
+    );
+}
+
+/// The divergence capture into a new name, as the first apply after the
+/// upgrade that judges the model keys, judges the live file against `a`.
+#[test]
+fn a_divergence_capture_first_after_the_upgrade_judges_the_previous_accounts_rows() {
+    let got = [true, false].map(|drop_record| {
+        let _home = crate::testutil::HomeSandbox::new();
+        let (mut app, snapshot) = a_relogged_over_its_rows_as_of_the_upgrade(drop_record);
+        super::commit_capture_name(
+            &mut app,
+            "fresh".to_string(),
+            Box::new(snapshot),
+            Some("a".to_string()),
+        );
+        assert_eq!(
+            active_on_disk(),
+            Some(ProfileName::from("fresh")),
+            "no record: {drop_record}: control: the capture activated fresh"
+        );
+        (drop_record, live_model_and_advisor())
+    });
+    assert_eq!(
+        got,
+        [true, false].map(|drop_record| (drop_record, (None, Some("b-advisor".to_string()))))
+    );
+}
+
+/// The divergence capture saved into the existing `x`, as the first apply
+/// after the upgrade that judges the model keys, judges the live file
+/// against `a`.
+#[test]
+fn a_divergence_save_into_an_account_first_after_the_upgrade_judges_the_previous_accounts_rows() {
+    let got = [true, false].map(|drop_record| {
+        let _home = crate::testutil::HomeSandbox::new();
+        let (mut app, snapshot) = a_relogged_over_its_rows_as_of_the_upgrade(drop_record);
+        super::run_confirm_action(
+            &mut app,
+            super::ConfirmAction::CaptureOverwrite(
+                Box::new(snapshot),
+                "x".to_string(),
+                crate::testutil::profile_id("x"),
+                Some("a".to_string()),
+            ),
+        );
+        assert_eq!(
+            active_on_disk(),
+            Some(ProfileName::from("x")),
+            "no record: {drop_record}: control: the save activated x"
+        );
+        (drop_record, live_model_and_advisor())
+    });
+    assert_eq!(
+        got,
+        [true, false].map(|drop_record| (drop_record, (None, Some("b-advisor".to_string()))))
+    );
+}
+
 /// A divergence adopt confirmed after a peer answered for `a`'s re-login,
 /// switched to `b`, and `b` re-logged stores, activates and relinks nothing:
 /// `b`'s newer login stays live, and no chain lands in two profiles.

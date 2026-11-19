@@ -1397,6 +1397,11 @@ pub(crate) enum WalkOrder {
 /// Stored at ~/.clauth/profiles.toml — ordering and active marker only.
 /// Credentials and endpoint config live in per-profile subdirectories.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    clippy::allow_attributes,
+    reason = "each bool is one profiles.toml key or a never-serialized save flag, not a state machine; the lint is on only under the curated floor, so an expect would go unfulfilled elsewhere"
+)]
 pub(crate) struct AppState {
     #[serde(default)]
     pub(crate) active_profile: LockedSlot<Option<ProfileName>>,
@@ -1656,9 +1661,11 @@ pub(crate) struct AppState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) preset_binds_offered: Option<String>,
     /// [`AppState::set_active`] ran on this copy, so [`save_app_state`]
-    /// moves `~/.clauth/base-env.json`'s recorded account with the marker it
-    /// saves: a marker move by this clauth never reads as one by an older
-    /// clauth that predates the record. Never serialized.
+    /// notes the marker it saves in `~/.clauth/base-env.json`
+    /// ([`crate::claude::note_active_marker`]): a marker move by this clauth
+    /// never reads as one by an older clauth that predates the record, and the
+    /// record keeps the account the live file was last written for. Never
+    /// serialized.
     #[serde(skip)]
     pub(crate) active_moved: bool,
 }
@@ -4247,6 +4254,7 @@ pub(crate) fn save_app_state<S: SaveState>(state: &S) -> Result<()> {
             crate::claude::note_active_marker(
                 state.active_profile.as_ref(),
                 replaced.as_ref(),
+                &state.profiles,
                 held,
             )?;
         }

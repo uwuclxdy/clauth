@@ -23522,3 +23522,433 @@ fn a_failed_first_removal_after_the_upgrade_still_removes_on_the_retry() {
     assert!(switch_profile_locked(&mut config, &b).expect("retry"));
     assert_eq!(live_models(), vec![None; 7]);
 }
+
+// ── the upgrade judges against the account the marker named before a flow ──
+
+/// Take `models` out of the record, as a clauth that recorded covers but not
+/// model keys left it.
+fn forget_recorded_models() {
+    let mut record = base_env_record();
+    record
+        .as_object_mut()
+        .expect("record object")
+        .remove("models")
+        .expect("control: models recorded");
+    std::fs::write(base_env_path(), record.to_string()).expect("write record");
+}
+
+/// What a clauth from before the upgrade leaves for the first live apply that
+/// judges the model keys: no record, or one without `models`.
+const UPGRADES: [(&str, fn()); 2] = [
+    ("no record", forget_base_env_record),
+    ("no models", forget_recorded_models),
+];
+
+/// `a` active over the live file its rows (`a-*`) wrote, `c` holding rows
+/// `c-*`, and the user's `advisorModel` pick equal to `c`'s own row; `forget`
+/// then leaves the record as a clauth from before the upgrade did.
+fn as_of_the_upgrade_with_a_pick_of_cs(
+    forget: fn(),
+) -> (
+    AppConfig,
+    crate::profile::ProfileName,
+    crate::profile::ProfileName,
+) {
+    let (a, b) = seed_two_captured();
+    let c = seed_third_captured();
+    give_every_model_row(&a, "a");
+    give_every_model_row(&c, "c");
+    let mut config = crate::profile::load_config().expect("read");
+    land_on_rows(&mut config, &a, &b);
+    set_live_model("advisorModel", "c-advisorModel");
+    forget();
+    (config, a, b)
+}
+
+/// `a`'s rows, with the user's pick under `advisorModel`.
+fn a_rows_and_the_pick() -> Vec<Option<String>> {
+    let mut live = models_tagged("a");
+    live[1] = Some("c-advisorModel".to_string());
+    live
+}
+
+/// The user's pick alone.
+fn only_the_pick() -> Vec<Option<String>> {
+    let mut live = vec![None; 7];
+    live[1] = Some("c-advisorModel".to_string());
+    live
+}
+
+/// A switch-off as the first live apply after the upgrade keeps the departed
+/// account's model values, and the next switch onto an account without rows
+/// removes them as clauth's. The user's pick stays though it equals another
+/// account's own row: only the departed account wrote there.
+#[test]
+fn a_switch_off_first_after_the_upgrade_leaves_the_departed_rows_to_the_next_switch() {
+    let got = UPGRADES.map(|(label, forget)| {
+        let _home = HomeSandbox::new();
+        let (mut config, _a, b) = as_of_the_upgrade_with_a_pick_of_cs(forget);
+        assert!(
+            switch_off_locked(&mut config).expect("switch off"),
+            "{label}"
+        );
+        assert_eq!(
+            live_models(),
+            a_rows_and_the_pick(),
+            "{label}: control: a switch-off keeps the rows"
+        );
+        assert!(
+            switch_profile_locked(&mut config, &b).expect("switch to b"),
+            "{label}"
+        );
+        (label, live_models())
+    });
+    assert_eq!(got, UPGRADES.map(|(label, _)| (label, only_the_pick())));
+}
+
+/// A first account's create after that switch-off judges the departed
+/// account's rows as clauth's, as the switch would.
+#[test]
+fn a_first_account_create_after_a_switch_off_first_after_the_upgrade_removes_the_departed_rows() {
+    let got = UPGRADES.map(|(label, forget)| {
+        let _home = HomeSandbox::new();
+        let (mut config, ..) = as_of_the_upgrade_with_a_pick_of_cs(forget);
+        assert!(
+            switch_off_locked(&mut config).expect("switch off"),
+            "{label}"
+        );
+        capture_into_profile(
+            &mut config,
+            "d".to_string(),
+            ModelSettings::default(),
+            None,
+            login_snapshot("d", None),
+        )
+        .expect("create d");
+        assert_eq!(
+            crate::profile::load_app_state()
+                .expect("state")
+                .active_profile
+                .as_deref(),
+            Some("d"),
+            "{label}: control: the create activated d"
+        );
+        (label, live_models())
+    });
+    assert_eq!(got, UPGRADES.map(|(label, _)| (label, only_the_pick())));
+}
+
+/// A first account's create after an older clauth's switch-off: no account
+/// was active before the create, so every account's own value is clauth's.
+#[test]
+fn a_first_account_create_after_an_older_clauths_switch_off_removes_the_departed_rows() {
+    let got = UPGRADES.map(|(label, forget)| {
+        let _home = HomeSandbox::new();
+        let (mut config, ..) = as_of_the_upgrade_with_a_pick_of_cs(forget);
+        old_clauth_switches_off(&mut config);
+        capture_into_profile(
+            &mut config,
+            "d".to_string(),
+            ModelSettings::default(),
+            None,
+            login_snapshot("d", None),
+        )
+        .expect("create d");
+        (label, live_models())
+    });
+    assert_eq!(got, UPGRADES.map(|(label, _)| (label, vec![None; 7])));
+}
+
+/// Logging the active account out moves the marker with no live apply; the
+/// next switch still judges the live file against the logged-out account.
+#[test]
+fn logging_out_the_active_account_first_after_the_upgrade_leaves_its_rows_to_the_next_switch() {
+    let got = UPGRADES.map(|(label, forget)| {
+        let _home = HomeSandbox::new();
+        let (mut config, a, b) = as_of_the_upgrade_with_a_pick_of_cs(forget);
+        clear_profile_credentials(&mut config, &a).expect("log a out");
+        assert_eq!(
+            live_models(),
+            a_rows_and_the_pick(),
+            "{label}: control: the log out leaves the live file"
+        );
+        assert!(
+            switch_profile_locked(&mut config, &b).expect("switch to b"),
+            "{label}"
+        );
+        (label, live_models())
+    });
+    assert_eq!(got, UPGRADES.map(|(label, _)| (label, only_the_pick())));
+}
+
+/// A `clauth login` that activates an account after that switch-off removes
+/// the departed account's rows and keeps the user's pick.
+#[test]
+fn a_login_that_activates_after_a_switch_off_first_after_the_upgrade_removes_the_departed_rows() {
+    let got = UPGRADES.map(|(label, forget)| {
+        let _home = HomeSandbox::new();
+        let (mut config, _a, b) = as_of_the_upgrade_with_a_pick_of_cs(forget);
+        assert!(
+            switch_off_locked(&mut config).expect("switch off"),
+            "{label}"
+        );
+        overwrite_captured_profile(
+            &mut config,
+            &b,
+            &crate::testutil::profile_id("b"),
+            login_snapshot("b-new", None),
+        )
+        .expect("log b in");
+        assert_eq!(
+            crate::profile::load_app_state()
+                .expect("state")
+                .active_profile,
+            Some(b.clone()),
+            "{label}: control: the login activated b"
+        );
+        (label, live_models())
+    });
+    assert_eq!(got, UPGRADES.map(|(label, _)| (label, only_the_pick())));
+}
+
+/// Renaming the active account keeps it the account the live file was
+/// written for: a switch-off and a switch after it judge its rows under the
+/// new name.
+#[test]
+fn renaming_the_active_account_first_after_the_upgrade_keeps_its_rows_clauths() {
+    let got = UPGRADES.map(|(label, forget)| {
+        let _home = HomeSandbox::new();
+        let (mut config, a, b) = as_of_the_upgrade_with_a_pick_of_cs(forget);
+        let renamed = crate::profile::ProfileName::from("a2");
+        rename_profile(&mut config, &a, &renamed, &rotation_guard("a")).expect("rename a");
+        assert!(
+            switch_off_locked(&mut config).expect("switch off"),
+            "{label}"
+        );
+        assert!(
+            switch_profile_locked(&mut config, &b).expect("switch to b"),
+            "{label}"
+        );
+        (label, live_models())
+    });
+    assert_eq!(got, UPGRADES.map(|(label, _)| (label, only_the_pick())));
+}
+
+/// `a` holding every row (`a-*`) over the live file they wrote, with `b`
+/// rowless; `forget` then leaves the record as before the upgrade.
+fn a_on_its_rows_as_of_the_upgrade(
+    forget: fn(),
+) -> (
+    AppConfig,
+    crate::profile::ProfileName,
+    crate::profile::ProfileName,
+) {
+    let (a, b) = seed_two_captured();
+    give_every_model_row(&a, "a");
+    let mut config = crate::profile::load_config().expect("read");
+    land_on_rows(&mut config, &a, &b);
+    forget();
+    (config, a, b)
+}
+
+type RowEdit = fn(&mut AppConfig, &ProfileName) -> Result<()>;
+
+/// The active account's `[models]` writers that apply live, each clearing
+/// `default`; the ones that reach another row also set `advisor` to `a-new`.
+const ROW_EDITS: [(&str, bool, RowEdit); 5] = [
+    ("edit_profile_model", true, |c, n| {
+        edit_profile_model(c, n, |m| {
+            m.default = None;
+            m.advisor = Some("a-new".into());
+        })
+    }),
+    ("edit_profile_preset", true, |c, n| {
+        edit_profile_preset(c, n, |_, m, _| {
+            m.default = None;
+            m.advisor = Some("a-new".into());
+            Ok(())
+        })
+    }),
+    ("apply_rebind_account", true, |c, n| {
+        apply_rebind_account(
+            c,
+            n,
+            &[
+                crate::presets::RowMove {
+                    row: "default",
+                    old: Some("a-model".into()),
+                    new: None,
+                },
+                crate::presets::RowMove {
+                    row: "advisor",
+                    old: Some("a-advisorModel".into()),
+                    new: Some("a-new".into()),
+                },
+            ],
+        )
+        .map(|applied| assert_eq!(applied, 2, "fixture: both rows moved"))
+    }),
+    ("set_profile_default_model", false, |c, n| {
+        set_profile_default_model(c, n, &crate::testutil::profile_id(n.as_str()), "")
+    }),
+    ("update_proxy_login", false, |c, n| {
+        let proxy = crate::profile::ProxyAccount {
+            service: crate::proxy::Service::parse("stub").expect("service"),
+            account: "acct".to_string(),
+        };
+        update_proxy_login(c, n, &proxy, Some("sk-proxy".to_string()), Some(""))
+            .map(|saved| assert_eq!(saved, ProxyRelogin::Saved, "fixture: saved"))
+    }),
+];
+
+/// An edit that clears a row of the active account, as the first live apply
+/// after the upgrade, removes the value that row wrote; a row it sets in the
+/// same edit is clauth's and leaves on the next switch onto `b`.
+#[test]
+fn a_row_cleared_as_the_first_apply_after_the_upgrade_leaves() {
+    let mut got = Vec::new();
+    let mut expected = Vec::new();
+    for (label, sets_advisor, edit) in ROW_EDITS {
+        for (upgrade, forget) in UPGRADES {
+            let _home = HomeSandbox::new();
+            let (mut config, a, b) = a_on_its_rows_as_of_the_upgrade(forget);
+            edit(&mut config, &a).unwrap_or_else(|e| panic!("{label}: {e:#}"));
+            let edited = live_models();
+            assert!(switch_profile_locked(&mut config, &b).expect("switch to b"));
+            got.push((label, upgrade, edited, live_models()));
+            let mut after_edit = models_tagged("a");
+            after_edit[0] = None;
+            if sets_advisor {
+                after_edit[1] = Some("a-new".to_string());
+            }
+            expected.push((label, upgrade, after_edit, vec![None; 7]));
+        }
+    }
+    assert_eq!(got, expected);
+}
+
+/// An `[env]` edit that drops a model key the account's `[env]` carried, as
+/// the first live apply after the upgrade, removes its value; a model key the
+/// same edit adds is clauth's and leaves on the next switch onto `b`.
+#[test]
+fn an_env_carried_model_key_dropped_as_the_first_apply_after_the_upgrade_leaves() {
+    let got = UPGRADES.map(|(upgrade, forget)| {
+        let _home = HomeSandbox::new();
+        let (a, b) = seed_two_captured();
+        crate::profile::update_profile_config(&a, |p| {
+            p.env.insert(
+                "CLAUDE_CODE_SUBAGENT_MODEL".to_string(),
+                "a-env".to_string(),
+            );
+            Ok(())
+        })
+        .expect("edit env")
+        .expect("on roster");
+        let mut config = crate::profile::load_config().expect("read");
+        land_on_rows(&mut config, &a, &b);
+        assert_eq!(
+            live_models()[6].as_deref(),
+            Some("a-env"),
+            "{upgrade}: control"
+        );
+        forget();
+        edit_profile_env(&mut config, &a, |env| {
+            env.remove("CLAUDE_CODE_SUBAGENT_MODEL");
+            env.insert(
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL".to_string(),
+                "a-env-new".to_string(),
+            );
+        })
+        .expect("edit active a");
+        let edited = live_models();
+        assert!(switch_profile_locked(&mut config, &b).expect("switch to b"));
+        (upgrade, edited, live_models())
+    });
+    let mut after_edit = vec![None; 7];
+    after_edit[4] = Some("a-env-new".to_string());
+    assert_eq!(
+        got,
+        UPGRADES.map(|(upgrade, _)| (upgrade, after_edit.clone(), vec![None; 7]))
+    );
+}
+
+/// A switch-off leaves every model key the departing account's `[env]` wrote
+/// as it is, the value the user changed one to included; the next switch
+/// removes the account's own value and keeps the user's.
+#[test]
+fn a_switch_off_keeps_an_env_carried_model_key_until_the_next_apply_judges_it() {
+    let _home = HomeSandbox::new();
+    let (a, b) = seed_two_captured();
+    crate::profile::update_profile_config(&a, |p| {
+        for key in ["CLAUDE_CODE_SUBAGENT_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL"] {
+            p.env.insert(key.to_string(), "a-env".to_string());
+        }
+        Ok(())
+    })
+    .expect("edit env")
+    .expect("on roster");
+    let mut config = crate::profile::load_config().expect("read");
+    land_on_rows(&mut config, &a, &b);
+    set_live_model("CLAUDE_CODE_SUBAGENT_MODEL", "mine");
+    assert!(switch_off_locked(&mut config).expect("switch off"));
+    let live = live_models();
+    assert_eq!(live[6].as_deref(), Some("mine"), "the user's change stays");
+    assert_eq!(live[2].as_deref(), Some("a-env"), "a's own value stays");
+    assert!(switch_profile_locked(&mut config, &b).expect("switch to b"));
+    let live = live_models();
+    assert_eq!(live[2], None, "the next switch removes a's own value");
+    assert_eq!(live[6].as_deref(), Some("mine"));
+}
+
+/// A log-out freezes the record at the account it left active; renaming that
+/// account while none is active leaves the record on it, so the next switch
+/// still judges the live file's values as the renamed account's.
+#[test]
+fn a_frozen_account_renamed_before_the_next_apply_keeps_its_rows_clauths() {
+    let got = UPGRADES.map(|(label, forget)| {
+        let _home = HomeSandbox::new();
+        let (a, b) = seed_two_captured();
+        give_every_model_row(&a, "a");
+        let mut config = crate::profile::load_config().expect("read");
+        land_on_rows(&mut config, &a, &b);
+        forget();
+        clear_profile_credentials(&mut config, &a).expect("log a out");
+        let renamed = crate::profile::ProfileName::from("a2");
+        rename_profile(&mut config, &a, &renamed, &rotation_guard("a")).expect("rename a");
+        assert!(
+            switch_profile_locked(&mut config, &b).expect("switch to b"),
+            "{label}"
+        );
+        (label, live_models())
+    });
+    assert_eq!(got, UPGRADES.map(|(label, _)| (label, vec![None; 7])));
+}
+
+/// The first apply after the upgrade fails its live write and the retry
+/// judges again: the record it pre-wrote names the marker the apply saw, so a
+/// value only another account writes stays the user's.
+#[test]
+fn a_failed_first_apply_retry_names_the_marker_it_saw() {
+    let home = HomeSandbox::new();
+    let (a, b) = seed_two_captured();
+    let c = seed_third_captured();
+    give_every_model_row(&a, "a");
+    give_every_model_row(&c, "c");
+    let mut config = crate::profile::load_config().expect("read");
+    land_on_rows(&mut config, &a, &b);
+    set_live_model("advisorModel", "c-advisorModel");
+    forget_base_env_record();
+    {
+        let _fault = crate::claude::FailLiveSettingsWrite::new(&home);
+        switch_profile_locked(&mut config, &b).expect_err("the live write fails");
+    }
+    config = crate::profile::load_config().expect("re-read");
+    assert!(switch_profile_locked(&mut config, &b).expect("retry"));
+    let mut expected = vec![None; 7];
+    expected[1] = Some("c-advisorModel".to_string());
+    assert_eq!(
+        live_models(),
+        expected,
+        "the pick only c writes stays the user's"
+    );
+}

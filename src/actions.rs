@@ -1988,9 +1988,10 @@ pub(crate) fn edit_profile_model(
 ) -> Result<()> {
     with_state_lock(|held| {
         let active = active_on_disk(name, held)?;
-        let (fresh, ()) = update_profile_config(name, |fresh| {
+        let (fresh, models_before) = update_profile_config(name, |fresh| {
+            let before = fresh.models.clone();
             edit(&mut fresh.models);
-            Ok(())
+            Ok(before)
         })?
         .with_context(|| format!("profile '{name}' not found"))?;
         if let Some(profile) = config.find_mut(name) {
@@ -1998,16 +1999,26 @@ pub(crate) fn edit_profile_model(
         }
 
         if active {
-            // A model-only edit never touches the generic `env` map, so passing
-            // this profile's own keys as `prev` strips nothing (the removal loop
-            // keeps every key the profile still carries). The model env keys
-            // (`ANTHROPIC_DEFAULT_*`/`CLAUDE_CODE_SUBAGENT_MODEL`) are set or
-            // cleared unconditionally inside `build_claude_settings_json`.
-            let prev_env_keys: Vec<String> = fresh.env.keys().cloned().collect();
-            apply_profile_to_claude_settings(&fresh, &prev_env_keys)?;
+            // A model-only edit never touches the generic `env` map, so its
+            // keys strip nothing. A row the edit cleared leaves only while the
+            // live file holds the value clauth wrote, which the pre-edit rows
+            // name.
+            apply_model_edit_live(&fresh, &models_before)?;
         }
         Ok(())
     })
+}
+
+/// Re-apply the active `fresh` to the live settings after an edit of its
+/// `[models]`, which held `models_before` until the edit.
+fn apply_model_edit_live(fresh: &Profile, models_before: &ModelSettings) -> Result<()> {
+    crate::claude::apply_edit_to_claude_settings(
+        fresh,
+        &[crate::claude::AccountRows {
+            env: &fresh.env,
+            models: models_before,
+        }],
+    )
 }
 
 /// Persist a profile's effort: `edit` changes what disk holds now, so the
@@ -2090,7 +2101,7 @@ pub(crate) fn edit_profile_preset(
     with_state_lock(|held| {
         let active = active_on_disk(name, held)?;
         let before = read_before_identities(name);
-        let (fresh, plan) = update_profile_config(name, |fresh| {
+        let (fresh, (plan, models_before)) = update_profile_config(name, |fresh| {
             // From the saved URL, as `edit_profile_endpoint` does: a "keep"
             // over an unused saved URL keeps it.
             let mut base_url = fresh.saved_base_url();
@@ -2098,7 +2109,7 @@ pub(crate) fn edit_profile_preset(
             // can carry it to memory without a second disk read.
             let mut models = fresh.models.clone();
             apply(&mut base_url, &mut models, &*fresh)?;
-            fresh.models = models;
+            let models_before = std::mem::replace(&mut fresh.models, models);
             fresh.replace_base_url(base_url);
             // Every endpoint edit re-derives the in-memory URL the way the next
             // load does: a keyless URL on an OAuth account hides in memory as
@@ -2126,7 +2137,7 @@ pub(crate) fn edit_profile_preset(
                 before.has_credentials,
             );
             forget_disk_plan(name, plan);
-            Ok(plan)
+            Ok((plan, models_before))
         })?
         .with_context(|| format!("profile '{name}' not found"))?;
         note_forget_plan(name, plan);
@@ -2139,8 +2150,7 @@ pub(crate) fn edit_profile_preset(
         }
 
         if active {
-            let prev_env_keys: Vec<String> = fresh.env.keys().cloned().collect();
-            apply_profile_to_claude_settings(&fresh, &prev_env_keys)?;
+            apply_model_edit_live(&fresh, &models_before)?;
         }
         Ok(())
     })
@@ -2182,7 +2192,8 @@ pub(crate) fn apply_rebind_account(
 ) -> Result<usize> {
     with_state_lock(|held| {
         let active = active_on_disk(name, held)?;
-        let (fresh, applied) = update_profile_config(name, |fresh| {
+        let (fresh, (applied, models_before)) = update_profile_config(name, |fresh| {
+            let models_before = fresh.models.clone();
             let mut applied = 0usize;
             for m in moves {
                 if fresh.models.field(m.row).cloned() == m.old {
@@ -2190,7 +2201,7 @@ pub(crate) fn apply_rebind_account(
                     applied += 1;
                 }
             }
-            Ok(applied)
+            Ok((applied, models_before))
         })?
         .context("profile not found")?;
         if applied == 0 {
@@ -2204,8 +2215,7 @@ pub(crate) fn apply_rebind_account(
         if active {
             // The profile as saved, never the caller's copy: its endpoint, key
             // and env can predate a peer's edit.
-            let prev_env_keys: Vec<String> = fresh.env.keys().cloned().collect();
-            if let Err(error) = apply_profile_to_claude_settings(&fresh, &prev_env_keys) {
+            if let Err(error) = apply_model_edit_live(&fresh, &models_before) {
                 return Err(anyhow::Error::new(RebindSavedBeforeFailure {
                     applied,
                     error,
@@ -2282,9 +2292,12 @@ pub(crate) fn edit_profile_env(
             .unwrap_or_default();
 
         if active {
-            crate::claude::apply_env_edit_to_claude_settings(
+            crate::claude::apply_edit_to_claude_settings(
                 &fresh,
-                &[&disk_before, &memory_before],
+                &[&disk_before, &memory_before].map(|env| crate::claude::AccountRows {
+                    env,
+                    models: &fresh.models,
+                }),
             )?;
         }
         Ok(())
@@ -2531,6 +2544,10 @@ pub(crate) fn rename_profile(
         // concurrent switch away is not reverted by a whole-state write.
         let was_active = state.active_profile.as_ref() == Some(old);
         state.rename_all_occurrences(old, new, held);
+        // The record's account can be one the marker does not name (a log-out
+        // leaves the live file written for it), so the marker save below never
+        // sees this rename.
+        crate::claude::note_renamed_account(old, new, held)?;
         save_app_state(&state)?;
         config.rename_all_occurrences(old, new, held);
         config.state = state.into_inner();
@@ -4410,11 +4427,12 @@ pub(crate) fn update_proxy_login(
             bail!("profile not found");
         }
         let minted = api_key.is_some();
-        let (mut fresh, relogin) = update_profile_config(name, |fresh| {
+        let (mut fresh, (relogin, models_before)) = update_profile_config(name, |fresh| {
+            let models_before = fresh.models.clone();
             match api_key {
                 Some(key) => fresh.api_key = Some(key),
                 None if crate::usage::profile_key_fingerprint(fresh).is_none() => {
-                    return Ok(ProxyRelogin::Keyless);
+                    return Ok((ProxyRelogin::Keyless, models_before));
                 }
                 None => {}
             }
@@ -4422,7 +4440,7 @@ pub(crate) fn update_proxy_login(
                 let trimmed = model.trim();
                 fresh.models.default = (!trimmed.is_empty()).then(|| trimmed.to_string());
             }
-            Ok(ProxyRelogin::Saved)
+            Ok((ProxyRelogin::Saved, models_before))
         })?
         .context("profile not found")?;
         if relogin == ProxyRelogin::Keyless {
@@ -4432,8 +4450,7 @@ pub(crate) fn update_proxy_login(
         fresh.proxy = Some(proxy.clone());
         fresh.has_unreadable_proxy_record = false;
         if (minted || model.is_some()) && state.active_profile.as_ref() == Some(name) {
-            let prev_env_keys: Vec<String> = fresh.env.keys().cloned().collect();
-            apply_profile_to_claude_settings(&fresh, &prev_env_keys)?;
+            apply_model_edit_live(&fresh, &models_before)?;
         }
         if minted {
             crate::profile_cache::clear_auth_expired(name);
@@ -4563,20 +4580,19 @@ pub(crate) fn set_profile_default_model(
     with_state_lock(|held| {
         require_profile_id(name, account, held)?;
         let active = active_on_disk(name, held)?;
-        let (fresh, ()) = update_profile_config(name, |fresh| {
+        let (fresh, models_before) = update_profile_config(name, |fresh| {
+            let models_before = fresh.models.clone();
             let trimmed = raw_model.trim();
             fresh.models.default = (!trimmed.is_empty()).then(|| trimmed.to_string());
-            Ok(())
+            Ok(models_before)
         })?
         .context("profile not found")?;
         if let Some(profile) = config.find_mut(name) {
             profile.models = fresh.models.clone();
         }
         if active {
-            // Model-only, as in `edit_profile_model`: the profile's own env
-            // keys as `prev` strip nothing.
-            let prev_env_keys: Vec<String> = fresh.env.keys().cloned().collect();
-            apply_profile_to_claude_settings(&fresh, &prev_env_keys)?;
+            // Model-only, as in `edit_profile_model`.
+            apply_model_edit_live(&fresh, &models_before)?;
         }
         Ok(())
     })
