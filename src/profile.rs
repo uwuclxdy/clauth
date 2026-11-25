@@ -338,10 +338,9 @@ impl OAuthToken {
 }
 
 #[derive(Debug, Clone)]
-#[allow(
+#[expect(
     clippy::struct_excessive_bools,
-    clippy::allow_attributes,
-    reason = "each bool is a per-profile config.toml switch, not state; the lint is on only under the curated floor, so an expect would go unfulfilled elsewhere"
+    reason = "each bool is a per-profile config.toml switch, not state"
 )]
 pub(crate) struct Profile {
     pub(crate) name: ProfileName,
@@ -366,11 +365,19 @@ pub(crate) struct Profile {
     /// Per-account Claude Code model configuration, written into this profile's
     /// runtime `settings.json` (and the live `~/.claude` settings while active).
     pub(crate) models: ModelSettings,
-    /// Per-account Claude Code reasoning effort, written as
-    /// `env.CLAUDE_CODE_EFFORT_LEVEL` in `settings.json` — the carrier a
-    /// running CC 2.1.317 re-reads live; clauth never writes `effortLevel`.
+    /// Per-account Claude Code reasoning effort. While the `model` row names
+    /// no single model (unset or `opusplan`) it is written as
+    /// `env.CLAUDE_CODE_EFFORT_LEVEL` in `settings.json`, the carrier a running
+    /// CC 2.1.317 re-reads live, and covers every model. Under a specific model
+    /// a value in [`crate::model_effort::LEVELS`] counts as that model's level instead
+    /// ([`Self::model_effort`]); `max` or a custom value keeps the env carrier.
     /// Unset = the key written empty.
     pub(crate) effort: Option<String>,
+    /// Per-model reasoning effort, keyed by a `model` row value (a tier alias
+    /// such as `sonnet`, or a model id). Written as
+    /// `modelSettings.<model>.effortLevel` in `settings.json`, so each model
+    /// keeps its own level across `/model` and `claude --model`.
+    pub(crate) model_effort: BTreeMap<String, String>,
     /// Utilization % to auto-switch off at (fallback chain only). None = use default.
     pub(crate) fallback_threshold: Option<f64>,
     /// Per-account override of the chain-wide weekly (7d) switch line
@@ -557,6 +564,7 @@ impl Profile {
             env: BTreeMap::new(),
             models: ModelSettings::default(),
             effort: None,
+            model_effort: BTreeMap::new(),
             fallback_threshold: None,
             weekly_threshold: None,
             last_resort: false,
@@ -1371,12 +1379,13 @@ impl Default for PluginSettings {
 /// (`AppState.walk_order`, issue #86). `Chain` (the default) is today's walk
 /// byte for byte: first accept in chain position, starting one slot after the
 /// active and wrapping. `SoonestWeeklyReset` reorders each accept pass by the
-/// soonest-resetting weekly window, so the member whose quota expires soonest
-/// drains first and less expires unspent; `MostWeeklyHeadroom` reorders it by
-/// the least-used week, so hops spread across the chain instead of always
-/// landing on the next slot. The pass ladder (free quota > serving sink >
-/// spend-armed > dead sink > halt) and every exclusion are untouched — the
-/// mode decides only WHERE among the members a pass already accepts to land.
+/// soonest-resetting weekly window, a canceled plan's last day counting as an
+/// earlier reset, so the member whose quota expires soonest drains first and
+/// less expires unspent; `MostWeeklyHeadroom` reorders it by the least-used
+/// week, so hops spread across the chain instead of always landing on the next
+/// slot. The pass ladder (free quota > serving sink > spend-armed > dead sink >
+/// halt) and every exclusion are untouched — the mode decides only WHERE among
+/// the members a pass already accepts to land.
 /// Serialized as a lowercase string with explicit hyphenated spellings:
 /// `walk_order = "soonest-weekly-reset"`, `walk_order = "most-weekly-headroom"`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1385,7 +1394,8 @@ pub(crate) enum WalkOrder {
     /// Today's chain-position walk, byte for byte.
     #[default]
     Chain,
-    /// Order each accept pass by the soonest-resetting weekly window.
+    /// Order each accept pass by the soonest-resetting weekly window, or the
+    /// start of a member's `plan_ends` day when that comes first.
     #[serde(rename = "soonest-weekly-reset")]
     SoonestWeeklyReset,
     /// Order each accept pass by the least-used weekly window. Hop targets
@@ -1397,6 +1407,10 @@ pub(crate) enum WalkOrder {
 /// Stored at ~/.clauth/profiles.toml — ordering and active marker only.
 /// Credentials and endpoint config live in per-profile subdirectories.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each serialized bool is one profiles.toml key; `active_moved` is the save-time marker, never serialized"
+)]
 pub(crate) struct AppState {
     #[serde(default)]
     pub(crate) active_profile: LockedSlot<Option<ProfileName>>,
@@ -1436,12 +1450,12 @@ pub(crate) struct AppState {
     /// Which member the fallback-chain walk lands on WITHIN one accept pass
     /// (issue #86): `chain` (the default) walks by chain position exactly as
     /// it always has; `soonest-weekly-reset` lands each pass on the accepted
-    /// member whose weekly window resets soonest, so less quota expires
-    /// unspent; `most-weekly-headroom` on the one whose week is least used.
-    /// `None` = the [`WalkOrder`] default, so an untouched
-    /// profiles.toml carries neither this key nor the setting and walks
-    /// byte-identically to before the key existed. Read through
-    /// [`AppState::walk_order`].
+    /// member whose weekly window resets soonest (or whose `plan_ends` day
+    /// starts sooner), so less quota expires unspent; `most-weekly-headroom`
+    /// on the one whose week is least used. `None` = the [`WalkOrder`]
+    /// default, so an untouched profiles.toml carries neither this key nor
+    /// the setting and walks byte-identically to before the key existed. Read
+    /// through [`AppState::walk_order`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) walk_order: Option<WalkOrder>,
     /// The program the daemon runs when an account's 5h usage crosses its
@@ -2431,10 +2445,9 @@ impl ProfileId {
 }
 
 #[derive(Debug, Serialize, Deserialize, Default, PartialEq)]
-#[allow(
+#[expect(
     clippy::struct_excessive_bools,
-    clippy::allow_attributes,
-    reason = "each bool is one config.toml key this struct mirrors, not state; the lint is on only under the curated floor, so an expect would go unfulfilled elsewhere"
+    reason = "each bool is one config.toml key this struct mirrors, not state"
 )]
 struct ProfileConfig {
     base_url: Option<String>,
@@ -2451,6 +2464,8 @@ struct ProfileConfig {
     models: ModelSettings,
     #[serde(default)]
     effort: Option<String>,
+    #[serde(default)]
+    model_effort: BTreeMap<String, String>,
     #[serde(default)]
     fallback_threshold: Option<f64>,
     #[serde(default)]
@@ -6135,6 +6150,7 @@ fn build_profile(name: &ProfileName, source: ProfileSource) -> (Profile, PathBuf
         env: config.env,
         models: config.models,
         effort: config.effort,
+        model_effort: config.model_effort,
         fallback_threshold: finite_pct(config.fallback_threshold),
         // Reset-not-clamp, mirroring the chain-wide line this overrides
         // (`AppState::weekly_switch_threshold_pct`): an out-of-band hand-edit
@@ -6203,6 +6219,7 @@ fn canonical_profile_config(profile: &Profile) -> ProfileConfig {
         env: profile.env.clone(),
         models: profile.models.clone(),
         effort: profile.effort.clone(),
+        model_effort: profile.model_effort.clone(),
         fallback_threshold: profile.fallback_threshold,
         weekly_threshold: profile.weekly_threshold,
         last_resort: profile.last_resort,
@@ -7301,8 +7318,9 @@ fn push_scalar_doc(out: &mut String, key: &str) {
             out.push_str("# its profile directory and credentials stay on disk untouched.\n");
         }
         "effort" => {
-            out.push_str("# Per-account reasoning effort: rides env CLAUDE_CODE_EFFORT_LEVEL\n");
-            out.push_str("# (`effortLevel` is Claude Code's own key).\n");
+            out.push_str("# Reasoning effort for this account. With one model selected, low, medium,\n");
+            out.push_str("# high and xhigh set that model's level unless [model_effort] sets it.\n");
+            out.push_str("# Account-wide effort uses CLAUDE_CODE_EFFORT_LEVEL.\n");
         }
         _ => unreachable!("no doc block for modelled scalar {key}"),
     }
@@ -7394,6 +7412,24 @@ fn env_doc() -> String {
 }
 
 const ENV_EXAMPLE: &str = "# [env]\n# HTTP_PROXY = \"http://localhost:8080\"\n";
+
+#[rustfmt::skip]
+fn push_model_effort_doc(out: &mut String) {
+    out.push_str("# Per-model reasoning effort, keyed by a `model` value: a tier (fable,\n");
+    out.push_str("# opus, sonnet, haiku) or a model id. Each is written as that model's\n");
+    out.push_str("# modelSettings effortLevel, so /model and `claude --model` keep it.\n");
+    out.push_str("# Takes low, medium, high or xhigh; Claude Code ignores any other value.\n");
+    out.push_str("# A non-empty account-wide effort or CLAUDE_CODE_EFFORT_LEVEL in [env]\n");
+    out.push_str("# overrides every entry. With one model selected, its scalar level is a fallback.\n");
+}
+
+fn model_effort_doc() -> String {
+    let mut out = String::new();
+    push_model_effort_doc(&mut out);
+    out
+}
+
+const MODEL_EFFORT_EXAMPLE: &str = "# [model_effort]\n# sonnet = \"xhigh\"\n";
 
 /// Renders config.toml with set values uncommented and unset ones as commented examples.
 fn render_config_toml(profile: &Profile) -> String {
@@ -7607,6 +7643,21 @@ fn render_config_toml(profile: &Profile) -> String {
     }
     out.push('\n');
 
+    push_model_effort_doc(&mut out);
+    if profile.model_effort.is_empty() {
+        out.push_str(MODEL_EFFORT_EXAMPLE);
+    } else {
+        out.push_str("[model_effort]\n");
+        for (k, v) in &profile.model_effort {
+            out.push_str(&format!(
+                "{} = {}\n",
+                toml_edit::Key::new(k.as_str()),
+                toml_str(v)
+            ));
+        }
+    }
+    out.push('\n');
+
     push_env_doc(&mut out);
     if profile.env.is_empty() {
         out.push_str(ENV_EXAMPLE);
@@ -7679,6 +7730,12 @@ const CENT: char = '\u{a2}';
 fn known_doc_blocks(key: &str) -> Vec<String> {
     let mut docs = vec![doc_block_for(key)];
     match key {
+        // The account-wide form, before per-model effort support.
+        "effort" => docs.push(
+            "# Per-account reasoning effort: rides env CLAUDE_CODE_EFFORT_LEVEL\n\
+             # (`effortLevel` is Claude Code's own key).\n"
+                .to_string(),
+        ),
         // The v0.18.0 form, before the Ultra tier.
         "base_url" => docs.push(
             "# Base URL for an API-endpoint profile. Leave commented for an OAuth\n\
@@ -7773,6 +7830,7 @@ fn doc_block_for(key: &str) -> String {
     match key {
         "console" => console_doc(),
         "models" => models_doc(),
+        "model_effort" => model_effort_doc(),
         "env" => env_doc(),
         k => scalar_doc(k),
     }
@@ -8607,23 +8665,36 @@ fn edit_env(
     od: &BTreeMap<String, String>,
     ca: &BTreeMap<String, String>,
 ) {
+    edit_string_table(doc, "env", ENV_EXAMPLE, od, ca);
+}
+
+/// An all-string table whose every subkey is modelled (`[env]`,
+/// `[model_effort]`): drop the keys the canonical map lost, set the rest, and
+/// fall back to the commented example when the map empties.
+fn edit_string_table(
+    doc: &mut toml_edit::DocumentMut,
+    table: &str,
+    example: &str,
+    od: &BTreeMap<String, String>,
+    ca: &BTreeMap<String, String>,
+) {
     if od == ca {
         return;
     }
     if ca.is_empty() {
         let keys: Vec<&str> = od.keys().map(String::as_str).collect();
-        unset_table(doc, "env", &keys, &known_doc_blocks("env"), ENV_EXAMPLE);
-    } else if doc.contains_key("env") {
+        unset_table(doc, table, &keys, &known_doc_blocks(table), example);
+    } else if doc.contains_key(table) {
         for k in od.keys() {
             if !ca.contains_key(k) {
-                remove_subkey_keeping_comments(doc, "env", k);
+                remove_subkey_keeping_comments(doc, table, k);
             }
         }
         for (k, v) in ca {
-            set_subkey_string(doc, "env", k, v);
+            set_subkey_string(doc, table, k, v);
         }
     } else {
-        set_table(doc, "env", ENV_EXAMPLE, |t| {
+        set_table(doc, table, example, |t| {
             for (k, v) in ca {
                 set_subkey_string_in_table(t, k, v);
             }
@@ -8813,6 +8884,7 @@ fn key_shape(key: &str, item: &toml_edit::Item) -> Option<(KeyShape, &'static st
         "console" => (CONSOLE_FIELDS.as_slice(), false, "console"),
         "models" => (MODELS_FIELDS.as_slice(), false, "models"),
         "env" => (&[][..], true, "env"), // every env subkey is a modelled variable
+        "model_effort" => (&[][..], true, "model_effort"), // every subkey is a model
         _ => return None,
     };
     let inner = table_shape(item, subkeys, all);
@@ -8858,6 +8930,7 @@ fn edited(key: &str, on_disk: &ProfileConfig, canonical: &ProfileConfig) -> bool
         "effort" => on_disk.effort != canonical.effort,
         "console" => on_disk.console != canonical.console,
         "models" => on_disk.models != canonical.models,
+        "model_effort" => on_disk.model_effort != canonical.model_effort,
         "env" => on_disk.env != canonical.env,
         _ => false,
     }
@@ -9037,6 +9110,13 @@ fn apply_config_edits(
     edit_bool_scalar(doc, od.disabled, canonical.disabled, "disabled");
     edit_string_scalar(doc, &od.effort, &canonical.effort, "effort");
     edit_models(doc, &od.models, &canonical.models);
+    edit_string_table(
+        doc,
+        "model_effort",
+        MODEL_EFFORT_EXAMPLE,
+        &od.model_effort,
+        &canonical.model_effort,
+    );
     edit_env(doc, &od.env, &canonical.env);
 }
 
