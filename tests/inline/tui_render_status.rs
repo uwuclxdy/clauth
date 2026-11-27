@@ -25,6 +25,7 @@ fn transition_lines_keep_a_wide_name_whole() {
 
 fn oauth(name: &str) -> Profile {
     Profile {
+        model_picker: None,
         name: name.into(),
         base_url: None,
         api_key: None,
@@ -34,6 +35,7 @@ fn oauth(name: &str) -> Profile {
         env: BTreeMap::new(),
         models: Default::default(),
         effort: None,
+        model_effort: Default::default(),
         fallback_threshold: Some(80.0),
         weekly_threshold: None,
         last_resort: false,

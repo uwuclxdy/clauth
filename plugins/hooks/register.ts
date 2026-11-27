@@ -22,6 +22,9 @@ const BODY_LIMIT = 1024 * 1024
 // at 30 s; one awaited fetch costs no hook budget, so the re-poll stays bounded
 // on both sides.
 const POLL_INTERVAL_MS = 1000
+// The most open subagent turns one poll lists; the daemon keeps the same
+// bound, so the query stays far under its 16 KiB request-head cap.
+const MAX_POLL_AGENT_TURNS = 64
 // A poll error waits this long before the next poll, so a down daemon never
 // spins the loop.
 const POLL_BACKOFF_MS = 5000
@@ -74,8 +77,20 @@ const MAX_PROMPT_TRIES = 3
 // The `session.end` reasons the process survives: 2.1.322's types give both
 // `clear` and `resume` as the process going on under another session id.
 const CONTINUING_ENDS = new Set(['clear', 'resume'])
+// The capabilities this mod declares to the daemon, on its `start` and on every
+// poll (a restarted daemon meets a live mod by its poll first). The daemon
+// refuses a phone note to a session whose mod does not name `notes`, so a note
+// is refused rather than dropped by a mod that cannot apply it; it answers a
+// phone answer to a mod naming `answer_receipts` only once this mod's receipt
+// for it lands (`handleAnswer`).
+const CAPS = ['notes', 'answer_receipts'] as const
+// The posts a settled ask's event gets, this far apart: the daemon lists the
+// ask, and a phone answer to it waits, until its close or its receipt lands.
+const POST_TRIES = 3
+const POST_RETRY_MS = 1000
 
 const SEQ = { plugin: 'clauth', key: 'seq' } as const
+const LOAD = { plugin: 'clauth', key: 'load' } as const
 const HELD = { plugin: 'clauth', key: 'heldRow' } as const
 const PROMPTS = { plugin: 'clauth', key: 'prompts' } as const
 
@@ -235,7 +250,8 @@ type HeldEntry = {
 }
 
 // Per-load runtime state. The values a hot reload must keep, the event
-// sequence number and the prompt queue, live in `$.state` (SEQ, PROMPTS);
+// sequence number, the load count and the prompt queue, live in `$.state`
+// (SEQ, LOAD, PROMPTS);
 // everything here is re-established by the `session.start` that fires again on
 // a reload.
 let inert = false
@@ -246,6 +262,10 @@ let sessionId: string | null = null
 // to leave this id, then registers the new one with the last `session.start`'s
 // fields.
 let endedSessionId: string | null = null
+// This module load's number, one above the last load's (LOAD), sent on every
+// start and poll: a start and a poll ride different connections, so the daemon
+// tells a poll the torn-down module already sent from one of this load's.
+let loadNumber: number | null = null
 let startFields: Record<string, unknown> = {}
 let interactive = false
 let pollStarted = false
@@ -254,6 +274,12 @@ let pollInFlight: Promise<void> | null = null
 let sendChain: Promise<unknown> = Promise.resolve()
 let nextPollAfter = 0
 let turnId: string | null = null
+// Each subagent with an open turn, by agent id, in first-start order: every
+// poll carries them so the daemon's snapshot recovers from a start or end
+// frame the bridge refused or lost. In memory only, never `$.state`: a
+// persisted entry whose end fired during a reload would stick for the session,
+// while this one only undercounts until that subagent's own end.
+let agentTurns = new Map<string, string>()
 // Phone prompts oldest first; only the head is ever tried. The same array is
 // kept in `$.state` (PROMPTS), which `session.start` loads as the authority.
 let promptQueue: QueuedPrompt[] = []
@@ -270,6 +296,13 @@ let helds = new Map<string, HeldEntry>()
 // back to the desk — by ask id, each with the session it opened in and the tool
 // call (`tool_use_id`) whose settling closes it.
 let unheldAsks = new Map<string, { session: string; call: string }>()
+// The asks this module load applied a device answer to, for the conversation's
+// length: a parked wait and the poll both carry each answer, and any delivery
+// finding no hold re-reports `applied` rather than the loss a `not_held` would
+// read if the applied post's retry has not landed yet. No count of deliveries
+// is assumed, so ids leave only with their `session.end` (one id per answer
+// the conversation applied); a reload starts empty.
+let appliedAsks = new Set<string>()
 let interruptedTurn: string | null = null
 let askCounter = 0
 // The last cadence run per scope, keyed by agent id, the main thread's key empty.
@@ -512,19 +545,31 @@ async function postEvent(
   fields: Record<string, unknown> = {},
   session: string | null = sessionId,
 ): Promise<boolean> {
-  if (inert || session === null) return false
+  const status = await sendEvent($, kind, fields, session)
+  return status !== null && status >= 200 && status < 300
+}
+
+// `postEvent`'s post, answering the daemon's status: null when the event was
+// never sent or no answer came. The link joins the send chain at the call.
+function sendEvent(
+  $: EngineInterface,
+  kind: string,
+  fields: Record<string, unknown>,
+  session: string | null,
+): Promise<number | null> {
+  if (inert || session === null) return Promise.resolve(null)
   return enqueueSend(async () => {
     const seq = await nextSeq($)
     const body = JSON.stringify({ session, seq, kind, ...fields })
-    if (bodyBytes(body) > BODY_LIMIT) return false
+    if (bodyBytes(body) > BODY_LIMIT) return null
     try {
-      return (await fetchBridge($, '/event', 'POST', body)).ok
+      return (await fetchBridge($, '/event', 'POST', body)).status
     } catch {
       // A refused or unreachable daemon must not stall the session: the event
       // is best-effort, the daemon re-syncs from its own state.
-      return false
+      return null
     }
-  }).catch(() => false)
+  }).catch(() => null)
 }
 
 // Posts `ask_opened` and reads the daemon's hold answer: the session the ask
@@ -586,7 +631,29 @@ function closeUnheldAskWhenSettled(
 }
 
 function closeUnheldAsk($: EngineInterface, ask: string, session: string): void {
-  void postEvent($, 'ask_closed', { ask, by: 'desk' }, session)
+  void postRetried($, 'ask_closed', { ask, by: 'desk' }, session)
+}
+
+// Posts a settled ask's event, settling once this first post has an answer: its
+// close, or the receipt a waiting phone answer needs. A post that drew no
+// answer or a 5xx goes out again in the background, POST_RETRY_MS apart, up to
+// POST_TRIES posts in all, so the caller never waits on a retry; a 4xx is the
+// daemon's last word on the event (the session moved on, or the event was
+// refused), so it is not retried. Both events are idempotent there: a second
+// close drops a kept payload and a second receipt reports what already settled.
+function postRetried(
+  $: EngineInterface,
+  kind: string,
+  fields: Record<string, unknown>,
+  session: string,
+): Promise<void> {
+  const post = async (tries: number): Promise<void> => {
+    const status = await sendEvent($, kind, fields, session)
+    if ((status === null || status >= 500) && tries < POST_TRIES) {
+      $.clock.after(POST_RETRY_MS, () => void post(tries + 1))
+    }
+  }
+  return post(1)
 }
 
 // The engine raises `tool.check` inside the `tool.call` chain's `next` (the
@@ -629,7 +696,7 @@ async function resolveHold(
     // The drawing read is best-effort; the hold itself is over.
   }
   if (postClose) {
-    await postEvent($, 'ask_closed', { ask, by }, entry.session)
+    await postRetried($, 'ask_closed', { ask, by }, entry.session)
   }
   entry.resolve(outcome)
 }
@@ -639,7 +706,7 @@ function answerFromDesk($: EngineInterface, ask: string, decision: 'allow' | 'de
   void resolveHold($, ask, { type: decision, from: 'desk' }, true)
 }
 
-// A phone answer for an ask: the daemon already closed it, so just resolve.
+// A phone answer for an ask: the daemon closes it, so no close is posted.
 function answerFromDevice($: EngineInterface, ask: string, outcome: HoldOutcome): Promise<void> {
   return resolveHold($, ask, outcome, false)
 }
@@ -650,21 +717,20 @@ function releaseToDesk($: EngineInterface, ask: string): void {
   void resolveHold($, ask, { type: 'loss' }, true)
 }
 
-async function handleAnswer($: EngineInterface, ask: string, cmd: Record<string, unknown>): Promise<void> {
-  const entry = helds.get(ask)
-  if (!entry) return
+// The outcome a device answer gives `entry`'s hold, or null for a form the hold
+// does not take.
+function deviceOutcome(entry: HeldEntry, cmd: Record<string, unknown>): HoldOutcome | null {
   if (entry.kind === 'decision') {
     // A permission ask releases only on a decision; the other form is ignored.
-    if (cmd.decision !== 'allow' && cmd.decision !== 'deny') return
-    await answerFromDevice($, ask, { type: cmd.decision, from: 'device' })
-    return
+    if (cmd.decision !== 'allow' && cmd.decision !== 'deny') return null
+    return { type: cmd.decision, from: 'device' }
   }
   // An AskUserQuestion releases only on answers, each value a string, and at
   // least one answer: an empty map holds nothing the engine can use.
-  if (cmd.answers === null || typeof cmd.answers !== 'object') return
+  if (cmd.answers === null || typeof cmd.answers !== 'object') return null
   const pairs = Object.entries(cmd.answers as Record<string, unknown>)
-  if (pairs.length === 0) return
-  if (!pairs.every(([, v]) => typeof v === 'string')) return
+  if (pairs.length === 0) return null
+  if (!pairs.every(([, v]) => typeof v === 'string')) return null
   // Built with `fromEntries`, never by assignment: a question whose exact text
   // is `__proto__` must survive as an own key.
   const answers = Object.fromEntries(pairs) as Record<string, string>
@@ -677,10 +743,44 @@ async function handleAnswer($: EngineInterface, ask: string, cmd: Record<string,
         )
       : []
   const notes = Object.fromEntries(notePairs) as Record<string, string>
-  await answerFromDevice($, ask, { type: 'answers', answers, notes })
+  return { type: 'answers', answers, notes }
 }
 
-async function handleCommand($: EngineInterface, cmd: Record<string, unknown>): Promise<void> {
+// A device answer, off the hold's own wait or the poll under `session`; both
+// carry it, and both report the same receipt. The daemon answers the device
+// once this module's receipt lands: `applied` once a hold took the answer,
+// `not_held` when this module holds nothing for it (the desk or an interrupt
+// resolved it first, or another module load held it). A form the hold does not
+// take reports nothing: this daemon refuses every such form, and the hold's
+// wait resolves it as a loss.
+async function handleAnswer(
+  $: EngineInterface,
+  ask: string,
+  cmd: Record<string, unknown>,
+  session: string,
+): Promise<void> {
+  const entry = helds.get(ask)
+  if (!entry) {
+    // A delivery of an answer this load already applied re-reports `applied`,
+    // so no copy can read as a loss ahead of the applied post's own retry.
+    // Every other answer finding no hold is a loss.
+    const applied = appliedAsks.has(ask)
+    void postRetried($, 'answer_receipt', { ask, state: applied ? 'applied' : 'not_held' }, session)
+    return
+  }
+  const outcome = deviceOutcome(entry, cmd)
+  if (outcome === null) return
+  // The hold is gone once `answerFromDevice` returns, and this `applied` joins
+  // the send chain before anything else runs. Its retry after a 5xx can be
+  // overtaken by the answer's later deliveries, each of which re-reports
+  // `applied` from `appliedAsks` until the conversation ends.
+  const resolved = answerFromDevice($, ask, outcome)
+  appliedAsks.add(ask)
+  void postRetried($, 'answer_receipt', { ask, state: 'applied' }, entry.session)
+  await resolved
+}
+
+async function handleCommand($: EngineInterface, cmd: Record<string, unknown>, session: string): Promise<void> {
   if (typeof cmd !== 'object' || cmd === null) return
   switch (cmd.kind) {
     case 'prompt':
@@ -709,7 +809,7 @@ async function handleCommand($: EngineInterface, cmd: Record<string, unknown>): 
       break
     case 'answer':
       if (typeof cmd.ask === 'string') {
-        await handleAnswer($, cmd.ask, cmd)
+        await handleAnswer($, cmd.ask, cmd, session)
       }
       break
   }
@@ -811,6 +911,20 @@ async function onPollError($: EngineInterface): Promise<void> {
   nextPollAfter = now + POLL_BACKOFF_MS
 }
 
+// The open-turn fields a poll carries: the main loop's open turn (empty when
+// none) and each open subagent turn, both sides percent-encoded. Read as the
+// poll is built, so a turn that opened or closed since the last poll shows now.
+function pollTurns(): string {
+  let agents = ''
+  let listed = 0
+  for (const [agentId, turn] of agentTurns) {
+    if (listed === MAX_POLL_AGENT_TURNS) break
+    agents += `${listed === 0 ? '' : ','}${encodeURIComponent(agentId)}:${encodeURIComponent(turn)}`
+    listed += 1
+  }
+  return `turn=${encodeURIComponent(turnId ?? '')}&agents=${agents}`
+}
+
 // One timer poll: the session's only poll, carrying prompts, interrupts and
 // (redundantly) answers. A held check never pumps this loop — it waits on its
 // own `/wait` — so a poll error or a dropped remote flag here touches no hold.
@@ -825,7 +939,7 @@ async function doPoll($: EngineInterface): Promise<void> {
     try {
       res = await fetchBridge(
         $,
-        `/poll?session=${encodeURIComponent(session)}&prompt_reports=1`,
+        `/poll?session=${encodeURIComponent(session)}&prompt_reports=1&caps=${CAPS.join(',')}&load=${loadNumber}&${pollTurns()}`,
         'GET',
       )
     } catch {
@@ -850,7 +964,7 @@ async function doPoll($: EngineInterface): Promise<void> {
       // conversation ends, and none after it belongs to the next one.
       if (epoch !== promptEpoch) return
       try {
-        await handleCommand($, cmd)
+        await handleCommand($, cmd, session)
       } catch {
         // A refused command must not drop the ones behind it in the reply.
       }
@@ -873,6 +987,10 @@ async function pollSession($: EngineInterface): Promise<string | null> {
     return sessionId
   }
   if (current === sessionId || current === endedSessionId) return sessionId
+  // The next conversation's `$.state` may hold no LOAD, or a lower one, while
+  // this load goes on sending its number: written back, a later load counts
+  // above this one.
+  await update($, LOAD, cur => Math.max(cur ?? 0, loadNumber ?? 0))
   if (!(await postEvent($, 'start', startFields, current))) {
     await onPollError($)
     return null
@@ -954,12 +1072,13 @@ async function waitOnce($: EngineInterface, ask: string, session: string): Promi
   }
   if (reply.answer !== null && reply.answer !== undefined) {
     // A device answer, form-matched exactly as a poll answer is.
-    await handleAnswer($, ask, reply.answer)
+    await handleAnswer($, ask, reply.answer, session)
     if (helds.has(ask)) {
       // The answer's form did not match this hold, which only a daemon or mod
       // of another version delivers: the daemon refuses the wrong form and
-      // empty or non-string answers. The daemon already closed the ask, so
-      // resolve it as a loss rather than re-waiting on a closed ask forever.
+      // empty or non-string answers. The daemon took the ask out of its open
+      // asks, so resolve it as a loss (its close settles a route still waiting)
+      // rather than re-waiting on a closed ask forever.
       await resolveHold($, ask, { type: 'loss' }, true)
     }
     return
@@ -1414,10 +1533,9 @@ async function scanDelegates($: EngineInterface): Promise<void> {
   const after = [...rows.values()].sort((a, b) => b.startedAt - a.startedAt)
   const live = after.some(row => isLive(row.word))
   // A read that started under a conversation that has since ended writes
-  // nothing into the next one: a `/clear` or a `/resume` empties `$.state` and
-  // moves the epoch, so this scan's rows, stamps, open and notices all belong
-  // to a conversation that is gone. The next scan redoes the work under the
-  // new id.
+  // nothing into the next one: every session end moves the epoch, so this
+  // scan's rows, stamps, open and notices all belong to a conversation that is
+  // gone. The next scan redoes the work under the new id.
   if (epoch !== sessionEpoch) return
   // A read that adopts a live run takes over the ticks: a job minted outside
   // a delegate call has no call to start them.
@@ -2212,7 +2330,14 @@ export const register: Register = on => {
     interruptedTurn = null
     await loadPrompts($)
     await $.state.set(HELD, null)
-    startFields = { cwd: e.cwd, interactive: e.isInteractive, prompt_reports: true }
+    loadNumber ??= await update($, LOAD, cur => (cur ?? 0) + 1)
+    startFields = {
+      cwd: e.cwd,
+      interactive: e.isInteractive,
+      prompt_reports: true,
+      caps: [...CAPS],
+      load: loadNumber,
+    }
     void postEvent($, 'start', startFields)
     startPollLoop($)
     return next(e)
@@ -2230,12 +2355,19 @@ export const register: Register = on => {
       // A dialog of the ended conversation reopens no pane in the next one.
       dialogCalls.clear()
       paneBeforeDialog = null
+      // An answer applied for the ended conversation is no fact of the next
+      // one: a duplicate arriving under its id reports the loss.
+      appliedAsks.clear()
       // A prompt queued for this conversation must not reach the next one. The
       // daemon reports each dropped prompt itself once it takes the end. The
       // epoch moves before the state write, so a poll reply landing while it
       // saves finds an epoch already past and runs none of its commands.
       promptQueue = []
       promptEpoch += 1
+      // The ended conversation's turns went with it: the next poll reports
+      // none, so the daemon's snapshot drops what no end frame reached.
+      turnId = null
+      agentTurns.clear()
       // The ending id is the engine's, since the poll may already speak for the
       // next one; with none registered there is nothing to end.
       const ended = sessionId === null ? null : e.sessionId
@@ -2291,10 +2423,22 @@ export const register: Register = on => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
+  // A subagent's turn posts its own event kind, never `turn_start`/`turn_end`:
+  // a daemon that predates it refuses the kind, so no daemon relays a
+  // subagent's turn as the main loop's.
   on('turn.start', async ($, e, next) => {
-    if (!inert && e.agentId === undefined) {
-      turnId = e.turnId
-      void postEvent($, 'turn_start', { turn: e.turnId })
+    if (!inert) {
+      if (e.agentId === undefined) {
+        turnId = e.turnId
+        void postEvent($, 'turn_start', { turn: e.turnId })
+      } else {
+        // A start past the bound is not listed; a start for a listed id
+        // replaces its turn. The event itself still posts either way.
+        if (agentTurns.has(e.agentId) || agentTurns.size < MAX_POLL_AGENT_TURNS) {
+          agentTurns.set(e.agentId, e.turnId)
+        }
+        void postEvent($, 'agent_turn', { agent_id: e.agentId, state: 'start', turn: e.turnId })
+      }
     }
     return next(e)
   })
@@ -2304,11 +2448,16 @@ export const register: Register = on => {
     // Nothing else bounds the map but the sweep, and a stale entry could only
     // withhold a run a later fire owes.
     if (e.agentId !== undefined) lastNoteAt.delete(noteWindowKey(e.agentId))
-    if (!inert && e.agentId === undefined) {
-      turnId = null
-      interruptedTurn = null
-      void postEvent($, 'turn_end', { turn: e.turnId })
-      await drainPrompts($)
+    if (!inert) {
+      if (e.agentId === undefined) {
+        turnId = null
+        interruptedTurn = null
+        void postEvent($, 'turn_end', { turn: e.turnId })
+        await drainPrompts($)
+      } else {
+        agentTurns.delete(e.agentId)
+        void postEvent($, 'agent_turn', { agent_id: e.agentId, state: 'end', turn: e.turnId })
+      }
     }
     return next(e)
   })

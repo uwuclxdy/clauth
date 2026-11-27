@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -338,10 +339,9 @@ impl OAuthToken {
 }
 
 #[derive(Debug, Clone)]
-#[allow(
+#[expect(
     clippy::struct_excessive_bools,
-    clippy::allow_attributes,
-    reason = "each bool is a per-profile config.toml switch, not state; the lint is on only under the curated floor, so an expect would go unfulfilled elsewhere"
+    reason = "each bool is a per-profile config.toml switch, not state"
 )]
 pub(crate) struct Profile {
     pub(crate) name: ProfileName,
@@ -366,11 +366,23 @@ pub(crate) struct Profile {
     /// Per-account Claude Code model configuration, written into this profile's
     /// runtime `settings.json` (and the live `~/.claude` settings while active).
     pub(crate) models: ModelSettings,
-    /// Per-account Claude Code reasoning effort, written as
-    /// `env.CLAUDE_CODE_EFFORT_LEVEL` in `settings.json` — the carrier a
-    /// running CC 2.1.317 re-reads live; clauth never writes `effortLevel`.
+    /// The hand-edited `[model_picker]` table: the per-account `/model` picker
+    /// written as Claude Code's `modelPicker` setting. A save never writes it;
+    /// a create over a leftover `config.toml` replaces the leftover's.
+    pub(crate) model_picker: Option<ModelPicker>,
+    /// Per-account Claude Code reasoning effort. While the `model` row names
+    /// no single model (unset or `opusplan`) it is written as
+    /// `env.CLAUDE_CODE_EFFORT_LEVEL` in `settings.json`, the carrier a running
+    /// CC 2.1.317 re-reads live, and covers every model. Under a specific model
+    /// a value in [`crate::model_effort::LEVELS`] counts as that model's level instead
+    /// ([`Self::model_effort`]); `max` or a custom value keeps the env carrier.
     /// Unset = the key written empty.
     pub(crate) effort: Option<String>,
+    /// Per-model reasoning effort, keyed by a `model` row value (a tier alias
+    /// such as `sonnet`, or a model id). Written as
+    /// `modelSettings.<model>.effortLevel` in `settings.json`, so each model
+    /// keeps its own level across `/model` and `claude --model`.
+    pub(crate) model_effort: BTreeMap<String, String>,
     /// Utilization % to auto-switch off at (fallback chain only). None = use default.
     pub(crate) fallback_threshold: Option<f64>,
     /// Per-account override of the chain-wide weekly (7d) switch line
@@ -556,7 +568,9 @@ impl Profile {
             usage_probe_interval_ms: DEFAULT_USAGE_PROBE_INTERVAL_MS,
             env: BTreeMap::new(),
             models: ModelSettings::default(),
+            model_picker: None,
             effort: None,
+            model_effort: BTreeMap::new(),
             fallback_threshold: None,
             weekly_threshold: None,
             last_resort: false,
@@ -1371,12 +1385,13 @@ impl Default for PluginSettings {
 /// (`AppState.walk_order`, issue #86). `Chain` (the default) is today's walk
 /// byte for byte: first accept in chain position, starting one slot after the
 /// active and wrapping. `SoonestWeeklyReset` reorders each accept pass by the
-/// soonest-resetting weekly window, so the member whose quota expires soonest
-/// drains first and less expires unspent; `MostWeeklyHeadroom` reorders it by
-/// the least-used week, so hops spread across the chain instead of always
-/// landing on the next slot. The pass ladder (free quota > serving sink >
-/// spend-armed > dead sink > halt) and every exclusion are untouched — the
-/// mode decides only WHERE among the members a pass already accepts to land.
+/// soonest-resetting weekly window, a canceled plan's last day counting as an
+/// earlier reset, so the member whose quota expires soonest drains first and
+/// less expires unspent; `MostWeeklyHeadroom` reorders it by the least-used
+/// week, so hops spread across the chain instead of always landing on the next
+/// slot. The pass ladder (free quota > serving sink > spend-armed > dead sink >
+/// halt) and every exclusion are untouched — the mode decides only WHERE among
+/// the members a pass already accepts to land.
 /// Serialized as a lowercase string with explicit hyphenated spellings:
 /// `walk_order = "soonest-weekly-reset"`, `walk_order = "most-weekly-headroom"`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1385,7 +1400,8 @@ pub(crate) enum WalkOrder {
     /// Today's chain-position walk, byte for byte.
     #[default]
     Chain,
-    /// Order each accept pass by the soonest-resetting weekly window.
+    /// Order each accept pass by the soonest-resetting weekly window, or the
+    /// start of a member's `plan_ends` day when that comes first.
     #[serde(rename = "soonest-weekly-reset")]
     SoonestWeeklyReset,
     /// Order each accept pass by the least-used weekly window. Hop targets
@@ -1397,10 +1413,9 @@ pub(crate) enum WalkOrder {
 /// Stored at ~/.clauth/profiles.toml — ordering and active marker only.
 /// Credentials and endpoint config live in per-profile subdirectories.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(
+#[expect(
     clippy::struct_excessive_bools,
-    clippy::allow_attributes,
-    reason = "each bool is one profiles.toml key or a never-serialized save flag, not a state machine; the lint is on only under the curated floor, so an expect would go unfulfilled elsewhere"
+    reason = "each serialized bool is one profiles.toml key; `active_moved` is the save-time marker, never serialized"
 )]
 pub(crate) struct AppState {
     #[serde(default)]
@@ -1441,12 +1456,12 @@ pub(crate) struct AppState {
     /// Which member the fallback-chain walk lands on WITHIN one accept pass
     /// (issue #86): `chain` (the default) walks by chain position exactly as
     /// it always has; `soonest-weekly-reset` lands each pass on the accepted
-    /// member whose weekly window resets soonest, so less quota expires
-    /// unspent; `most-weekly-headroom` on the one whose week is least used.
-    /// `None` = the [`WalkOrder`] default, so an untouched
-    /// profiles.toml carries neither this key nor the setting and walks
-    /// byte-identically to before the key existed. Read through
-    /// [`AppState::walk_order`].
+    /// member whose weekly window resets soonest (or whose `plan_ends` day
+    /// starts sooner), so less quota expires unspent; `most-weekly-headroom`
+    /// on the one whose week is least used. `None` = the [`WalkOrder`]
+    /// default, so an untouched profiles.toml carries neither this key nor
+    /// the setting and walks byte-identically to before the key existed. Read
+    /// through [`AppState::walk_order`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) walk_order: Option<WalkOrder>,
     /// The program the daemon runs when an account's 5h usage crosses its
@@ -2293,6 +2308,50 @@ pub(crate) struct ModelSettings {
     pub(crate) advisor: Option<String>,
 }
 
+/// The `[model_picker]` table: Claude Code's `modelPicker` setting for this
+/// account, each option one entry. With `replace_built_in = true` the picker
+/// shows only the Default row and these entries; false or unset adds them
+/// after the built-in lineup (the 2.1.323 settings schema). Hand-edited: a
+/// save never writes it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ModelPicker {
+    #[serde(
+        default,
+        alias = "replaceBuiltInOptions",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) replace_built_in: Option<bool>,
+    #[serde(default)]
+    pub(crate) options: Vec<ModelPickerOption>,
+}
+
+/// One `[[model_picker.options]]` row. A row missing `model` parses as a blank
+/// model, so one bad row never fails the load; [`ModelPicker::live_options`]
+/// drops it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ModelPickerOption {
+    #[serde(default)]
+    pub(crate) model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) description: Option<String>,
+    #[serde(default, alias = "behavesAs", skip_serializing_if = "Option::is_none")]
+    pub(crate) behaves_as: Option<String>,
+}
+
+impl ModelPicker {
+    /// The rows that reach `settings.json`, each with its trimmed `model`:
+    /// blank-model rows dropped, config order kept, other fields as written.
+    /// The one blank-row rule every consumer shares.
+    pub(crate) fn live_options(&self) -> impl Iterator<Item = (&str, &ModelPickerOption)> {
+        self.options.iter().filter_map(|row| {
+            let model = row.model.trim();
+            (!model.is_empty()).then_some((model, row))
+        })
+    }
+}
+
 impl ModelSettings {
     pub(crate) fn is_empty(&self) -> bool {
         self.default.is_none()
@@ -2438,10 +2497,9 @@ impl ProfileId {
 }
 
 #[derive(Debug, Serialize, Deserialize, Default, PartialEq)]
-#[allow(
+#[expect(
     clippy::struct_excessive_bools,
-    clippy::allow_attributes,
-    reason = "each bool is one config.toml key this struct mirrors, not state; the lint is on only under the curated floor, so an expect would go unfulfilled elsewhere"
+    reason = "each bool is one config.toml key this struct mirrors, not state"
 )]
 struct ProfileConfig {
     base_url: Option<String>,
@@ -2458,6 +2516,8 @@ struct ProfileConfig {
     models: ModelSettings,
     #[serde(default)]
     effort: Option<String>,
+    #[serde(default)]
+    model_effort: BTreeMap<String, String>,
     #[serde(default)]
     fallback_threshold: Option<f64>,
     #[serde(default)]
@@ -2508,6 +2568,11 @@ struct ProfileConfig {
     /// must render after every scalar key in `render_config_toml`.
     #[serde(default)]
     console: ConsoleConfig,
+    /// `[model_picker]`, hand-edited: no save edits it, and only a create over
+    /// a leftover file replaces it (`claim_model_picker`). A TABLE, so it
+    /// renders last in `render_config_toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_picker: Option<ModelPicker>,
 }
 
 /// A plan date as `config.toml` holds it: a quoted string as typed, or an
@@ -5436,7 +5501,7 @@ pub(crate) fn claim_profile_id(name: &ProfileName) -> Result<ProfileId> {
             return Ok(id);
         }
         let id = ProfileId::mint()?;
-        write_config_render(&read_profile(name)?, Some(&id), false)?;
+        write_config_render(&read_profile(name)?, Some(&id), false, false)?;
         Ok(id)
     })
 }
@@ -6142,7 +6207,9 @@ fn build_profile(name: &ProfileName, source: ProfileSource) -> (Profile, PathBuf
         usage_probe_interval_ms: usage_probe_interval(config.usage_probe_interval_ms),
         env: config.env,
         models: config.models,
+        model_picker: config.model_picker,
         effort: config.effort,
+        model_effort: config.model_effort,
         fallback_threshold: finite_pct(config.fallback_threshold),
         // Reset-not-clamp, mirroring the chain-wide line this overrides
         // (`AppState::weekly_switch_threshold_pct`): an out-of-band hand-edit
@@ -6211,6 +6278,7 @@ fn canonical_profile_config(profile: &Profile) -> ProfileConfig {
         env: profile.env.clone(),
         models: profile.models.clone(),
         effort: profile.effort.clone(),
+        model_effort: profile.model_effort.clone(),
         fallback_threshold: profile.fallback_threshold,
         weekly_threshold: profile.weekly_threshold,
         last_resort: profile.last_resort,
@@ -6229,6 +6297,7 @@ fn canonical_profile_config(profile: &Profile) -> ProfileConfig {
         bell_threshold: profile.bell_threshold,
         disabled: profile.disabled,
         console: profile.saved_console(),
+        model_picker: profile.model_picker.clone(),
     }
 }
 
@@ -6276,13 +6345,20 @@ fn maybe_rewrite_config_toml(config_path: &Path, raw_config: &str, profile: &Pro
                 &fresh_profile,
                 ConfigEditMode::Load,
                 None,
+                false,
             );
             return Ok(());
         }
         // An edit the writer refuses (a non-plain or unreadable shape) is a
         // no-op for the load: the value is already normalized in memory.
-        let _ =
-            edit_existing_config_toml(config_path, raw_config, profile, ConfigEditMode::Load, None);
+        let _ = edit_existing_config_toml(
+            config_path,
+            raw_config,
+            profile,
+            ConfigEditMode::Load,
+            None,
+            false,
+        );
         Ok(())
     });
 }
@@ -6524,7 +6600,7 @@ fn save_profile_with_id(profile: &Profile, fresh: Option<ProfileId>) -> Result<(
         // not be lost to a config.toml write failure.
         write_profile_credentials(&profile.name, profile.credentials.as_ref(), held)?;
         match fresh {
-            Some(id) => write_config_render(profile, Some(&id), true),
+            Some(id) => write_config_render(profile, Some(&id), true, true),
             None => write_profile_config(profile),
         }
     })
@@ -6580,8 +6656,10 @@ pub(crate) fn update_profile_config<T>(
 /// A save over a modelled key whose on-disk shape the writer does not edit.
 /// In a profile's `config.toml`: an inline table, a dotted or implicit table, a
 /// multi-line string, a multi-line array, a value of the wrong type, a table
-/// where a value belongs or a value where a table belongs, or the `kick_timer`
-/// alias beside `auto_start`. In a [`StateFile`], which edits every readable
+/// where a value belongs or a value where a table belongs, the `kick_timer`
+/// alias beside `auto_start`, or a `[model_picker]` field in both spellings
+/// (named `model_picker.replaceBuiltInOptions` or
+/// `model_picker.options.behavesAs`). In a [`StateFile`], which edits every readable
 /// shape in place: a key its model cannot read. Nothing is written; the file
 /// and the key are named and the file is left byte for byte. A distinct type so
 /// a caller can `downcast_ref` the refusal instead of matching its text.
@@ -6661,7 +6739,7 @@ impl std::error::Error for ConfigParseRefusal {}
 /// The file's own [`ProfileId`] rides every rewrite.
 fn write_profile_config(profile: &Profile) -> Result<()> {
     let id = profile_id_at(&profile_config_path(&profile.name)?);
-    write_config_render(profile, id.as_ref(), false)
+    write_config_render(profile, id.as_ref(), false, false)
 }
 
 /// The `id` key of the `config.toml` at `config_path`, read on its own so a
@@ -6677,11 +6755,14 @@ fn profile_id_at(config_path: &Path) -> Option<ProfileId> {
 /// is true only for a create claiming a fresh directory: a leftover config the
 /// writer cannot read belongs to no account, so it is replaced instead of
 /// refusing, and the create's undo still names it if the roster write then
-/// fails.
+/// fails. `claim_picker` is true only for that create too: a readable
+/// leftover's `[model_picker]` is no account's either, so it is replaced by
+/// the profile's own, or removed ([`claim_model_picker`]).
 fn write_config_render(
     profile: &Profile,
     id: Option<&ProfileId>,
     replace_unreadable: bool,
+    claim_picker: bool,
 ) -> Result<()> {
     let config_path = profile_config_path(&profile.name)?;
     let rendered = with_profile_id(render_config_toml(profile), id);
@@ -6694,7 +6775,14 @@ fn write_config_render(
             return Err(e).with_context(|| format!("failed to read {}/config.toml", profile.name));
         }
     };
-    edit_existing_config_toml(&config_path, &raw, profile, ConfigEditMode::Save, id)
+    edit_existing_config_toml(
+        &config_path,
+        &raw,
+        profile,
+        ConfigEditMode::Save,
+        id,
+        claim_picker,
+    )
 }
 
 /// Which edit step a config write runs: the save writes every drifted key; the
@@ -6715,6 +6803,7 @@ fn edit_existing_config_toml(
     profile: &Profile,
     mode: ConfigEditMode,
     id: Option<&ProfileId>,
+    claim_picker: bool,
 ) -> Result<()> {
     let lf = raw.replace("\r\n", "\n");
     let Ok(mut doc) = lf.parse::<toml_edit::DocumentMut>() else {
@@ -6741,6 +6830,9 @@ fn edit_existing_config_toml(
         }
     };
     apply_config_edits(&mut doc, &on_disk, &canonical, mode);
+    if claim_picker {
+        claim_model_picker(&mut doc, profile.model_picker.as_ref());
+    }
     if let Some(id) = id
         && doc.get("id").and_then(|v| v.as_str()) != Some(id.0.as_str())
     {
@@ -7309,8 +7401,9 @@ fn push_scalar_doc(out: &mut String, key: &str) {
             out.push_str("# its profile directory and credentials stay on disk untouched.\n");
         }
         "effort" => {
-            out.push_str("# Per-account reasoning effort: rides env CLAUDE_CODE_EFFORT_LEVEL\n");
-            out.push_str("# (`effortLevel` is Claude Code's own key).\n");
+            out.push_str("# Reasoning effort for this account. With one model selected, low, medium,\n");
+            out.push_str("# high and xhigh set that model's level unless [model_effort] sets it.\n");
+            out.push_str("# Account-wide effort uses CLAUDE_CODE_EFFORT_LEVEL.\n");
         }
         _ => unreachable!("no doc block for modelled scalar {key}"),
     }
@@ -7403,24 +7496,63 @@ fn env_doc() -> String {
 
 const ENV_EXAMPLE: &str = "# [env]\n# HTTP_PROXY = \"http://localhost:8080\"\n";
 
+#[rustfmt::skip]
+fn push_model_picker_doc(out: &mut String) {
+    out.push_str("# Per-account /model picker, written as Claude Code's `modelPicker` setting\n");
+    out.push_str("# in this profile's settings.json. Each [[model_picker.options]] row is one\n");
+    out.push_str("# entry (`model`, optional `label`, `description`, `behaves_as`), and the\n");
+    out.push_str("# table is written only while one row has a `model`. With\n");
+    out.push_str("# `replace_built_in = true` the picker shows only the Default row and these\n");
+    out.push_str("# entries; false or unset adds them after the built-in lineup. A switch to an\n");
+    out.push_str("# account without a picker removes only the picker clauth wrote. A save\n");
+    out.push_str("# never edits this table; creating an account over a leftover config.toml\n");
+    out.push_str("# replaces it.\n");
+}
+
+fn model_picker_doc() -> String {
+    let mut out = String::new();
+    push_model_picker_doc(&mut out);
+    out
+}
+
+const MODEL_PICKER_EXAMPLE: &str = "# [model_picker]\n# replace_built_in = true\n#\n# [[model_picker.options]]\n# model = \"<model id>\"\n# label = \"My model\"\n";
+
+#[rustfmt::skip]
+fn push_model_effort_doc(out: &mut String) {
+    out.push_str("# Per-model reasoning effort, keyed by a `model` value: a tier (fable,\n");
+    out.push_str("# opus, sonnet, haiku) or a model id. Each is written as that model's\n");
+    out.push_str("# modelSettings effortLevel, so /model and `claude --model` keep it.\n");
+    out.push_str("# Takes low, medium, high or xhigh; Claude Code ignores any other value.\n");
+    out.push_str("# A non-empty account-wide effort or CLAUDE_CODE_EFFORT_LEVEL in [env]\n");
+    out.push_str("# overrides every entry. With one model selected, its scalar level is a fallback.\n");
+}
+
+fn model_effort_doc() -> String {
+    let mut out = String::new();
+    push_model_effort_doc(&mut out);
+    out
+}
+
+const MODEL_EFFORT_EXAMPLE: &str = "# [model_effort]\n# sonnet = \"xhigh\"\n";
+
+fn toml_str(s: &str) -> String {
+    toml::Value::String(s.to_string()).to_string()
+}
+
 /// Renders config.toml with set values uncommented and unset ones as commented examples.
 fn render_config_toml(profile: &Profile) -> String {
-    fn toml_str(s: &str) -> String {
-        toml::Value::String(s.to_string()).to_string()
-    }
-
     let mut out = String::from("# clauth profile configuration\n\n");
 
     push_scalar_doc(&mut out, "base_url");
     match profile.saved_base_url().as_deref() {
-        Some(v) => out.push_str(&format!("base_url = {}\n", toml_str(v))),
+        Some(v) => _ = writeln!(out, "base_url = {}", toml_str(v)),
         None => out.push_str(&scalar_example("base_url")),
     }
     out.push('\n');
 
     push_scalar_doc(&mut out, "api_key");
     match profile.api_key.as_deref() {
-        Some(v) => out.push_str(&format!("api_key = {}\n", toml_str(v))),
+        Some(v) => _ = writeln!(out, "api_key = {}", toml_str(v)),
         None => out.push_str(&scalar_example("api_key")),
     }
     out.push('\n');
@@ -7445,23 +7577,24 @@ fn render_config_toml(profile: &Profile) -> String {
     if profile.usage_probe_interval_ms == DEFAULT_USAGE_PROBE_INTERVAL_MS {
         out.push_str(&scalar_example("usage_probe_interval_ms"));
     } else {
-        out.push_str(&format!(
-            "usage_probe_interval_ms = {}\n",
+        _ = writeln!(
+            out,
+            "usage_probe_interval_ms = {}",
             profile.usage_probe_interval_ms
-        ));
+        );
     }
     out.push('\n');
 
     push_scalar_doc(&mut out, "fallback_threshold");
     match profile.fallback_threshold {
-        Some(v) => out.push_str(&format!("fallback_threshold = {v}\n")),
+        Some(v) => _ = writeln!(out, "fallback_threshold = {v}"),
         None => out.push_str(&scalar_example("fallback_threshold")),
     }
     out.push('\n');
 
     push_scalar_doc(&mut out, "weekly_threshold");
     match profile.weekly_threshold {
-        Some(v) => out.push_str(&format!("weekly_threshold = {v}\n")),
+        Some(v) => _ = writeln!(out, "weekly_threshold = {v}"),
         None => out.push_str(&scalar_example("weekly_threshold")),
     }
     out.push('\n');
@@ -7508,10 +7641,10 @@ fn render_config_toml(profile: &Profile) -> String {
     ] {
         push_scalar_doc(&mut out, key);
         match date {
-            Some(date) => out.push_str(&format!(
-                "{key} = {}\n",
-                toml_str(&crate::usage::render_plan_date(date))
-            )),
+            Some(date) => {
+                let date = crate::usage::render_plan_date(date);
+                _ = writeln!(out, "{key} = {}", toml_str(&date));
+            }
             None => out.push_str(&scalar_example(key)),
         }
         out.push('\n');
@@ -7527,7 +7660,7 @@ fn render_config_toml(profile: &Profile) -> String {
 
     push_scalar_doc(&mut out, "max_auto_spend");
     match profile.max_auto_spend {
-        Some(v) => out.push_str(&format!("max_auto_spend = {v}\n")),
+        Some(v) => _ = writeln!(out, "max_auto_spend = {v}"),
         None => out.push_str(&scalar_example("max_auto_spend")),
     }
     out.push('\n');
@@ -7558,7 +7691,7 @@ fn render_config_toml(profile: &Profile) -> String {
 
     push_scalar_doc(&mut out, "bell_threshold");
     match profile.bell_threshold {
-        Some(v) => out.push_str(&format!("bell_threshold = {v}\n")),
+        Some(v) => _ = writeln!(out, "bell_threshold = {v}"),
         None => out.push_str(&scalar_example("bell_threshold")),
     }
     out.push('\n');
@@ -7573,20 +7706,20 @@ fn render_config_toml(profile: &Profile) -> String {
 
     push_scalar_doc(&mut out, "effort");
     match profile.effort.as_deref() {
-        Some(v) => out.push_str(&format!("effort = {}\n", toml_str(v))),
+        Some(v) => _ = writeln!(out, "effort = {}", toml_str(v)),
         None => out.push_str(&scalar_example("effort")),
     }
     out.push('\n');
 
     // Tables last: every key after a `[table]` header belongs to that table, so
-    // this block and the two below must follow every scalar key above.
+    // this block and the four below must follow every scalar key above.
     push_console_doc(&mut out);
     match profile.console.as_ref() {
         Some(c) => {
             out.push_str("[console]\n");
-            out.push_str(&format!("token = {}\n", toml_str(&c.token)));
-            out.push_str(&format!("site = {}\n", toml_str(c.site.as_str())));
-            out.push_str(&format!("region = {}\n", toml_str(&c.region)));
+            _ = writeln!(out, "token = {}", toml_str(&c.token));
+            _ = writeln!(out, "site = {}", toml_str(c.site.as_str()));
+            _ = writeln!(out, "region = {}", toml_str(&c.region));
         }
         None => out.push_str(CONSOLE_EXAMPLE),
     }
@@ -7609,8 +7742,19 @@ fn render_config_toml(profile: &Profile) -> String {
         out.push_str("[models]\n");
         for (k, v) in scalars {
             if let Some(v) = v {
-                out.push_str(&format!("{k} = {}\n", toml_str(v)));
+                _ = writeln!(out, "{k} = {}", toml_str(v));
             }
+        }
+    }
+    out.push('\n');
+
+    push_model_effort_doc(&mut out);
+    if profile.model_effort.is_empty() {
+        out.push_str(MODEL_EFFORT_EXAMPLE);
+    } else {
+        out.push_str("[model_effort]\n");
+        for (k, v) in &profile.model_effort {
+            _ = writeln!(out, "{} = {}", toml_edit::Key::new(k.as_str()), toml_str(v));
         }
     }
     out.push('\n');
@@ -7624,14 +7768,53 @@ fn render_config_toml(profile: &Profile) -> String {
             // The key encoder, never `toml_str`: a value encoder emits a
             // multi-line string for a newline or for both quote kinds, which
             // TOML refuses as a key.
-            out.push_str(&format!(
-                "{} = {}\n",
-                toml_edit::Key::new(k.as_str()),
-                toml_str(v)
-            ));
+            _ = writeln!(out, "{} = {}", toml_edit::Key::new(k.as_str()), toml_str(v));
         }
     }
+    out.push('\n');
 
+    push_model_picker_doc(&mut out);
+    match profile.model_picker.as_ref() {
+        None => out.push_str(MODEL_PICKER_EXAMPLE),
+        Some(mp) => out.push_str(&render_model_picker_table(mp)),
+    }
+
+    out
+}
+
+/// A create over a leftover `config.toml` it can read: the leftover belongs to
+/// no account, so its `[model_picker]` is replaced by the new profile's (or
+/// dropped when the profile has none). A save never edits the table.
+fn claim_model_picker(doc: &mut toml_edit::DocumentMut, picker: Option<&ModelPicker>) {
+    doc.remove("model_picker");
+    let Some(mp) = picker else { return };
+    if let Ok(mut parsed) = render_model_picker_table(mp).parse::<toml_edit::DocumentMut>()
+        && let Some(item) = parsed.remove("model_picker")
+    {
+        doc.insert("model_picker", item);
+    }
+}
+
+/// The real `[model_picker]` table as the template writes it: rows as stored,
+/// blank ones included.
+fn render_model_picker_table(mp: &ModelPicker) -> String {
+    let mut out = String::from("[model_picker]\n");
+    if let Some(b) = mp.replace_built_in {
+        _ = writeln!(out, "replace_built_in = {b}");
+    }
+    for o in &mp.options {
+        out.push_str("\n[[model_picker.options]]\n");
+        _ = writeln!(out, "model = {}", toml_str(&o.model));
+        for (k, v) in [
+            ("label", &o.label),
+            ("description", &o.description),
+            ("behaves_as", &o.behaves_as),
+        ] {
+            if let Some(v) = v {
+                _ = writeln!(out, "{k} = {}", toml_str(v));
+            }
+        }
+    }
     out
 }
 
@@ -7687,6 +7870,12 @@ const CENT: char = '\u{a2}';
 fn known_doc_blocks(key: &str) -> Vec<String> {
     let mut docs = vec![doc_block_for(key)];
     match key {
+        // The account-wide form, before per-model effort support.
+        "effort" => docs.push(
+            "# Per-account reasoning effort: rides env CLAUDE_CODE_EFFORT_LEVEL\n\
+             # (`effortLevel` is Claude Code's own key).\n"
+                .to_string(),
+        ),
         // The v0.18.0 form, before the Ultra tier.
         "base_url" => docs.push(
             "# Base URL for an API-endpoint profile. Leave commented for an OAuth\n\
@@ -7765,6 +7954,16 @@ fn known_doc_blocks(key: &str) -> Vec<String> {
              # fallback_threshold {EM_DASH} this profile still switches away at its own\n\
              # threshold whenever another chain member has headroom.\n"
         )),
+        // 34096310 wrote the first block, which said a switch removes any
+        // picker and that clauth never edits the table.
+        "model_picker" => docs.push(
+            "# Per-account /model picker, written as Claude Code's `modelPicker` setting\n\
+             # in this profile's settings.json. `replace_built_in = true` hides the\n\
+             # built-in model list; each [[model_picker.options]] row is one entry\n\
+             # (`model`, optional `label`, `description`, `behaves_as`). A switch to an\n\
+             # account without a picker removes it. clauth never edits this table.\n"
+                .to_string(),
+        ),
         // 09a1dd3c reworded the switch-away clause (f4c9ca1e wrote the older
         // block).
         "env" => docs.push(
@@ -7781,7 +7980,9 @@ fn doc_block_for(key: &str) -> String {
     match key {
         "console" => console_doc(),
         "models" => models_doc(),
+        "model_effort" => model_effort_doc(),
         "env" => env_doc(),
+        "model_picker" => model_picker_doc(),
         k => scalar_doc(k),
     }
 }
@@ -8615,23 +8816,36 @@ fn edit_env(
     od: &BTreeMap<String, String>,
     ca: &BTreeMap<String, String>,
 ) {
+    edit_string_table(doc, "env", ENV_EXAMPLE, od, ca);
+}
+
+/// An all-string table whose every subkey is modelled (`[env]`,
+/// `[model_effort]`): drop the keys the canonical map lost, set the rest, and
+/// fall back to the commented example when the map empties.
+fn edit_string_table(
+    doc: &mut toml_edit::DocumentMut,
+    table: &str,
+    example: &str,
+    od: &BTreeMap<String, String>,
+    ca: &BTreeMap<String, String>,
+) {
     if od == ca {
         return;
     }
     if ca.is_empty() {
         let keys: Vec<&str> = od.keys().map(String::as_str).collect();
-        unset_table(doc, "env", &keys, &known_doc_blocks("env"), ENV_EXAMPLE);
-    } else if doc.contains_key("env") {
+        unset_table(doc, table, &keys, &known_doc_blocks(table), example);
+    } else if doc.contains_key(table) {
         for k in od.keys() {
             if !ca.contains_key(k) {
-                remove_subkey_keeping_comments(doc, "env", k);
+                remove_subkey_keeping_comments(doc, table, k);
             }
         }
         for (k, v) in ca {
-            set_subkey_string(doc, "env", k, v);
+            set_subkey_string(doc, table, k, v);
         }
     } else {
-        set_table(doc, "env", ENV_EXAMPLE, |t| {
+        set_table(doc, table, example, |t| {
             for (k, v) in ca {
                 set_subkey_string_in_table(t, k, v);
             }
@@ -8641,7 +8855,8 @@ fn edit_env(
 
 /// The on-disk config typed whole: `Ok` when the file parses into
 /// [`ProfileConfig`], `Err` when it holds a modelled key clauth cannot read
-/// (a wrong type, or the `kick_timer` alias beside `auto_start`, which serde
+/// (a wrong type, or an alias beside its field — `kick_timer` beside
+/// `auto_start`, a `[model_picker]` field in both spellings — which serde
 /// counts as one field). An `Err` file still reaches the shape check, which
 /// then refuses on the first unreadable key and never runs the
 /// non-plain/`edited` comparison over a defaulted view; one the shape check
@@ -8821,6 +9036,7 @@ fn key_shape(key: &str, item: &toml_edit::Item) -> Option<(KeyShape, &'static st
         "console" => (CONSOLE_FIELDS.as_slice(), false, "console"),
         "models" => (MODELS_FIELDS.as_slice(), false, "models"),
         "env" => (&[][..], true, "env"), // every env subkey is a modelled variable
+        "model_effort" => (&[][..], true, "model_effort"), // every subkey is a model
         _ => return None,
     };
     let inner = table_shape(item, subkeys, all);
@@ -8866,22 +9082,54 @@ fn edited(key: &str, on_disk: &ProfileConfig, canonical: &ProfileConfig) -> bool
         "effort" => on_disk.effort != canonical.effort,
         "console" => on_disk.console != canonical.console,
         "models" => on_disk.models != canonical.models,
+        "model_effort" => on_disk.model_effort != canonical.model_effort,
         "env" => on_disk.env != canonical.env,
         _ => false,
     }
 }
 
+/// A `[model_picker]` field written in both spellings, named by its table and
+/// its camelCase alias: serde counts the alias and the field as one field, so
+/// the file cannot parse, the way `kick_timer` beside `auto_start` cannot.
+fn model_picker_doubled_field(item: &toml_edit::Item) -> Option<&'static str> {
+    let table = item.as_table_like()?;
+    if table.contains_key("replace_built_in") && table.contains_key("replaceBuiltInOptions") {
+        return Some("model_picker.replaceBuiltInOptions");
+    }
+    let doubled = |row: &dyn toml_edit::TableLike| {
+        row.contains_key("behaves_as") && row.contains_key("behavesAs")
+    };
+    let rows = table.get("options");
+    let block_rows = rows
+        .and_then(toml_edit::Item::as_array_of_tables)
+        .is_some_and(|rows| rows.iter().any(|row| doubled(row)));
+    let inline_rows = rows
+        .and_then(toml_edit::Item::as_array)
+        .is_some_and(|rows| {
+            rows.iter()
+                .filter_map(toml_edit::Value::as_inline_table)
+                .any(|row| doubled(row))
+        });
+    (block_rows || inline_rows).then_some("model_picker.options.behavesAs")
+}
+
 /// The first modelled key, in file order, whose on-disk shape the save cannot
 /// leave as written: an unreadable key, or a readable-but-non-plain key the
 /// save would edit. When the typed parse failed (`on_disk` is `None`), only the
-/// unreadable arm and the `kick_timer` pair run — the non-plain/`edited` test
-/// never compares a defaulted view. `None` when every edit is over a plain shape.
+/// unreadable arm and the alias pairs (`kick_timer`, the `[model_picker]`
+/// spellings) run — the non-plain/`edited` test never compares a defaulted
+/// view. `None` when every edit is over a plain shape.
 fn non_plain_edit(
     doc: &toml_edit::DocumentMut,
     on_disk: Option<&ProfileConfig>,
     canonical: &ProfileConfig,
 ) -> Option<&'static str> {
     for (key, item) in doc.iter() {
+        if key == "model_picker"
+            && let Some(doubled) = model_picker_doubled_field(item)
+        {
+            return Some(doubled);
+        }
         if key == "kick_timer"
             && doc.get("auto_start").is_some_and(|it| {
                 key_shape("auto_start", it).is_some_and(|(s, _)| s != KeyShape::Unreadable)
@@ -9045,6 +9293,13 @@ fn apply_config_edits(
     edit_bool_scalar(doc, od.disabled, canonical.disabled, "disabled");
     edit_string_scalar(doc, &od.effort, &canonical.effort, "effort");
     edit_models(doc, &od.models, &canonical.models);
+    edit_string_table(
+        doc,
+        "model_effort",
+        MODEL_EFFORT_EXAMPLE,
+        &od.model_effort,
+        &canonical.model_effort,
+    );
     edit_env(doc, &od.env, &canonical.env);
 }
 

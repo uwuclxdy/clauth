@@ -277,7 +277,7 @@ impl HomeSandbox {
         // The two codex homes this process reads, cleared for the same reason:
         // a suite run from inside a `clauth start` codex session inherits a
         // session `CODEX_HOME` and a carried operator home, and both outrank
-        // the sandbox for `build_codex_home`, the switch and the delete. A
+        // the sandbox for `build_codex_home_with`, the switch and the delete. A
         // test that WANTS one pins it with [`CodexHomeSandbox`] or [`EnvPin`],
         // which borrow this guard and so always set it after this clear.
         let prev_codex_home = take_env("CODEX_HOME");
@@ -2269,6 +2269,7 @@ pub(crate) fn on_one_local_day<T>(mut f: impl FnMut(chrono::NaiveDate) -> T) -> 
 /// they assert on.
 pub(crate) fn blank_profile(name: &crate::profile::ProfileName) -> crate::profile::Profile {
     crate::profile::Profile {
+        model_picker: None,
         name: name.clone(),
         base_url: None,
         api_key: None,
@@ -2278,6 +2279,7 @@ pub(crate) fn blank_profile(name: &crate::profile::ProfileName) -> crate::profil
         env: Default::default(),
         models: Default::default(),
         effort: None,
+        model_effort: Default::default(),
         fallback_threshold: None,
         weekly_threshold: None,
         last_resort: false,
@@ -2693,6 +2695,25 @@ pub(crate) fn register_names(names: &[&str]) {
             state.profiles.push((*name).into());
         }
     }
+    crate::profile::save_app_state(&state).expect("save app state");
+}
+
+/// Leave `name`'s `config.toml` unloadable as a profile: valid TOML holding a
+/// value the profile schema rejects, the hand-edit typo a real config can
+/// carry. [`crate::profile::read_profile`] and a whole-config load fail on it
+/// while the credential store, the roster and the proxy claim still read.
+pub(crate) fn break_profile_config(name: &str) {
+    let path = crate::profile::profile_dir(&crate::profile::ProfileName::from(name))
+        .expect("profile dir")
+        .join("config.toml");
+    std::fs::write(&path, "fallback_threshold = \"x\"\n").expect("break the profile's config");
+}
+
+/// A peer's write: `profiles.toml`'s active marker moves to `name` (or to
+/// none) while the process's config copy still names the account it loaded.
+pub(crate) fn peer_switches_active_to(name: Option<&str>) {
+    let mut state = crate::profile::load_app_state().expect("load app state");
+    state.active_profile = name.map(Into::into);
     crate::profile::save_app_state(&state).expect("save app state");
 }
 

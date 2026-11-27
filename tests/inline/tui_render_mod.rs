@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 fn oauth(name: &str, auto: bool) -> Profile {
     Profile {
+        model_picker: None,
         name: name.into(),
         base_url: None,
         api_key: None,
@@ -19,6 +20,7 @@ fn oauth(name: &str, auto: bool) -> Profile {
         env: BTreeMap::new(),
         models: Default::default(),
         effort: None,
+        model_effort: Default::default(),
         fallback_threshold: Some(80.0),
         weekly_threshold: None,
         last_resort: false,
@@ -3219,6 +3221,7 @@ fn tokens_models_view_empty_filter_names_the_filter() {
 /// off `auth_broken`, so the chip tests need no live windows.
 fn bare(name: &str) -> Profile {
     Profile {
+        model_picker: None,
         name: name.into(),
         base_url: None,
         api_key: None,
@@ -3228,6 +3231,7 @@ fn bare(name: &str) -> Profile {
         env: BTreeMap::new(),
         models: Default::default(),
         effort: None,
+        model_effort: Default::default(),
         fallback_threshold: Some(95.0),
         weekly_threshold: None,
         last_resort: false,

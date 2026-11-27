@@ -25,6 +25,7 @@ fn profile(name: &str, threshold: f64, util: f64, reset_secs: i64) -> (Profile, 
     };
     (
         Profile {
+            model_picker: None,
             name: name.into(),
             base_url: None,
             api_key: None,
@@ -34,6 +35,7 @@ fn profile(name: &str, threshold: f64, util: f64, reset_secs: i64) -> (Profile, 
             env: BTreeMap::new(),
             models: Default::default(),
             effort: None,
+            model_effort: Default::default(),
             fallback_threshold: Some(threshold),
             weekly_threshold: None,
             last_resort: false,

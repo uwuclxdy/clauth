@@ -18,7 +18,7 @@ use super::super::app::{
     new_form_draft, pool_auth_label,
 };
 use super::super::theme;
-use super::format::{NO_DATA, middle_truncate, spinner_frame, truncate};
+use super::format::{NO_DATA, grapheme_cells, middle_truncate, spinner_frame, truncate};
 use super::panes::{
     DETAIL_KEY_GUTTER, DETAIL_KEY_W, DIAG_DISABLED, ListView, MIN_VALUE_W, bold_when,
     cycle_row_lines, draw_following_list, draw_scrolled_lines, head_cols, help_tooltip_lines,
@@ -238,12 +238,19 @@ struct Snap {
     api_key: String,
     model: String,
     effort: String,
+    /// The `model` row names one model, so the `effort` row edits its level.
+    per_model_effort: bool,
+    invalid_effort_entry: bool,
+    has_model_effort: bool,
     opus: String,
     sonnet: String,
     haiku: String,
     fable: String,
     subagent: String,
     advisor: String,
+    /// The read-only `picker` summary line (`picker_summary`); `none` when the
+    /// profile has no live `[model_picker]` row.
+    model_picker: String,
     /// Sorted `(key, value)` custom env entries — one `EnvEntry` row each.
     env: Vec<(String, String)>,
     /// The key an Overwrite left pending (`ConfigDraft::env_pending`) on this
@@ -426,12 +433,16 @@ impl Snap {
             api_key: String::new(),
             model: String::new(),
             effort: String::new(),
+            per_model_effort: false,
+            invalid_effort_entry: false,
+            has_model_effort: false,
             opus: String::new(),
             sonnet: String::new(),
             haiku: String::new(),
             fable: String::new(),
             subagent: String::new(),
             advisor: String::new(),
+            model_picker: "none".to_string(),
             env: Vec::new(),
             env_pending: None,
             auto_start: false,
@@ -470,6 +481,37 @@ impl Snap {
             create_refusal: None,
             login_disabled_reason: None,
         }
+    }
+}
+
+/// The tail the `picker` value carries while the picker hides Claude Code's
+/// built-in lineup; the first part to shed in a short value column.
+const PICKER_REPLACES: &str = " (replaces built-in)";
+
+/// The Setup header's `picker` value: `none` without a live row, else
+/// `N option(s)`, plus [`PICKER_REPLACES`] when `replace_built_in` is true.
+fn picker_summary(picker: Option<&crate::profile::ModelPicker>) -> String {
+    let n = picker.map_or(0, |mp| mp.live_options().count());
+    let Some(mp) = picker.filter(|_| n > 0) else {
+        return "none".to_string();
+    };
+    let mut out = format!("{n} option{}", if n == 1 { "" } else { "s" });
+    if mp.replace_built_in == Some(true) {
+        out.push_str(PICKER_REPLACES);
+    }
+    out
+}
+
+/// `summary` fitted to `width` cells: whole when it fits, else cut to end in
+/// `…`, shedding [`PICKER_REPLACES`] first, so a value that lost it ends in
+/// the mark once one cell fits.
+fn fit_picker_summary(summary: &str, width: usize) -> String {
+    if grapheme_cells(summary) <= width {
+        return summary.to_string();
+    }
+    match summary.strip_suffix(PICKER_REPLACES) {
+        Some(count) => truncate(&format!("{count}…"), width),
+        None => truncate(summary, width),
     }
 }
 
@@ -519,6 +561,7 @@ fn build_snap(app: &App, readings: &ReadingsSnapshot, with_text: bool) -> Snap {
                 };
                 snap.account_type = d.account_type;
                 snap.family = d.family;
+                snap.per_model_effort = crate::model_effort::names_one_model(&d.model.value);
                 snap.name_refusal = d.name_refusal.clone();
                 snap.create_refusal = d.create_refusal.clone();
             }
@@ -549,13 +592,17 @@ fn build_snap(app: &App, readings: &ReadingsSnapshot, with_text: bool) -> Snap {
                 base_url_unused: saved_url.is_some() && p.base_url.is_none(),
                 api_key: text(&p.api_key),
                 model: text(&p.models.default),
-                effort: text(&p.effort),
+                effort: crate::model_effort::row_level(p).unwrap_or_default(),
+                per_model_effort: crate::model_effort::selected_model(&p.models).is_some(),
+                invalid_effort_entry: crate::model_effort::invalid_selected_entry(p),
+                has_model_effort: !p.model_effort.is_empty(),
                 opus: text(&p.models.opus),
                 sonnet: text(&p.models.sonnet),
                 haiku: text(&p.models.haiku),
                 fable: text(&p.models.fable),
                 subagent: text(&p.models.subagent),
                 advisor: text(&p.models.advisor),
+                model_picker: picker_summary(p.model_picker.as_ref()),
                 // Env rows render from the snapshot (no per-entry draft buffer), so
                 // they're always populated — even while a draft owns the text fields.
                 env: p.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
@@ -1211,11 +1258,24 @@ fn draw_settings_rows(
         ));
     }
 
+    // Read-only: no row, focus stop or editor. Hand-edited in `config.toml`.
+    if !is_new_form {
+        let key = key_cell("picker", DETAIL_KEY_W, DETAIL_KEY_GUTTER);
+        let value_w = usize::from(inner.width).saturating_sub(grapheme_cells(&key));
+        lines.push(Line::from(vec![
+            Span::styled(key, theme::label()),
+            Span::styled(
+                fit_picker_summary(&snap.model_picker, value_w),
+                theme::dim(),
+            ),
+        ]));
+    }
+
     lines.push(Line::from(""));
     // Tracks the absolute line index + buffer + row of the active edit row for
     // cursor placement after rendering. The header block above is variable
     // (optional status + type + optional email + optional provider + optional
-    // session + blank),
+    // session + picker + blank),
     // so the row loop's base index is simply what has been pushed so far.
     let mut edit_caret: Option<(u16, std::borrow::Cow<'_, InputState>, usize)> = None;
     let mut line_idx: u16 = lines.len() as u16;
@@ -1230,7 +1290,13 @@ fn draw_settings_rows(
         let selected = actions_focused && i == cursor;
         let is_editing = editing == Some(*row);
         let input = row_input(draft, snap, *row);
-        let row_lines = detail_row(
+        let invalid_effort = *row == ConfigRow::Effort
+            && if is_editing || is_new_form {
+                crate::model_effort::invalid_row_level(snap.per_model_effort, &input.value)
+            } else {
+                snap.invalid_effort_entry
+            };
+        let mut row_lines = detail_row(
             *row,
             selected,
             is_editing,
@@ -1239,6 +1305,13 @@ fn draw_settings_rows(
             &input,
             inner.width as usize,
         );
+        if invalid_effort {
+            for (index, line) in row_lines.iter_mut().enumerate() {
+                for span in line.spans.iter_mut().skip(if index == 0 { 2 } else { 1 }) {
+                    span.style = span.style.patch(theme::danger());
+                }
+            }
+        }
         // The tooltip this row carries when focused: its behaviour hint, kept
         // while a text field edits; the bell threshold, a numeric row, swaps
         // in its range tooltip while typing; a name/create refusal renders the
@@ -1258,6 +1331,9 @@ fn draw_settings_rows(
                 }
             }
             ConfigRow::Create => snap.create_refusal.clone(),
+            ConfigRow::Effort if invalid_effort => {
+                Some(crate::model_effort::ROW_LEVELS_HINT.into())
+            }
             _ => None,
         };
         let tip_lines: Vec<Line<'static>> = if is_editing && *row == ConfigRow::BellThreshold {
@@ -1293,14 +1369,14 @@ fn draw_settings_rows(
             });
             line_idx += 1;
         }
-        if selected || is_editing {
+        if selected || is_editing || invalid_effort {
             line_idx += tip_len;
             lines.extend(tip_lines);
         }
         if selected || is_editing {
             focus.1 = line_idx as usize;
         }
-        block_ends.push(if selected || is_editing {
+        block_ends.push(if selected || is_editing || invalid_effort {
             line_idx as usize
         } else {
             (line_idx + tip_len) as usize
@@ -1401,6 +1477,23 @@ fn row_hint(row: ConfigRow, snap: &Snap, value: &str) -> Option<String> {
         ConfigRow::ApiKey => "provided to Claude Code via \"apiKeyHelper\" field",
         ConfigRow::SubagentModel => "default subagent model in this account",
         ConfigRow::AdvisorModel => "server-side advisor model in this account",
+        ConfigRow::Effort
+            if snap
+                .env
+                .iter()
+                .any(|(key, value)| key == "CLAUDE_CODE_EFFORT_LEVEL" && !value.is_empty()) =>
+        {
+            "CLAUDE_CODE_EFFORT_LEVEL in [env] overrides the account's effort levels"
+        }
+        ConfigRow::Effort if snap.per_model_effort && value.trim().is_empty() => {
+            "no level for this model: /effort and Claude Code's default apply"
+        }
+        ConfigRow::Effort if snap.per_model_effort => {
+            "reasoning effort for this model in this account"
+        }
+        ConfigRow::Effort if value.trim().is_empty() && snap.has_model_effort => {
+            "[model_effort] supplies levels for its configured models"
+        }
         ConfigRow::Effort if value.trim().is_empty() => {
             "no effort set: /effort and Claude Code's default apply"
         }
@@ -1707,8 +1800,12 @@ fn detail_row(
         }
         // The `model` row's shape: the fixed cycle at rest, a plain text field
         // while typing a custom value.
-        ConfigRow::Effort if !editing => {
-            return effort_cycle_lines(arrow, &input.value, selected, width);
+        ConfigRow::Effort
+            if !editing
+                && !snap.invalid_effort_entry
+                && !crate::model_effort::invalid_row_level(snap.per_model_effort, &input.value) =>
+        {
+            return effort_cycle_lines(arrow, &input.value, selected, width, snap.per_model_effort);
         }
         ConfigRow::Effort => {
             return kv_field(
@@ -2131,12 +2228,19 @@ fn effort_cycle_lines(
     current: &str,
     selected: bool,
     width: usize,
+    per_model: bool,
 ) -> Vec<Line<'static>> {
     let lead = kv_lead(arrow, "effort", selected);
+    // A model's own level drops `max`, which Claude Code keeps only
+    // account-wide.
+    let presets: &[&str] = if per_model {
+        &crate::model_effort::LEVELS
+    } else {
+        &EFFORT_PRESETS
+    };
     let mut options: Vec<(&str, bool)> = vec![("unset", current.is_empty())];
-    options.extend(EFFORT_PRESETS.iter().map(|p| (*p, *p == current)));
-    let custom =
-        (!current.is_empty() && !EFFORT_PRESETS.contains(&current)).then_some((current, true));
+    options.extend(presets.iter().map(|p| (*p, *p == current)));
+    let custom = (!current.is_empty() && !presets.contains(&current)).then_some((current, true));
     cycle_row_lines(lead, &options, custom, None, selected, width)
 }
 

@@ -383,21 +383,24 @@ struct Applied {
 }
 
 fn apply_with(l: &Layout, command: &mut Command, passthrough: &[&str]) -> Applied {
-    apply_from(l, command, passthrough, ArgsFrom::Operator)
+    apply_from(l, command, passthrough, Operator)
 }
 
-fn apply_from(
+fn apply_from<O: LaunchOwner>(
     l: &Layout,
     command: &mut Command,
     passthrough: &[&str],
-    args_from: ArgsFrom,
-) -> Applied {
+    owner: O,
+) -> Applied
+where
+    O::Refusal: std::fmt::Debug,
+{
     let warning = apply_spawn_settings(
         command,
         &l.runtime,
         &l.cwd,
         &strings(passthrough),
-        args_from,
+        owner,
         HOOK,
         None,
         &l.settings_file,
@@ -479,7 +482,7 @@ fn a_fully_resolved_runtime_gets_nothing_injected() {
         &l.runtime,
         &l.cwd,
         &passthrough,
-        ArgsFrom::Operator,
+        Operator,
         HOOK,
         None,
         &l.settings_file,
@@ -504,7 +507,7 @@ fn a_runtime_reached_through_a_symlinked_parent_is_injected_too() {
         &alias.join("runtime"),
         &l.cwd,
         &[],
-        ArgsFrom::Operator,
+        Operator,
         HOOK,
         None,
         &l.settings_file,
@@ -544,7 +547,7 @@ fn an_isolated_runtime_without_projects_yet_is_judged_by_its_parent() {
         &alias.join("runtime"),
         &l.cwd,
         &[],
-        ArgsFrom::Operator,
+        Operator,
         HOOK,
         None,
         &l.settings_file,
@@ -559,7 +562,7 @@ fn an_isolated_runtime_without_projects_yet_is_judged_by_its_parent() {
         &l.runtime,
         &l.cwd,
         &[],
-        ArgsFrom::Operator,
+        Operator,
         HOOK,
         None,
         &direct_file,
@@ -795,7 +798,7 @@ fn a_memory_dir_in_a_worktrees_main_checkout_local_tier_suppresses_ours() {
         &l.runtime,
         &l.root.join("work/wt"),
         &[],
-        ArgsFrom::Operator,
+        Operator,
         HOOK,
         None,
         &l.settings_file,
@@ -831,7 +834,7 @@ fn a_memory_dir_in_a_worktrees_own_root_local_tier_does_not_suppress_ours() {
         &l.runtime,
         &cwd,
         &[],
-        ArgsFrom::Operator,
+        Operator,
         HOOK,
         None,
         &l.settings_file,
@@ -864,7 +867,7 @@ fn a_memory_dir_in_the_home_local_tier_does_not_suppress_ours_from_a_subdir() {
         &l.runtime,
         &cwd,
         &[],
-        ArgsFrom::Operator,
+        Operator,
         HOOK,
         None,
         &l.settings_file,
@@ -899,7 +902,7 @@ fn a_project_tier_claude_code_skips_at_home_does_not_suppress_ours() {
         &l.runtime,
         &home,
         &[],
-        ArgsFrom::Operator,
+        Operator,
         HOOK,
         None,
         &l.settings_file,
@@ -1184,7 +1187,7 @@ fn a_fifo_or_oversize_settings_file_never_blocks_or_balloons() {
                 &runtime,
                 &cwd,
                 &strings(&["--settings", user]),
-                ArgsFrom::Operator,
+                Operator,
                 HOOK,
                 None,
                 &settings_file,
@@ -1218,7 +1221,7 @@ fn a_fifo_or_oversize_settings_file_never_blocks_or_balloons() {
             &runtime,
             &cwd,
             &[],
-            ArgsFrom::Operator,
+            Operator,
             HOOK,
             None,
             &settings_file,
@@ -1469,8 +1472,11 @@ fn the_value_flags_cover_every_help_listed_value_option() {
 
 // ── call sites ───────────────────────────────────────────────────────────────
 //
-// Neither spawn site can run without a real `claude` child, so the wiring is
-// pinned by source scan, the mechanism `mcp_delegate_args.rs` uses.
+// Both spawn sites run for real under `FakeClaude`: `start.rs` drives a whole
+// shared start and reads the settings file the fake `claude` was handed
+// (`a_started_session_carries_no_foreground_spawn_hook`), and `mcp_run.rs`
+// does the same for a delegate. The scans below stay as the cheap pin on each
+// call itself, the mechanism `mcp_delegate_args.rs` uses.
 
 fn body_of<'a>(src: &'a str, signature: &str) -> &'a str {
     let rest = src.split_once(signature).expect("function exists").1;
@@ -1912,7 +1918,7 @@ fn an_isolated_launch_carries_no_retention() {
         &isolated,
         &l.cwd,
         &passthrough,
-        ArgsFrom::Operator,
+        Operator,
         HOOK,
         None,
         &l.settings_file,
@@ -1958,7 +1964,7 @@ fn a_number_only_launch_passes_an_unreadable_settings_value_through_silently() {
         &l.runtime,
         &l.cwd,
         &passthrough,
-        ArgsFrom::Operator,
+        Operator,
         HOOK,
         None,
         &l.settings_file,
@@ -2000,7 +2006,7 @@ fn a_number_only_launch_whose_spawn_file_cannot_be_written_says_nothing() {
         &l.runtime,
         &l.cwd,
         &passthrough,
-        ArgsFrom::Operator,
+        Operator,
         HOOK,
         None,
         &l.settings_file,
@@ -2054,7 +2060,7 @@ fn a_record_that_does_not_parse_is_reported_once_across_launches() {
 // ── spawn files kept current ─────────────────────────────────────────────────
 
 fn apply_delegate(l: &Layout, passthrough: &[&str]) -> Applied {
-    apply_from(l, &mut Command::new("claude"), passthrough, ArgsFrom::Model)
+    apply_from(l, &mut Command::new("claude"), passthrough, Model)
 }
 
 /// The operator sets `days` in `~/.claude/settings.json` with the daemon
@@ -2129,7 +2135,7 @@ fn remove_takes_the_number_out_of_a_spawn_file_carrying_the_remembered_one() {
     let l = layout(false);
     remember(&l, 3650);
     apply(&l, &["-p", "hi"]);
-    crate::retention::remove().unwrap();
+    crate::retention::remove(3650).unwrap();
     assert_eq!(spawn_file(&l), json!({}));
 }
 
@@ -2138,7 +2144,7 @@ fn remove_leaves_a_callers_own_number_in_a_spawn_file() {
     let l = layout(false);
     remember(&l, 3650);
     apply(&l, &["--settings", "{\"cleanupPeriodDays\":7}"]);
-    crate::retention::remove().unwrap();
+    crate::retention::remove(3650).unwrap();
     assert_eq!(spawn_file(&l), json!({"cleanupPeriodDays": 7}));
 }
 
@@ -2189,7 +2195,7 @@ fn remove_leaves_a_delegates_own_number_in_its_spawn_file() {
     let l = layout(false);
     remember(&l, 3650);
     apply_delegate(&l, &["--settings", "{\"cleanupPeriodDays\":1}"]);
-    crate::retention::remove().unwrap();
+    crate::retention::remove(3650).unwrap();
     assert_eq!(spawn_file(&l), json!({"cleanupPeriodDays": 1}));
 }
 
@@ -2251,7 +2257,7 @@ fn remove_with_a_record_that_does_not_parse_removes_nothing() {
     apply(&l, &["-p", "hi"]);
     let record = crate::retention::record_path().unwrap();
     fs::write(&record, b"").unwrap();
-    let e = crate::retention::remove().unwrap_err();
+    let e = crate::retention::remove(3650).unwrap_err();
     assert_eq!(
         e.to_string(),
         format!(
@@ -2298,14 +2304,12 @@ fn a_spawn_file_rewrite_that_fails_again_after_landing_is_reported_again() {
         l.settings_file.display()
     );
     let logged = lines.snapshot();
-    assert_eq!(
-        logged
-            .iter()
-            .filter(|line| line.starts_with(&prefix))
-            .count(),
-        2,
-        "{logged:?}"
-    );
+    let expected = format!("{prefix}Permission denied (os error 13)");
+    let pinned: Vec<&String> = logged
+        .iter()
+        .filter(|line| line.starts_with(&prefix))
+        .collect();
+    assert_eq!(pinned, vec![&expected, &expected], "{logged:?}");
     assert_eq!(spawn_file(&l), json!({"cleanupPeriodDays": 36500}));
 }
 
@@ -2412,6 +2416,412 @@ fn a_locked_out_launch_says_its_spawn_file_is_not_kept_current() {
     assert!(crate::retention::load().unwrap().spawn_files.is_empty());
 }
 
+/// A state-flock timeout and a record that stops parsing are separate faults:
+/// the timeout's line must not latch the record's off, or a record that stops
+/// parsing logs nothing until a record write lands.
+#[test]
+fn a_record_that_stops_parsing_after_a_flock_timeout_still_says_so() {
+    let l = layout(false);
+    crate::retention::reset_latches();
+    remember(&l, 3650);
+    let holder = crate::testutil::hold_state_flock();
+    crate::lock::set_state_lock_timeout_override(Some(std::time::Duration::from_millis(100)));
+    let lines = crate::logline::LogLines::new();
+    {
+        let _capture = lines.capture_here();
+        apply(&l, &["-p", "hi"]);
+    }
+    crate::lock::set_state_lock_timeout_override(None);
+    drop(holder);
+    let operator = l.home.home().join(".claude").join("settings.json");
+    fs::write(&operator, b"{}").unwrap();
+    let record = crate::retention::record_path().unwrap();
+    fs::write(&record, b"").unwrap();
+    {
+        let _capture = lines.capture_here();
+        apply(&l, &["-p", "hi"]);
+        apply(&l, &["-p", "hi"]);
+    }
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            "clauth: timed out after 0s acquiring the state lock; another clauth process holds \
+             ~/.clauth/.lock"
+                .to_string(),
+            format!(
+                "clauth: timed out after 0s acquiring the state lock; another clauth process \
+                 holds ~/.clauth/.lock; the spawn settings file {} is not registered, so it is \
+                 not kept current",
+                l.settings_file.display()
+            ),
+            format!(
+                "clauth: failed to parse {}; clauth forgot the cleanupPeriodDays it remembered, \
+                 so while ~/.claude/settings.json holds no number it is neither put back nor \
+                 passed to a launch, and sessions already running keep the number they hold now",
+                record.display()
+            ),
+        ]
+    );
+}
+
+/// The mirror order: a record that stops parsing must not latch a later
+/// state-flock timeout's line off either.
+#[test]
+fn a_flock_timeout_after_a_record_that_stops_parsing_still_says_so() {
+    let l = layout(false);
+    crate::retention::reset_latches();
+    remember(&l, 3650);
+    let operator = l.home.home().join(".claude").join("settings.json");
+    fs::write(&operator, b"{}").unwrap();
+    let record = crate::retention::record_path().unwrap();
+    fs::write(&record, b"").unwrap();
+    let lines = crate::logline::LogLines::new();
+    {
+        let _capture = lines.capture_here();
+        apply(&l, &["-p", "hi"]);
+    }
+    fs::write(&operator, br#"{"cleanupPeriodDays":3650}"#).unwrap();
+    let holder = crate::testutil::hold_state_flock();
+    crate::lock::set_state_lock_timeout_override(Some(std::time::Duration::from_millis(100)));
+    {
+        let _capture = lines.capture_here();
+        apply(&l, &["-p", "hi"]);
+    }
+    crate::lock::set_state_lock_timeout_override(None);
+    drop(holder);
+    let timeout = "clauth: timed out after 0s acquiring the state lock; another clauth process \
+                   holds ~/.clauth/.lock"
+        .to_string();
+    let not_registered = format!(
+        "{timeout}; the spawn settings file {} is not registered, so it is not kept current",
+        l.settings_file.display()
+    );
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            format!(
+                "clauth: failed to parse {}; clauth forgot the cleanupPeriodDays it remembered, \
+                 so while ~/.claude/settings.json holds no number it is neither put back nor \
+                 passed to a launch, and sessions already running keep the number they hold now",
+                record.display()
+            ),
+            timeout,
+            not_registered,
+        ]
+    );
+}
+
+/// A state-flock fault's line re-arms when the recovery launch's record write
+/// lands, so a later timeout says its spawn file is not kept current again.
+#[test]
+fn a_second_flock_timeout_after_a_written_recovery_says_so() {
+    let l = layout(false);
+    crate::retention::reset_latches();
+    remember(&l, 3650);
+    let lines = crate::logline::LogLines::new();
+    let holder = crate::testutil::hold_state_flock();
+    crate::lock::set_state_lock_timeout_override(Some(std::time::Duration::from_millis(100)));
+    {
+        let _capture = lines.capture_here();
+        apply(&l, &["-p", "hi"]);
+    }
+    crate::lock::set_state_lock_timeout_override(None);
+    drop(holder);
+    // The next launch takes the flock again and registers its file; that record
+    // write re-arms the line.
+    apply(&l, &["-p", "hi"]);
+    let holder = crate::testutil::hold_state_flock();
+    crate::lock::set_state_lock_timeout_override(Some(std::time::Duration::from_millis(100)));
+    {
+        let _capture = lines.capture_here();
+        apply(&l, &["-p", "hi"]);
+    }
+    crate::lock::set_state_lock_timeout_override(None);
+    drop(holder);
+    let timeout = "clauth: timed out after 0s acquiring the state lock; another clauth process \
+                   holds ~/.clauth/.lock"
+        .to_string();
+    let not_registered = format!(
+        "{timeout}; the spawn settings file {} is not registered, so it is not kept current",
+        l.settings_file.display()
+    );
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            timeout.clone(),
+            not_registered.clone(),
+            timeout,
+            not_registered
+        ]
+    );
+}
+
+/// A state-flock fault's line re-arms only on a record write that lands: a
+/// wedge, a recovery whose record write keeps failing, then a second wedge
+/// prints the second timeout alone.
+#[test]
+fn a_second_flock_fault_after_an_unwritten_recovery_stays_silent() {
+    let l = layout(false);
+    crate::retention::reset_latches();
+    remember(&l, 3650);
+    let lines = crate::logline::LogLines::new();
+    let holder = crate::testutil::hold_state_flock();
+    crate::lock::set_state_lock_timeout_override(Some(std::time::Duration::from_millis(100)));
+    {
+        let _capture = lines.capture_here();
+        apply(&l, &["-p", "hi"]);
+    }
+    crate::lock::set_state_lock_timeout_override(None);
+    drop(holder);
+    // The next launch takes the flock again while every record write fails, so
+    // nothing re-arms the line.
+    let _unwritable =
+        crate::testutil::UnwritableDir::new(&crate::profile::clauth_dir().expect("clauth dir"));
+    apply(&l, &["-p", "hi"]);
+    let holder = crate::testutil::hold_state_flock();
+    crate::lock::set_state_lock_timeout_override(Some(std::time::Duration::from_millis(100)));
+    {
+        let _capture = lines.capture_here();
+        apply(&l, &["-p", "hi"]);
+    }
+    crate::lock::set_state_lock_timeout_override(None);
+    drop(holder);
+    let timeout = "clauth: timed out after 0s acquiring the state lock; another clauth process \
+                   holds ~/.clauth/.lock"
+        .to_string();
+    let not_registered = format!(
+        "{timeout}; the spawn settings file {} is not registered, so it is not kept current",
+        l.settings_file.display()
+    );
+    assert_eq!(
+        lines.snapshot(),
+        vec![timeout.clone(), not_registered, timeout]
+    );
+}
+
+/// A settle pass between two state-flock wedges takes the flock and writes the
+/// record, so the second wedge says its spawn file is not kept current again.
+#[test]
+fn a_second_flock_fault_after_a_settle_pass_says_so() {
+    let l = layout(false);
+    crate::retention::reset_latches();
+    remember(&l, 3650);
+    let lines = crate::logline::LogLines::new();
+    let wedge = || {
+        let holder = crate::testutil::hold_state_flock();
+        crate::lock::set_state_lock_timeout_override(Some(std::time::Duration::from_millis(100)));
+        {
+            let _capture = lines.capture_here();
+            apply(&l, &["-p", "hi"]);
+        }
+        crate::lock::set_state_lock_timeout_override(None);
+        drop(holder);
+    };
+    wedge();
+    operator_sets(&l, 14);
+    wedge();
+    let timeout = "clauth: timed out after 0s acquiring the state lock; another clauth process \
+                   holds ~/.clauth/.lock"
+        .to_string();
+    let not_registered = format!(
+        "{timeout}; the spawn settings file {} is not registered, so it is not kept current",
+        l.settings_file.display()
+    );
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            timeout.clone(),
+            not_registered.clone(),
+            timeout,
+            not_registered
+        ]
+    );
+}
+
+/// A `keep` that lands re-arms the state-flock line like the record's other
+/// writers, so a later timeout says its spawn file is not kept current again.
+#[test]
+fn a_second_flock_fault_after_a_landed_keep_says_so() {
+    let l = layout(false);
+    crate::retention::reset_latches();
+    remember(&l, 3650);
+    // The key goes missing and the check puts it back: the open question `keep`
+    // answers.
+    fs::write(
+        l.home.home().join(".claude").join("settings.json"),
+        br#"{"theme":"light"}"#,
+    )
+    .unwrap();
+    crate::retention::reconcile().unwrap();
+    assert_eq!(
+        crate::retention::load().unwrap().open_question(),
+        Some(3650),
+        "the put-back opened the question"
+    );
+    let lines = crate::logline::LogLines::new();
+    let wedge = || {
+        let holder = crate::testutil::hold_state_flock();
+        crate::lock::set_state_lock_timeout_override(Some(std::time::Duration::from_millis(100)));
+        {
+            let _capture = lines.capture_here();
+            apply(&l, &["-p", "hi"]);
+        }
+        crate::lock::set_state_lock_timeout_override(None);
+        drop(holder);
+    };
+    wedge();
+    crate::retention::keep(3650).expect("keep");
+    wedge();
+    let timeout = "clauth: timed out after 0s acquiring the state lock; another clauth process \
+                   holds ~/.clauth/.lock"
+        .to_string();
+    let not_registered = format!(
+        "{timeout}; the spawn settings file {} is not registered, so it is not kept current",
+        l.settings_file.display()
+    );
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            timeout.clone(),
+            not_registered.clone(),
+            timeout,
+            not_registered
+        ]
+    );
+}
+
+/// A `remove` that lands re-arms the state-flock line like the record's other
+/// writers, so a later timeout says its spawn file is not kept current again.
+#[test]
+fn a_second_flock_fault_after_a_landed_remove_says_so() {
+    let l = layout(true);
+    crate::retention::reset_latches();
+    remember(&l, 3650);
+    let lines = crate::logline::LogLines::new();
+    let wedge = || {
+        let holder = crate::testutil::hold_state_flock();
+        crate::lock::set_state_lock_timeout_override(Some(std::time::Duration::from_millis(100)));
+        {
+            let _capture = lines.capture_here();
+            apply(&l, &[]);
+        }
+        crate::lock::set_state_lock_timeout_override(None);
+        drop(holder);
+    };
+    wedge();
+    assert_eq!(
+        crate::retention::remove(3650).unwrap(),
+        crate::retention::RemoveOutcome::Removed
+    );
+    wedge();
+    let timeout = "clauth: timed out after 0s acquiring the state lock; another clauth process \
+                   holds ~/.clauth/.lock"
+        .to_string();
+    let not_registered = format!(
+        "{timeout}; the spawn settings file {} is not registered, so it is not kept current",
+        l.settings_file.display()
+    );
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            timeout.clone(),
+            not_registered.clone(),
+            timeout,
+            not_registered
+        ]
+    );
+}
+
+/// A `remove` that lands re-arms the record-fault line too, so a later record
+/// write fault says its spawn file is not kept current again.
+#[cfg(unix)]
+#[test]
+fn a_second_record_fault_after_a_landed_remove_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    // Repairs are due, so a launch with no remembered number still registers
+    // its spawn file and reaches the record write this test faults.
+    let l = layout(true);
+    crate::retention::reset_latches();
+    remember(&l, 3650);
+    let clauth_dir = crate::retention::record_path()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let lines = crate::logline::LogLines::new();
+    let failed_write = || {
+        fs::set_permissions(&clauth_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        {
+            let _capture = lines.capture_here();
+            apply(&l, &["-p", "hi"]);
+        }
+        fs::set_permissions(&clauth_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    failed_write();
+    assert_eq!(
+        crate::retention::remove(3650).unwrap(),
+        crate::retention::RemoveOutcome::Removed
+    );
+    failed_write();
+    let expected = format!(
+        "clauth: failed to write the retention record {}: Permission denied (os error 13); \
+         {} is not kept current",
+        crate::retention::record_path().unwrap().display(),
+        l.settings_file.display()
+    );
+    assert_eq!(lines.snapshot(), vec![expected.clone(), expected]);
+}
+
+/// A `keep` that lands re-arms the record-fault line too, so a later record
+/// write fault says its spawn file is not kept current again.
+#[cfg(unix)]
+#[test]
+fn a_second_record_fault_after_a_landed_keep_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    // Repairs are due, so a launch still registers its spawn file and reaches
+    // the record write this test faults.
+    let l = layout(true);
+    crate::retention::reset_latches();
+    remember(&l, 3650);
+    // The key goes missing and the check puts it back: the open question `keep`
+    // answers.
+    fs::write(
+        l.home.home().join(".claude").join("settings.json"),
+        br#"{"theme":"light"}"#,
+    )
+    .unwrap();
+    crate::retention::reconcile().unwrap();
+    assert_eq!(
+        crate::retention::load().unwrap().open_question(),
+        Some(3650),
+        "the put-back opened the question"
+    );
+    let clauth_dir = crate::retention::record_path()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let lines = crate::logline::LogLines::new();
+    let failed_write = || {
+        fs::set_permissions(&clauth_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        {
+            let _capture = lines.capture_here();
+            apply(&l, &["-p", "hi"]);
+        }
+        fs::set_permissions(&clauth_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    failed_write();
+    crate::retention::keep(3650).expect("keep");
+    failed_write();
+    let expected = format!(
+        "clauth: failed to write the retention record {}: Permission denied (os error 13); \
+         {} is not kept current",
+        crate::retention::record_path().unwrap().display(),
+        l.settings_file.display()
+    );
+    assert_eq!(lines.snapshot(), vec![expected.clone(), expected]);
+}
+
 /// `remove it` failing to read a registered spawn file names that file and
 /// keeps the record, so a later pass can retry.
 #[cfg(unix)]
@@ -2422,7 +2832,7 @@ fn remove_failing_to_read_a_spawn_file_names_it() {
     remember(&l, 3650);
     apply(&l, &["-p", "hi"]);
     fs::set_permissions(&l.settings_file, fs::Permissions::from_mode(0o000)).unwrap();
-    let e = crate::retention::remove().unwrap_err();
+    let e = crate::retention::remove(3650).unwrap_err();
     fs::set_permissions(&l.settings_file, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(
         e.to_string(),
@@ -2452,7 +2862,7 @@ fn remove_failing_to_write_a_spawn_file_names_it() {
     apply(&l, &["-p", "hi"]);
     let dir = l.settings_file.parent().unwrap().to_path_buf();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
-    let e = crate::retention::remove().unwrap_err();
+    let e = crate::retention::remove(3650).unwrap_err();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
         e.to_string(),
@@ -2518,9 +2928,31 @@ fn remove_skips_a_registered_spawn_file_that_is_gone() {
     remember(&l, 3650);
     apply(&l, &["-p", "hi"]);
     fs::remove_file(&l.settings_file).unwrap();
-    crate::retention::remove().unwrap();
+    crate::retention::remove(3650).unwrap();
     assert!(!crate::retention::record_path().unwrap().exists());
     assert!(!l.settings_file.exists());
+}
+
+/// A registered spawn file that is not a JSON object fails the remove by
+/// equality, naming the file, and leaves both it and the record as they were.
+#[test]
+fn remove_over_a_spawn_file_that_is_not_an_object_names_it() {
+    let l = layout(false);
+    remember(&l, 3650);
+    apply(&l, &["-p", "hi"]);
+    fs::write(&l.settings_file, b"[]").unwrap();
+    let before = crate::retention::load().unwrap();
+    let e = crate::retention::remove(3650).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "{} cannot be read or does not parse, so its cleanupPeriodDays was not removed; \
+             the key may still be there",
+            l.settings_file.display()
+        )
+    );
+    assert_eq!(fs::read(&l.settings_file).unwrap(), b"[]");
+    assert_eq!(crate::retention::load().unwrap(), before);
 }
 
 // ── a delegate's --settings the number cannot ride ──────────────────────────
@@ -2537,7 +2969,7 @@ fn apply_model_args(
         &l.runtime,
         &l.cwd,
         &strings(passthrough),
-        ArgsFrom::Model,
+        Model,
         HOOK,
         Some("fg-hook"),
         &l.settings_file,
@@ -2845,6 +3277,13 @@ fn a_registered_spawn_file_that_cannot_be_read_is_reported_and_retried() {
         )]
     );
     assert!(second.attempted_write, "the unreadable file is still owed");
+    assert!(
+        crate::retention::load()
+            .unwrap()
+            .spawn_files
+            .contains_key(&l.settings_file),
+        "the unreadable file keeps its entry, so a later pass retries it"
+    );
     assert_eq!(spawn_file(&l), json!({"cleanupPeriodDays": 14}));
 }
 
@@ -3004,6 +3443,53 @@ fn a_spawn_file_holding_no_object_with_no_number_to_keep_owes_nothing() {
     );
 }
 
+/// A launch whose spawn file the record already lists with the same floor
+/// writes no record: a record write that cannot land stays silent, where a
+/// redundant rewrite would report a fault on every launch.
+#[cfg(unix)]
+#[test]
+fn a_launch_registers_an_already_listed_spawn_file_without_touching_the_record() {
+    let l = layout(false);
+    crate::retention::reset_latches();
+    remember(&l, 3650);
+    apply(&l, &["-p", "hi"]);
+    let lines = crate::logline::LogLines::new();
+    let a = {
+        let _unwritable =
+            crate::testutil::UnwritableDir::new(&crate::profile::clauth_dir().unwrap());
+        let _capture = lines.capture_here();
+        apply(&l, &["-p", "hi"])
+    };
+    assert_eq!(lines.snapshot(), Vec::<String>::new());
+    assert_eq!(a.settings, Some(json!({"cleanupPeriodDays": 3650})));
+}
+
+/// A registered spawn file already at the number the check decided is not
+/// rewritten: a rewrite that cannot land stays silent, where an unconditional
+/// one would report a fault on every pass.
+#[cfg(unix)]
+#[test]
+fn a_spawn_file_already_at_the_decided_number_is_not_rewritten() {
+    let l = layout(false);
+    crate::retention::reset_latches();
+    remember(&l, 14);
+    apply(&l, &["-p", "hi"]);
+    let operator = l.home.home().join(".claude").join("settings.json");
+    let sync_record = crate::settings_sync::written_record_path().unwrap();
+    let lines = crate::logline::LogLines::new();
+    let outcome = {
+        let _unwritable = crate::testutil::UnwritableDir::new(l.settings_file.parent().unwrap());
+        let _capture = lines.capture_here();
+        crate::lock::with_state_lock(|held| {
+            crate::retention::settle(held, &operator, &[], &sync_record)
+        })
+        .unwrap()
+    };
+    assert_eq!(lines.snapshot(), Vec::<String>::new());
+    assert!(!outcome.attempted_write, "a current file owes no write");
+    assert_eq!(spawn_file(&l), json!({"cleanupPeriodDays": 14}));
+}
+
 /// A locked-out delegate that passed no `--settings` of its own, whose spawn
 /// file then cannot be written, is refused like one that did.
 #[cfg(unix)]
@@ -3029,6 +3515,20 @@ fn a_locked_out_delegate_with_no_settings_whose_spawn_file_cannot_be_written_is_
     );
 }
 
+/// Run a launch whose state-flock wait is parked, apply `between` while it
+/// waits, then let it take the flock.
+#[cfg(unix)]
+fn around_flock_wait<T: Send>(run: impl FnOnce() -> T + Send, between: impl FnOnce()) -> T {
+    let park = crate::lock::flock_wait_park::arm();
+    std::thread::scope(|s| {
+        let launch = s.spawn(run);
+        park.parked.recv().unwrap();
+        between();
+        park.release.send(()).unwrap();
+        launch.join().unwrap()
+    })
+}
+
 /// Run a delegate launch whose state-flock wait is parked, apply `between`
 /// while it waits, then let it take the flock.
 #[cfg(unix)]
@@ -3037,14 +3537,17 @@ fn apply_model_args_around_flock_wait(
     passthrough: &[&str],
     between: impl FnOnce(),
 ) -> Result<Option<String>, String> {
-    let park = crate::lock::flock_wait_park::arm();
-    std::thread::scope(|s| {
-        let launch = s.spawn(|| apply_model_args(l, &mut Command::new("claude"), passthrough));
-        park.parked.recv().unwrap();
-        between();
-        park.release.send(()).unwrap();
-        launch.join().unwrap()
-    })
+    around_flock_wait(
+        || apply_model_args(l, &mut Command::new("claude"), passthrough),
+        between,
+    )
+}
+
+/// Run an operator launch whose state-flock wait is parked, apply `between`
+/// while it waits, then let it take the flock.
+#[cfg(unix)]
+fn apply_around_flock_wait(l: &Layout, passthrough: &[&str], between: impl FnOnce()) -> Applied {
+    around_flock_wait(|| apply(l, passthrough), between)
 }
 
 /// The number that decides a refusal is the one the launch holds under the
@@ -3098,6 +3601,28 @@ fn a_number_learned_by_the_flock_refuses_a_delegate_on_a_write_fault() {
             l.settings_file
         ))
     );
+}
+
+/// The number a launch re-reads under the state flock can be gone by then: a
+/// launch that needs nothing else then writes no empty spawn file and passes
+/// no `--settings`, so the vanished number adds neither to a launch that had
+/// nothing.
+#[cfg(unix)]
+#[test]
+fn a_launch_whose_number_vanishes_before_the_flock_writes_no_empty_file() {
+    let l = layout(false);
+    crate::retention::reset_latches();
+    remember(&l, 3650);
+    let operator = l.home.home().join(".claude").join("settings.json");
+    let record = crate::retention::record_path().unwrap();
+    let a = apply_around_flock_wait(&l, &["-p", "hi"], || {
+        fs::write(&operator, b"{}").unwrap();
+        fs::remove_file(&record).unwrap();
+    });
+    assert_eq!(a.argv, strings(&["-p", "hi"]));
+    assert_eq!(a.warning, None);
+    assert!(!l.settings_file.exists(), "no empty spawn file is written");
+    assert!(!record.exists(), "no registration is written");
 }
 
 /// A linked launch whose spawn file cannot be written says which file and
