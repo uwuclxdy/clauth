@@ -12025,6 +12025,34 @@ fn auto_switch_log_line_names_both_accounts_and_the_reading_against_its_lines() 
     );
 }
 
+/// The line reports the 5h and 7d figures, so it dates them by their own
+/// read: a status line reading 10 minutes ago, not the poll 40 minutes ago
+/// that last read the per-model cap. The date is read at one spelled instant,
+/// so the age this test asserts cannot move with the wall clock.
+#[test]
+fn the_chain_move_line_dates_its_figures_by_their_own_read() {
+    let now = crate::usage::now_ms();
+    let usage: UsageInfo = serde_json::from_value(serde_json::json!({
+        "five_hour": {"utilization": 91.0, "resets_at": "2100-01-01T05:00:00+00:00"},
+        "seven_day": {"utilization": 70.0, "resets_at": "2100-01-01T00:00:00+00:00"},
+        "weekly_scoped": [{"label": "7d Opus", "utilization": 12.0, "resets_at": "2100-01-01T00:00:00+00:00"}],
+        "fetched_at": now - 40 * 60_000,
+        "five_hour_read_at": now - 10 * 60_000,
+        "seven_day_read_at": now - 10 * 60_000,
+    }))
+    .unwrap();
+    let store: crate::usage::UsageStore = Arc::new(RankedMutex::new(HashMap::from([(
+        "work".to_string(),
+        usage,
+    )])));
+    let third_party: crate::usage::ThirdPartyUsageStore =
+        Arc::new(RankedMutex::new(HashMap::new()));
+    let work = Profile::new("work".to_string(), None, None);
+
+    let (_, age_secs) = picked_reading_at(&work, &store, &third_party, now);
+    assert_eq!(age_secs, Some(600));
+}
+
 #[test]
 fn auto_switch_log_line_reads_the_member_weekly_override_and_default_threshold() {
     let mut work = Profile::new("work".to_string(), None, None);

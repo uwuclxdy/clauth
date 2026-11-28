@@ -1684,6 +1684,317 @@ fn windows_prose_dates_its_figures_and_marks_a_stale_one() {
     );
 }
 
+/// The quota prose groups a window list by each figure's own read.
+/// Figures sharing one read share one ` (cached <age>)` after the last of
+/// them, groups joined by `; `; a list whose figures share one read prints
+/// today's line, `, stale` included, and an undated one (the roster's) spends
+/// no tokens on ages at all.
+#[test]
+fn windows_prose_groups_its_figures_by_their_own_read() {
+    let now = crate::usage::now_epoch_secs();
+    // Ages a day and three days back: `humanize_duration`'s day arm spells
+    // `Nd Nh`, so only an hour-long stall can flip a pin, where a minute-age
+    // fixture flips one every minute.
+    let tap = crate::usage::epoch_secs_to_iso(now - 86_400);
+    let poll = crate::usage::epoch_secs_to_iso(now - 259_200);
+    assert_eq!(
+        windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "5h", "utilization_pct": 12.0, "read_at": poll},
+                {"label": "7d", "utilization_pct": 40.0, "read_at": poll},
+            ],
+            "fetched_secs_ago": 259_200,
+            "stale": true,
+        })),
+        "5h 12% used, 7d 40% used (cached 3d 0h ago, stale)",
+        "one read prints today's line, `stale` included",
+    );
+    assert_eq!(
+        windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "5h", "utilization_pct": 12.0, "read_at": tap},
+                {"label": "7d", "utilization_pct": 40.0, "read_at": tap},
+                {"label": "7d opus", "utilization_pct": 30.0, "read_at": poll},
+            ],
+            "fetched_secs_ago": 259_200,
+        })),
+        "5h 12% used, 7d 40% used (cached 1d 0h ago); 7d opus 30% used (cached 3d 0h ago)",
+        "each group carries its own read, groups joined by `; `",
+    );
+    // In the grouped form the `stale` verdict rides the clause of the group
+    // whose read decides it — the older of the 5h and 7d reads, the pair the
+    // age arm judges — in the one-read line's own spelling, and no other group
+    // repeats it.
+    assert_eq!(
+        windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "5h", "utilization_pct": 12.0, "read_at": tap},
+                {"label": "7d", "utilization_pct": 40.0, "read_at": tap},
+                {"label": "7d opus", "utilization_pct": 30.0, "read_at": poll},
+            ],
+            "fetched_secs_ago": 259_200,
+            "stale": true,
+        })),
+        "5h 12% used, 7d 40% used (cached 1d 0h ago, stale); 7d opus 30% used (cached 3d 0h ago)",
+        "the verdict rides the 5h/7d group, not the stalest figure's",
+    );
+    // The pair itself split across two reads: the older read decides, so the
+    // verdict rides the 7d group even though the 5h group prints first.
+    assert_eq!(
+        windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "5h", "utilization_pct": 12.0, "read_at": tap},
+                {"label": "7d", "utilization_pct": 40.0, "read_at": poll},
+                {"label": "7d opus", "utilization_pct": 30.0, "read_at": tap},
+            ],
+            "fetched_secs_ago": 259_200,
+            "stale": true,
+        })),
+        "5h 12% used, 7d opus 30% used (cached 1d 0h ago); 7d 40% used (cached 3d 0h ago, stale)",
+        "the older of the 5h/7d reads carries the verdict",
+    );
+    // One group prints ITS read, not the payload's stalest figure: a fetch-only
+    // figure (extra usage, a per-model row) older than the pair's status line
+    // reading leaves the payload age behind.
+    assert_eq!(
+        windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "5h", "utilization_pct": 12.0, "read_at": tap},
+                {"label": "7d", "utilization_pct": 40.0, "read_at": tap},
+            ],
+            "fetched_secs_ago": 259_200,
+        })),
+        "5h 12% used, 7d 40% used (cached 1d 0h ago)",
+        "one group's own read dates it, not the body's stalest figure",
+    );
+    assert_eq!(
+        windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "5h", "utilization_pct": 12.0, "read_at": tap},
+                {"label": "7d", "utilization_pct": 40.0, "read_at": tap},
+            ],
+            "fetched_secs_ago": 259_200,
+            "stale": true,
+        })),
+        "5h 12% used, 7d 40% used (cached 1d 0h ago, stale)",
+        "the one group carries the verdict at its own read",
+    );
+    // Rows nothing dates (a stamp ahead of the clock) take the payload's age,
+    // so the pair joins the per-model figure's group under the body's own
+    // read: one group, the verdict included.
+    assert_eq!(
+        windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "5h", "utilization_pct": 12.0},
+                {"label": "7d", "utilization_pct": 40.0},
+                {"label": "7d opus", "utilization_pct": 30.0, "read_at": poll},
+            ],
+            "fetched_secs_ago": 259_200,
+            "stale": true,
+        })),
+        "5h 12% used, 7d 40% used, 7d opus 30% used (cached 3d 0h ago, stale)",
+        "undated rows take the payload's age and group with the figure that shares it",
+    );
+    // A pair published but dated NOWHERE, with the body undated too, has no
+    // clause of its own to carry the verdict: the line falls back to today's
+    // spelling so the verdict never vanishes.
+    assert_eq!(
+        windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "5h", "utilization_pct": 12.0},
+                {"label": "7d", "utilization_pct": 40.0},
+                {"label": "7d opus", "utilization_pct": 30.0, "read_at": poll},
+            ],
+            "stale": true,
+        })),
+        "5h 12% used, 7d 40% used, 7d opus 30% used (stale)",
+        "an undated pair keeps today's flat line, verdict included",
+    );
+    // The same payload through the roster's spelling prints no age: the
+    // caller, never the payload, decides.
+    assert_eq!(
+        roster_windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "5h", "utilization_pct": 12.0, "read_at": tap},
+                {"label": "7d", "utilization_pct": 40.0, "read_at": poll},
+            ],
+            "stale": true,
+        })),
+        "5h 12% used, 7d 40% used (stale)",
+        "the roster's bare line stays byte for byte",
+    );
+    // ... and an age-printing caller groups it, body age or none.
+    assert_eq!(
+        windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "5h", "utilization_pct": 12.0, "read_at": tap},
+                {"label": "7d", "utilization_pct": 40.0, "read_at": poll},
+            ],
+            "stale": true,
+        })),
+        "5h 12% used (cached 1d 0h ago); 7d 40% used (cached 3d 0h ago, stale)",
+        "a payload with no whole-body age still groups for a dated caller",
+    );
+}
+
+/// A row nothing dates takes the payload's own age — the body read it with
+/// its fetch — so a window whose own stamp is unusable is still dated at the
+/// body's fetch, not left bare beside a dated figure. A stamp ahead of the
+/// clock is one of those: it proves the clock moved, not that the figure was
+/// read just now, so it takes the payload's age and never a fresher group.
+#[test]
+fn windows_prose_dates_a_row_nothing_dates_at_the_payloads_age() {
+    let now = crate::usage::now_epoch_secs();
+    let tap = crate::usage::epoch_secs_to_iso(now - 86_400);
+    assert_eq!(
+        windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "5h", "utilization_pct": 12.0},
+                {"label": "7d", "utilization_pct": 40.0, "read_at": tap},
+                {"label": "7d opus", "utilization_pct": 30.0},
+            ],
+            "fetched_secs_ago": 259_200,
+        })),
+        "5h 12% used, 7d opus 30% used (cached 3d 0h ago); 7d 40% used (cached 1d 0h ago)",
+        "an undated row joins the payload's own read, never a bare group",
+    );
+    // A day ahead, so no test-thread stall can turn the stamp into a past one.
+    let future = crate::usage::epoch_secs_to_iso(now + 86_400);
+    assert_eq!(
+        windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "5h", "utilization_pct": 12.0, "read_at": future},
+                {"label": "7d", "utilization_pct": 40.0, "read_at": tap},
+            ],
+            "fetched_secs_ago": 259_200,
+        })),
+        "5h 12% used (cached 3d 0h ago); 7d 40% used (cached 1d 0h ago)",
+        "a future read stamp falls back to the payload's age, never `just now`",
+    );
+    // The verdict's deciding chain takes the same guard: a future-stamped pair
+    // row counts as absent, so it cannot claim the verdict at a fresher group.
+    assert_eq!(
+        windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "5h", "utilization_pct": 12.0, "read_at": tap},
+                {"label": "7d", "utilization_pct": 40.0, "read_at": future},
+            ],
+            "fetched_secs_ago": 259_200,
+            "stale": true,
+        })),
+        "5h 12% used (cached 1d 0h ago); 7d 40% used (cached 3d 0h ago, stale)",
+        "a future pair stamp cannot decide the verdict",
+    );
+}
+
+/// The guard's boundary: a stamp exactly at the clock is a read, so it dates
+/// its own group (`just now`), while one a second ahead is undated. The clock
+/// is pinned, because only the pinned instant can put a stamp on it.
+#[test]
+fn windows_prose_keeps_a_read_stamp_exactly_at_the_clock() {
+    let now = 1_800_000_000;
+    let at_now = crate::usage::epoch_secs_to_iso(now);
+    let ahead = crate::usage::epoch_secs_to_iso(now + 1);
+    assert_eq!(
+        windows_prose_at(
+            &serde_json::json!({
+                "kind": "oauth",
+                "windows": [
+                    {"label": "5h", "utilization_pct": 12.0, "read_at": at_now},
+                    {"label": "7d", "utilization_pct": 40.0, "read_at": at_now},
+                ],
+                "fetched_secs_ago": 2400,
+            }),
+            now
+        ),
+        "5h 12% used, 7d 40% used (cached just now)",
+        "a stamp at the clock is a read at the clock",
+    );
+    assert_eq!(
+        windows_prose_at(
+            &serde_json::json!({
+                "kind": "oauth",
+                "windows": [
+                    {"label": "5h", "utilization_pct": 12.0, "read_at": ahead},
+                    {"label": "7d", "utilization_pct": 40.0, "read_at": at_now},
+                ],
+                "fetched_secs_ago": 2400,
+            }),
+            now
+        ),
+        "5h 12% used (cached 40m ago); 7d 40% used (cached just now)",
+        "a stamp a second ahead is undated and takes the payload's age",
+    );
+}
+
+/// The `, stale` verdict rides the group holding the older of the PUBLISHED
+/// 5h/7d rows — a lapsed window's row drops from the array, so its read cannot
+/// decide — and when neither pair row is published the oldest group carries
+/// it.
+#[test]
+fn the_stale_verdict_rides_the_published_pair_or_the_oldest_group() {
+    let now = crate::usage::now_epoch_secs();
+    let tap = crate::usage::epoch_secs_to_iso(now - 86_400);
+    let poll = crate::usage::epoch_secs_to_iso(now - 259_200);
+    // The 7d row lapsed and dropped: the published 5h read decides, so the
+    // verdict rides that group and the older per-model group stays unmarked.
+    assert_eq!(
+        windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "5h", "utilization_pct": 12.0, "read_at": tap},
+                {"label": "7d opus", "utilization_pct": 30.0, "read_at": poll},
+            ],
+            "fetched_secs_ago": 259_200,
+            "stale": true,
+        })),
+        "5h 12% used (cached 1d 0h ago, stale); 7d opus 30% used (cached 3d 0h ago)",
+        "the published 5h read decides, not the lapsed 7d behind the verdict",
+    );
+    // Neither pair row is published (a body with no 5h whose 7d lapsed): no
+    // pair read can hold the verdict, so the oldest group carries it.
+    assert_eq!(
+        windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "7d opus", "utilization_pct": 30.0, "read_at": poll},
+                {"label": "30d", "utilization_pct": 12.0, "read_at": tap},
+            ],
+            "fetched_secs_ago": 259_200,
+            "stale": true,
+        })),
+        "7d opus 30% used (cached 3d 0h ago, stale); 30d 12% used (cached 1d 0h ago)",
+        "with no pair row published, the oldest group carries the verdict",
+    );
+    // Nothing dates anything (an undated body whose stamps are ahead of the
+    // clock): no group can carry the verdict, and the flat line keeps it.
+    assert_eq!(
+        windows_prose(&serde_json::json!({
+            "kind": "oauth",
+            "windows": [
+                {"label": "5h", "utilization_pct": 12.0},
+                {"label": "7d", "utilization_pct": 40.0},
+            ],
+            "stale": true,
+        })),
+        "5h 12% used, 7d 40% used (stale)",
+        "an all-undated list keeps the flat line and its verdict",
+    );
+}
+
 /// The roster's reset stamp is a LOCAL prose stamp paired with its countdown,
 /// never the raw ISO `resets_at` the payload carries: no `T`, no `Z`, no `+`
 /// offset and no fractional seconds. Both windows take the same treatment

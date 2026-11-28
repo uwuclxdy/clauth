@@ -2072,6 +2072,10 @@ fn fetch_with_rotation_inner<'g>(
 }
 
 /// One profile's fetch result, carried back to update shared state.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is one independent fact about the attempt the landing reads, not state"
+)]
 struct FetchOutcome {
     name: ProfileName,
     info: Option<UsageInfo>,
@@ -2128,6 +2132,10 @@ struct FetchOutcome {
     /// The `/profile` ride-along re-anchored the stored login to another account
     /// (A→B): the drain forgets the old account's memory after the hold.
     reanchored: bool,
+    /// A status line reading ([`super::observed`]): [`apply_outcome_flagged`]
+    /// folds it into the stored body, dating the windows it reads by the
+    /// reading, and leaves the poll's status, streaks and cadence alone.
+    tap: Option<super::observed::Spooled>,
 }
 
 impl FetchOutcome {
@@ -2151,6 +2159,16 @@ impl FetchOutcome {
             profile_wanted: false,
             profile_attempt_at: None,
             reanchored: false,
+            tap: None,
+        }
+    }
+
+    /// A status line reading a Claude Code session took off its own reply.
+    fn tapped(name: &ProfileName, reading: super::observed::Spooled) -> Self {
+        Self {
+            info: None,
+            tap: Some(reading),
+            ..Self::live(name, UsageInfo::default(), None)
         }
     }
 
@@ -2218,6 +2236,7 @@ impl FetchOutcome {
             profile_wanted: false,
             profile_attempt_at: None,
             reanchored: false,
+            tap: None,
         }
     }
 
@@ -3566,7 +3585,8 @@ fn apply_outcome_to(state: &SchedulerState, outcome: FetchOutcome) -> Option<Epo
 /// `None`, checked inside the section-1 hold (the next holder's landings take
 /// the same flock) and again before section 2. `member` is the profile's
 /// member, for a credit refusal's reset clear; `None` for a name no profile
-/// holds.
+/// holds. A status line reading ([`FetchOutcome::tapped`]) stamps no cadence
+/// and returns `None`.
 #[allow(clippy::too_many_arguments)]
 fn apply_outcome_flagged(
     outcome: FetchOutcome,
@@ -3604,9 +3624,9 @@ fn apply_outcome_flagged(
     // The sample this outcome replaces, cloned out under a short lock that is
     // released before either disk write below. Read once and shared by both
     // consumers — the live-window preservation and the history sample — so the
-    // store is never locked twice for the same value. Only the Fresh-with-body
-    // path has a consumer, so the lock is not taken at all otherwise.
-    let prev: Option<UsageInfo> = if is_fresh && outcome.info.is_some() {
+    // store is never locked twice for the same value. Only a fresh body or a
+    // status line reading has a consumer, so the lock is not taken otherwise.
+    let prev: Option<UsageInfo> = if is_fresh && (outcome.info.is_some() || outcome.tap.is_some()) {
         store
             .lock()
             .ok()
@@ -3653,6 +3673,13 @@ fn apply_outcome_flagged(
         // above keeps whatever stamp the loaded snapshot already carried.
         info.fetched_at = Some(now.as_millis());
         info
+    });
+    // A status line reading merges into the body it replaces, dating the
+    // windows it reads by its reply; one no newer than either window's own
+    // read lands no reading at all.
+    let merged = merged.or_else(|| {
+        let reading = outcome.tap.as_ref()?;
+        super::observed::land_on(prev.as_ref(), reading, now_epoch_secs())
     });
 
     // The weekly-reset re-test mark: a fresh body whose aggregate 7d window
@@ -3745,7 +3772,20 @@ fn apply_outcome_flagged(
                     write_profile_cache_for(Harness::Claude, &outcome.name, USAGE_CACHE_FILE, info);
                 }
                 if is_fresh && let Some(info) = merged.as_ref() {
-                    crate::profile::append_usage_sample(&outcome.name, prev.as_ref(), info);
+                    // A landed status line reading is sampled at the reply it
+                    // came off, never at the drain: a spool drained late would
+                    // otherwise stamp old figures at now and skew the burn rate.
+                    match outcome.tap.as_ref() {
+                        Some(reading) => crate::profile::append_usage_sample_at(
+                            &outcome.name,
+                            prev.as_ref(),
+                            info,
+                            reading.seen_at_ms,
+                        ),
+                        None => {
+                            crate::profile::append_usage_sample(&outcome.name, prev.as_ref(), info)
+                        }
+                    }
                 }
                 if outcome.profile_wanted
                     && let Some(at) = outcome.profile_attempt_at
@@ -3836,6 +3876,12 @@ fn apply_outcome_flagged(
         crate::profile_cache::clear_credit_refusal_flagged(&outcome.name, reset, timed_out, lease);
     }
 
+    // A status line reading rides on top of polling: the poll's status, 429
+    // streak, backoff and countdown are the `/usage` and probe legs' alone.
+    if outcome.tap.is_some() {
+        return None;
+    }
+
     // Server-directed deferral: a 429's `retry-after` lands the next slot on
     // `now + retry_after` (capped); a 429 with no hint backs off exponentially by
     // the consecutive-429 count; everything else keeps the cadence. Live fetches
@@ -3889,84 +3935,121 @@ fn apply_outcome_flagged(
     Some(stamped)
 }
 
-/// Fold the 5h/7d readings Claude Code sessions recorded off their own replies
-/// (`~/.clauth/observed-usage/<profile>.json`, see [`super::observed`]) into
-/// the stored bodies they are newer than. No status, cadence, streak or
-/// fetch-age change: a rate-limited poll stays visibly `RateLimited`, keeps its
-/// backoff, and the next live body replaces the reading as usual.
-///
-/// With `persist` (the lease holder's tick only) a raised body is also written
-/// back to its usage cache ([`persist_observed`]), so every surface that reads
-/// the disk cache rather than this store sees it: `status.json`, `clauth list`,
-/// the start picker, the MCP tools and a stood-down TUI. The files are read
-/// before the store lock is taken.
-fn apply_observed_usage(store: &UsageStore, persist: bool) {
-    let Some(dir) = super::observed::dir() else {
-        return;
-    };
-    if !dir.is_dir() {
-        return;
-    }
-    let names: Vec<String> = match store.lock() {
-        Ok(s) => s.keys().cloned().collect(),
-        Err(_) => return,
-    };
-    let readings: Vec<(String, super::observed::Observed)> = names
-        .into_iter()
-        .filter_map(|name| super::observed::read(&dir, &name).map(|o| (name, o)))
-        .collect();
-    if readings.is_empty() {
-        return;
-    }
-    let now = now_epoch_secs();
-    let mut fresh = Vec::new();
-    let mut moved = Vec::new();
-    if let Ok(mut s) = store.lock() {
-        for (name, observed) in &readings {
-            if let Some(info) = s.get_mut(name) {
-                if let Some(seen) = super::observed::usable_seen_at(info, observed, now) {
-                    fresh.push((name.as_str(), seen));
+/// An account the status line spool drains for: an entry on this tick's OAuth
+/// or usage probe work list, with the identity and epoch the tick's partition
+/// captured for it, so a reading lands under the same compare a poll of the
+/// account would.
+struct TapOwner {
+    name: ProfileName,
+    identity: crate::usage::OAuthIdentity,
+    epoch_at_spawn: u64,
+    auto_start: bool,
+}
+
+/// The work-list accounts whose spools [`drain_statusline_spool`] drains, one
+/// per name. A probe's verdict-only retry rides beside its pair's own entry.
+fn tap_owners(oauth: &[TokenEntry], probe: &[ProbeEntry]) -> Vec<TapOwner> {
+    let mut seen = HashSet::new();
+    oauth
+        .iter()
+        .map(|e| TapOwner {
+            name: e.name.clone(),
+            identity: e.oauth_identity.clone(),
+            epoch_at_spawn: e.epoch_at_spawn,
+            auto_start: e.auto_start,
+        })
+        .chain(probe.iter().filter(|e| !e.verdict_only).map(|e| TapOwner {
+            name: e.name.clone(),
+            identity: e.identity.clone(),
+            epoch_at_spawn: e.epoch_at_spawn,
+            auto_start: false,
+        }))
+        .filter(|owner| seen.insert(owner.name.clone()))
+        .collect()
+}
+
+/// The plight [`drain_statusline_spool`] logs once per account: a landed
+/// reading whose spool file will not go.
+const SPOOL_REMOVE_PLIGHT: &str = "status line spool removal";
+
+/// Land every spooled status line reading of `owners`, oldest first, through
+/// the usage probe's own landing ([`apply_outcome_flagged`]), then remove its
+/// file. A reading's file stays for the next tick once the lease is spent or
+/// a landing hold of this tick timed out. Each landing that moves a 5h or 7d
+/// figure is logged once per figure reached.
+fn drain_statusline_spool(
+    state: &SchedulerState,
+    owners: &[TapOwner],
+    interval_ms: u64,
+    timed_out: Option<&AtomicBool>,
+    lease: Option<LeaseTicket<'_>>,
+) {
+    let held_off =
+        || !lease_is_current(lease) || timed_out.is_some_and(|f| f.load(Ordering::Relaxed));
+    for owner in owners {
+        let spooled = super::observed::spooled(&owner.name);
+        if spooled.is_empty() {
+            continue;
+        }
+        let member = state
+            .config
+            .lock()
+            .ok()
+            .and_then(|c| crate::fallback::reset_member_of(&c, &owner.name));
+        let figures = || {
+            let store = state.store.lock().ok();
+            super::observed::figures(store.as_ref().and_then(|s| s.get(owner.name.as_str())))
+        };
+        for (path, reading) in spooled {
+            if held_off() {
+                return;
+            }
+            if let Some(reading) = reading {
+                let before = figures();
+                let mut outcome = FetchOutcome::tapped(&owner.name, reading);
+                outcome.oauth_identity = owner.identity.clone();
+                outcome.epoch_at_spawn = owner.epoch_at_spawn;
+                apply_outcome_flagged(
+                    outcome,
+                    &state.store,
+                    &state.status,
+                    &state.last_fetched,
+                    &state.poll_streaks,
+                    interval_ms,
+                    false,
+                    owner.auto_start,
+                    &state.weekly_reset_kicks,
+                    &state.claude_resets_memo,
+                    timed_out,
+                    lease,
+                    member.as_ref(),
+                );
+                if held_off() {
+                    return;
                 }
-                let before = super::observed::figures(info);
-                if super::observed::overlay(info, observed, now) {
-                    let after = super::observed::figures(info);
-                    moved.push((name.as_str(), before, after, info.clone()));
+                let after = figures();
+                if before != after && super::observed::first_report(owner.name.as_str(), &after) {
+                    logline!("{}: observed usage moved {before} -> {after}", owner.name);
+                }
+            }
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    crate::codex_auth::clear_plight_warn(owner.name.as_str(), SPOOL_REMOVE_PLIGHT)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    if crate::codex_auth::plight_warn_once(owner.name.as_str(), SPOOL_REMOVE_PLIGHT)
+                    {
+                        logline!(
+                            "clauth: {}: could not remove a landed status line reading {}: {e}",
+                            owner.name,
+                            path.display()
+                        );
+                    }
                 }
             }
         }
     }
-    // After the store lock is released. A stood-down instance re-reads the
-    // disk cache every tick and so re-raises the same figure; the line is
-    // written once per figure reached, not once per tick.
-    for (name, before, after, info) in &moved {
-        if super::observed::first_report(name, after) {
-            logline!("{name}: observed usage moved {before} -> {after}");
-        }
-        if persist {
-            persist_observed(name, info);
-        }
-    }
-    // Noted after the store lock is released: the freshness map is a leaf.
-    for (name, seen) in fresh {
-        super::observed::note_fresh(name, seen);
-    }
-}
-
-/// Write a body [`apply_observed_usage`] raised back to its usage cache. Under
-/// the state flock, and only while the cache still holds the poll the raise
-/// started from (same `fetched_at`): a poll that landed meanwhile wins and the
-/// next tick folds onto it. `fetched_at` itself is kept, so the poll age and
-/// the `stale` judgment built on it stay honest about when `/usage` last
-/// answered.
-fn persist_observed(name: &str, info: &UsageInfo) {
-    let pname = ProfileName::from(name);
-    let _ = crate::lock::with_state_lock_flag(None, |_held| {
-        let on_disk = load_profile_cache::<UsageInfo>(&pname, USAGE_CACHE_FILE);
-        if on_disk.is_some_and(|d| d.fetched_at == info.fetched_at) {
-            write_profile_cache_for(Harness::Claude, &pname, USAGE_CACHE_FILE, info);
-        }
-        Ok::<(), anyhow::Error>(())
-    });
 }
 
 /// Optimistically mark a just-kicked profile's 5h window open in the store. A
@@ -5550,6 +5633,14 @@ fn drain_oauth_completions(
         // the half to the new identity — forgetting again would bump the epoch a
         // second time and discard a valid landing of the rebuilt entry (F14).
         if outcome.reanchored {
+            // The spool file carries no identity of its own, and a reading
+            // spooled before this drain was taken under the login the
+            // re-anchor moved away from: the tick's spool drain, running
+            // after these completions, would land it under the new login.
+            // Dropping it here covers readings that raced in after the
+            // ride-along's own `forget_disk` — one the new login spooled in
+            // the same tick goes too; polling covers it.
+            super::observed::drop_spool(&outcome.name);
             let still_spawn = state
                 .snapshot
                 .lock()
@@ -7719,9 +7810,15 @@ pub(crate) fn tick(state: &SchedulerState) {
     if !ticket.is_current() {
         return;
     }
-    // Readings sessions took off their own replies, folded in ahead of the
-    // scan so a `/usage` 429 does not blind it (see [`apply_observed_usage`]).
-    apply_observed_usage(&state.store, true);
+    // Status line readings, landed ahead of the scans so a `/usage` 429 does
+    // not blind them.
+    drain_statusline_spool(
+        state,
+        &tap_owners(&oauth_snapshot, &probe_snapshot),
+        interval_ms,
+        Some(timed_out.as_ref()),
+        lease,
+    );
 
     // Auto-switch: evaluate every tick (not only OAuth fetch ticks) so a
     // profile that crossed its threshold is switched immediately, without
@@ -10307,11 +10404,6 @@ fn standdown_tick(state: &SchedulerState, interval_ms: u64) {
             !state.is_idle()
         });
     }
-
-    // The hydrate above reloads the lease holder's disk cache; fold any
-    // reading it has not written back yet. Never persisted from here: only
-    // the lease holder writes the shared cache.
-    apply_observed_usage(&state.store, false);
 }
 
 /// The store-refresh half of [`standdown_tick`], extracted store-narrow so the
@@ -10674,9 +10766,7 @@ pub(crate) fn decision_fresh_any(
         // the freshness gate guards that leg's status, never the OAuth leg's.
         decision_fresh(third_party_status, name)
     } else {
-        decision_fresh(status, name)
-            || decision_fresh(third_party_status, name)
-            || super::observed::is_fresh(name.as_str(), now_epoch_secs())
+        decision_fresh(status, name) || decision_fresh(third_party_status, name)
     }
 }
 
@@ -10762,7 +10852,6 @@ fn reading_is_actionable(
         Some(s) => {
             is_stuck_rate_limited(s, rate_limit_streak(streaks, name))
                 || matches!(s, FetchStatus::Fresh)
-                || super::observed::is_fresh(name.as_str(), now_epoch_secs())
         }
         // No OAuth entry (a pure third-party member never enters the OAuth leg):
         // fall back to the third-party reading so it isn't invisible to the scan.

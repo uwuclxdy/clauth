@@ -165,7 +165,9 @@ fn active_gauge(app: &App, readings: &ReadingsSnapshot) -> Option<ActiveGauge> {
                 })
                 .unwrap_or((false, false))
         };
-        readings.read_clock_of(&profile.name).and_then(|at| {
+        // The gauge shows the 5h figure, so its own read dates it.
+        let read_clock = readings.five_hour_read_clock_of(&profile.name);
+        read_clock.and_then(|at| {
             let next_refresh = app
                 .next_refresh_per_profile
                 .lock()

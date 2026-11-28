@@ -815,15 +815,25 @@ pub(crate) struct UsageInfo {
     /// names that kick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) open_at: Option<i64>,
-    /// Epoch-ms of the fetch that produced this body — the age clock EVERY
-    /// OAuth surface keys on, through the one contract in
-    /// [`crate::profile_json::oauth_age`]: `status.json`, the TUI stale cue and
-    /// the MCP payloads alike. Stamped only on live fetch outcomes, so a
+    /// Epoch-ms of the fetch that produced this body: the read time of every
+    /// figure but a 5h or 7d one a status line reading dated later
+    /// ([`Self::window_read_at`]). EVERY OAuth surface dates the body through
+    /// the one contract in [`crate::profile_json::oauth_age`] and
+    /// [`crate::profile_json::oauth_chain_age`]: `status.json`, the TUI stale
+    /// cue and the MCP payloads alike. Stamped only on live fetch outcomes, so a
     /// plan-only cache re-write advances no age; `None` = undated (a plan-only
     /// cold fill, or a cache written before this field existed), which reads
     /// STALE with no age published rather than fresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) fetched_at: Option<u64>,
+    /// Epoch-ms read time of [`Self::five_hour`] when a status line reading
+    /// read it after the fetch that produced the body; `None` = read with the
+    /// body, at `fetched_at`. A live fetch writes a body without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) five_hour_read_at: Option<u64>,
+    /// [`Self::five_hour_read_at`] for [`Self::seven_day`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) seven_day_read_at: Option<u64>,
     /// The account's plan carries no 5h limit at all: a live `/usage` body sent
     /// neither a `session` limit nor a top-level `five_hour` object while it did
     /// carry a weekly window (the aggregate one or a per-model `weekly_scoped`
@@ -892,6 +902,77 @@ impl UsageInfo {
         self.seven_day
             .as_ref()
             .or_else(|| self.weekly_scoped.first().map(|s| &s.window))
+    }
+
+    /// Epoch ms the figure under `label` was read at: the 5h and 7d windows'
+    /// own read times when a status line reading dated them, every other
+    /// figure (a per-model window, the monthly quota, extra usage, spend) at
+    /// the body's `fetched_at`. A window's own read counts only while it is
+    /// newer than the body's fetch: a poll reads every window, so a stamp the
+    /// fetch has superseded dates nothing and the fetch's time stands.
+    /// `None` = undated.
+    pub(crate) fn window_read_at(&self, label: &str) -> Option<u64> {
+        let after_fetch = |at: u64| self.fetched_at.is_none_or(|fetched| at > fetched);
+        match label {
+            LABEL_5H => self
+                .five_hour_read_at
+                .filter(|at| after_fetch(*at))
+                .or(self.fetched_at),
+            LABEL_7D => self
+                .seven_day_read_at
+                .filter(|at| after_fetch(*at))
+                .or(self.fetched_at),
+            _ => self.fetched_at,
+        }
+    }
+
+    /// When the stalest figure the body holds was read, so a date published
+    /// for the whole body is never younger than any figure in it: `fetched_at`
+    /// for a body holding a figure only a fetch reads (a per-model window, the
+    /// monthly quota, dollars, extra usage, spend) or no figure at all, else
+    /// the older of its 5h and 7d read times. `None` = undated.
+    pub(crate) fn oldest_read_at(&self) -> Option<u64> {
+        let holds_fetch_only_figure = self.monthly.is_some()
+            || !self.weekly_scoped.is_empty()
+            || !self.window_dollars.is_empty()
+            || self.extra_usage.is_some()
+            || self.spend.is_some();
+        if holds_fetch_only_figure {
+            return self.fetched_at;
+        }
+        self.chain_read_at()
+    }
+
+    /// When the 5h and 7d figures were read, the older of the two present:
+    /// the reading the switch walks and the 5h alert act on. A body with
+    /// neither dates at `fetched_at`. `None` = undated.
+    pub(crate) fn chain_read_at(&self) -> Option<u64> {
+        let stamps: Vec<Option<u64>> = [
+            (self.five_hour.is_some(), LABEL_5H),
+            (self.seven_day.is_some(), LABEL_7D),
+        ]
+        .into_iter()
+        .filter(|(present, _)| *present)
+        .map(|(_, label)| self.window_read_at(label))
+        .collect();
+        if stamps.is_empty() {
+            return self.fetched_at;
+        }
+        stamps
+            .into_iter()
+            .try_fold(u64::MAX, |oldest, stamp| stamp.map(|at| oldest.min(at)))
+    }
+
+    /// The body with every read time cleared: what a history line and its
+    /// unchanged check compare, since two reads of the same figures differ
+    /// only in when they were read.
+    pub(crate) fn without_read_times(&self) -> Self {
+        Self {
+            fetched_at: None,
+            five_hour_read_at: None,
+            seven_day_read_at: None,
+            ..self.clone()
+        }
     }
 }
 
@@ -1686,7 +1767,8 @@ pub(crate) struct ProfileFetchDecision<'a> {
     /// The attempt instant the durable stamp + memo record, when `wanted`.
     pub(crate) attempted_at: Option<u64>,
     /// The ride-along re-anchored the stored login to another account (A→B): the
-    /// drain forgets the old account's memory after the hold.
+    /// drain forgets the old account's memory and drops its undrained spool
+    /// after the hold.
     pub(crate) reanchored: bool,
 }
 
@@ -1913,6 +1995,8 @@ fn assemble_usage(
                 limit_resets: None,
                 open_at: None,
                 fetched_at: None,
+                five_hour_read_at: None,
+                seven_day_read_at: None,
                 no_five_hour_limit,
             })
         }

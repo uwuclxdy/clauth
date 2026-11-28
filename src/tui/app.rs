@@ -6877,6 +6877,18 @@ impl ReadingsSnapshot {
                 .filter(|_| self.is_third_party.get(name).is_some_and(|tp| *tp))
         })
     }
+    /// [`Self::read_clock_of`] for the 5h figure alone: its own read time
+    /// when a status line reading dated it later than the reading's stamp,
+    /// else the body's own clock. A stamp ahead of the clock dates nothing,
+    /// and one the body's fetch superseded is not the figure's date either —
+    /// [`crate::usage::UsageInfo::window_read_at`] decides both.
+    pub(crate) fn five_hour_read_clock_of(&self, name: &str) -> Option<u64> {
+        self.usage
+            .get(name)
+            .and_then(|u| u.window_read_at(crate::usage::LABEL_5H))
+            .filter(|at| *at <= crate::usage::now_ms())
+            .or_else(|| self.read_clock_of(name))
+    }
     /// Whether `name`'s UNPICKED OAuth reading carries the no-5h-limit mark
     /// ([`crate::usage::UsageInfo::no_five_hour_limit`]) — the store the
     /// scheduler's election reads. The picked reading (`usage_of`) is the
@@ -8392,9 +8404,9 @@ impl App {
                 // DISK cache (`load_profile_cache`), never the live store,
                 // because the two can diverge on a spent account the
                 // scheduler dropped from its due set. OAuth goes through the
-                // one age contract (`oauth_age`), the same one `status.json`
-                // and the MCP payloads read; third-party figures keep the
-                // cache mtime.
+                // one age contract (`oauth_chain_age`: the 5h and 7d figures'
+                // read), the same one `status.json` and the MCP payloads read;
+                // third-party figures keep the cache mtime.
                 let oauth_usage = if p.usage_cache_is_third_party() {
                     None
                 } else {
@@ -8413,7 +8425,7 @@ impl App {
                 let past_threshold = if p.usage_cache_is_third_party() {
                     tp_mtime.is_some_and(|at| now.saturating_sub(at) > stale_after_ms(interval_ms))
                 } else {
-                    crate::profile_json::oauth_age(oauth_usage.as_ref(), now).is_stale(
+                    crate::profile_json::oauth_chain_age(oauth_usage.as_ref(), now).is_stale(
                         stale_after_ms(interval_ms),
                         oauth_usage
                             .as_ref()

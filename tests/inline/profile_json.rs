@@ -71,7 +71,7 @@ fn profile_windows_reads_an_oauth_accounts_own_cache() {
     seed_usage_cache("kerry", &five_hour_at(12.0), Duration::from_secs(100));
 
     match profile_windows(&blank_profile(&crate::profile::ProfileName::from("kerry"))) {
-        ProfileWindows::Oauth { usage, age } => {
+        ProfileWindows::Oauth { usage, age, .. } => {
             assert_eq!(
                 usage.and_then(|u| u.five_hour).map(|w| w.utilization),
                 Some(12.0),
@@ -264,6 +264,55 @@ fn a_figure_older_than_any_refresh_cadence_reads_stale() {
     );
 }
 
+/// Status line readings landing inside the threshold keep an OAuth reading
+/// current for every staleness and freshness verdict, however old the poll
+/// whose age the reading still shows; once neither read it inside the
+/// threshold, it reads stale again.
+#[test]
+fn status_line_readings_keep_an_oauth_reading_current_past_its_polls_age() {
+    let _home = HomeSandbox::new();
+    let name = crate::profile::ProfileName::from("kerry");
+    crate::testutil::register_names(&["kerry"]);
+    let now = crate::usage::now_ms();
+    let poll_at = now - STALE_AFTER_MS - 600_000;
+    let windows_read_at = |read_at: u64| {
+        let usage: UsageInfo = serde_json::from_value(serde_json::json!({
+            "five_hour": {"utilization": 20.0, "resets_at": "2100-01-01T05:00:00+00:00"},
+            "seven_day": {"utilization": 41.0, "resets_at": "2100-01-01T00:00:00+00:00"},
+            "weekly_scoped": [
+                {"label": "7d Opus", "utilization": 12.0, "resets_at": "2100-01-01T00:00:00+00:00"}
+            ],
+            "fetched_at": poll_at,
+            "five_hour_read_at": read_at,
+            "seven_day_read_at": read_at,
+        }))
+        .unwrap();
+        write_profile_cache(&name, USAGE_CACHE_FILE, &usage);
+        profile_windows(&blank_profile(&name))
+    };
+
+    let current = windows_read_at(now - 60_000);
+    assert_eq!(
+        (current.stale(), current.routing_stale(), current.fresh()),
+        (false, false, true)
+    );
+    let shown = current.age_secs().unwrap();
+    assert!(
+        (STALE_AFTER_MS / 1000 + 600..=STALE_AFTER_MS / 1000 + 610).contains(&shown),
+        "the age shown stays the stalest figure's: {shown}s"
+    );
+
+    let unmaintained = windows_read_at(now - STALE_AFTER_MS - 60_000);
+    assert_eq!(
+        (
+            unmaintained.stale(),
+            unmaintained.routing_stale(),
+            unmaintained.fresh()
+        ),
+        (true, true, false)
+    );
+}
+
 /// `stale_after_ms` is the shared threshold derivation (#74): the status feed's
 /// age arm and any other stale judgment derive their bound through it, so the
 /// formula itself — floor at the degraded-fetch ceiling, scale with the
@@ -321,6 +370,85 @@ fn an_undatable_oauth_body_reads_stale_with_no_age() {
             ProfileWindows::ThirdParty { .. } => panic!("{case}: an OAuth account"),
         }
     }
+}
+
+/// A per-window read stamp ahead of the clock dates nothing: the published
+/// row carries no `read_at` while its figure stays. Rendering the stamp would
+/// claim the freshest possible read for the one value that proves the clock
+/// moved.
+#[test]
+fn usage_windows_publishes_no_read_at_ahead_of_the_clock() {
+    let _home = HomeSandbox::new();
+    crate::testutil::register_names(&["kerry"]);
+    let now = crate::usage::now_ms();
+    // 2026-11-07T11:00:05Z, a read far enough back to be a plain past stamp.
+    let past_ms = 1_794_049_205_000u64;
+    let usage: UsageInfo = serde_json::from_value(serde_json::json!({
+        "five_hour": {"utilization": 20.0, "resets_at": "2100-01-01T05:00:00+00:00"},
+        "seven_day": {"utilization": 41.0, "resets_at": "2100-01-01T00:00:00+00:00"},
+        "fetched_at": past_ms,
+        "five_hour_read_at": now + 3_600_000,
+        "seven_day_read_at": past_ms,
+    }))
+    .unwrap();
+    assert_eq!(
+        usage.window_read_at(crate::usage::LABEL_5H),
+        Some(now + 3_600_000),
+        "the 5h figure's own read is the future stamp"
+    );
+
+    let rows = usage_windows(&usage);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].label, "5h");
+    assert_eq!(rows[0].utilization_pct, 20.0);
+    assert_eq!(
+        rows[0].resets_at.as_deref(),
+        Some("2100-01-01T05:00:00+00:00")
+    );
+    assert_eq!(
+        rows[0].read_at, None,
+        "a read ahead of the clock dates nothing; the figure stays"
+    );
+    assert_eq!(rows[1].label, "7d");
+    assert_eq!(rows[1].utilization_pct, 41.0);
+    assert_eq!(
+        rows[1].read_at.as_deref(),
+        Some("2026-11-07T11:00:05+00:00"),
+        "a past read is published, at the instant the body carries"
+    );
+}
+
+/// A window's own read stamp older than the body's fetch is superseded: the
+/// poll that fetched the body read the window too, so the published row is
+/// dated at the fetch, never at the stamp it replaced.
+#[test]
+fn usage_windows_dates_a_superseded_read_at_the_bodys_fetch() {
+    let _home = HomeSandbox::new();
+    crate::testutil::register_names(&["kerry"]);
+    // 2026-11-07T11:00:05Z read by a poll at 11:10:05Z.
+    let past_ms = 1_794_049_205_000u64;
+    let fetched_ms = past_ms + 600_000;
+    let usage: UsageInfo = serde_json::from_value(serde_json::json!({
+        "five_hour": {"utilization": 20.0, "resets_at": "2100-01-01T05:00:00+00:00"},
+        "fetched_at": fetched_ms,
+        "five_hour_read_at": past_ms,
+    }))
+    .unwrap();
+    assert_eq!(
+        usage.window_read_at(crate::usage::LABEL_5H),
+        Some(fetched_ms),
+        "the fetch superseded the figure's own stamp"
+    );
+
+    let rows = usage_windows(&usage);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].label, "5h");
+    assert_eq!(rows[0].utilization_pct, 20.0);
+    assert_eq!(
+        rows[0].read_at.as_deref(),
+        Some("2026-11-07T11:10:05+00:00"),
+        "the row is dated at the poll, not the stamp it replaced"
+    );
 }
 
 /// A staleness verdict qualifies a FIGURE. A body carrying only a plan has no

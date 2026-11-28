@@ -53,6 +53,7 @@ fn usage_stat_prints_a_rounded_percentage_without_changing_its_measurement() {
         trailing: String::new(),
         note: None,
         value: None,
+        read_at: None,
     };
     let lines = stat.render(6, 20, 0);
     assert_eq!(
@@ -4157,6 +4158,8 @@ fn extra_bar_dedups_against_spend_and_scales_cents() {
                 limit_resets: None,
                 open_at: None,
                 fetched_at: None,
+                five_hour_read_at: None,
+                seven_day_read_at: None,
                 no_five_hour_limit: false,
             },
         );
@@ -4218,6 +4221,8 @@ fn credit_stats(
             limit_resets: None,
             open_at: None,
             fetched_at: None,
+            five_hour_read_at: None,
+            seven_day_read_at: None,
             no_five_hour_limit: false,
         },
     );
@@ -4319,6 +4324,11 @@ fn render_usage_rows(u: crate::usage::UsageInfo) -> Vec<String> {
     render_usage_rows_with_auto_start(u, false)
 }
 
+/// [`render_usage_rows`] at another frame width, for the narrow-pane cuts.
+fn render_usage_rows_at(u: crate::usage::UsageInfo, width: u16) -> Vec<String> {
+    crate::testutil::buffer_rows(&render_usage_buffer_at(u, false, width))
+}
+
 /// [`render_usage_rows`] with the account's `auto_start` opt-in set, so the
 /// header's kick countdown is judged both ways.
 fn render_usage_rows_with_auto_start(u: crate::usage::UsageInfo, auto_start: bool) -> Vec<String> {
@@ -4328,6 +4338,15 @@ fn render_usage_rows_with_auto_start(u: crate::usage::UsageInfo, auto_start: boo
 /// [`render_usage_rows_with_auto_start`]'s frame kept as a buffer, so a test can
 /// read a cell's style as well as its glyph.
 fn render_usage_buffer(u: crate::usage::UsageInfo, auto_start: bool) -> ratatui::buffer::Buffer {
+    render_usage_buffer_at(u, auto_start, 90)
+}
+
+/// [`render_usage_buffer`] at `width`, the narrow-pane cases' frame.
+fn render_usage_buffer_at(
+    u: crate::usage::UsageInfo,
+    auto_start: bool,
+    width: u16,
+) -> ratatui::buffer::Buffer {
     use crate::profile::{AppConfig, AppState, ProfileName};
     use crate::tui::app::App;
 
@@ -4351,10 +4370,207 @@ fn render_usage_buffer(u: crate::usage::UsageInfo, auto_start: bool) -> ratatui:
         u,
     );
     let mut term =
-        ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 24)).expect("terminal");
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).expect("terminal");
     term.draw(|f| draw_usage_detail(f, f.area(), &app, &readings, &[], now_epoch_secs()))
         .expect("draw");
     term.backend().buffer().clone()
+}
+
+/// The eyebrow: a figure a status line reading dated after the poll ends its
+/// label in ` · read <age>`, after the rate and the run-dry estimate and in
+/// the status row's own age spelling; a figure the poll dated carries none; a
+/// line too narrow for the clause drops it whole, every other cell where it
+/// stood.
+#[test]
+fn an_eyebrow_ends_in_the_reads_age_only_where_a_status_line_dated_it() {
+    let row = |read_at: Option<u64>| Stat {
+        label: "5h".to_string(),
+        pct: Some(90.0),
+        amount: String::new(),
+        color: theme::body(),
+        burn_rate: Some(20.0),
+        rate_unit: "h",
+        pace_pct: None,
+        reset_secs: Some(3_600),
+        trailing: String::new(),
+        note: None,
+        value: None,
+        read_at,
+    };
+    let text = |stat: &Stat, width: u16| -> String {
+        render_stat_block(std::slice::from_ref(stat), width)[0]
+            .spans
+            .iter()
+            .map(|span| span.content.clone())
+            .collect()
+    };
+    // An hour ago, never a minute: the age buckets up to 2h, so only a test
+    // thread stalled an hour can flip a pin (an exact-width bucket would flip
+    // on a nine-minute stall).
+    let read = Some(crate::usage::now_ms() - 3_600_000);
+    assert_eq!(
+        text(&row(read), 60),
+        format!(
+            "5h · 20.0 %/h · 30m left · read 1h ago{}90%",
+            " ".repeat(19)
+        ),
+        "the clause closes the eyebrow, after the rate and the estimate"
+    );
+    assert_eq!(
+        text(&row(None), 60),
+        format!("5h · 20.0 %/h · 30m left{}90%", " ".repeat(33)),
+        "a figure the poll dated carries no clause"
+    );
+    assert_eq!(
+        text(&row(read), 43),
+        "5h · 20.0 %/h · 30m left · read 1h ago  90%",
+        "the last width that holds the clause keeps it on the eyebrow"
+    );
+    assert_eq!(
+        text(&row(read), 42),
+        text(&row(None), 42),
+        "one cell narrower and the clause drops whole: nothing else moves"
+    );
+
+    // An estimate that moved to the `%`'s line leaves the read clause on the
+    // eyebrow, where it is measured against the label and rate alone.
+    let burning = Stat {
+        label: "7d sonnet".to_string(),
+        pct: Some(37.0),
+        amount: String::new(),
+        color: theme::body(),
+        burn_rate: Some(63.4),
+        rate_unit: "d",
+        pace_pct: None,
+        reset_secs: Some(7 * 86_400 - 3_600),
+        trailing: String::new(),
+        note: None,
+        value: None,
+        read_at: read,
+    };
+    let drawn = render_stat_block(std::slice::from_ref(&burning), 36);
+    let line_text = |line: &ratatui::text::Line<'_>| -> String {
+        line.spans.iter().map(|span| span.content.clone()).collect()
+    };
+    assert_eq!(
+        (line_text(&drawn[0]), line_text(&drawn[1])),
+        (
+            "7d sonnet · 63.4 %/d · read 1h ago".to_string(),
+            format!("23h 50m left{}37%", " ".repeat(21)),
+        ),
+        "the moved estimate leaves the eyebrow's read clause beside the rate"
+    );
+}
+
+/// The pane: each bar takes its read time from its OWN window's cache-body
+/// field, so a status line reading that dated only the 5h figure leaves the
+/// 7d bar bare, and the other way round.
+#[test]
+fn the_usage_pane_dates_each_bar_by_its_own_windows_read() {
+    use crate::usage::{UsageInfo, UsageWindow};
+    let poll = 1_794_000_000_000u64;
+    let window = |pct: f64| {
+        Some(UsageWindow {
+            utilization: pct,
+            resets_at: None,
+        })
+    };
+    let body = |five_read: Option<u64>, seven_read: Option<u64>| UsageInfo {
+        five_hour: window(20.0),
+        seven_day: window(41.0),
+        fetched_at: Some(poll),
+        five_hour_read_at: five_read,
+        seven_day_read_at: seven_read,
+        ..Default::default()
+    };
+    // An hour ago, never a minute: only a stall past the age bucket flips it.
+    let tap = || Some(crate::usage::now_ms() - 3_600_000);
+    let row = |rows: &[String], label: &str| {
+        rows.iter()
+            .find(|row| row.starts_with(&format!("│ {label} ")))
+            .cloned()
+            .unwrap_or_else(|| panic!("the {label} row: {rows:?}"))
+    };
+
+    // 90-wide frame, 86-cell interior, no bar trailing: each figure's age
+    // sits before the pad that right-aligns the `%`.
+    let rows = render_usage_rows(body(tap(), None));
+    assert_eq!(
+        row(&rows, "5h"),
+        format!("│ 5h · read 1h ago{}20% │", " ".repeat(67)),
+        "the 5h bar carries its own window's read"
+    );
+    assert_eq!(
+        row(&rows, "7d"),
+        format!("│ 7d{}41% │", " ".repeat(81)),
+        "the poll dated 7d bar carries none"
+    );
+
+    let rows = render_usage_rows(body(None, tap()));
+    assert_eq!(
+        row(&rows, "7d"),
+        format!("│ 7d · read 1h ago{}41% │", " ".repeat(67)),
+        "the 7d bar carries its own window's read"
+    );
+    assert_eq!(
+        row(&rows, "5h"),
+        format!("│ 5h{}20% │", " ".repeat(81)),
+        "the poll dated 5h bar carries none"
+    );
+
+    // Too narrow for the clause: it drops whole, leaving the poll-dated
+    // control's bar byte for byte.
+    let narrow = render_usage_rows_at(body(tap(), None), 20);
+    let control = render_usage_rows_at(body(None, None), 20);
+    assert_eq!(
+        row(&narrow, "5h"),
+        format!("│ 5h{}20% │", " ".repeat(11)),
+        "a 16-cell interior drops the clause"
+    );
+    assert_eq!(
+        row(&narrow, "5h"),
+        row(&control, "5h"),
+        "the clause gives way whole; nothing else on the bar moves"
+    );
+
+    // A read stamp exactly at the poll's: the poll already dates the figure,
+    // so the equality boundary carries no second date.
+    let rows = render_usage_rows(body(Some(poll), None));
+    assert_eq!(
+        row(&rows, "5h"),
+        row(&render_usage_rows(body(None, None)), "5h"),
+        "a read equal to the poll's is the poll's own date"
+    );
+
+    // A tap-only body (no poll yet) dates its bar by the reading alone.
+    let tap_only = UsageInfo {
+        five_hour: window(20.0),
+        seven_day: window(41.0),
+        fetched_at: None,
+        five_hour_read_at: tap(),
+        ..Default::default()
+    };
+    let rows = render_usage_rows(tap_only);
+    assert_eq!(
+        row(&rows, "5h"),
+        format!("│ 5h · read 1h ago{}20% │", " ".repeat(67)),
+        "a tap-only body carries the clause with no poll to compare against"
+    );
+    assert_eq!(
+        row(&rows, "7d"),
+        format!("│ 7d{}41% │", " ".repeat(81)),
+        "the undated 7d bar stays bare"
+    );
+
+    // A stamp ahead of the clock is undated, as every published feed reads it:
+    // it proves the clock moved, not that the figure was read just now.
+    let future = crate::usage::now_ms() + 60_000;
+    let rows = render_usage_rows(body(Some(future), None));
+    assert_eq!(
+        row(&rows, "5h"),
+        row(&render_usage_rows(body(None, None)), "5h"),
+        "a future stamp carries no clause"
+    );
 }
 
 /// A plan with no 5h limit keeps its 5h row — the value names the plan in the
@@ -6554,6 +6770,7 @@ fn the_eyebrow_percent_drops_to_its_own_line_when_narrow() {
         trailing: String::new(),
         note: None,
         value: None,
+        read_at: None,
     };
     let lines = stat.render(8, 20, 5);
     let texts: Vec<String> = lines
@@ -6588,6 +6805,7 @@ fn a_row_without_a_rate_keeps_its_whole_label_beside_a_burning_row() {
         trailing: String::new(),
         note: None,
         value: None,
+        read_at: None,
     };
     let idle = Stat {
         label: "7d sonnet".to_string(),
@@ -6601,6 +6819,7 @@ fn a_row_without_a_rate_keeps_its_whole_label_beside_a_burning_row() {
         trailing: String::new(),
         note: None,
         value: None,
+        read_at: None,
     };
     let stats = [burning, idle];
     for (width, expected) in [
@@ -6665,6 +6884,7 @@ fn a_run_dry_estimate_past_the_reset_is_not_drawn() {
         trailing: String::new(),
         note: None,
         value: None,
+        read_at: None,
     };
     for (width, expected) in [
         (
@@ -6710,6 +6930,7 @@ fn a_run_dry_estimate_without_a_reset_stamp_is_not_drawn() {
         trailing: String::new(),
         note: None,
         value: None,
+        read_at: None,
     };
     let drawn: Vec<String> = render_stat_block(std::slice::from_ref(&stat), 30)
         .iter()
@@ -6745,6 +6966,7 @@ fn a_label_beside_a_rate_section_leaving_under_three_cells_stays_inside_the_row(
             trailing: String::new(),
             note: None,
             value: None,
+            read_at: None,
         };
         let lines = stat.render(10, 30, 0);
         for line in &lines {
@@ -6776,6 +6998,7 @@ fn a_label_never_runs_into_the_amount_column() {
         trailing: String::new(),
         note: None,
         value: None,
+        read_at: None,
     };
     let rows = |width: u16| -> Vec<String> {
         render_stat_block(std::slice::from_ref(&stat), width)
@@ -6831,6 +7054,7 @@ fn a_row_without_an_amount_keeps_its_percent_beside_an_amount_column() {
         trailing: String::new(),
         note: None,
         value: None,
+        read_at: None,
     };
     let stats = [
         row("5h", 12.0, "", Some(30.0)),
@@ -6880,6 +7104,7 @@ fn a_warning_row_moves_its_estimate_to_the_percent_line_before_cutting_its_name(
         trailing: String::new(),
         note: None,
         value: None,
+        read_at: None,
     };
     let rows = |width: u16| render_stat_block(std::slice::from_ref(&stat), width);
     let text = |line: &ratatui::text::Line<'_>| -> String {
@@ -6942,6 +7167,7 @@ fn a_warning_row_beside_an_amount_column_moves_its_estimate_and_keeps_its_name()
         trailing: String::new(),
         note: None,
         value: None,
+        read_at: None,
     };
     let metered = Stat {
         label: "mcp tools".to_string(),
@@ -6955,6 +7181,7 @@ fn a_warning_row_beside_an_amount_column_moves_its_estimate_and_keeps_its_name()
         trailing: String::new(),
         note: None,
         value: None,
+        read_at: None,
     };
     let stats = [warning, metered];
     for width in [24u16, 27, 30, 31] {
@@ -6991,6 +7218,7 @@ fn a_one_cell_shorter_amount_keeps_its_percent_on_its_line() {
         trailing: String::new(),
         note: None,
         value: None,
+        read_at: None,
     };
     let stats = [
         row("5h", 12.0, "25 / 1000", Some(30.0)),
@@ -7023,6 +7251,7 @@ fn a_moved_estimate_filling_the_row_exactly_stays_moved() {
         trailing: String::new(),
         note: None,
         value: None,
+        read_at: None,
     };
     let texts: Vec<String> = render_stat_block(std::slice::from_ref(&stat), 28)
         .iter()

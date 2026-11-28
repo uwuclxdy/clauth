@@ -22,8 +22,9 @@ use super::proxies::ProxySlot;
 use crate::profile::{AppConfig, Profile, ProfileName};
 use crate::profile_cache::{USAGE_CACHE_FILE, load_profile_cache, profile_cache_mtime_ms};
 use crate::profile_json::{
-    OauthAge, Window, oauth_age, provider_label, published_profile_windows_with_label,
-    publishes_a_live_window, stale_after_ms, tier_label, usage_cache_file, usage_windows,
+    OauthAge, Window, oauth_age, oauth_chain_age, provider_label,
+    published_profile_windows_with_label, publishes_a_live_window, stale_after_ms, tier_label,
+    usage_cache_file, usage_windows,
 };
 use crate::usage::{
     FetchStatus, LegKey, PlanEnd, UsageInfo, is_stuck_rate_limited, ms_to_iso, now_ms,
@@ -252,6 +253,10 @@ impl PlanEndEntry {
 /// the reader (`clauth list`'s table rows) derive from, so a reader's field
 /// access cannot drift from what the writer emits. Contract: wiki/Daemon.md.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the status feed's wire shape: each bool is a published field whose serde key keeps its name"
+)]
 pub(crate) struct ProfileEntry {
     #[schema(value_type = String)]
     pub(crate) name: ProfileName,
@@ -305,11 +310,15 @@ pub(crate) struct ProfileEntry {
     /// chain windows were read
     /// ([`crate::profile_cache::ThirdPartyCopy::chain_read_at`]), so a stale
     /// display figure beside a fresh chain window silences neither alert.
-    /// Never published: `stale` keeps meaning the stalest figure's age.
+    /// Never published: the published `stale` judges an OAuth reading by its 5h
+    /// and 7d figures' read ([`crate::profile_json::oauth_chain_age`]), while
+    /// the `fetched_at` beside it stamps the stalest figure
+    /// ([`UsageInfo::oldest_read_at`]).
     #[serde(skip)]
     pub(crate) alert_stale: bool,
-    /// ISO-8601 UTC stamp of when the published figures were last fetched
-    /// (OAuth: the body's `fetched_at`; third-party: the cache write; codex:
+    /// ISO-8601 UTC stamp of when the published figures were last read, never
+    /// younger than the stalest of them (OAuth: the body's stalest figure,
+    /// [`UsageInfo::oldest_read_at`]; third-party: the cache write; codex:
     /// the body's `fetched_at`, or the cache write where that stamp is missing
     /// or in the future); `None` when there is no cache, a codex cache that
     /// does not parse, or an undated OAuth body.
@@ -502,7 +511,7 @@ pub(crate) fn build_profile_entries(
             };
 
             // The clocks the two derivations below read. A DATED OAuth body
-            // dates off its own `fetched_at` stamp — the same age contract
+            // dates off its own stamps (its stalest figure's read) — the same age contract
             // (`oauth_age`) every other surface reads — because a plan-only
             // cache rewrite (`apply_outcome`'s `plan_refresh` write, the
             // hourly `/profile` ride on a 429'd `/usage`) moves the mtime
@@ -533,7 +542,7 @@ pub(crate) fn build_profile_entries(
                 }
             } else {
                 let clock = match oauth_age(oauth_usage.as_ref(), now) {
-                    OauthAge::Dated(_) => oauth_usage.as_ref().and_then(|u| u.fetched_at),
+                    OauthAge::Dated(_) => oauth_usage.as_ref().and_then(UsageInfo::oldest_read_at),
                     OauthAge::Absent | OauthAge::Undated => mtime_ms,
                 };
                 (clock.map(|at| Some(now.saturating_sub(at))), clock)
@@ -662,32 +671,35 @@ pub(crate) fn build_profile_entries(
             //   live-maxed exemption below is inherited via `spent_skipped`:
             //   a window pinned at the API's 100% cap cannot change by
             //   polling, so age distrusts nothing about it.
-            // OAuth AGE goes through the one contract (`oauth_age`), so this
-            // feed's `stale`, the TUI cue and the MCP payloads cannot answer
-            // differently about the same file. `fetch_status` and
+            // OAuth AGE goes through the one contract (`oauth_age` and
+            // `oauth_chain_age`), so this feed's `stale`, the TUI cue and the
+            // MCP payloads cannot answer differently about the same file. `fetch_status` and
             // `next_refresh_at` above are a separate question (the last fetch
             // OUTCOME, not the reading's age) and read the two clocks above.
             // A third-party age is its cache's mtime, which a proxy copy dates
             // to its stalest figure, so a shown age is never younger than that
-            // figure. An OAuth body with no stamp or a future one is
-            // stale with no age published: its figures stay visible, and
-            // nothing claims to date them.
+            // figure; an OAuth one is its stalest figure's read too. The OAuth
+            // age arm judges the 5h and 7d figures' read
+            // (`oauth_chain_age`), so status line readings landing inside the
+            // threshold keep the account current past its last fetch's age.
+            // An OAuth body with no stamp or a future one is stale with no age
+            // published: its figures stay visible, and nothing claims to date
+            // them.
             let (age_source_ms, past_threshold) = if p.usage_cache_is_third_party() {
                 (
                     mtime_ms,
                     mtime_ms.is_some_and(|at| now.saturating_sub(at) > stale_after_ms(interval_ms)),
                 )
             } else {
-                let age = oauth_age(oauth_usage.as_ref(), now);
                 // The stamp publishes only when this feed trusts it: an undated
-                // or future-stamped body carries `stale` with no `fetched_at`.
-                let at = match age {
-                    OauthAge::Dated(_) => oauth_usage.as_ref().and_then(|u| u.fetched_at),
+                // or future-stamped body carries no `fetched_at`.
+                let at = match oauth_age(oauth_usage.as_ref(), now) {
+                    OauthAge::Dated(_) => oauth_usage.as_ref().and_then(UsageInfo::oldest_read_at),
                     OauthAge::Absent | OauthAge::Undated => None,
                 };
                 (
                     at,
-                    age.is_stale(
+                    oauth_chain_age(oauth_usage.as_ref(), now).is_stale(
                         stale_after_ms(interval_ms),
                         oauth_usage.as_ref().is_some_and(publishes_a_live_window),
                     ),
@@ -729,14 +741,8 @@ pub(crate) fn build_profile_entries(
                 },
                 None => false,
             };
-            // A figure a Claude Code session confirmed off its own reply in
-            // the last few minutes is being maintained, however long `/usage`
-            // has refused: neither stuck nor old (see `usage::observed`). An
-            // OAuth account's only; a proxy copy keeps its chain's verdict.
-            let observed_fresh = third_party_copy.is_none()
-                && crate::usage::observed::is_fresh(name.as_str(), crate::usage::now_epoch_secs());
-            let stale = !observed_fresh && (stuck || age_stale);
-            let alert_stale = !observed_fresh && (stuck || alert_age_stale);
+            let stale = stuck || age_stale;
+            let alert_stale = stuck || alert_age_stale;
 
             // Structured third-party balance isn't carried by ThirdPartyStats
             // (it lives in free-text `rows`); expose only the availability flag

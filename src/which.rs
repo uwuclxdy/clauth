@@ -355,7 +355,7 @@ fn credentials_path(config_dir: Option<&Path>) -> Result<PathBuf> {
 /// has never covered the isolated flavor, and an isolated session's stored creds
 /// are already reached by the credential matches above (`refreshToken`, or the
 /// session-token match when the install is a refresh-less mint).
-pub(crate) fn session_profile_from_config_dir(dir: &Path) -> Option<String> {
+fn session_profile_from_config_dir(dir: &Path) -> Option<String> {
     if !dir
         .file_name()?
         .to_str()
@@ -515,6 +515,25 @@ fn match_by_keychain_blob<'a>(
         .and_then(serde_json::Value::as_str)
         .filter(|rt| !rt.is_empty())?;
     match_by_refresh_token(config, refresh_token)
+}
+
+/// Whether these credentials are the login `profile` stores: tier 1's
+/// refresh-token comparison first, else tier 1b's access-token comparison
+/// against the token a switch would install. The file's own two comparisons
+/// of [`resolve_profile_candidate`], asked of one profile: a caller that
+/// knows which account a session's runtime tree belongs to decides from this
+/// whether the tree's `.credentials.json` still names that account, where
+/// [`resolve_at`] itself would fall back to the tree's own name.
+pub(crate) fn credentials_name_profile(creds: &ClaudeCredentials, profile: &Profile) -> bool {
+    match creds.refresh_token() {
+        Some(refresh) => profile.refresh_token() == Some(refresh),
+        None => creds
+            .access_token()
+            .filter(|token| !token.is_empty())
+            .is_some_and(|token| {
+                crate::claude::installed_session_token(&profile.name).as_deref() == Some(token)
+            }),
+    }
 }
 
 /// Active-first tie-break, same as [`match_by_refresh_token`]: two profiles can
