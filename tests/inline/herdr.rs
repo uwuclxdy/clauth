@@ -272,29 +272,51 @@ fn only_diagnostics_the_edit_added_are_refused() {
 }
 
 /// herdr prints `<root>/plugins/config/<component>`; anything shorter is not
-/// that shape, and guessing a root writes a config herdr never reads.
+/// that shape, and guessing a root writes a config herdr never reads. Each
+/// absolute fixture is spelled for the platform that runs it: Windows reads a
+/// `/`-rooted path as prefixless, so not absolute.
 #[test]
 fn the_config_root_is_derived_from_herdrs_own_path_or_refused() {
-    assert_eq!(
-        config_path_from_plugin_dir("/home/u/.config/herdr/plugins/config/clauth"),
-        Some(std::path::PathBuf::from(
-            "/home/u/.config/herdr/config.toml"
-        ))
-    );
-    assert_eq!(
-        config_path_from_plugin_dir(
-            "/Users/u/Library/Application Support/herdr/plugins/config/clauth"
-        ),
-        Some(std::path::PathBuf::from(
-            "/Users/u/Library/Application Support/herdr/config.toml"
-        ))
-    );
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            config_path_from_plugin_dir("/home/u/.config/herdr/plugins/config/clauth"),
+            Some(PathBuf::from("/home/u/.config/herdr/config.toml"))
+        );
+        assert_eq!(
+            config_path_from_plugin_dir(
+                "/Users/u/Library/Application Support/herdr/plugins/config/clauth"
+            ),
+            Some(PathBuf::from(
+                "/Users/u/Library/Application Support/herdr/config.toml"
+            ))
+        );
+        assert_eq!(
+            config_path_from_plugin_dir("/plugins/config/clauth"),
+            None,
+            "root has no config.toml of herdr's"
+        );
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            config_path_from_plugin_dir(r"C:\Users\u\AppData\Roaming\herdr\plugins\config\clauth"),
+            Some(PathBuf::from(
+                r"C:\Users\u\AppData\Roaming\herdr\config.toml"
+            ))
+        );
+        assert_eq!(
+            config_path_from_plugin_dir(r"C:\plugins\config\clauth"),
+            None,
+            "a drive root has no config.toml of herdr's"
+        );
+        assert_eq!(
+            config_path_from_plugin_dir("/home/u/.config/herdr/plugins/config/clauth"),
+            None,
+            "a prefixless root is not absolute on Windows"
+        );
+    }
     assert_eq!(config_path_from_plugin_dir(""), None);
-    assert_eq!(
-        config_path_from_plugin_dir("/plugins/config/clauth"),
-        None,
-        "root has no config.toml of herdr's"
-    );
     assert_eq!(config_path_from_plugin_dir("clauth"), None);
     assert_eq!(
         config_path_from_plugin_dir("rel/plugins/config/clauth"),
