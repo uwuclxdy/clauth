@@ -2430,7 +2430,7 @@ fn a_daemon_switch_adopt_forgets_the_displaced_reading() {
 /// change site noted before it failed.
 #[test]
 fn a_failed_daemon_switch_still_forgets_the_adopted_reading() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
     let config = persist(
         vec![
             blank_profile(&crate::profile::ProfileName::from("alpha")),
@@ -2459,11 +2459,12 @@ fn a_failed_daemon_switch_still_forgets_the_adopted_reading() {
         .expect("usage_status")
         .insert("alpha".to_string(), crate::usage::FetchStatus::Fresh);
 
-    // Fail the switch's finish half after the adopt captured the live login: a
-    // directory at ~/.claude/settings.json refuses the merge-read inside
-    // `apply_profile_to_claude_settings`, deterministic and root-safe.
+    // Fail the switch's live write, after the adopt captured the live login
+    // and the record's pre-write landed: an empty settings.json reads cleanly,
+    // and the write itself fails while the fault is armed.
     let settings = claude_dir().expect("claude dir").join("settings.json");
-    std::fs::create_dir_all(&settings).expect("settings.json as dir");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let _fault = crate::claude::FailLiveSettingsWrite::new(&home);
 
     stage_switch(&daemon, "beta");
     daemon.drain_pending_switch();
@@ -2488,6 +2489,74 @@ fn a_failed_daemon_switch_still_forgets_the_adopted_reading() {
             .expect("usage_status")
             .contains_key("alpha"),
         "the adopted account's status is forgotten even though the switch failed"
+    );
+}
+
+/// A daemon switch whose pre-check build cannot read `settings.json` fails
+/// whole, before the adopt: the live login, the outgoing account's store, the
+/// active marker, the live file and the record stay as they were.
+#[test]
+fn a_daemon_switch_over_an_unreadable_settings_json_fails_whole() {
+    let _home = HomeSandbox::new();
+    let config = persist(
+        vec![
+            blank_profile(&crate::profile::ProfileName::from("alpha")),
+            profile_with_creds("beta", "at-beta"),
+        ],
+        Some("alpha"),
+        90_000,
+    );
+    diverge_active("at-live");
+    let mut daemon = daemon_for(config);
+    // Control: the live login is a first login for the credential-less alpha,
+    // so a premature adopt would capture it into alpha's store and relink the
+    // live slot onto it.
+    let live = claude_dir().expect("claude dir").join(".credentials.json");
+    let live_before = std::fs::read(&live).expect("read the live login");
+    let store = crate::profile::profile_dir(&crate::profile::ProfileName::from("alpha"))
+        .expect("profile dir")
+        .join("credentials.json");
+    assert!(!store.exists(), "control: alpha stores no login yet");
+    let record = clauth_dir().expect("clauth dir").join("base-env.json");
+    let record_before = std::fs::read(&record).ok();
+    // A directory where the pre-check build must read settings.json.
+    let settings = claude_dir().expect("claude dir").join("settings.json");
+    std::fs::create_dir_all(&settings).expect("settings.json as dir");
+
+    stage_switch(&daemon, "beta");
+    daemon.drain_pending_switch();
+
+    assert_eq!(
+        active_of(&daemon).as_deref(),
+        Some("alpha"),
+        "the switch failed whole, the active marker is unmoved"
+    );
+    assert!(
+        !store.exists(),
+        "the refused switch captured the live login into no store"
+    );
+    assert_eq!(
+        std::fs::read(&live).expect("read the live login"),
+        live_before,
+        "the live login stays byte-equal"
+    );
+    assert!(
+        std::fs::symlink_metadata(&live)
+            .expect("stat the live login")
+            .is_file(),
+        "and was never relinked onto the account's own store"
+    );
+    assert_eq!(
+        std::fs::read(&record).ok(),
+        record_before,
+        "the record stays as it was"
+    );
+    assert!(
+        std::fs::symlink_metadata(&settings)
+            .expect("stat settings.json")
+            .file_type()
+            .is_dir(),
+        "settings.json stays the unreadable path it was"
     );
 }
 

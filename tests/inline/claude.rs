@@ -9180,8 +9180,9 @@ fn a_shared_start_build_keeps_the_users_model_and_drops_the_ones_clauth_wrote() 
 
 /// A record that does not parse refuses a build that must decide whether a
 /// model value clauth may have written leaves, live or for a session, without
-/// quoting the record and leaving the live file as it was. A build with no
-/// such decision (every key set by a row) still lands.
+/// quoting the record and leaving the live file as it was. A live apply that
+/// writes a model row refuses too, since no entry could say clauth wrote it; a
+/// session build over the same record lands.
 #[test]
 fn an_unparseable_record_refuses_a_model_removal_it_would_decide() {
     let _home = HomeSandbox::new();
@@ -9208,9 +9209,25 @@ fn an_unparseable_record_refuses_a_model_removal_it_would_decide() {
     )
     .expect_err("a session build refuses the same decision");
 
-    apply_profile_to_claude_settings(&every_model_row("other", "other"), &[])
-        .expect("a build with no removal to decide lands");
-    assert_eq!(model_values(&live_settings_value()), tagged_models("other"));
+    let live_before = model_values(&live_settings_value());
+    let error = apply_profile_to_claude_settings(&every_model_row("other", "other"), &[])
+        .expect_err("a live apply that writes a model row refuses");
+    assert!(format!("{error:#}").contains("base-env.json"), "{error:#}");
+    assert_eq!(
+        model_values(&live_settings_value()),
+        live_before,
+        "the refused apply leaves the live file as it was"
+    );
+    let copy = build_claude_settings_json(
+        Some(&claude_settings_path().expect("settings path")),
+        &every_model_row("other", "other"),
+        &[],
+    )
+    .expect("a session build over the same record lands");
+    assert!(
+        copy.contains("other-model"),
+        "the session copy carries the rows: {copy}"
+    );
 }
 
 /// With no record at all (the first build after an upgrade, before any live
@@ -9361,6 +9378,9 @@ fn a_v1_record_holding_model_effort_is_refused() {
         r#"{"v":1,"active":"a","migrating":false,"keys":{},"model_effort":{"model":{"wrote":"sk-v1-secret"}}}"#,
     )
     .expect("seed a v1 record with a v2-only field");
+    let settings = claude_settings_path().expect("settings path");
+    let live_before = fs::read(&settings).expect("read the live file");
+    let record_before = fs::read(saved_base_env_record()).expect("read the record");
     let error =
         apply_profile_to_claude_settings(&Profile::new("plain".to_string(), None, None), &[])
             .expect_err("a v1 record holding model_effort is refused");
@@ -9375,6 +9395,65 @@ fn a_v1_record_holding_model_effort_is_refused() {
         "pick",
         "the refused write leaves the live file as it was"
     );
+    assert_eq!(
+        fs::read(&settings).expect("read the live file"),
+        live_before,
+        "the live file's bytes stay as they were"
+    );
+    assert_eq!(
+        fs::read(saved_base_env_record()).expect("read the record"),
+        record_before,
+        "and so do the record's"
+    );
+}
+
+/// A record written before `marker` existed reads as it always did: its open
+/// migration judges the live file against the account it names whatever the
+/// marker says, so a value only another account writes stays the user's.
+/// From that apply on, the record names the marker it saw.
+#[test]
+fn a_record_without_the_marker_field_reads_as_before() {
+    let _home = HomeSandbox::new();
+    save_profile(&every_model_row("a", "a")).expect("save the account the record names");
+    save_profile(&Profile::new("b".to_string(), None, None)).expect("save the active account");
+    save_profile(&every_model_row("c", "c")).expect("save another account");
+    let state = crate::profile::AppState {
+        profiles: vec!["a".into(), "b".into(), "c".into()],
+        active_profile: Some("b".into()),
+        ..crate::profile::AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("persist the roster");
+    seed_live_settings(r#"{"model":"a-model","advisorModel":"c-advisorModel"}"#);
+    atomic_write_600(
+        &saved_base_env_record(),
+        r#"{"v":2,"active":"a","migrating":true,"keys":{}}"#,
+    )
+    .expect("seed a record without the marker field");
+    apply_profile_to_claude_settings(&Profile::new("b".to_string(), None, None), &[])
+        .expect("rowless");
+    let mut expected = vec![None; 7];
+    expected[1] = Some("c-advisorModel".to_string());
+    assert_eq!(model_values(&live_settings_value()), expected);
+    let record: serde_json::Value = read_json_file(&saved_base_env_record()).expect("record");
+    assert_eq!(record["marker"], "b", "the apply records the marker it saw");
+}
+
+/// The stamp a first apply lands over no live file names no account when none
+/// is active: `marker` is present and null, and `active` stays absent.
+#[test]
+fn a_stamp_with_no_active_account_names_no_marker() {
+    let _home = HomeSandbox::new();
+    save_profile(&Profile::new("a".to_string(), None, None)).expect("save a roster profile");
+    apply_profile_to_claude_settings(&Profile::new("plain".to_string(), None, None), &[])
+        .expect("rowless apply over no live file");
+    let record: serde_json::Value = read_json_file(&saved_base_env_record()).expect("record");
+    assert!(record.get("marker").is_some(), "the field is written");
+    assert_eq!(
+        record["marker"],
+        serde_json::Value::Null,
+        "no active account"
+    );
+    assert_eq!(record.get("active"), None, "no account recorded");
 }
 
 /// The swap's one-key rewrite stats the settings file before it reads it —

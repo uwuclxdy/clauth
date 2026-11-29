@@ -4698,6 +4698,265 @@ fn a_shared_copy_keeps_the_operators_model_pick_but_not_clauths_rows() {
     });
 }
 
+/// A shared copy built over an operator file holding a model key the member
+/// leaves unset must judge that key against `~/.clauth/base-env.json`; a torn
+/// record (one that does not parse, or names a version this build does not
+/// read) refuses the build, writing no copy and leaving the operator file and
+/// the record as they were.
+#[test]
+fn a_shared_copy_over_a_torn_record_refuses_a_model_key_it_must_judge() {
+    for torn in ["{ torn", r#"{"v":3,"keys":{}}"#] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        with_fake_home(tmp.path(), || {
+            let claude_home = fake_claude_home(tmp.path());
+            let operator = claude_home.join("settings.json");
+            fs::write(&operator, br#"{}"#).expect("write settings");
+            let mut active = make_profile("active");
+            active.models.default = Some("active-model".to_string());
+            crate::claude::apply_profile_to_claude_settings(&active, &[]).expect("live apply");
+            let record = crate::claude::saved_base_env_path().expect("record path");
+            fs::write(&record, torn).expect("tear the record");
+            let operator_before = fs::read(&operator).expect("read settings");
+            let runtime = tmp.path().join("runtime");
+            fs::create_dir_all(&runtime).expect("mkdir runtime");
+            let err = write_merged_settings(
+                &runtime,
+                &claude_home,
+                &make_profile("member"),
+                Isolation::Shared,
+                &[],
+            )
+            .expect_err("the build refuses");
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "{} holds your own ~/.claude/settings.json values that clauth replaced \
+                     (env values, model keys, per-model effort levels, the modelPicker); \
+                     repair it (removing it gives those values up)",
+                    record.display()
+                ),
+                "{torn}"
+            );
+            assert!(
+                !runtime.join("settings.json").exists(),
+                "{torn}: no copy is written"
+            );
+            assert_eq!(
+                fs::read(&operator).expect("read settings"),
+                operator_before,
+                "{torn}: the operator file stays"
+            );
+            assert_eq!(
+                fs::read_to_string(&record).expect("read the record"),
+                torn,
+                "{torn}: the record stays"
+            );
+        });
+    }
+}
+
+/// A shared copy built over an operator file whose model value comes from an
+/// account the record does not name, after a save landed the marker back on
+/// the account the record names: the record's marker no longer matches the
+/// disk, so the value counts as clauth's and stays out of the copy, while the
+/// operator's own value stays.
+#[test]
+fn a_shared_copy_over_a_marker_moved_behind_the_records_back_judges_the_value_as_unseen() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let claude_home = fake_claude_home(tmp.path());
+        let operator = claude_home.join("settings.json");
+        fs::write(&operator, br#"{}"#).expect("write settings");
+        let mut active = make_profile("active");
+        active.models.default = Some("active-model".to_string());
+        let mut other = make_profile("other");
+        other.models.advisor = Some("other-advisor".to_string());
+        crate::profile::save_profile(&active).expect("save the active profile");
+        crate::profile::save_profile(&other).expect("save the other profile");
+        let roster = || crate::profile::AppState {
+            active_profile: Some("active".into()),
+            profiles: vec!["active".into(), "other".into()],
+            ..crate::profile::AppState::default()
+        };
+        crate::profile::save_app_state(&roster()).expect("save the roster");
+        crate::claude::apply_profile_to_claude_settings(&active, &[]).expect("live apply");
+        crate::profile::save_app_state(&crate::profile::AppState {
+            active_profile: Some("other".into()),
+            ..roster()
+        })
+        .expect("an older clauth's switch");
+        crate::profile::update_app_state(|state, held| {
+            state.set_active(Some("active".into()), held)
+        })
+        .expect("move the marker back onto active");
+        let mut live = read_settings_json(&operator);
+        live["model"] = serde_json::json!("mine");
+        live["advisorModel"] = serde_json::json!("other-advisor");
+        fs::write(&operator, serde_json::to_vec(&live).expect("ser")).expect("hand-edit the file");
+        let runtime = tmp.path().join("runtime");
+        fs::create_dir_all(&runtime).expect("mkdir runtime");
+        write_merged_settings(
+            &runtime,
+            &claude_home,
+            &make_profile("member"),
+            Isolation::Shared,
+            &[],
+        )
+        .expect("write_merged_settings");
+        let copy = read_settings_json(&runtime.join("settings.json"));
+        assert_eq!(
+            copy["advisorModel"].as_str(),
+            None,
+            "the other account's value stays out"
+        );
+        assert_eq!(
+            copy["model"].as_str(),
+            Some("mine"),
+            "the user's value stays"
+        );
+    });
+}
+
+/// A shared copy's build that refuses over a torn record for a model key it
+/// must judge leaves the operator file's bytes as they were, a pending
+/// transcript-retention put-back included; the same put-back lands on a build
+/// that does not refuse.
+#[test]
+fn a_shared_copy_refusal_over_a_torn_record_leaves_the_operator_file_as_it_was() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let claude_home = fake_claude_home(tmp.path());
+        let operator = claude_home.join("settings.json");
+        fs::write(&operator, br#"{}"#).expect("write settings");
+        let mut active = make_profile("active");
+        active.models.default = Some("active-model".to_string());
+        crate::profile::save_profile(&active).expect("save the active profile");
+        crate::profile::save_app_state(&crate::profile::AppState {
+            active_profile: Some("active".into()),
+            profiles: vec!["active".into()],
+            ..crate::profile::AppState::default()
+        })
+        .expect("save the roster");
+        crate::claude::apply_profile_to_claude_settings(&active, &[]).expect("live apply");
+        // A remembered cleanupPeriodDays whose key the live file no longer
+        // holds: the next settle puts it back into the operator file.
+        let sync_record = crate::settings_sync::written_record_path().expect("sync record");
+        let keyless = read_settings_json(&operator);
+        let mut keyed = keyless.clone();
+        keyed["cleanupPeriodDays"] = serde_json::json!(30);
+        fs::write(&operator, serde_json::to_vec(&keyed).expect("ser")).expect("keyed file");
+        crate::lock::with_state_lock(|held| {
+            crate::retention::settle(held, &operator, &[], &sync_record)
+        })
+        .expect("the settle remembers the number");
+        fs::write(&operator, serde_json::to_vec(&keyless).expect("ser")).expect("keyless again");
+        let record = crate::claude::saved_base_env_path().expect("record path");
+        let intact = fs::read(&record).expect("read the record");
+        fs::write(&record, "{ torn").expect("tear the record");
+        let operator_before = fs::read(&operator).expect("read settings");
+        let runtime = tmp.path().join("runtime");
+        fs::create_dir_all(&runtime).expect("mkdir runtime");
+        write_merged_settings(
+            &runtime,
+            &claude_home,
+            &make_profile("member"),
+            Isolation::Shared,
+            &[],
+        )
+        .expect_err("the torn record refuses the model key it must judge");
+        assert_eq!(
+            fs::read(&operator).expect("read settings"),
+            operator_before,
+            "the refused build leaves the operator file's bytes as they were"
+        );
+        // Control: the same pending put-back lands once the record parses.
+        fs::write(&record, &intact).expect("repair the record");
+        write_merged_settings(
+            &runtime,
+            &claude_home,
+            &make_profile("member"),
+            Isolation::Shared,
+            &[],
+        )
+        .expect("write_merged_settings");
+        assert_eq!(
+            read_settings_json(&operator)["cleanupPeriodDays"],
+            serde_json::json!(30),
+            "control: the put-back lands on a build that does not refuse"
+        );
+    });
+}
+
+/// A shared copy built on the pass that puts a remembered `cleanupPeriodDays`
+/// back into the operator file is byte-equal to the next start's recompute
+/// from the file that put-back left: the number sits where the operator holds
+/// it, not appended after the build.
+#[test]
+fn a_put_back_pass_copy_is_the_next_starts_recompute() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let claude_home = fake_claude_home(tmp.path());
+        let operator = claude_home.join("settings.json");
+        fs::write(&operator, br#"{"theme":"dark"}"#).expect("write settings");
+        let sync_record = crate::settings_sync::written_record_path().expect("sync record");
+        fs::write(&operator, br#"{"theme":"dark","cleanupPeriodDays":30}"#).expect("keyed");
+        crate::lock::with_state_lock(|held| {
+            crate::retention::settle(held, &operator, &[], &sync_record)
+        })
+        .expect("remember the number");
+        fs::write(&operator, br#"{"theme":"dark"}"#).expect("keyless again");
+        let mut member = make_profile("member");
+        member.models.default = Some("member-model".to_string());
+        let first = tmp.path().join("runtime1");
+        fs::create_dir_all(&first).expect("mkdir");
+        write_merged_settings(&first, &claude_home, &member, Isolation::Shared, &[])
+            .expect("first");
+        assert_eq!(
+            read_settings_json(&operator)["cleanupPeriodDays"],
+            serde_json::json!(30),
+            "control: the put-back pass wrote the number into the operator file"
+        );
+        let second = tmp.path().join("runtime2");
+        fs::create_dir_all(&second).expect("mkdir");
+        write_merged_settings(&second, &claude_home, &member, Isolation::Shared, &[])
+            .expect("second");
+        assert_eq!(
+            fs::read_to_string(first.join("settings.json")).expect("read the copy"),
+            fs::read_to_string(second.join("settings.json")).expect("read the next copy"),
+            "the put-back pass's copy is the next start's recompute"
+        );
+    });
+}
+
+/// An isolated start builds its copy once: nothing settles for it, so it runs
+/// no refusal gate that could never refuse. A shared copy keeps the
+/// gate-then-recompute pair.
+#[test]
+fn an_isolated_start_runs_no_refusal_gate_build() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let claude_home = fake_claude_home(tmp.path());
+        fs::write(claude_home.join("settings.json"), br#"{"theme":"dark"}"#)
+            .expect("write settings");
+        let member = make_profile("member");
+        for (label, isolation, builds) in [
+            ("isolated", Isolation::Isolated, 1usize),
+            ("shared", Isolation::Shared, 2),
+        ] {
+            let runtime = tmp.path().join(format!("runtime-{label}"));
+            fs::create_dir_all(&runtime).expect("mkdir");
+            let before = crate::claude::runtime_settings_builds();
+            write_merged_settings(&runtime, &claude_home, &member, isolation, &[])
+                .expect("write_merged_settings");
+            assert_eq!(
+                crate::claude::runtime_settings_builds() - before,
+                builds,
+                "{label}: the settings builds this start ran"
+            );
+        }
+    });
+}
+
 /// A launch whose per-session effort record cannot be written still lands its
 /// settings and starts, logging the failure once.
 #[test]

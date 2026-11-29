@@ -11344,9 +11344,10 @@ pub(crate) fn settings_base(claude_home: &Path, isolation: Isolation) -> Option<
 /// recompute reproduces the same bytes on the next start instead of undoing it.
 ///
 /// A shared copy links the operator's transcript store, so it never launches
-/// without the remembered `cleanupPeriodDays` ([`crate::retention`]): the
-/// number goes back into a keyless operator file before the build reads it,
-/// and into the copy itself when the operator file is missing.
+/// without the remembered `cleanupPeriodDays` ([`crate::retention`]): a first
+/// build refuses before the number goes back into a keyless operator file, the
+/// copy is built again after that put-back, and a copy over no operator file
+/// carries the number alone.
 fn write_merged_settings(
     runtime: &Path,
     claude_home: &Path,
@@ -11365,8 +11366,18 @@ fn write_merged_settings(
         Isolation::Shared => crate::settings_sync::written_record_path().ok(),
         Isolation::Isolated => None,
     };
+    // Only a shared copy settles (it has both a base and a record); an
+    // isolated one reads no record, so a gate build ahead of it could never
+    // refuse. A first build refuses before the settle writes the operator
+    // file; the copy's build runs after it, so the number lands where the next
+    // start's recompute puts it.
     let carried_days = match (base.as_deref(), record.as_deref()) {
         (Some(base), Some(record)) => {
+            drop(build_runtime_settings_json(
+                Some(base),
+                profile,
+                stale_env_keys,
+            )?);
             crate::lock::with_state_lock(|held| crate::retention::settle(held, base, &[], record))
                 .map(|outcome| outcome.days)?
         }

@@ -6314,6 +6314,15 @@ pub(crate) fn apply_edit_to_claude_settings(
 /// a live apply may consume, by judging the live file and then recording the
 /// marker it saw. A torn record stays as it is, for the next apply that needs
 /// it to refuse.
+///
+/// The record's `marker` follows every move it agrees with, the open
+/// migration's included, so a live apply finding it apart from the disk
+/// marker knows a move none of these saves saw. One that disagrees is that
+/// evidence: an open migration can no longer name the account the live file
+/// was written for, so it judges against every account from here on, as an
+/// apply after such a move would, and the record keeps a marker the disk does
+/// not hold — the one this save replaced when it lands back on the record's
+/// own — so neither that move back nor a save past it hides the foreign one.
 pub(crate) fn note_active_marker(
     active: Option<&ProfileName>,
     replaced: Option<&ProfileName>,
@@ -6328,25 +6337,50 @@ pub(crate) fn note_active_marker(
     };
     let renamed = replaced.is_some_and(|name| !roster.contains(name));
     let keeps_replaced = || -> Result<bool> { Ok(!renamed && claude_settings_path()?.exists()) };
-    let saved = match found {
-        None if keeps_replaced()? => SavedBaseEnv {
+    let Some(mut saved) = found else {
+        if !keeps_replaced()? {
+            return Ok(());
+        }
+        return write_saved_base_env(&SavedBaseEnv {
             active: replaced.cloned(),
             migrating: true,
             models: None,
+            marker: Some(LeftMarker(active.cloned())),
             ..SavedBaseEnv::default()
-        },
-        None => return Ok(()),
-        Some(saved) if saved.active.as_ref() != replaced => return Ok(()),
-        Some(saved) if saved.migrating && !renamed => return Ok(()),
-        Some(mut saved) if saved.models.is_none() && !saved.migrating && keeps_replaced()? => {
-            saved.migrating = true;
-            saved
-        }
-        Some(mut saved) => {
-            saved.active = active.cloned();
-            saved
-        }
+        });
     };
+    match &saved.marker {
+        Some(LeftMarker(left)) if left.as_ref() != replaced => {
+            // A marker the record does not name: a move no save it saw made.
+            // It stays visible: a save landing on the record's own marker
+            // keeps the one this save replaced, and a save landing elsewhere
+            // leaves the record's marker off the disk's. An open migration
+            // can no longer name the account the live file was written for,
+            // whichever way the save lands.
+            if saved.migrating {
+                saved.active = None;
+            } else if active != left.as_ref() {
+                return Ok(());
+            }
+            if active == left.as_ref() {
+                saved.marker = Some(LeftMarker(replaced.cloned()));
+            }
+            return write_saved_base_env(&saved);
+        }
+        left => {
+            let keeps_marker = left.is_some();
+            if saved.active.as_ref() != replaced || (saved.migrating && !renamed) {
+                if !keeps_marker {
+                    return Ok(());
+                }
+            } else if saved.models.is_none() && !saved.migrating && keeps_replaced()? {
+                saved.migrating = true;
+            } else {
+                saved.active = active.cloned();
+            }
+        }
+    }
+    saved.marker = Some(LeftMarker(active.cloned()));
     write_saved_base_env(&saved)
 }
 
@@ -6388,8 +6422,10 @@ fn apply_profile_to_claude_settings_inner(
         // No live file: nothing an earlier clauth wrote can sit in it, so only
         // the stamp lands, naming the marker this apply saw.
         if !saved_base_env_path()?.exists() {
+            let seen = active_marker()?;
             let stamp = SavedBaseEnv {
-                active: active_marker()?,
+                marker: Some(LeftMarker(seen.clone())),
+                active: seen,
                 ..SavedBaseEnv::default()
             };
             write_saved_base_env(&stamp)?;
@@ -6626,12 +6662,13 @@ fn wrote_digest(value: &serde_json::Value) -> String {
     hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
 }
 
-/// A present `base` field, a JSON `null` included, is the user's value; only a
-/// missing one reads as `None`.
-fn present_value<'de, D: serde::Deserializer<'de>>(
+/// A present field, a JSON `null` included, is `Some`; only a missing one
+/// reads as `None`. A `base` of `null` is the user's value, and a `marker` of
+/// `null` names no active account.
+fn present_value<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<serde_json::Value>, D::Error> {
-    serde::Deserialize::deserialize(deserializer).map(Some)
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 /// Every [`BaseEnvEntry`], keyed by env key (`keys`), by top-level key
@@ -6642,13 +6679,15 @@ fn present_value<'de, D: serde::Deserializer<'de>>(
 /// and is never deleted once written: the stamp says every cover since was
 /// landed by a clauth that records it. `active` is the account the last live
 /// apply left active (absent: none), kept in step with the marker
-/// ([`note_active_marker`]): an active marker that differs from it proves a
-/// clauth that predates the record (a daemon or TUI left running across an
-/// update) switched since, and only then are live values judged against the
-/// accounts' own. While `migrating` is set it is instead the account the live
-/// file was last written for, which the migration judges the live file
-/// against. The values can be secrets, so neither type has `Debug` and
-/// nothing but the settings builds below reads it.
+/// ([`note_active_marker`]): an active marker that differs from it is read as
+/// a clauth that predates the record (a daemon or TUI left running across an
+/// update) having switched since, and only then are the env values judged
+/// against the accounts' own (the model keys also follow `marker`, below).
+/// While `migrating` is set it is instead the account the live file was last
+/// written for, which the migration judges the live file against, and
+/// `marker` alone says whether the marker moved behind the record's back. The
+/// values can be secrets, so neither type has `Debug` and nothing but the
+/// settings builds below reads it.
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SavedBaseEnv {
@@ -6674,7 +6713,29 @@ struct SavedBaseEnv {
     /// empty map, since no live file means no value clauth wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     models: Option<BTreeMap<String, ModelEntry>>,
+    /// The active marker this record can vouch for: the one the last marker
+    /// save or live apply that agreed with it left. A save finding the disk
+    /// marker moved writes it only when its own marker is the one this record
+    /// names, keeping the marker it replaced so the move stays visible; a save
+    /// landing elsewhere leaves it as it is, so the foreign move stays visible
+    /// too. A disk marker that differs from it is read as a move no such
+    /// clauth saw (an older clauth, a hand edit of `profiles.toml`), so the
+    /// model values are judged as [`Judge::Unseen`] ([`model_judgment`]).
+    /// Absent (`None`) in a record written before the field, which then reads
+    /// as it always did.
+    #[serde(
+        default,
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    marker: Option<LeftMarker>,
 }
+
+/// An active marker a save recorded: the account it named, or none (`null` on
+/// disk).
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+struct LeftMarker(Option<ProfileName>);
 
 const SAVED_BASE_ENV_VERSION: u32 = 2;
 
@@ -6688,6 +6749,7 @@ impl Default for SavedBaseEnv {
             top: BTreeMap::new(),
             model_effort: BTreeMap::new(),
             models: Some(BTreeMap::new()),
+            marker: None,
         }
     }
 }
@@ -6744,7 +6806,7 @@ fn read_saved_base_env() -> Result<Option<SavedBaseEnv>> {
     }
     let context = || {
         format!(
-            "{} holds your own ~/.claude/settings.json values that clauth replaced (env values, per-model effort levels, the modelPicker); repair it (removing it gives those values up)",
+            "{} holds your own ~/.claude/settings.json values that clauth replaced (env values, model keys, per-model effort levels, the modelPicker); repair it (removing it gives those values up)",
             path.display()
         )
     };
@@ -7077,9 +7139,9 @@ enum Judge {
     /// value is the user's, a missing key is the user's deletion, and no live
     /// value is compared with any account's.
     Recorded,
-    /// The marker differs, so a clauth that predates the record (a daemon or
-    /// TUI left running across an update) switched since, any number of
-    /// times: it moves the marker, deletes a covered key on its way out and
+    /// The marker differs, read as a clauth that predates the record (a daemon
+    /// or TUI left running across an update) having switched since, any number
+    /// of times: it moves the marker, deletes a covered key on its way out and
     /// writes the incoming account's value with no entry. A live value equal
     /// to any account's own is then clauth's, and a covered key it deleted
     /// gets `base` back.
@@ -7127,10 +7189,12 @@ enum Found {
 
 /// The record a live apply lands around its write: `captured` with each new
 /// or re-based entry, `landed` with every change. `judge` is how the apply
-/// judged the live values the record does not name.
+/// judged the live values the record does not name. `marker_moved`: the
+/// record's `marker` differs from the marker the build saw.
 struct RecordPlan {
     found: Found,
     judge: Judge,
+    marker_moved: bool,
     captured: SavedBaseEnv,
     landed: SavedBaseEnv,
 }
@@ -7179,9 +7243,9 @@ fn apply_live_model_effort(
 /// decision on the same record. One that does not parse refuses the build
 /// only when a covered key, a leaving key `prev_env_keys` lists and `env`
 /// holds, or such a decision (`record_needed`: a model key the account leaves
-/// unset that the file holds, [`settle_model_keys`], a recorded top-level
-/// key, [`settle_top_level`], or a per-model level,
-/// [`apply_live_model_effort`]) needs one.
+/// unset that the file holds, [`settle_model_keys`], a model key it sets,
+/// which its entry must name, a recorded top-level key, [`settle_top_level`],
+/// or a per-model level, [`apply_live_model_effort`]) needs one.
 fn settle_custom_env(
     env: &mut serde_json::Map<String, serde_json::Value>,
     profile_env: &BTreeMap<String, String>,
@@ -7218,7 +7282,7 @@ fn settle_custom_env(
     };
     // The marker this apply saw. The record keeps it: the marker's own saves
     // keep it from then on (`note_active_marker`), so a later apply finding a
-    // different one proves an older clauth moved it.
+    // different one reads it as an older clauth's move.
     let seen = match &found {
         Found::Absent | Found::Read(_) => Some(active_marker()?),
         Found::Unread => None,
@@ -7230,6 +7294,10 @@ fn settle_custom_env(
         Found::Read(saved) if Some(&saved.active) == seen.as_ref() => Judge::Recorded,
         Found::Read(_) => Judge::Unseen,
     };
+    let marker_moved = matches!(
+        &found,
+        Found::Read(saved) if saved.marker.as_ref().is_some_and(|left| Some(&left.0) != seen.as_ref())
+    );
     let mut outgoing = OutgoingValues::new(live.unwrap_or_default(), prev_env_keys);
     let mut captured = saved.clone();
     let mut landed = saved.clone();
@@ -7248,9 +7316,11 @@ fn settle_custom_env(
             && let Some(seen) = &seen
         {
             captured.active.clone_from(seen);
+            captured.marker = Some(LeftMarker(seen.clone()));
         }
         landed.migrating = false;
         if let Some(seen) = seen {
+            landed.marker = Some(LeftMarker(seen.clone()));
             landed.active = seen;
         }
     }
@@ -7300,6 +7370,7 @@ fn settle_custom_env(
     Ok(RecordPlan {
         found,
         judge,
+        marker_moved,
         captured,
         landed,
     })
@@ -7352,7 +7423,7 @@ fn held_model_value<'a>(
     in_env: bool,
 ) -> Option<&'a serde_json::Value> {
     if in_env {
-        settings.get("env").and_then(|env| env.get(key))
+        settings.get("env")?.get(key)
     } else {
         settings.get(key)
     }
@@ -7493,14 +7564,21 @@ fn model_written_by_clauth(
 
 /// The model entries `record` holds and how it judges a model key they do
 /// not name: a record that has not judged the model keys yet migrates them,
-/// unless an older clauth moved the marker since (`Unseen`).
+/// unless the marker moved behind the record's back since (`Unseen`): its
+/// `marker` differs from the one the build saw, or, with no open migration,
+/// its `active` does. An open migration's account names nothing after such a
+/// move.
 fn model_judgment(record: &RecordPlan) -> (BTreeMap<String, ModelEntry>, Judge) {
     match &record.found {
-        Found::Read(saved) => match &saved.models {
-            Some(entries) => (entries.clone(), record.judge),
-            None if record.judge == Judge::Unseen => (BTreeMap::new(), Judge::Unseen),
-            None => (BTreeMap::new(), Judge::Migrating),
-        },
+        Found::Read(saved) => {
+            let judge = match &saved.models {
+                _ if record.marker_moved => Judge::Unseen,
+                Some(_) => record.judge,
+                None if record.judge == Judge::Unseen => Judge::Unseen,
+                None => Judge::Migrating,
+            };
+            (saved.models.clone().unwrap_or_default(), judge)
+        }
         Found::Absent | Found::Unread => (BTreeMap::new(), record.judge),
     }
 }
@@ -8029,11 +8107,27 @@ pub(crate) fn build_claude_settings_json(
     Ok(build_settings(base, profile, prev_env_keys, None)?.content)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The [`build_runtime_settings_json`] calls this thread has made, so a
+    /// test can tell a shared copy's refusal gate plus its recompute (two
+    /// builds) from an isolated copy's one. Test-only.
+    static RUNTIME_SETTINGS_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`RUNTIME_SETTINGS_BUILDS`]'s count so far.
+#[cfg(test)]
+pub(crate) fn runtime_settings_builds() -> usize {
+    RUNTIME_SETTINGS_BUILDS.with(std::cell::Cell::get)
+}
+
 pub(crate) fn build_runtime_settings_json(
     base: Option<&Path>,
     profile: &Profile,
     prev_env_keys: &[String],
 ) -> Result<(String, BTreeMap<String, String>)> {
+    #[cfg(test)]
+    RUNTIME_SETTINGS_BUILDS.with(|count| count.set(count.get() + 1));
     let build = build_settings(base, profile, prev_env_keys, None)?;
     Ok((build.content, build.runtime_levels))
 }
@@ -8094,7 +8188,16 @@ fn build_settings(
         .any(|(key, own)| own.is_some() || settings.get(key).is_some());
     let levels = model_effort_levels(profile);
     let needs_model_record = !levels.is_empty() || settings.get("modelSettings").is_some();
-    let record_needed = model_decision || (live.is_some() && (top_needed || needs_model_record));
+    // A live apply that writes a model key must record the value it writes:
+    // over a torn record no entry can land, so the row would read as the
+    // user's once the record is back and follow onto an account without it.
+    let writes_model_key = live.is_some()
+        && MODEL_KEYS.iter().any(|&(key, in_env)| {
+            account_model_value(AccountRows::of(profile), key, in_env).is_some()
+        });
+    let record_needed = model_decision
+        || (live.is_some() && (top_needed || needs_model_record))
+        || writes_model_key;
     let env = settings["env"]
         .as_object_mut()
         .context("settings.json `env` is not an object")?;
