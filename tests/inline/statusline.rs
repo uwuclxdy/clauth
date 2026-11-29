@@ -467,7 +467,9 @@ fn a_render_spools_one_reading_for_its_tree_and_writes_nothing_else() {
     // a repaint of the same reply
     record(&input, Some(dir.as_os_str()));
 
-    let spool = Path::new("profiles/work").join(crate::usage::observed::SPOOL_DIR);
+    let spool = Path::new("profiles")
+        .join("work")
+        .join(crate::usage::observed::SPOOL_DIR);
     let file = spool.join("00000001794049205000.json");
     let mut expected = before;
     expected.push(spool.display().to_string());
