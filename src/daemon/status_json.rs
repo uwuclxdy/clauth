@@ -64,11 +64,13 @@ pub(crate) struct LiveSignals<'a> {
     pub(crate) third_party_streaks: &'a HashMap<String, u32>,
     pub(crate) next_refresh: &'a HashMap<LegKey, u64>,
     /// Consecutive-429 streaks, so a profile whose live `status` is `RateLimited`
-    /// AND whose streak has passed the active cap can be published as `stale` (a
-    /// deep-slot stuck read the daemon distrusts — the same judgment
-    /// `scan_auto_switch` acts on). Empty for the single-shot `status --json` (no
-    /// daemon), so the STUCK arm is always `false` there; the age arm needs no
-    /// store and fires on both paths.
+    /// AND whose streak has passed the active cap, with no status line reading
+    /// landed since that streak began (`usage` below says), can be published as
+    /// `stale` (a deep-slot stuck read the daemon distrusts; the switch scans
+    /// read the same boundary without the landing mark, so they still judge a
+    /// member whose reading landed). Empty for the single-shot `status --json`
+    /// (no daemon), so the STUCK arm is always `false` there; the age arm needs
+    /// no store and fires on both paths.
     pub(crate) streaks: &'a HashMap<String, u32>,
     /// The switch target the daemon has accepted but not yet applied (from
     /// `pending_switch`), so a reader can show in-flight truth instead of a
@@ -99,7 +101,9 @@ pub(crate) struct LiveSignals<'a> {
     /// The scheduler's OAuth usage store snapshot, for the two exclusions the
     /// queue membership rule reads off it (the daemon's own context): a
     /// canceled plan, and one whose stored verdict says its plan has no 5h
-    /// limit.
+    /// limit; and for whether a status line reading has landed since a
+    /// profile's 429 streak began ([`UsageInfo::tapped_in_streak`]), which the
+    /// stuck arm reads.
     pub(crate) usage: &'a HashMap<String, UsageInfo>,
     /// The gateway slot the daemon's supervisor last published. `None`
     /// single-shot or before the supervisor's first publish, where the slot
@@ -300,7 +304,8 @@ pub(crate) struct ProfileEntry {
     #[schema(required = true)]
     pub(crate) fetch_status: Option<String>,
     /// Additive: true when this reading is distrusted, by
-    /// either arm — a deep-slot stuck RateLimited, or reading age past
+    /// either arm — a deep-slot stuck RateLimited that no status line reading
+    /// has landed on since its streak began, or reading age past
     /// `stale_after_ms(interval)` (the stuck arm needs the live stores and is
     /// `false` single-shot). Readers dim it / show a "stuck" cue instead of
     /// treating it as current truth.
@@ -657,11 +662,14 @@ pub(crate) fn build_profile_entries(
             // `stale` = the daemon distrusts this reading, by either arm:
             //
             // * a deep-slot stuck RateLimited (live status RateLimited AND the
-            //   429 streak past the active cap). OAuth-first with a third-party
-            //   fallback: a member with no OAuth status entry is judged off its
-            //   third-party status + streak — the same predicate
-            //   `scan_auto_switch` distrusts — so the published flag and the
-            //   switch decision cannot drift for a third-party member either.
+            //   429 streak past the active cap) that no status line reading has
+            //   landed on since its streak began: the daemon's own store says
+            //   whether one has. OAuth-first with a third-party fallback: a
+            //   member with no OAuth status entry is judged off its third-party
+            //   status + streak — the same deep boundary the switch scans read,
+            //   and no status line reading lands on that leg — so the published
+            //   flag and the switch decision cannot drift for a third-party
+            //   member either.
             // * cache AGE past `2 × max(interval, 5min) + interval` (#74): a
             //   figure that old is one nothing is maintaining, live scheduler
             //   or none. Keyed to the LIVE interval (a long interval is an
@@ -724,6 +732,9 @@ pub(crate) fn build_profile_entries(
                     Some(s) => is_stuck_rate_limited(
                         s,
                         sig.streaks.get(name.as_str()).copied().unwrap_or(0),
+                        sig.usage
+                            .get(name.as_str())
+                            .is_some_and(|u| u.tapped_in_streak),
                     ),
                     None => sig
                         .third_party_status
@@ -736,6 +747,7 @@ pub(crate) fn build_profile_entries(
                                     .get(name.as_str())
                                     .copied()
                                     .unwrap_or(0),
+                                false,
                             )
                         }),
                 },

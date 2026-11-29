@@ -43333,3 +43333,527 @@ fn the_scan_logs_a_held_capped_active_once_per_reason() {
         ]
     );
 }
+
+// ── status line readings: the feed's stuck arm ──────────────────────────────
+
+/// The poll interval the stuck-arm fixtures run at, which puts the age arm's
+/// threshold at 15 minutes.
+const STUCK_INTERVAL_MS: u64 = 300_000;
+
+/// One past the depth at which a 429 streak reads as stuck.
+const STUCK_DEPTH: u32 = super::ACTIVE_CAP_MAX_STREAK + 1;
+
+/// `name`'s published `stale`, built the way the daemon builds its feed over
+/// `state`'s own stores: the live snapshot, then `status.json`'s body.
+fn published_stale(state: &super::SchedulerState, name: &str) -> bool {
+    let live = crate::daemon::LiveStores {
+        usage_status: Arc::clone(&state.status),
+        third_party_status: Arc::clone(&state.third_party_status),
+        third_party_streaks: Arc::clone(&state.third_party_streaks),
+        poll_streaks: Arc::clone(&state.poll_streaks),
+        usage_store: Arc::clone(&state.store),
+        ..Default::default()
+    };
+    let snapshot = live.snapshot();
+    let signals = snapshot.signals();
+    let config = state.config.lock().unwrap().clone();
+    crate::daemon::build_status(&config, STUCK_INTERVAL_MS, Some(&signals), false)
+        .profiles
+        .into_iter()
+        .find(|entry| entry.name.as_str() == name)
+        .expect("the profile is published in the feed")
+        .stale
+}
+
+/// Land `outcome` the way a poll's drain lands it: under the account's
+/// identity and epoch as they stand now.
+fn land_polled(state: &super::SchedulerState, mut outcome: super::FetchOutcome) {
+    let pn = outcome.name.clone();
+    outcome.oauth_identity = crate::usage::read_oauth_for_compare(&pn).0;
+    outcome.epoch_at_spawn = crate::usage::epoch_value(&pn, crate::usage::Half::OAuth);
+    super::apply_outcome_to(state, outcome);
+}
+
+/// `/usage` answers `name` with `times` 429s in a row.
+fn land_429s(state: &super::SchedulerState, name: &str, times: u32) {
+    let pn = crate::profile::ProfileName::from(name);
+    for _ in 0..times {
+        land_polled(
+            state,
+            super::FetchOutcome::cached(&pn, super::FetchStatus::RateLimited, None, None),
+        );
+    }
+}
+
+/// `name`'s 429 streak as the poll leg left it.
+fn rate_limit_streak_of(state: &super::SchedulerState, name: &str) -> Option<u32> {
+    state
+        .poll_streaks
+        .lock()
+        .unwrap()
+        .get(name)
+        .map(|counts| counts.rate_limit)
+}
+
+/// Seed `body` as `name`'s last poll, in the store and the disk cache.
+fn seed_poll(state: &super::SchedulerState, name: &str, body: crate::usage::UsageInfo) {
+    let pn = crate::profile::ProfileName::from(name);
+    crate::profile_cache::write_profile_cache(&pn, crate::profile_cache::USAGE_CACHE_FILE, &body);
+    state.store.lock().unwrap().insert(name.to_string(), body);
+}
+
+/// [`tap_body`] read `age_ms` ago.
+fn polled_body(age_ms: u64) -> crate::usage::UsageInfo {
+    let mut body = tap_body(30.0);
+    body.fetched_at = Some(crate::usage::now_ms() - age_ms);
+    body
+}
+
+/// A status line reading of 5h and 7d figures read `age_ms` ago, spooled and
+/// drained for `name`.
+fn land_tap(state: &super::SchedulerState, name: &str, five: f64, seven: f64, age_ms: u64) {
+    spool_tap(
+        name,
+        Some(five),
+        Some(seven),
+        crate::usage::now_ms() - age_ms,
+    );
+    drain_tap(state, tap_owner(name));
+}
+
+/// The usage probe's own landing has no stuck-arm gap: its reading is a live
+/// read, which ends the account's 429 streak, so a probed account past the
+/// stuck line reads current again the moment a probe reading lands.
+#[test]
+fn a_probe_reading_past_the_stuck_line_ends_the_streak_the_stuck_arm_reads() {
+    use crate::usage::inference::anthropic::ProbeAnswer;
+    let _home = crate::testutil::HomeSandbox::new();
+    let name = "probe-stuck";
+    let pn = crate::profile::ProfileName::from(name);
+    let state = probe_state(name, STUCK_INTERVAL_MS, true);
+    seed_poll(&state, name, polled_body(600_000));
+    for _ in 0..STUCK_DEPTH {
+        land_polled(
+            &state,
+            super::probe_outcome(&pn, ProbeAnswer::RateLimited { retry_after: None }),
+        );
+    }
+    assert_eq!(rate_limit_streak_of(&state, name), Some(STUCK_DEPTH));
+    assert!(
+        published_stale(&state, name),
+        "fixture: a probe 429 streak past the stuck line publishes stale"
+    );
+
+    land_polled(
+        &state,
+        super::probe_outcome(
+            &pn,
+            ProbeAnswer::Reading {
+                info: Box::new(tap_body(32.0)),
+                retry_after: None,
+                limited: None,
+            },
+        ),
+    );
+
+    assert_eq!(
+        rate_limit_streak_of(&state, name),
+        None,
+        "a probe reading is a live read: it ends the streak"
+    );
+    assert_eq!(
+        state
+            .store
+            .lock()
+            .unwrap()
+            .get(name)
+            .and_then(|info| info.seven_day.as_ref())
+            .map(|w| w.utilization),
+        Some(32.0),
+        "the probe's reading lands a body carrying its own figures"
+    );
+    assert_eq!(
+        state.status.lock().unwrap().get(name),
+        Some(&super::FetchStatus::Fresh),
+        "a probe reading lands as a live read"
+    );
+    assert!(
+        !published_stale(&state, name),
+        "the landed probe reading leaves no stuck arm to publish"
+    );
+}
+
+/// A status line reading leaves `/usage`'s 429 streak running, so the stuck
+/// arm keys on the landing itself: one landed since the running streak began
+/// lifts it, one landed before that streak began says nothing about it, and a
+/// live poll that ends the streak ends what its landings said too.
+#[test]
+fn a_status_line_reading_landed_since_the_streak_began_lifts_the_stuck_arm() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let name = "tap-stuck";
+    let pn = crate::profile::ProfileName::from(name);
+    let state = chain_state(&session_config(&[name], None), Vec::new());
+    seed_poll(&state, name, polled_body(600_000));
+
+    land_tap(&state, name, 20.0, 31.0, 540_000);
+    land_429s(&state, name, STUCK_DEPTH);
+    assert!(
+        published_stale(&state, name),
+        "a reading landed before the streak began leaves the stuck arm standing"
+    );
+
+    land_tap(&state, name, 21.0, 32.0, 60_000);
+    assert_eq!(
+        rate_limit_streak_of(&state, name),
+        Some(STUCK_DEPTH),
+        "the reading leaves the streak alone"
+    );
+    assert_eq!(
+        state.status.lock().unwrap().get(name),
+        Some(&super::FetchStatus::RateLimited),
+        "the reading leaves the poll's status alone"
+    );
+    assert!(
+        !published_stale(&state, name),
+        "a reading landed since the streak began lifts the stuck arm"
+    );
+
+    land_polled(&state, super::FetchOutcome::live(&pn, tap_body(32.0), None));
+    land_429s(&state, name, STUCK_DEPTH);
+    assert!(
+        published_stale(&state, name),
+        "a new streak with no reading landed since it began is stuck again"
+    );
+}
+
+/// Only the 429 that begins a streak ends what a landing said: a reading
+/// landed one 429 into the streak still counts once the streak runs past the
+/// stuck line, through later 429s and an outcome that bumps no 429 count.
+#[test]
+fn a_reading_landed_early_in_the_streak_still_lifts_the_stuck_arm_past_the_line() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let name = "tap-early";
+    let pn = crate::profile::ProfileName::from(name);
+    let state = chain_state(&session_config(&[name], None), Vec::new());
+    seed_poll(&state, name, polled_body(600_000));
+
+    land_429s(&state, name, 1);
+    land_tap(&state, name, 20.0, 31.0, 60_000);
+    land_polled(
+        &state,
+        super::FetchOutcome::cached(&pn, super::FetchStatus::Cached, None, None)
+            .with_refresh_failed(),
+    );
+    assert_eq!(
+        rate_limit_streak_of(&state, name),
+        Some(1),
+        "fixture: the refresh failure leaves the 429 count at one"
+    );
+    land_429s(&state, name, STUCK_DEPTH - 1);
+    assert_eq!(rate_limit_streak_of(&state, name), Some(STUCK_DEPTH));
+    assert!(
+        !published_stale(&state, name),
+        "the reading landed after the streak began, so the stuck arm stays lifted"
+    );
+}
+
+/// The 429 that begins a streak clears the mark even when the identity compare
+/// refuses the outcome: the streak is the poll leg's, so a landing under the
+/// old login says nothing about the new streak.
+#[test]
+fn the_429_that_begins_a_streak_clears_the_mark_across_a_refused_identity() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let name = "tap-refused";
+    let pn = crate::profile::ProfileName::from(name);
+    let state = chain_state(&session_config(&[name], None), Vec::new());
+    seed_poll(&state, name, polled_body(600_000));
+    land_tap(&state, name, 20.0, 31.0, 60_000);
+
+    let mut outcome = super::FetchOutcome::cached(&pn, super::FetchStatus::RateLimited, None, None);
+    outcome.oauth_identity = crate::usage::OAuthIdentity {
+        stored: Some(1),
+        ..Default::default()
+    };
+    outcome.epoch_at_spawn = crate::usage::epoch_value(&pn, crate::usage::Half::OAuth);
+    super::apply_outcome_to(&state, outcome);
+    assert_eq!(
+        rate_limit_streak_of(&state, name),
+        Some(1),
+        "fixture: the refused outcome still begins the streak"
+    );
+
+    land_429s(&state, name, STUCK_DEPTH - 1);
+    assert!(
+        published_stale(&state, name),
+        "the streak began after the landing, so the mark it clears cannot lift the arm"
+    );
+}
+
+/// A reading that lands nothing (no newer than the body's own read) is no
+/// landing: the stuck arm stands.
+#[test]
+fn a_reading_that_lands_nothing_leaves_the_stuck_arm_standing() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let name = "tap-older";
+    let state = chain_state(&session_config(&[name], None), Vec::new());
+    seed_poll(&state, name, polled_body(600_000));
+    land_429s(&state, name, STUCK_DEPTH);
+
+    land_tap(&state, name, 20.0, 31.0, 1_200_000);
+
+    assert_eq!(
+        state
+            .store
+            .lock()
+            .unwrap()
+            .get(name)
+            .and_then(|info| info.seven_day_read_at),
+        None,
+        "fixture: the older reading landed nothing"
+    );
+    assert!(
+        published_stale(&state, name),
+        "no reading landed since the streak began"
+    );
+}
+
+/// Once readings stop landing, the age arm still judges a profile whose
+/// stuck arm a reading lifted: the same streak and landing, read inside the
+/// threshold, is current, and read past it, stale.
+#[test]
+fn a_lifted_stuck_arm_leaves_the_age_arm_to_judge_the_reading() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let state = chain_state(&session_config(&["kept", "lapsed"], None), Vec::new());
+    for (name, read_ago_ms) in [("kept", 60_000), ("lapsed", 1_800_000)] {
+        seed_poll(&state, name, polled_body(2_400_000));
+        land_429s(&state, name, STUCK_DEPTH);
+        land_tap(&state, name, 20.0, 31.0, read_ago_ms);
+    }
+    assert_eq!(
+        (
+            published_stale(&state, "kept"),
+            published_stale(&state, "lapsed")
+        ),
+        (false, true),
+        "a reading read a minute ago is current; one read 30 minutes ago, past \
+         the 15-minute threshold, is stale"
+    );
+}
+
+/// A stand-down reloads the body from the shared cache, which cannot carry the
+/// in-memory mark, while the streak store outlives the stand-down: a landing
+/// since the streak began still lifts the stuck arm after the reload.
+#[test]
+fn a_standdown_hydrate_keeps_the_landing_that_lifted_the_stuck_arm() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let name = "tap-hydrated";
+    let state = chain_state(&session_config(&[name], None), Vec::new());
+    seed_poll(&state, name, polled_body(600_000));
+    land_429s(&state, name, STUCK_DEPTH);
+    land_tap(&state, name, 21.0, 32.0, 60_000);
+    assert!(
+        !published_stale(&state, name),
+        "fixture: the landing lifted the stuck arm"
+    );
+
+    super::hydrate_from_daemon_caches(
+        &state.store,
+        &state.status,
+        &state.third_party_usage_store,
+        &state.third_party_status,
+        &state.last_fetched,
+        &[(name.to_string(), STUCK_INTERVAL_MS)],
+        &[],
+        &[],
+        &[],
+        &[],
+        STUCK_INTERVAL_MS,
+    );
+    land_429s(&state, name, 1);
+    assert!(
+        !published_stale(&state, name),
+        "the reload keeps the landing: the stuck arm stays lifted across a stand-down"
+    );
+}
+
+/// The two-member chain the switch tests walk: `a` (the active) past the
+/// stuck line with a windowless poll and a status line reading landed since
+/// its streak began, its 7d figure at `seven`; `b` a clear sibling.
+fn tapped_stuck_chain(seven: f64) -> super::SchedulerState {
+    use crate::usage::{UsageInfo, UsageWindow, epoch_secs_to_iso, now_epoch_secs};
+    let state = chain_state(&session_config(&["a", "b"], Some("a")), Vec::new());
+    seed_poll(
+        &state,
+        "a",
+        UsageInfo {
+            plan: Some(crate::usage::PlanInfo::default()),
+            fetched_at: Some(crate::usage::now_ms() - 600_000),
+            ..UsageInfo::default()
+        },
+    );
+    land_429s(&state, "a", STUCK_DEPTH);
+    spool_tap("a", None, Some(seven), crate::usage::now_ms() - 60_000);
+    drain_tap(&state, tap_owner("a"));
+    state.store.lock().unwrap().insert(
+        "b".to_string(),
+        UsageInfo {
+            five_hour: Some(UsageWindow {
+                utilization: 10.0,
+                resets_at: Some(epoch_secs_to_iso(now_epoch_secs() + 3600)),
+            }),
+            ..UsageInfo::default()
+        },
+    );
+    state
+        .status
+        .lock()
+        .unwrap()
+        .insert("b".to_string(), super::FetchStatus::Fresh);
+    assert_eq!(
+        rate_limit_streak_of(&state, "a"),
+        Some(STUCK_DEPTH),
+        "fixture: `a` sits past the stuck line"
+    );
+    assert_eq!(
+        state
+            .store
+            .lock()
+            .unwrap()
+            .get("a")
+            .and_then(|info| info.seven_day.as_ref())
+            .map(|w| w.utilization),
+        Some(seven),
+        "fixture: the reading landed on `a`"
+    );
+    state
+}
+
+/// The global scan over [`tapped_stuck_chain`]: the switch it queues.
+fn global_switch_over(state: &super::SchedulerState) -> HashSet<super::PendingSwitchTarget> {
+    super::scan_auto_switch(
+        &state.config,
+        &state.store,
+        &state.third_party_usage_store,
+        &state.status,
+        &state.third_party_status,
+        &state.third_party_streaks,
+        &state.third_party_broken,
+        &state.skipped_unreadable,
+        &state.poll_streaks,
+        &state.kick_blocks,
+        &state.activity,
+        &state.pending_switch,
+        &state.pending_switch_off,
+    );
+    state.pending_switch.lock().unwrap().clone()
+}
+
+/// A member past the stuck line that status line readings keep current is
+/// judged off its landed figures, as the feed then judges it current: a 7d
+/// reading with headroom holds it, though its poll carries no 5h window, in
+/// the per-session scan and the global one alike.
+#[test]
+fn a_tapped_member_past_the_stuck_line_with_headroom_stays_put() {
+    let _serial = CAPPED_LINE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _home = crate::testutil::HomeSandbox::new();
+    let _marker = register_live_row(&session_row("4343-0", "a"));
+    let state = tapped_stuck_chain(41.0);
+
+    scan_sessions_with_streaks(
+        &state.config,
+        &state.store,
+        &state.status,
+        &state.poll_streaks,
+    );
+    assert_eq!(
+        decision_of("4343-0"),
+        (None, None),
+        "the session stays on a member whose landed figures show headroom"
+    );
+    assert_eq!(
+        global_switch_over(&state),
+        HashSet::new(),
+        "the global active stays put on the same figures"
+    );
+    assert!(
+        !published_stale(&state, "a"),
+        "the feed reads the member the scans hold as current"
+    );
+}
+
+/// The same member spent on its landed figures still moves: its reading is
+/// actionable, and the walk's exhaustion gate reads the 7d figure the
+/// reading landed.
+#[test]
+fn a_tapped_member_past_the_stuck_line_spent_on_its_reading_moves() {
+    let _serial = CAPPED_LINE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _home = crate::testutil::HomeSandbox::new();
+    let _marker = register_live_row(&session_row("4344-0", "a"));
+    let state = tapped_stuck_chain(100.0);
+
+    scan_sessions_with_streaks(
+        &state.config,
+        &state.store,
+        &state.status,
+        &state.poll_streaks,
+    );
+    assert_eq!(
+        decision_of("4344-0"),
+        (Some("b".to_string()), Some(1)),
+        "the session moves off a member its landed reading shows spent"
+    );
+    let queued: Vec<String> = global_switch_over(&state)
+        .into_iter()
+        .map(|d| d.target)
+        .collect();
+    assert_eq!(queued, ["b"], "the global active moves the same way");
+}
+
+/// The dead set judges a pure provider member off the provider leg alone: a
+/// status line reading lands on the OAuth body, so its mark says nothing about
+/// that leg and must not lift the dead set's stuck arm.
+#[test]
+fn a_provider_members_dead_set_judgment_ignores_the_oauth_legs_landing() {
+    use super::{
+        ACTIVE_CAP_MAX_STREAK, FetchStatus, PollStreaks, StatusStore, ThirdPartyStatusStore,
+        ThirdPartyStreaks, reading_dead_names,
+    };
+    use crate::usage::UsageInfo;
+
+    let _home = crate::testutil::HomeSandbox::new();
+    let status: StatusStore = Arc::new(RankedMutex::new(HashMap::new()));
+    let streaks: PollStreaks = Arc::new(RankedMutex::new(HashMap::new()));
+    let tp_status: ThirdPartyStatusStore = Arc::new(RankedMutex::new(HashMap::from([(
+        "zai".to_string(),
+        FetchStatus::RateLimited,
+    )])));
+    let tp_streaks: ThirdPartyStreaks = Arc::new(RankedMutex::new(HashMap::from([(
+        "zai".to_string(),
+        ACTIVE_CAP_MAX_STREAK + 1,
+    )])));
+    let usage: HashMap<String, UsageInfo> = HashMap::from([(
+        "zai".to_string(),
+        UsageInfo {
+            tapped_in_streak: true,
+            ..Default::default()
+        },
+    )]);
+    let names = reading_dead_names(
+        &[reset_member("zai")],
+        &status,
+        &tp_status,
+        &streaks,
+        &tp_streaks,
+        &HashSet::from([crate::profile::ProfileName::from("zai")]),
+        &usage,
+    );
+    assert_eq!(
+        names,
+        vec![crate::profile::ProfileName::from("zai")],
+        "an OAuth body's landing mark must not lift a provider member's dead-set judgment"
+    );
+}

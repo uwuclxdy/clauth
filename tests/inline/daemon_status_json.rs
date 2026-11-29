@@ -3445,6 +3445,38 @@ fn build_status_stale_reads_the_third_party_streak_for_a_member_without_oauth() 
         false,
         "a hybrid's OAuth Cached reading outranks its third-party stuck reading"
     );
+
+    // A status line reading lands on the OAuth leg alone: its mark must not
+    // lift a provider member's stuck arm, whose 429 streak it says nothing of.
+    let tp_streaks = HashMap::from([("zai".to_string(), deep)]);
+    let oauth_usage = HashMap::from([(
+        "zai".to_string(),
+        crate::usage::UsageInfo {
+            tapped_in_streak: true,
+            ..Default::default()
+        },
+    )]);
+    let live = LiveSignals {
+        fetches_here: true,
+        status: &empty_status,
+        third_party_status: &tp_status,
+        third_party_streaks: &tp_streaks,
+        next_refresh: &next,
+        streaks: &empty_streaks,
+        pending_switch: None,
+        queue_anchor: None,
+        queue_blocked: &[],
+        usage: &oauth_usage,
+        gateway: None,
+        proxies: None,
+        listen: None,
+    };
+    let v = status_value(&config, 300_000, Some(&live), false);
+    assert_eq!(
+        stale_of("zai", &v),
+        true,
+        "an OAuth body's status line mark must not lift a provider stuck arm"
+    );
 }
 
 /// The `proxies` array is additive: one record-only entry per registry row in

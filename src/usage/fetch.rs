@@ -846,6 +846,14 @@ pub(crate) struct UsageInfo {
     /// stored value forward.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) no_five_hour_limit: bool,
+    /// In memory only: a status line reading landed on this body since the
+    /// outcome that began the account's last `/usage` 429 streak. Every
+    /// landing sets it, that outcome clears it, and a live poll's body starts
+    /// without it; so on an account past the stuck line it says the figures
+    /// are kept current while the streak runs on
+    /// ([`crate::usage::is_stuck_rate_limited`]).
+    #[serde(skip)]
+    pub(crate) tapped_in_streak: bool,
 }
 
 /// Fixed labels for the two always-present windows. Per-model weekly labels are
@@ -1998,6 +2006,7 @@ fn assemble_usage(
                 five_hour_read_at: None,
                 seven_day_read_at: None,
                 no_five_hour_limit,
+                tapped_in_streak: false,
             })
         }
         Err(FetchError::RateLimited { retry_after, .. }) => Err(FetchError::RateLimited {

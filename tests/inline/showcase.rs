@@ -306,6 +306,7 @@ fn oauth_profile(
         five_hour_read_at: None,
         seven_day_read_at: None,
         no_five_hour_limit: false,
+        tapped_in_streak: false,
     };
     (
         Profile {
