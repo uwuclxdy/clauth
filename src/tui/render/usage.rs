@@ -32,8 +32,8 @@ use crate::format::{DIAG_CREDITS_REFUSED, account_tier, format_pct};
 use crate::profile::Profile;
 use crate::providers::{Provider, StatRow, StatRowKind, StatRowRaw};
 use crate::usage::{
-    ExtraPeriod, FetchStatus, KickBlock, LABEL_5H, ProfileActivity, QueueSlot, StreakCounts,
-    UsageWindow, WindowDollars, humanize_duration, ideal_pace_pct, is_stuck_streak,
+    ExtraPeriod, FetchStatus, KickBlock, LABEL_5H, LABEL_7D, ProfileActivity, QueueSlot,
+    StreakCounts, UsageWindow, WindowDollars, humanize_duration, ideal_pace_pct, is_stuck_streak,
     kick_block_switch_grade, now_epoch_secs, now_ms, queue_anchor_cached, selected_next_refresh,
     switch_grade_kick_lifts, usage_interval_ms,
 };
@@ -1041,6 +1041,11 @@ struct Stat {
     /// in `TEXT_DIM` with no bar and no figure — a window the plan does not
     /// have, never one clauth failed to read.
     value: Option<&'static str>,
+    /// Epoch ms a status line reading dated this figure at, when one landed
+    /// after the poll ([`crate::usage::UsageInfo::five_hour_read_at`] and its
+    /// 7d twin); `None` for a figure the poll read, and for every third-party
+    /// bar. The eyebrow carries it as ` · read <age>`.
+    read_at: Option<u64>,
 }
 
 /// Seconds until the window hits 100% at the current burn rate.
@@ -1175,9 +1180,33 @@ impl Stat {
             self.label.clone()
         };
         let label_cells = grapheme_cells(&label);
+        let fits = label_cells + rate_w + amount_section_w + pct_gap + pct_cells <= pct_col;
+        // A figure a status line reading dated carries its own age, closed onto
+        // the eyebrow as ` · read <age>`. It gives way WHOLE once the eyebrow's
+        // line cannot hold it — never cut, never pushing the `%` off its
+        // column — so every other cell stays where it stood.
+        let read_text = self.read_at.map(|at| format!("read {}", relative_age(at)));
+        let read_cells = read_text
+            .as_ref()
+            .map_or(0, |text| " · ".chars().count() + grapheme_cells(text));
+        let eyebrow_w = label_cells
+            + rate_only_w
+            + if eta_text.is_some() && !moved_estimate {
+                eta_w
+            } else {
+                0
+            }
+            + if fits {
+                amount_section_w + pct_gap + pct_cells
+            } else {
+                0
+            };
+        let read_text = read_text.filter(|_| eyebrow_w + read_cells <= pct_col);
+        let read_w = if read_text.is_some() { read_cells } else { 0 };
         let header_pad = pct_col
             .saturating_sub(label_cells)
             .saturating_sub(rate_w)
+            .saturating_sub(read_w)
             .saturating_sub(amount_section_w)
             .saturating_sub(pct_cells);
 
@@ -1237,6 +1266,10 @@ impl Stat {
             label_spans.push(Span::styled(" · ", theme::faint()));
             label_spans.push(Span::styled(eta, theme::warning()));
         }
+        if let Some(read) = read_text {
+            label_spans.push(Span::styled(" · ", theme::faint()));
+            label_spans.push(Span::styled(read, theme::dim()));
+        }
 
         let pct_span = Span::styled(pct_str, pct_style);
         let mut amount_spans: Vec<Span<'static>> = Vec::new();
@@ -1251,7 +1284,6 @@ impl Stat {
             amount_spans.push(Span::raw("  "));
         }
 
-        let fits = label_cells + rate_w + amount_section_w + pct_gap + pct_cells <= pct_col;
         let mut out: Vec<Line<'static>> = Vec::new();
         if fits {
             let mut spans = label_spans;
@@ -1371,6 +1403,7 @@ fn make_window_stat(
         reset_secs,
         note: None,
         value: None,
+        read_at: None,
     }
 }
 
@@ -1392,6 +1425,7 @@ fn fmt_credit_amt(sym: &str, v: Option<f64>) -> String {
 
 fn collect_stats(usage: &crate::usage::UsageInfo, reset_fmt: ResetFmt) -> Vec<Stat> {
     let now_secs = now_epoch_secs();
+    let now_ms = crate::usage::now_ms();
     let mut stats: Vec<Stat> = Vec::new();
     // The 5h row STAYS on a plan with no 5h limit: its value names the plan in
     // the figure's place. Any 5h window a stored body still carries under the
@@ -1409,6 +1443,7 @@ fn collect_stats(usage: &crate::usage::UsageInfo, reset_fmt: ResetFmt) -> Vec<St
             reset_secs: None,
             note: None,
             value: Some(NO_FIVE_HOUR_LIMIT),
+            read_at: None,
         });
     }
     for (label, w) in usage.windows() {
@@ -1429,7 +1464,7 @@ fn collect_stats(usage: &crate::usage::UsageInfo, reset_fmt: ResetFmt) -> Vec<St
         // OAuth paths compute ungated here; the 5h recent-burn rate is filled
         // later from history (overwriting whatever `make_window_stat` set), and
         // the show_estimates / show_pace gates are applied by the caller.
-        stats.push(make_window_stat(
+        let mut stat = make_window_stat(
             label,
             w.utilization,
             w.resets_at.as_deref(),
@@ -1440,7 +1475,18 @@ fn collect_stats(usage: &crate::usage::UsageInfo, reset_fmt: ResetFmt) -> Vec<St
                 show_estimates: true,
                 show_pace: true,
             },
-        ));
+        );
+        // The figure's own read, when a status line reading dated it after the
+        // poll that produced the body; a poll-read figure carries no age, and
+        // neither does a stamp ahead of the clock, which proves the clock
+        // moved (the bounds every published feed applies).
+        stat.read_at = match label {
+            LABEL_5H => usage.five_hour_read_at,
+            LABEL_7D => usage.seven_day_read_at,
+            _ => None,
+        }
+        .filter(|at| *at <= now_ms && usage.fetched_at.is_none_or(|poll| poll < *at));
+        stats.push(stat);
     }
     // `spend` is the newer, correctly-typed view of the same credit cap; while
     // its billing is ON, the legacy `extra_usage` bar would just duplicate it.
@@ -1480,6 +1526,7 @@ fn collect_stats(usage: &crate::usage::UsageInfo, reset_fmt: ResetFmt) -> Vec<St
             reset_secs: None,
             note: None,
             value: None,
+            read_at: None,
         });
     }
     // Per-period extra-credit breakdowns (`daily`/`weekly`) — shape
@@ -1523,6 +1570,7 @@ fn collect_stats(usage: &crate::usage::UsageInfo, reset_fmt: ResetFmt) -> Vec<St
                 reset_secs: None,
                 note: None,
                 value: None,
+                read_at: None,
             });
         }
     }
@@ -1555,6 +1603,7 @@ fn collect_stats(usage: &crate::usage::UsageInfo, reset_fmt: ResetFmt) -> Vec<St
                 reset_secs: None,
                 note: None,
                 value: None,
+                read_at: None,
             });
         } else if spend.is_visible() {
             // Billing is off but the wire left a stale cap behind; render only a
@@ -1571,6 +1620,7 @@ fn collect_stats(usage: &crate::usage::UsageInfo, reset_fmt: ResetFmt) -> Vec<St
                 reset_secs: None,
                 note: Some("billing off"),
                 value: None,
+                read_at: None,
             });
         }
     }

@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::format::{format_pct, humanize_span, local_stamp, plural};
 use crate::providers::ThirdPartyStats;
 use crate::runtime::LinkProbe;
-use crate::usage::{humanize_duration, iso_to_epoch_secs, now_epoch_secs};
+use crate::usage::{LABEL_5H, LABEL_7D, humanize_duration, iso_to_epoch_secs, now_epoch_secs};
 use crate::which::SessionAuth;
 
 /// Per-profile snapshot fed to [`instructions_block`]: stable identity (name,
@@ -916,7 +916,57 @@ fn age_clause(v: &Value) -> String {
 /// date an unknown (owner ruling 2026-09-08: date the unknowns, so a reader
 /// can tell how stale the unknown is) — the same split
 /// [`live_usage_prose`]'s all-lapsed arm implements.
+///
+/// An OAuth window list groups its figures by their own read
+/// (`windows[].read_at`) for a caller that dates its figures
+/// ([`FigureAges::Dated`], the quota prose and a running check's line):
+/// figures sharing one read carry one ` (cached <age>)` after the last of
+/// them, groups are joined by `; `, a list whose figures share one read
+/// prints the one clause this function gave it before — dated by that
+/// group's own read, which an older fetch-only figure in the payload does not
+/// move — and a row nothing dates takes the payload's own age, so a body an
+/// older clauth wrote (no `fetched_at`) under a later status line reading
+/// still dates the rows that reading read. A caller that prints no age — the
+/// roster, whose reply spends no tokens on one age for a cache generation's
+/// rows — keeps the bare line whatever its rows carry
+/// ([`FigureAges::Omitted`]). In the grouped form the account's `stale`
+/// verdict stays: it rides the clause of the group holding the older of the
+/// PUBLISHED 5h and 7d rows, the pair the age arm judges, as
+/// ` (cached <age>, stale)`, and no other group repeats it; when neither pair
+/// row is published (a lapsed window dropped) the oldest group carries it,
+/// and a pair published but dated nowhere falls back to the one-read line,
+/// verdict included.
 fn windows_prose(windows: &Value) -> String {
+    windows_prose_for(windows, FigureAges::Dated, now_epoch_secs())
+}
+
+/// [`windows_prose`] with the clock its ages and its future-stamp guard read
+/// spelled by the caller, so a test pins the exact boundary instant instead of
+/// racing the wall clock.
+#[cfg(test)]
+fn windows_prose_at(windows: &Value, now: i64) -> String {
+    windows_prose_for(windows, FigureAges::Dated, now)
+}
+
+/// The roster's spelling of [`windows_prose`]: a row of the `profiles` reply
+/// or the session-start roster, which dates no figure.
+fn roster_windows_prose(windows: &Value) -> String {
+    windows_prose_for(windows, FigureAges::Omitted, now_epoch_secs())
+}
+
+/// Whether a caller dates its figures. Caller-keyed, never payload-keyed: the
+/// roster's rows carry their own reads while its reply spends no tokens on an
+/// age, so no payload key can tell the two callers apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FigureAges {
+    /// The quota prose and a running check's line: figures group by each
+    /// row's own read, and a row nothing dates takes the payload's age.
+    Dated,
+    /// The roster: the bare line, verdict included, byte for byte.
+    Omitted,
+}
+
+fn windows_prose_for(windows: &Value, ages: FigureAges, now: i64) -> String {
     match windows.get("kind").and_then(Value::as_str) {
         Some("third_party") => {
             let Some(figure) = windows
@@ -963,7 +1013,11 @@ fn windows_prose(windows: &Value) -> String {
             if ws.is_empty() {
                 return format!("usage unknown{}", age_clause(windows));
             }
-            let mut out = ws
+            // Each figure beside the read that produced it: a row carries its
+            // own `read_at`, so a list holding two generations dates each
+            // group by its own read rather than lending the stalest figure's
+            // age to figures a status line reading refreshed.
+            let rows: Vec<(String, Option<i64>)> = ws
                 .iter()
                 .map(|w| {
                     let label = w.get("label").and_then(Value::as_str).unwrap_or("unknown");
@@ -974,7 +1028,7 @@ fn windows_prose(windows: &Value) -> String {
                         .and_then(Value::as_str)
                         .and_then(iso_to_epoch_secs)
                     {
-                        let remaining = epoch - now_epoch_secs();
+                        let remaining = epoch - now;
                         // A reset already past is a stale reading `freshness_clause`
                         // marks; `resets at <past> · now` would claim a reset that
                         // already happened and a false countdown, so drop it.
@@ -985,12 +1039,132 @@ fn windows_prose(windows: &Value) -> String {
                             s.push_str(&format!(" (resets at {stamp} · {countdown})"));
                         }
                     }
-                    s
+                    let at = w
+                        .get("read_at")
+                        .and_then(Value::as_str)
+                        .and_then(iso_to_epoch_secs);
+                    (s, at)
+                })
+                .collect();
+            let flat = |rows: &[(String, Option<i64>)]| {
+                rows.iter()
+                    .map(|(text, _)| text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            // A caller that prints no age keeps today's bare line, its rows'
+            // own reads notwithstanding: the caller, never the payload, decides
+            // whether figures are dated.
+            if ages == FigureAges::Omitted {
+                let mut out = flat(&rows);
+                out.push_str(&freshness_clause(windows));
+                return out;
+            }
+            // A row nothing dates takes the payload's own age: the body read it
+            // with its fetch, so a body an older clauth wrote (no `fetched_at`)
+            // leaves only the rows a status line reading dated.
+            let payload_epoch = windows
+                .get("fetched_secs_ago")
+                .and_then(Value::as_u64)
+                .and_then(|secs| now.checked_sub(i64::try_from(secs).ok()?));
+            // A stamp ahead of the clock proves the clock moved, not that the
+            // figure was read now: it is undated, as every published reader
+            // treats it, and the row takes the payload's age instead.
+            let dated = |at: Option<i64>| at.filter(|at| *at <= now).or(payload_epoch);
+            let mut groups: Vec<(Option<i64>, Vec<&str>)> = Vec::new();
+            for (text, at) in &rows {
+                let key = dated(*at);
+                match groups.iter_mut().find(|(stamp, _)| *stamp == key) {
+                    Some((_, texts)) => texts.push(text.as_str()),
+                    None => groups.push((key, vec![text.as_str()])),
+                }
+            }
+            let stale = windows
+                .get("stale")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            // The verdict rides the group holding the older of the PUBLISHED
+            // 5h/7d rows: a lapsed window's row drops from the array, so a
+            // read it no longer publishes cannot decide. When neither pair row
+            // is published, the oldest group carries it.
+            let pair_published = ws.iter().any(|w| {
+                matches!(
+                    w.get("label").and_then(Value::as_str),
+                    Some(LABEL_5H | LABEL_7D)
+                )
+            });
+            let deciding = stale
+                .then(|| {
+                    ws.iter()
+                        .filter(|w| {
+                            matches!(
+                                w.get("label").and_then(Value::as_str),
+                                Some(LABEL_5H | LABEL_7D)
+                            )
+                        })
+                        .filter_map(|w| {
+                            dated(
+                                w.get("read_at")
+                                    .and_then(Value::as_str)
+                                    .and_then(iso_to_epoch_secs),
+                            )
+                        })
+                        .min()
+                })
+                .flatten();
+            let verdict_at = deciding.or_else(|| {
+                (stale && !pair_published)
+                    .then(|| groups.iter().filter_map(|(at, _)| *at).min())
+                    .flatten()
+            });
+            // A pair published but dated nowhere (a stamp ahead of the clock)
+            // has no clause to carry the verdict, and the line keeps today's
+            // spelling so the verdict never vanishes.
+            if stale && verdict_at.is_none() {
+                let mut out = flat(&rows);
+                out.push_str(&freshness_clause(windows));
+                return out;
+            }
+            // The group's own read dates its figures: the payload's top-level
+            // age is its STALEST figure's, which an older per-model or
+            // extra-usage figure makes younger than this group's read. An
+            // all-undated group keeps the body's own spelling, the verdict
+            // included.
+            if let [(at, texts)] = groups.as_slice() {
+                let mut out = texts.join(", ");
+                match at {
+                    Some(epoch) => {
+                        let age = u64::try_from(now.saturating_sub(*epoch)).unwrap_or(0);
+                        let verdict = if verdict_at == Some(*epoch) {
+                            ", stale"
+                        } else {
+                            ""
+                        };
+                        out = format!("{out} (cached {}{verdict})", cached_when(age));
+                    }
+                    None => out.push_str(&freshness_clause(windows)),
+                }
+                return out;
+            }
+            groups
+                .iter()
+                .map(|(at, texts)| {
+                    let body = texts.join(", ");
+                    match at {
+                        Some(epoch) => {
+                            let age = u64::try_from(now.saturating_sub(*epoch)).unwrap_or(0);
+                            let verdict = if verdict_at == Some(*epoch) {
+                                ", stale"
+                            } else {
+                                ""
+                            };
+                            format!("{body} (cached {}{verdict})", cached_when(age))
+                        }
+                        None => body,
+                    }
                 })
                 .collect::<Vec<_>>()
-                .join(", ");
-            out.push_str(&freshness_clause(windows));
-            out
+                .join("; ")
         }
         _ => "usage unknown".to_string(),
     }
@@ -1114,7 +1288,7 @@ fn profile_line(row: &Value) -> String {
         name,
         if active { " (global active)" } else { "" },
         bracket.join(", "),
-        windows_prose(&row["windows"]),
+        roster_windows_prose(&row["windows"]),
     );
 
     // A null tier is structural for an account whose usage lives in the
@@ -2086,6 +2260,13 @@ pub(crate) fn monitor_job_prose(p: &Value) -> String {
 /// special-case. A deadline countdown renders only where an OLD record still
 /// carries one; a new record simply omits it.
 pub(super) fn running_status_prose(p: &Value) -> String {
+    running_status_prose_at(p, now_epoch_secs())
+}
+
+/// [`running_status_prose`] with the clock its quota clause dates spelled by
+/// the caller, so a test pins the instant it asserts instead of racing the
+/// wall clock.
+pub(super) fn running_status_prose_at(p: &Value, now: i64) -> String {
     let job_id = p.get("job_id").and_then(Value::as_str).unwrap_or("unknown");
     let status = p.get("status").and_then(Value::as_str).unwrap_or("unknown");
     let elapsed = p
@@ -2108,7 +2289,8 @@ pub(super) fn running_status_prose(p: &Value) -> String {
         out.push_str(&format!(", wall-kill in {secs}s"));
     }
     if let Some(q) = p.get("quota") {
-        out.push_str(&format!("; quota: {}", windows_prose(q)));
+        let quota = windows_prose_for(q, FigureAges::Dated, now);
+        out = format!("{out}; quota: {quota}");
     }
     // Its own line, quoted: this is the delegate's words rather than clauth's
     // report about it. Escaped, because those words are ANOTHER account's model

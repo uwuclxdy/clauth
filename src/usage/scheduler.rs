@@ -2072,6 +2072,10 @@ fn fetch_with_rotation_inner<'g>(
 }
 
 /// One profile's fetch result, carried back to update shared state.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is one independent fact about the attempt the landing reads, not state"
+)]
 struct FetchOutcome {
     name: ProfileName,
     info: Option<UsageInfo>,
@@ -2128,6 +2132,10 @@ struct FetchOutcome {
     /// The `/profile` ride-along re-anchored the stored login to another account
     /// (A→B): the drain forgets the old account's memory after the hold.
     reanchored: bool,
+    /// A status line reading ([`super::observed`]): [`apply_outcome_flagged`]
+    /// folds it into the stored body, dating the windows it reads by the
+    /// reading, and leaves the poll's status, streaks and cadence alone.
+    tap: Option<super::observed::Spooled>,
 }
 
 impl FetchOutcome {
@@ -2151,6 +2159,16 @@ impl FetchOutcome {
             profile_wanted: false,
             profile_attempt_at: None,
             reanchored: false,
+            tap: None,
+        }
+    }
+
+    /// A status line reading a Claude Code session took off its own reply.
+    fn tapped(name: &ProfileName, reading: super::observed::Spooled) -> Self {
+        Self {
+            info: None,
+            tap: Some(reading),
+            ..Self::live(name, UsageInfo::default(), None)
         }
     }
 
@@ -2218,6 +2236,7 @@ impl FetchOutcome {
             profile_wanted: false,
             profile_attempt_at: None,
             reanchored: false,
+            tap: None,
         }
     }
 
@@ -3566,7 +3585,8 @@ fn apply_outcome_to(state: &SchedulerState, outcome: FetchOutcome) -> Option<Epo
 /// `None`, checked inside the section-1 hold (the next holder's landings take
 /// the same flock) and again before section 2. `member` is the profile's
 /// member, for a credit refusal's reset clear; `None` for a name no profile
-/// holds.
+/// holds. A status line reading ([`FetchOutcome::tapped`]) stamps no cadence
+/// and returns `None`.
 #[allow(clippy::too_many_arguments)]
 fn apply_outcome_flagged(
     outcome: FetchOutcome,
@@ -3604,9 +3624,9 @@ fn apply_outcome_flagged(
     // The sample this outcome replaces, cloned out under a short lock that is
     // released before either disk write below. Read once and shared by both
     // consumers — the live-window preservation and the history sample — so the
-    // store is never locked twice for the same value. Only the Fresh-with-body
-    // path has a consumer, so the lock is not taken at all otherwise.
-    let prev: Option<UsageInfo> = if is_fresh && outcome.info.is_some() {
+    // store is never locked twice for the same value. Only a fresh body or a
+    // status line reading has a consumer, so the lock is not taken otherwise.
+    let prev: Option<UsageInfo> = if is_fresh && (outcome.info.is_some() || outcome.tap.is_some()) {
         store
             .lock()
             .ok()
@@ -3653,6 +3673,16 @@ fn apply_outcome_flagged(
         // above keeps whatever stamp the loaded snapshot already carried.
         info.fetched_at = Some(now.as_millis());
         info
+    });
+    // A status line reading merges into the body it replaces, dating the
+    // windows it reads by its reply; one no newer than either window's own
+    // read lands no reading at all. One that lands marks the body as kept
+    // current since the running 429 streak began.
+    let merged = merged.or_else(|| {
+        let reading = outcome.tap.as_ref()?;
+        let mut info = super::observed::land_on(prev.as_ref(), reading, now_epoch_secs())?;
+        info.tapped_in_streak = true;
+        Some(info)
     });
 
     // The weekly-reset re-test mark: a fresh body whose aggregate 7d window
@@ -3745,7 +3775,20 @@ fn apply_outcome_flagged(
                     write_profile_cache_for(Harness::Claude, &outcome.name, USAGE_CACHE_FILE, info);
                 }
                 if is_fresh && let Some(info) = merged.as_ref() {
-                    crate::profile::append_usage_sample(&outcome.name, prev.as_ref(), info);
+                    // A landed status line reading is sampled at the reply it
+                    // came off, never at the drain: a spool drained late would
+                    // otherwise stamp old figures at now and skew the burn rate.
+                    match outcome.tap.as_ref() {
+                        Some(reading) => crate::profile::append_usage_sample_at(
+                            &outcome.name,
+                            prev.as_ref(),
+                            info,
+                            reading.seen_at_ms,
+                        ),
+                        None => {
+                            crate::profile::append_usage_sample(&outcome.name, prev.as_ref(), info)
+                        }
+                    }
                 }
                 if outcome.profile_wanted
                     && let Some(at) = outcome.profile_attempt_at
@@ -3836,6 +3879,12 @@ fn apply_outcome_flagged(
         crate::profile_cache::clear_credit_refusal_flagged(&outcome.name, reset, timed_out, lease);
     }
 
+    // A status line reading rides on top of polling: the poll's status, 429
+    // streak, backoff and countdown are the `/usage` and probe legs' alone.
+    if outcome.tap.is_some() {
+        return None;
+    }
+
     // Server-directed deferral: a 429's `retry-after` lands the next slot on
     // `now + retry_after` (capped); a 429 with no hint backs off exponentially by
     // the consecutive-429 count; everything else keeps the cadence. Live fetches
@@ -3848,6 +3897,17 @@ fn apply_outcome_flagged(
         outcome.refresh_failed,
         outcome.fetch_failed,
     );
+    // The 429 that begins a streak ends what earlier status line landings
+    // said: past the stuck line, only a reading landed since the running
+    // streak began keeps the figures current. A streak mark, not a reading,
+    // so it moves whatever the identity compare said.
+    if rate_limited
+        && counts.rate_limit == 1
+        && let Ok(mut s) = store.lock()
+        && let Some(info) = s.get_mut(outcome.name.as_str())
+    {
+        info.tapped_in_streak = false;
+    }
     let defer = next_slot_deferral(
         rate_limited,
         outcome.retry_after,
@@ -3887,6 +3947,123 @@ fn apply_outcome_flagged(
     }
 
     Some(stamped)
+}
+
+/// An account the status line spool drains for: an entry on this tick's OAuth
+/// or usage probe work list, with the identity and epoch the tick's partition
+/// captured for it, so a reading lands under the same compare a poll of the
+/// account would.
+struct TapOwner {
+    name: ProfileName,
+    identity: crate::usage::OAuthIdentity,
+    epoch_at_spawn: u64,
+    auto_start: bool,
+}
+
+/// The work-list accounts whose spools [`drain_statusline_spool`] drains, one
+/// per name. A probe's verdict-only retry rides beside its pair's own entry.
+fn tap_owners(oauth: &[TokenEntry], probe: &[ProbeEntry]) -> Vec<TapOwner> {
+    let mut seen = HashSet::new();
+    oauth
+        .iter()
+        .map(|e| TapOwner {
+            name: e.name.clone(),
+            identity: e.oauth_identity.clone(),
+            epoch_at_spawn: e.epoch_at_spawn,
+            auto_start: e.auto_start,
+        })
+        .chain(probe.iter().filter(|e| !e.verdict_only).map(|e| TapOwner {
+            name: e.name.clone(),
+            identity: e.identity.clone(),
+            epoch_at_spawn: e.epoch_at_spawn,
+            auto_start: false,
+        }))
+        .filter(|owner| seen.insert(owner.name.clone()))
+        .collect()
+}
+
+/// The plight [`drain_statusline_spool`] logs once per account: a landed
+/// reading whose spool file will not go.
+const SPOOL_REMOVE_PLIGHT: &str = "status line spool removal";
+
+/// Land every spooled status line reading of `owners`, oldest first, through
+/// the usage probe's own landing ([`apply_outcome_flagged`]), then remove its
+/// file. A reading's file stays for the next tick once the lease is spent or
+/// a landing hold of this tick timed out. Each landing that moves a 5h or 7d
+/// figure is logged once per figure reached.
+fn drain_statusline_spool(
+    state: &SchedulerState,
+    owners: &[TapOwner],
+    interval_ms: u64,
+    timed_out: Option<&AtomicBool>,
+    lease: Option<LeaseTicket<'_>>,
+) {
+    let held_off =
+        || !lease_is_current(lease) || timed_out.is_some_and(|f| f.load(Ordering::Relaxed));
+    for owner in owners {
+        let spooled = super::observed::spooled(&owner.name);
+        if spooled.is_empty() {
+            continue;
+        }
+        let member = state
+            .config
+            .lock()
+            .ok()
+            .and_then(|c| crate::fallback::reset_member_of(&c, &owner.name));
+        let figures = || {
+            let store = state.store.lock().ok();
+            super::observed::figures(store.as_ref().and_then(|s| s.get(owner.name.as_str())))
+        };
+        for (path, reading) in spooled {
+            if held_off() {
+                return;
+            }
+            if let Some(reading) = reading {
+                let before = figures();
+                let mut outcome = FetchOutcome::tapped(&owner.name, reading);
+                outcome.oauth_identity = owner.identity.clone();
+                outcome.epoch_at_spawn = owner.epoch_at_spawn;
+                apply_outcome_flagged(
+                    outcome,
+                    &state.store,
+                    &state.status,
+                    &state.last_fetched,
+                    &state.poll_streaks,
+                    interval_ms,
+                    false,
+                    owner.auto_start,
+                    &state.weekly_reset_kicks,
+                    &state.claude_resets_memo,
+                    timed_out,
+                    lease,
+                    member.as_ref(),
+                );
+                if held_off() {
+                    return;
+                }
+                let after = figures();
+                if before != after && super::observed::first_report(owner.name.as_str(), &after) {
+                    logline!("{}: observed usage moved {before} -> {after}", owner.name);
+                }
+            }
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    crate::codex_auth::clear_plight_warn(owner.name.as_str(), SPOOL_REMOVE_PLIGHT)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    if crate::codex_auth::plight_warn_once(owner.name.as_str(), SPOOL_REMOVE_PLIGHT)
+                    {
+                        logline!(
+                            "clauth: {}: could not remove a landed status line reading {}: {e}",
+                            owner.name,
+                            path.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Optimistically mark a just-kicked profile's 5h window open in the store. A
@@ -4177,7 +4354,7 @@ fn try_seed_cache_status(
     status_override: Option<FetchStatus>,
 ) -> bool {
     let epoch = crate::usage::epoch_value(name, crate::usage::Half::OAuth);
-    let Some((info, clock, fetch_status)) =
+    let Some((mut info, clock, fetch_status)) =
         load_cache_seed(name, interval_ms, now, usage_cache_clock, |n| {
             load_profile_cache::<UsageInfo>(n, USAGE_CACHE_FILE)
         })
@@ -4205,6 +4382,13 @@ fn try_seed_cache_status(
     #[cfg(test)]
     run_seed_hook((SeedPhase::PostCompare, crate::usage::Half::OAuth), name);
     if let Ok(mut s) = store.lock() {
+        // The mark is the account's poll-channel fact, not this body
+        // instance's: a stand-down hydrate reloads the body from the shared
+        // cache, which cannot carry it, while the streak store outlives the
+        // stand-down — so a landing since the streak began must survive too.
+        if let Some(prev) = s.get(name.as_str()) {
+            info.tapped_in_streak = prev.tapped_in_streak;
+        }
         s.insert(name.to_string(), info);
     }
     if plan_only {
@@ -5470,6 +5654,14 @@ fn drain_oauth_completions(
         // the half to the new identity — forgetting again would bump the epoch a
         // second time and discard a valid landing of the rebuilt entry (F14).
         if outcome.reanchored {
+            // The spool file carries no identity of its own, and a reading
+            // spooled before this drain was taken under the login the
+            // re-anchor moved away from: the tick's spool drain, running
+            // after these completions, would land it under the new login.
+            // Dropping it here covers readings that raced in after the
+            // ride-along's own `forget_disk` — one the new login spooled in
+            // the same tick goes too; polling covers it.
+            super::observed::drop_spool(&outcome.name);
             let still_spawn = state
                 .snapshot
                 .lock()
@@ -7639,6 +7831,16 @@ pub(crate) fn tick(state: &SchedulerState) {
     if !ticket.is_current() {
         return;
     }
+    // Status line readings, landed ahead of the scans so a `/usage` 429 does
+    // not blind them.
+    drain_statusline_spool(
+        state,
+        &tap_owners(&oauth_snapshot, &probe_snapshot),
+        interval_ms,
+        Some(timed_out.as_ref()),
+        lease,
+    );
+
     // Auto-switch: evaluate every tick (not only OAuth fetch ticks) so a
     // profile that crossed its threshold is switched immediately, without
     // waiting for the next scheduled fetch. Also checks recovery post-switch-off.
@@ -10589,29 +10791,50 @@ pub(crate) fn decision_fresh_any(
     }
 }
 
-/// True when `name`'s last reading is a **deep-slot stuck** `RateLimited`: the
-/// status is `RateLimited` AND its consecutive-429 streak has passed
-/// [`ACTIVE_CAP_MAX_STREAK`] — the boundary where the active cap stops holding
-/// retries frequent. Past it, a still-`RateLimited` read is genuinely stuck (the
-/// `/usage` throttle window never drained), not a transient blip.
+/// True when a reading is `RateLimited` AND its consecutive-429 streak has
+/// passed [`ACTIVE_CAP_MAX_STREAK`], the boundary where the active cap stops
+/// holding retries frequent: past it, the `/usage` throttle window is not
+/// draining on its own.
 ///
-/// ONE predicate, two consumers, so display and decision cannot drift:
-///   * `scan_auto_switch` distrusts a stuck-RateLimited active — it bypasses the
-///     [`decision_fresh`] gate exactly like an auth-broken active (AUTH-4) so the
-///     walk can rotate away instead of wedging on an account that can never
-///     return `Fresh`. The switch still requires the walk's own last-known
-///     exhaustion gate ([`crate::fallback::next_auto_switch_target`]), so a
-///     throttle artifact with real headroom stays put — only a genuinely spent
-///     stuck active moves.
-///   * `status.json`'s per-profile `stale` flag publishes the same judgment so a
-///     menu-bar reader renders the reading as distrusted, not current truth.
+/// The switch scans read this half alone, through [`reading_is_actionable`]'s
+/// fresh-gate bypass: their question is whether the walk may judge the member,
+/// which stays yes for one whose status line readings landed since its streak
+/// began (a spent one must still move). The feed's distrust and
+/// [`reading_dead_names`] pair it with the landing mark
+/// ([`is_stuck_rate_limited`]).
+fn is_deep_rate_limited(status: FetchStatus, streak: u32) -> bool {
+    matches!(status, FetchStatus::RateLimited) && is_stuck_streak(streak)
+}
+
+/// True when `name`'s last reading is a **deep-slot stuck** `RateLimited`
+/// ([`is_deep_rate_limited`]) that no status line reading has kept current
+/// since its streak began (`tapped_in_streak`, read off the account's body as
+/// [`UsageInfo::tapped_in_streak`]). Such a reading is genuinely stuck, not a
+/// transient blip; a landing since the streak began leaves the streak running
+/// but its figures current.
+///
+/// The DISTRUST judgment, read by the two consumers that question a reading:
+///   * `status.json`'s per-profile `stale` flag publishes it so a menu-bar
+///     reader renders the reading as distrusted, not current truth.
+///   * [`reading_dead_names`] reads a stuck member with no 5h window as one
+///     whose exhaustion evidence can never arrive.
+///
+/// The switch scans read [`is_deep_rate_limited`] alone instead, through
+/// [`reading_is_actionable`]'s fresh-gate bypass: their question is whether the
+/// walk may judge the member, and a landing since its streak began must not
+/// keep a spent one from moving. Two helpers, each judgment with one home, so
+/// neither drifts.
 ///
 /// The `status`+`streak` pair each consumer hands it is OAuth-first with a
 /// third-party fallback (see [`reading_is_actionable`]), so a member with no
-/// OAuth status entry is judged off its third-party reading by both consumers
-/// alike.
-pub(crate) fn is_stuck_rate_limited(status: FetchStatus, streak: u32) -> bool {
-    matches!(status, FetchStatus::RateLimited) && is_stuck_streak(streak)
+/// OAuth status entry is judged off its third-party reading by every consumer
+/// alike; no status line reading lands on that leg.
+pub(crate) fn is_stuck_rate_limited(
+    status: FetchStatus,
+    streak: u32,
+    tapped_in_streak: bool,
+) -> bool {
+    is_deep_rate_limited(status, streak) && !tapped_in_streak
 }
 
 /// Whether a member's last store reading may drive a switch decision.
@@ -10622,11 +10845,14 @@ pub(crate) fn is_stuck_rate_limited(status: FetchStatus, streak: u32) -> bool {
 /// one wedges the scan on it:
 ///   * an auth-broken member (AUTH-4) — its login is dead (observed 2026-07-09);
 ///     the walk never consults its usage.
-///   * a deep-slot stuck `RateLimited` member (the `RateLimited` analogue) — the
-///     `/usage` throttle stayed pinned past the active cap, so no `Fresh` read is
-///     coming. Unlike auth-broken, this one still faces the walk's own last-known
-///     exhaustion gate, so a throttle artifact with headroom stays put and only a
-///     genuinely spent stuck member moves.
+///   * a deep `RateLimited` member ([`is_deep_rate_limited`], the `RateLimited`
+///     analogue) — the `/usage` throttle stayed pinned past the active cap, so no
+///     `Fresh` read is coming. The deep half alone is the gate: a status line
+///     reading landed since the streak began keeps the member current but must
+///     not keep the walk from judging it, so the landing mark
+///     ([`is_stuck_rate_limited`]) plays no part here. Unlike auth-broken, it
+///     still faces the walk's own last-known exhaustion gate, so a member with
+///     headroom stays put and only a genuinely spent one moves.
 ///
 /// ONE predicate for the global active ([`scan_auto_switch`]) and for each
 /// chain-following session's own member ([`scan_session_switches`]): the rule is
@@ -10648,18 +10874,24 @@ fn reading_is_actionable(
     if broken {
         return true;
     }
+    let actionable = |s: FetchStatus, streak: u32| {
+        matches!(s, FetchStatus::Fresh) || is_deep_rate_limited(s, streak)
+    };
+    let third_party_actionable = || {
+        third_party_status
+            .lock()
+            .ok()
+            .and_then(|m| m.get(name.as_str()).copied())
+            .is_some_and(|s| {
+                actionable(s, third_party_rate_limit_streak(third_party_streaks, name))
+            })
+    };
     if third_party {
         // The picker reads this member's windows from the provider store, so
         // its actionable reading is the provider leg's status + streak — never
         // the OAuth leg's, which a hybrid still fetches and which would read
         // Fresh while the provider leg failed.
-        let tp = third_party_status
-            .lock()
-            .ok()
-            .and_then(|m| m.get(name.as_str()).copied());
-        return tp.is_some_and(|s| {
-            is_stuck_rate_limited(s, third_party_rate_limit_streak(third_party_streaks, name))
-        }) || matches!(tp, Some(FetchStatus::Fresh));
+        return third_party_actionable();
     }
     let reading = status
         .lock()
@@ -10668,39 +10900,30 @@ fn reading_is_actionable(
     match reading {
         // OAuth reading first; a hybrid member's OAuth verdict stays
         // authoritative even when the third-party leg disagrees.
-        Some(s) => {
-            is_stuck_rate_limited(s, rate_limit_streak(streaks, name))
-                || matches!(s, FetchStatus::Fresh)
-        }
+        Some(s) => actionable(s, rate_limit_streak(streaks, name)),
         // No OAuth entry (a pure third-party member never enters the OAuth leg):
         // fall back to the third-party reading so it isn't invisible to the scan.
-        None => {
-            let tp = third_party_status
-                .lock()
-                .ok()
-                .and_then(|m| m.get(name.as_str()).copied());
-            tp.is_some_and(|s| {
-                is_stuck_rate_limited(s, third_party_rate_limit_streak(third_party_streaks, name))
-            }) || matches!(tp, Some(FetchStatus::Fresh))
-        }
+        None => third_party_actionable(),
     }
 }
 
 /// Whether a consecutive-failure streak has run deeper than the active row's
 /// retry cap ([`ACTIVE_CAP_MAX_STREAK`]) — the point past which whatever we are
-/// waiting out is not draining on its own. One home for the boundary, so the
-/// daemon's `stale` judgment and the row's red pill can't drift apart.
+/// waiting out is not draining on its own. One home for the boundary the
+/// daemon's `stale` stuck arm and the row's red pill both read (the arm pairs
+/// it with the landing mark, [`is_stuck_rate_limited`]).
 pub(crate) fn is_stuck_streak(streak: u32) -> bool {
     streak > ACTIVE_CAP_MAX_STREAK
 }
 
 /// Members whose usage-reading channel is dead: deep-slot stuck `RateLimited`
-/// ([`is_stuck_rate_limited`]) whose usage-store entry carries no 5h window at
-/// all — windowless or absent, the shape a persistent `/usage` 429 leaves (a
-/// 429 outcome never inserts windows; the plan-only cold fill records at most
-/// the tier). A plan with no 5h limit never qualifies: its channel is not
-/// blind, the window simply does not exist. Filled by both chain-driving scans
-/// beside `kick_rejected`/`fresh` and consulted by the walk as the fourth
+/// ([`is_stuck_rate_limited`], so no status line reading landed since the
+/// streak began) whose usage-store entry carries no 5h window at all —
+/// windowless or absent, the shape a persistent `/usage` 429 leaves (a 429
+/// outcome never inserts windows; the plan-only cold fill records at most the
+/// tier). A plan with no 5h limit never qualifies: its channel is not blind,
+/// the window simply does not exist. Filled by both chain-driving scans beside
+/// `kick_rejected`/`fresh` and consulted by the walk as the fourth
 /// exhaustion-gate bypass: a dead-reading ACTIVE's exhaustion evidence can
 /// never arrive, so the gate must not hold the chain on it (issue #83). A
 /// member holding ANY window — lapsed or headroom — never qualifies: that
@@ -10730,42 +10953,43 @@ pub(crate) fn reading_dead_names(
                 .is_none_or(|i| i.five_hour.is_none() && !i.no_five_hour_limit)
         })
         .collect();
+    let third_party_stuck = |m: &crate::fallback::ChainMember| {
+        third_party_status
+            .lock()
+            .ok()
+            .and_then(|s| s.get(m.name.as_str()).copied())
+            .is_some_and(|s| {
+                is_stuck_rate_limited(
+                    s,
+                    third_party_rate_limit_streak(third_party_streaks, &m.name),
+                    false,
+                )
+            })
+    };
     windowless
         .into_iter()
         .filter(|m| {
             if third_party_names.contains(&m.name) {
                 // The picker reads this member's windows from the provider
                 // store, so its reading channel is the provider leg.
-                return third_party_status
-                    .lock()
-                    .ok()
-                    .and_then(|s| s.get(m.name.as_str()).copied())
-                    .is_some_and(|s| {
-                        is_stuck_rate_limited(
-                            s,
-                            third_party_rate_limit_streak(third_party_streaks, &m.name),
-                        )
-                    });
+                return third_party_stuck(m);
             }
             let reading = status
                 .lock()
                 .ok()
                 .and_then(|s| s.get(m.name.as_str()).copied());
             match reading {
-                Some(s) => is_stuck_rate_limited(s, rate_limit_streak(streaks, &m.name)),
+                Some(s) => is_stuck_rate_limited(
+                    s,
+                    rate_limit_streak(streaks, &m.name),
+                    usage
+                        .get(m.name.as_str())
+                        .is_some_and(|i| i.tapped_in_streak),
+                ),
                 // A pure third-party member has no OAuth status entry: fall back
                 // to the third-party reading so a stuck windowless one is still
                 // flagged dead, mirroring `reading_is_actionable`'s fallback.
-                None => third_party_status
-                    .lock()
-                    .ok()
-                    .and_then(|s| s.get(m.name.as_str()).copied())
-                    .is_some_and(|s| {
-                        is_stuck_rate_limited(
-                            s,
-                            third_party_rate_limit_streak(third_party_streaks, &m.name),
-                        )
-                    }),
+                None => third_party_stuck(m),
             }
         })
         .map(|m| m.name.clone())
@@ -10879,6 +11103,23 @@ pub(crate) fn fill_chain_snapshot_stores(
         .map(|m| m.name.clone())
         .collect();
     usage
+}
+
+/// The last "capped active held" line, so the scan logs a held switch once
+/// per change of reason rather than on every tick.
+static CAPPED_ACTIVE_HELD: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Log why the scan left an active at its weekly cap in place, once per
+/// distinct reason. A leaf lock, taken with no other held.
+fn note_capped_active_held(line: &str) {
+    let Ok(mut last) = CAPPED_ACTIVE_HELD.lock() else {
+        return;
+    };
+    if *last != line {
+        line.clone_into(&mut last);
+        drop(last);
+        logline!("{line}");
+    }
 }
 
 /// [`scan_auto_switch_leased`] outside a fetch tick: no lease ticket.
@@ -11077,6 +11318,13 @@ fn scan_auto_switch_leased(
     // keep it from wedging the scan, live in `reading_is_actionable` — shared with
     // the per-session leg, which applies it to each session's own member.
     let active_broken = snapshot.broken.iter().any(|b| b == &snapshot.active);
+    let active_capped = usage.get(snapshot.active.as_str()).is_some_and(|info| {
+        crate::fallback::weekly_blocked_info(
+            info,
+            now_epoch_secs(),
+            crate::fallback::WEEKLY_HARD_BLOCK_PCT,
+        )
+    });
     if !reading_is_actionable(
         active_broken,
         status,
@@ -11086,10 +11334,20 @@ fn scan_auto_switch_leased(
         third_party_names.contains(&snapshot.active),
         &snapshot.active.clone(),
     ) {
+        if active_capped {
+            note_capped_active_held(&format!(
+                "{}: at its weekly cap, but the reading is not actionable (status {:?}); no switch",
+                snapshot.active,
+                status
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(snapshot.active.as_str()).copied()),
+            ));
+        }
         return;
     }
 
-    match crate::fallback::next_auto_switch_decision_with_usage(
+    let decision = crate::fallback::next_auto_switch_decision_with_usage(
         &snapshot,
         &without_snapshot,
         &usage,
@@ -11097,7 +11355,14 @@ fn scan_auto_switch_leased(
         crate::fallback::ActiveBurnRate::FromDisk,
         false,
         false,
-    ) {
+    );
+    if active_capped && decision.is_none() {
+        note_capped_active_held(&format!(
+            "{}: at its weekly cap, but the walk found no member to switch to",
+            snapshot.active
+        ));
+    }
+    match decision {
         Some(crate::fallback::AutoSwitchDecision {
             action: crate::fallback::SwitchAction::To(name),
             key_rejection_necessary,

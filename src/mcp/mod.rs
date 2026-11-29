@@ -243,6 +243,14 @@ fn quota_payload(name: &ProfileName) -> serde_json::Value {
     dated_windows_payload(&profile_windows_for(name))
 }
 
+/// [`quota_payload`] with the clock that dates its rows and chooses their
+/// per-row fallback spelled by the caller, so a test pins the instant its
+/// prose asserts instead of racing the wall clock.
+#[cfg(test)]
+fn quota_payload_at(name: &ProfileName, now: u64) -> serde_json::Value {
+    dated_windows_payload(&crate::profile_json::profile_windows_for_at(name, now))
+}
+
 /// The `models` payload for a row the CALL NAMED — a `names` filter or the
 /// session scope. The unfiltered roster never carries it, so its rows stay
 /// byte-identical, and only a reply that names the account shows which model
@@ -584,7 +592,20 @@ fn live_usage_json(profile: Option<&str>, windows: Option<&ProfileWindows>) -> s
     // The two shares an OAuth reader acts on directly, beside the window array
     // they were read from: this clause is a footer rather than a table, and 5h/7d
     // are the pools every other such figure in clauth refers to.
-    if let ProfileWindows::Oauth { usage, .. } = windows {
+    if let ProfileWindows::Oauth {
+        usage, chain_age, ..
+    } = windows
+    {
+        // The clause shows the 5h and 7d figures alone, so it dates them by
+        // their own read, not by the stalest figure the full payload dates.
+        match chain_age.secs() {
+            Some(age) => payload["fetched_secs_ago"] = serde_json::json!(age),
+            None => {
+                if let Some(object) = payload.as_object_mut() {
+                    object.remove("fetched_secs_ago");
+                }
+            }
+        }
         let usage = usage.as_deref();
         // The same liveness the published `windows` array filters on (#74):
         // a lapsed share reads `null` beside the row that already dropped, so
