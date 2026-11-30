@@ -2397,6 +2397,7 @@ pub(crate) fn start_walk(
             crate::profile_json::ProfileWindows::Oauth {
                 usage: None,
                 age: crate::profile_json::OauthAge::Absent,
+                chain_age: crate::profile_json::OauthAge::Absent,
             }
         } else {
             crate::profile_json::profile_windows(profile)
@@ -2408,7 +2409,9 @@ pub(crate) fn start_walk(
             _ => None,
         };
         let (usage, age) = match &windows {
-            crate::profile_json::ProfileWindows::Oauth { usage, age } => (usage.as_deref(), *age),
+            crate::profile_json::ProfileWindows::Oauth { usage, age, .. } => {
+                (usage.as_deref(), *age)
+            }
             crate::profile_json::ProfileWindows::ThirdParty { age_secs, .. } => (
                 third_party_usage.as_ref(),
                 match age_secs {
@@ -2893,8 +2896,9 @@ pub(crate) fn picked_usage(
 }
 
 /// The reading a chain-move log line reports for `profile`, paired with how long
-/// ago it was read. An OAuth account's age is its fetch stamp
-/// ([`crate::profile_json::oauth_age`]); a third-party account's is the write
+/// ago it was read. An OAuth account's age is its 5h and 7d figures' read, the
+/// figures the line reports ([`crate::profile_json::oauth_chain_age`]); a
+/// third-party account's is the write
 /// time of the cache file its figures land in, the clock
 /// [`crate::profile_json::ProfileWindows`] dates it by. `None` when nothing dates
 /// the reading. Only the half the account's figures come from is locked, once
@@ -2903,6 +2907,18 @@ pub(crate) fn picked_reading(
     profile: &Profile,
     store: &UsageStore,
     third_party_store: &ThirdPartyUsageStore,
+) -> (Option<UsageInfo>, Option<u64>) {
+    picked_reading_at(profile, store, third_party_store, crate::usage::now_ms())
+}
+
+/// [`picked_reading`] with the clock that dates the OAuth reading spelled by
+/// the caller, so a test pins the age it asserts instead of racing the wall
+/// clock.
+pub(crate) fn picked_reading_at(
+    profile: &Profile,
+    store: &UsageStore,
+    third_party_store: &ThirdPartyUsageStore,
+    now_ms: u64,
 ) -> (Option<UsageInfo>, Option<u64>) {
     let name = profile.name.as_str();
     if profile.usage_cache_is_third_party() {
@@ -2920,8 +2936,7 @@ pub(crate) fn picked_reading(
             .lock()
             .ok()
             .and_then(|s| picked_usage(false, s.get(name), None));
-        let age_secs =
-            crate::profile_json::oauth_age(usage.as_ref(), crate::usage::now_ms()).secs();
+        let age_secs = crate::profile_json::oauth_chain_age(usage.as_ref(), now_ms).secs();
         (usage, age_secs)
     }
 }

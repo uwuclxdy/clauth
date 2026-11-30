@@ -187,7 +187,11 @@ pub(crate) enum ProfileWindows {
     /// this type is returned by value on every reply.
     Oauth {
         usage: Option<Box<UsageInfo>>,
+        /// The stalest figure's age, the one a surface shows.
         age: OauthAge,
+        /// The 5h and 7d figures' age ([`oauth_chain_age`]), what
+        /// [`ProfileWindows::stale`] and [`ProfileWindows::fresh`] decide on.
+        chain_age: OauthAge,
     },
     /// A third-party account. The 5h/7d pool is not this account's pool at all,
     /// so that window is structurally none; its provider's own cached stats are
@@ -220,9 +224,10 @@ pub(crate) enum ProfileWindows {
 /// stale cue and the MCP payloads all derive from this, so no two of them can
 /// answer differently about the same file.
 ///
-/// The stamp rides in the BODY ([`UsageInfo::fetched_at`], written only by a
-/// live fetch outcome), never on the file. A plan-only cache rewrite touches the
-/// mtime without producing a new reading, and dating off mtime let exactly that
+/// The stamps ride in the BODY ([`UsageInfo::fetched_at`], written only by a
+/// live fetch outcome, and the 5h and 7d read times a status line reading
+/// writes), never on the file. A plan-only cache rewrite touches the mtime
+/// without producing a new reading, and dating off mtime let exactly that
 /// rewrite re-age a figure nothing had re-fetched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OauthAge {
@@ -234,7 +239,7 @@ pub(crate) enum OauthAge {
     /// VISIBLE and read stale, because a figure of unknown age is the one a
     /// reader must discount hardest.
     Undated,
-    /// Milliseconds since the fetch that produced these figures. Carried in
+    /// Milliseconds since the read that produced these figures. Carried in
     /// the unit `is_stale` compares in, so the verdict flips on the exact
     /// threshold instant rather than up to a second late (the pre-R10 shape
     /// divided to seconds here and multiplied back there).
@@ -270,14 +275,31 @@ impl OauthAge {
     }
 }
 
-/// Classify an OAuth account's cached body against `now_ms`. `usage` is what the
-/// production reader returned, so an absent file and an unreadable one both
-/// arrive here as `None`.
+/// Classify an OAuth account's cached body against `now_ms` by its stalest
+/// figure ([`UsageInfo::oldest_read_at`]). `usage` is what the production
+/// reader returned, so an absent file and an unreadable one both arrive here
+/// as `None`.
 pub(crate) fn oauth_age(usage: Option<&UsageInfo>, now_ms: u64) -> OauthAge {
+    age_of(usage, now_ms, UsageInfo::oldest_read_at)
+}
+
+/// [`oauth_age`] by the 5h and 7d figures alone ([`UsageInfo::chain_read_at`]):
+/// the age the staleness verdict, the switch walks and a surface showing only
+/// those two figures read, so a status line reading keeping them current keeps
+/// the account current whatever the last fetch's age.
+pub(crate) fn oauth_chain_age(usage: Option<&UsageInfo>, now_ms: u64) -> OauthAge {
+    age_of(usage, now_ms, UsageInfo::chain_read_at)
+}
+
+fn age_of(
+    usage: Option<&UsageInfo>,
+    now_ms: u64,
+    read_at: fn(&UsageInfo) -> Option<u64>,
+) -> OauthAge {
     let Some(usage) = usage else {
         return OauthAge::Absent;
     };
-    match usage.fetched_at {
+    match read_at(usage) {
         Some(at) => now_ms
             .checked_sub(at)
             .map_or(OauthAge::Undated, OauthAge::Dated),
@@ -286,7 +308,7 @@ pub(crate) fn oauth_age(usage: Option<&UsageInfo>, now_ms: u64) -> OauthAge {
 }
 
 impl ProfileWindows {
-    /// How long ago the fetch behind these figures ran. `None` when nothing
+    /// How long ago the stalest of these figures was read. `None` when nothing
     /// dates them, which is a separate question from [`Self::stale`].
     pub(crate) fn age_secs(&self) -> Option<u64> {
         match self {
@@ -296,10 +318,13 @@ impl ProfileWindows {
     }
 
     /// Whether these figures are past [`STALE_AFTER_MS`], or carry no age to
-    /// judge against it.
+    /// judge against it. An OAuth reading is judged by its 5h and 7d figures'
+    /// read, so status line readings keep it current past its fetch's age.
     pub(crate) fn stale(&self) -> bool {
         match self {
-            Self::Oauth { age, usage } => age.is_stale(
+            Self::Oauth {
+                chain_age, usage, ..
+            } => chain_age.is_stale(
                 STALE_AFTER_MS,
                 usage.as_ref().is_some_and(|u| publishes_a_live_window(u)),
             ),
@@ -327,11 +352,12 @@ impl ProfileWindows {
     /// [`STALE_AFTER_MS`] — pass one of the start walk's freshness PREFERENCE.
     /// Stricter than [`Self::stale`] on purpose: an absent or undated reading
     /// says nothing trustworthy, so it is not fresh even though `stale` may be
-    /// false for it. A proxy copy is judged by its chain windows' date, the
-    /// figures the walk acts on, never a stale display figure beside them.
+    /// false for it. A proxy copy is judged by its chain windows' date, and an
+    /// OAuth reading by its 5h and 7d figures' read: the figures the walk acts
+    /// on, never a stale display figure beside them.
     pub(crate) fn fresh(&self) -> bool {
         match self {
-            Self::Oauth { age, .. } => match age {
+            Self::Oauth { chain_age, .. } => match chain_age {
                 OauthAge::Dated(ms) => *ms <= STALE_AFTER_MS,
                 OauthAge::Absent | OauthAge::Undated => false,
             },
@@ -349,7 +375,12 @@ impl ProfileWindows {
 /// Read one account's headroom out of whichever cache its own fetch leg writes,
 /// discriminated by [`ProfileWindows`].
 pub(crate) fn profile_windows(p: &Profile) -> ProfileWindows {
-    windows_of(&p.name, p.usage_cache_is_third_party(), p.provider)
+    windows_of(
+        &p.name,
+        p.usage_cache_is_third_party(),
+        p.provider,
+        now_ms(),
+    )
 }
 
 /// [`profile_windows`] for a caller holding only a name, classified the same
@@ -359,10 +390,29 @@ pub(crate) fn profile_windows_for(name: &ProfileName) -> ProfileWindows {
         name,
         crate::profile::stored_usage_cache_is_third_party(name),
         crate::profile::stored_provider(name),
+        now_ms(),
     )
 }
 
-fn windows_of(name: &ProfileName, third_party: bool, provider: Option<Provider>) -> ProfileWindows {
+/// [`profile_windows_for`] with the clock that dates an OAuth body spelled by
+/// the caller, so a test asserting an age render takes the instant the payload
+/// was dated at instead of racing the wall clock.
+#[cfg(test)]
+pub(crate) fn profile_windows_for_at(name: &ProfileName, now: u64) -> ProfileWindows {
+    windows_of(
+        name,
+        crate::profile::stored_usage_cache_is_third_party(name),
+        crate::profile::stored_provider(name),
+        now,
+    )
+}
+
+fn windows_of(
+    name: &ProfileName,
+    third_party: bool,
+    provider: Option<Provider>,
+    now: u64,
+) -> ProfileWindows {
     let file = cache_file_of(third_party);
     if third_party {
         // The file's mtime is the age shown: its read time, or for a proxy
@@ -383,7 +433,8 @@ fn windows_of(name: &ProfileName, third_party: bool, provider: Option<Provider>)
     }
     let usage = load_profile_cache::<UsageInfo>(name, file);
     ProfileWindows::Oauth {
-        age: oauth_age(usage.as_ref(), now_ms()),
+        age: oauth_age(usage.as_ref(), now),
+        chain_age: oauth_chain_age(usage.as_ref(), now),
         usage: usage.map(Box::new),
     }
 }
@@ -398,8 +449,8 @@ pub(crate) fn cache_age_secs(name: &ProfileName, file: &str) -> Option<u64> {
     now_ms().checked_sub(mtime).map(|age| age / 1000)
 }
 
-/// One published window row — the `{label, utilization_pct, resets_at}`
-/// spelling of a 5h, 7d, or per-model weekly window. Both writers
+/// One published window row — the `{label, utilization_pct, resets_at,
+/// read_at}` spelling of a 5h, 7d, or per-model weekly window. Both writers
 /// ([`usage_windows`] → the daemon's `status.json` feed and the MCP payloads)
 /// and the reader (`clauth list`'s 5h/7d columns) derive from this one struct,
 /// so a reader's key spelling cannot drift from what a writer emits.
@@ -409,6 +460,13 @@ pub(crate) struct Window {
     pub(crate) utilization_pct: f64,
     #[schema(required = true)]
     pub(crate) resets_at: Option<String>,
+    /// When this figure was read ([`UsageInfo::window_read_at`]); `None` when
+    /// nothing dates it apart from the whole reading (a provider's window), or
+    /// its stamp is undated or ahead of the clock. `default` so a reader stays
+    /// additive-tolerant of an older writer.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub(crate) read_at: Option<String>,
 }
 
 /// Whether one window row is still a CURRENT reading: a parseable `resets_at`
@@ -491,6 +549,10 @@ pub(crate) fn usage_windows(usage: &UsageInfo) -> Vec<Window> {
             label: label.to_string(),
             utilization_pct: w.utilization,
             resets_at: w.resets_at.clone(),
+            read_at: usage
+                .window_read_at(label)
+                .filter(|at| *at <= now_ms())
+                .map(crate::usage::ms_to_iso),
         })
         .collect()
 }

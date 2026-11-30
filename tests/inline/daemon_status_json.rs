@@ -1796,7 +1796,10 @@ fn published_entries_deserialize_into_the_typed_contract() {
         .map(|k| k.as_str())
         .collect();
     win_keys.sort_unstable();
-    assert_eq!(win_keys, ["label", "resets_at", "utilization_pct"]);
+    assert_eq!(
+        win_keys,
+        ["label", "read_at", "resets_at", "utilization_pct"]
+    );
 }
 
 /// The typed entry carries its long-window PRESENCE label in-memory (`7d`, else
@@ -2318,11 +2321,13 @@ fn status_body_matches_legacy_json_bytes() {
                         label: "5h".to_string(),
                         utilization_pct: 42.123456789,
                         resets_at: Some("2026-09-13T05:00:00Z".to_string()),
+                        read_at: Some("2026-09-12T23:59:00Z".to_string()),
                     },
                     Window {
                         label: "7d".to_string(),
                         utilization_pct: 13.123456789,
                         resets_at: None,
+                        read_at: None,
                     },
                 ],
                 long_window_label: Some("7d"),
@@ -2421,8 +2426,8 @@ fn status_body_matches_legacy_json_bytes() {
         r#""next_refresh_at":"2026-09-13T00:05:00Z","auto_start":true,"#,
         r#""auto_start_queue":{"position":1,"next_open_at":"2026-09-13T00:05:00Z"},"#,
         r#""bell_threshold":92.345678901,"fallback":{"position":1,"threshold":92.345678901,"armed":true},"#,
-        r#""windows":[{"label":"5h","utilization_pct":42.123456789,"resets_at":"2026-09-13T05:00:00Z"},"#,
-        r#"{"label":"7d","utilization_pct":13.123456789,"resets_at":null}],"#,
+        r#""windows":[{"label":"5h","utilization_pct":42.123456789,"resets_at":"2026-09-13T05:00:00Z","read_at":"2026-09-12T23:59:00Z"},"#,
+        r#"{"label":"7d","utilization_pct":13.123456789,"resets_at":null,"read_at":null}],"#,
         r#""third_party":{"available":true},"spend":{"enabled":true,"percent":62.0},"#,
         r#""extra_usage":{"enabled":true,"percent":12.428},"credit_capped":false,"limit_resets":3,"#,
         r#""limit_resets_read_at":"2026-09-12T23:40:00+00:00","disabled":false,"#,
@@ -3439,6 +3444,38 @@ fn build_status_stale_reads_the_third_party_streak_for_a_member_without_oauth() 
         stale_of("zai", &v),
         false,
         "a hybrid's OAuth Cached reading outranks its third-party stuck reading"
+    );
+
+    // A status line reading lands on the OAuth leg alone: its mark must not
+    // lift a provider member's stuck arm, whose 429 streak it says nothing of.
+    let tp_streaks = HashMap::from([("zai".to_string(), deep)]);
+    let oauth_usage = HashMap::from([(
+        "zai".to_string(),
+        crate::usage::UsageInfo {
+            tapped_in_streak: true,
+            ..Default::default()
+        },
+    )]);
+    let live = LiveSignals {
+        fetches_here: true,
+        status: &empty_status,
+        third_party_status: &tp_status,
+        third_party_streaks: &tp_streaks,
+        next_refresh: &next,
+        streaks: &empty_streaks,
+        pending_switch: None,
+        queue_anchor: None,
+        queue_blocked: &[],
+        usage: &oauth_usage,
+        gateway: None,
+        proxies: None,
+        listen: None,
+    };
+    let v = status_value(&config, 300_000, Some(&live), false);
+    assert_eq!(
+        stale_of("zai", &v),
+        true,
+        "an OAuth body's status line mark must not lift a provider stuck arm"
     );
 }
 
@@ -4824,4 +4861,197 @@ fn build_status_nulls_next_refresh_for_a_stood_down_daemons_codex_stamp() {
         "a single-shot body keeps the codex entry's derived stamp, got {}",
         codex_entry(&single)
     );
+}
+
+// ── per-figure read times ──────────────────────────────────────────────────
+
+/// A claude account whose usage cache holds `body`, written as JSON so a
+/// fixture can carry the keys an older or a newer clauth writes.
+fn read_times_profile(name: &str, body: serde_json::Value) -> Profile {
+    crate::testutil::register_names(&[name]);
+    crate::profile_cache::write_profile_cache(
+        &crate::profile::ProfileName::from(name),
+        crate::profile_cache::USAGE_CACHE_FILE,
+        &serde_json::from_value::<crate::usage::UsageInfo>(body).unwrap(),
+    );
+    oauth_profile(name)
+}
+
+fn row(label: &str, pct: f64, read_at: Option<&str>) -> serde_json::Value {
+    serde_json::json!({
+        "label": label,
+        "utilization_pct": pct,
+        "resets_at": "2100-01-01T00:00:00+00:00",
+        "read_at": read_at,
+    })
+}
+
+/// A poll at 21:20 read the 5h, 7d, per-model and extra usage figures; a
+/// status line reading landing at 21:40 read the 5h and 7d again. The feed
+/// dates each row by its own read, the entry by its stalest figure, and an
+/// account whose only figures are status line readings by the older of them.
+#[test]
+fn each_published_window_carries_its_own_read_time() {
+    let _home = HomeSandbox::new();
+    let reset = "2100-01-01T00:00:00+00:00";
+    let polled = read_times_profile(
+        "polled",
+        serde_json::json!({
+            "five_hour": {"utilization": 20.0, "resets_at": reset},
+            "seven_day": {"utilization": 41.0, "resets_at": reset},
+            "weekly_scoped": [{"label": "7d Opus", "utilization": 12.0, "resets_at": reset}],
+            "extra_usage": {"is_enabled": true, "utilization": 6.0},
+            "fetched_at": 1_794_000_000_000u64,
+            "five_hour_read_at": 1_794_001_200_000u64,
+            "seven_day_read_at": 1_794_001_200_000u64,
+        }),
+    );
+    let tapped = |name: &str, five_read: u64, seven_read: u64| {
+        read_times_profile(
+            name,
+            serde_json::json!({
+                "five_hour": {"utilization": 20.0, "resets_at": reset},
+                "seven_day": {"utilization": 41.0, "resets_at": reset},
+                "five_hour_read_at": five_read,
+                "seven_day_read_at": seven_read,
+            }),
+        )
+    };
+    let seven_older = tapped("tapped", 1_794_001_260_000, 1_794_001_200_000);
+    let five_older = tapped("tapped5", 1_794_001_200_000, 1_794_001_260_000);
+    let config = AppConfig {
+        state: AppState {
+            profiles: vec!["polled".into(), "tapped".into(), "tapped5".into()],
+            ..AppState::default()
+        },
+        profiles: vec![polled, seven_older, five_older],
+    };
+
+    let v = status_value(&config, 300_000, None, false);
+    let polled = &v["profiles"][0];
+    assert_eq!(polled["fetched_at"], "2026-11-06T21:20:00+00:00");
+    assert_eq!(
+        polled["windows"],
+        serde_json::json!([
+            row("5h", 20.0, Some("2026-11-06T21:40:00+00:00")),
+            row("7d", 41.0, Some("2026-11-06T21:40:00+00:00")),
+            row("7d Opus", 12.0, Some("2026-11-06T21:20:00+00:00")),
+        ])
+    );
+    assert_eq!(
+        polled["extra_usage"],
+        serde_json::json!({"enabled": true, "percent": 6.0})
+    );
+    let tapped = &v["profiles"][1];
+    assert_eq!(tapped["fetched_at"], "2026-11-06T21:40:00+00:00");
+    assert_eq!(
+        tapped["windows"],
+        serde_json::json!([
+            row("5h", 20.0, Some("2026-11-06T21:41:00+00:00")),
+            row("7d", 41.0, Some("2026-11-06T21:40:00+00:00")),
+        ])
+    );
+    assert_eq!(v["profiles"][2]["fetched_at"], "2026-11-06T21:40:00+00:00");
+}
+
+/// A body an older clauth wrote carries no per-window read time: every row
+/// reads at the body's own stamp, and an undated body dates no row.
+#[test]
+fn a_body_without_read_times_dates_every_window_at_its_stamp() {
+    let _home = HomeSandbox::new();
+    let reset = "2100-01-01T00:00:00+00:00";
+    let older = |fetched_at: Option<u64>| {
+        let mut body = serde_json::json!({
+            "five_hour": {"utilization": 20.0, "resets_at": reset},
+            "seven_day": {"utilization": 41.0, "resets_at": reset},
+            "weekly_scoped": [{"label": "7d Opus", "utilization": 12.0, "resets_at": reset}],
+        });
+        if let Some(at) = fetched_at {
+            body["fetched_at"] = serde_json::json!(at);
+        }
+        body
+    };
+    let dated = read_times_profile("dated", older(Some(1_794_000_000_000)));
+    let undated = read_times_profile("undated", older(None));
+    let config = AppConfig {
+        state: AppState {
+            profiles: vec!["dated".into(), "undated".into()],
+            ..AppState::default()
+        },
+        profiles: vec![dated, undated],
+    };
+
+    let v = status_value(&config, 300_000, None, false);
+    let at = Some("2026-11-06T21:20:00+00:00");
+    assert_eq!(
+        v["profiles"][0]["windows"],
+        serde_json::json!([
+            row("5h", 20.0, at),
+            row("7d", 41.0, at),
+            row("7d Opus", 12.0, at)
+        ])
+    );
+    assert_eq!(
+        v["profiles"][1]["windows"],
+        serde_json::json!([
+            row("5h", 20.0, None),
+            row("7d", 41.0, None),
+            row("7d Opus", 12.0, None)
+        ])
+    );
+}
+
+/// The age arm of `stale` reads the 5h and 7d figures' read: status line
+/// readings landing inside the threshold keep an account current however old
+/// its last poll, and the arm still fires once neither read them inside it.
+#[test]
+fn status_line_readings_inside_the_threshold_keep_an_account_current() {
+    let _home = HomeSandbox::new();
+    let interval_ms = 300_000;
+    let threshold = crate::profile_json::stale_after_ms(interval_ms);
+    let now = crate::usage::now_ms();
+    let reset = "2100-01-01T00:00:00+00:00";
+    let body = |five_read: u64, seven_read: u64| {
+        serde_json::json!({
+            "five_hour": {"utilization": 20.0, "resets_at": reset},
+            "seven_day": {"utilization": 41.0, "resets_at": reset},
+            "weekly_scoped": [{"label": "7d Opus", "utilization": 12.0, "resets_at": reset}],
+            "fetched_at": now - threshold - 600_000,
+            "five_hour_read_at": five_read,
+            "seven_day_read_at": seven_read,
+        })
+    };
+    let cases = [
+        ("both read a minute ago", now - 60_000, now - 60_000, false),
+        (
+            "the 7d read past the threshold",
+            now - 60_000,
+            now - threshold - 60_000,
+            true,
+        ),
+        (
+            "the 5h read past the threshold",
+            now - threshold - 60_000,
+            now - 60_000,
+            true,
+        ),
+        (
+            "neither read inside it",
+            now - threshold - 60_000,
+            now - threshold - 60_000,
+            true,
+        ),
+    ];
+    for (case, five_read, seven_read, stale) in cases {
+        let profile = read_times_profile("tap", body(five_read, seven_read));
+        let config = AppConfig {
+            state: AppState {
+                profiles: vec!["tap".into()],
+                ..AppState::default()
+            },
+            profiles: vec![profile],
+        };
+        let v = status_value(&config, interval_ms, None, false);
+        assert_eq!(v["profiles"][0]["stale"], stale, "{case}");
+    }
 }

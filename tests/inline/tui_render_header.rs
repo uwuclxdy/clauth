@@ -470,6 +470,84 @@ fn row1_gauge_dates_a_late_workers_reading_with_no_deadline() {
     );
 }
 
+/// The gauge shows the 5h figure, so a status line reading that read it an
+/// hour ago dates it, not the overdue poll two hours back that fetched the
+/// body before it. An hour, never a minute: the age buckets up to 2h, so only
+/// a stalled-for-an-hour test thread can flip the pin.
+#[test]
+fn row1_gauge_dates_the_5h_figure_by_its_own_read() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let (profile, usage) = oauth_profile("uwuclxdy", 42.0);
+    let interval =
+        crate::usage::usage_interval_ms(&profile, AppState::default().refresh_interval_ms);
+    let now = crate::usage::now_ms();
+    let usage = usage.map(|u| UsageInfo {
+        fetched_at: Some(now - interval - 7_200_000),
+        five_hour_read_at: Some(now - 3_600_000),
+        ..u
+    });
+    let mut app = app_with(vec![(profile, usage)], Some("uwuclxdy"));
+    app.tab = Tab::Tokens;
+    let chars: Vec<char> = row_content(&app, 120, 1).chars().collect();
+    let left: String = chars[..60].iter().collect();
+    assert_eq!(
+        left,
+        "[ 0 live ]  [ — tok/s ] · uwuclxdy 42% · 1h ago [████░░░░░░]"
+    );
+}
+
+/// A 5h read stamp the body's fetch superseded dates nothing: a poll reads
+/// every window, so the gauge dates the figure by the poll, never by the
+/// stamp it replaced. An hour bucket on both sides, so only a stalled-for-an-
+/// hour test thread can flip the pin.
+#[test]
+fn row1_gauge_dates_a_superseded_read_by_the_poll() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let (profile, usage) = oauth_profile("uwuclxdy", 42.0);
+    let interval =
+        crate::usage::usage_interval_ms(&profile, AppState::default().refresh_interval_ms);
+    let now = crate::usage::now_ms();
+    let usage = usage.map(|u| UsageInfo {
+        fetched_at: Some(now - interval - 3_570_000),
+        five_hour_read_at: Some(now - 7_260_000),
+        ..u
+    });
+    let mut app = app_with(vec![(profile, usage)], Some("uwuclxdy"));
+    app.tab = Tab::Tokens;
+    let chars: Vec<char> = row_content(&app, 120, 1).chars().collect();
+    let left: String = chars[..60].iter().collect();
+    assert_eq!(
+        left, "[ 0 live ]  [ — tok/s ] · uwuclxdy 42% · 1h ago [████░░░░░░]",
+        "the superseded stamp dates nothing; the poll's own age draws"
+    );
+}
+
+/// A 5h read stamp ahead of the clock dates nothing: the gauge falls back to
+/// the reading's poll clock instead of rendering the future stamp as `now`.
+/// An hour, never a minute: the age buckets up to 2h, so only a stalled-for-
+/// an-hour test thread can flip the pin.
+#[test]
+fn row1_gauge_falls_back_to_the_poll_clock_on_a_future_5h_read() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let (profile, usage) = oauth_profile("uwuclxdy", 42.0);
+    let interval =
+        crate::usage::usage_interval_ms(&profile, AppState::default().refresh_interval_ms);
+    let now = crate::usage::now_ms();
+    let usage = usage.map(|u| UsageInfo {
+        fetched_at: Some(now - interval - 3_570_000),
+        five_hour_read_at: Some(now + 3_600_000),
+        ..u
+    });
+    let mut app = app_with(vec![(profile, usage)], Some("uwuclxdy"));
+    app.tab = Tab::Tokens;
+    let chars: Vec<char> = row_content(&app, 120, 1).chars().collect();
+    let left: String = chars[..60].iter().collect();
+    assert_eq!(
+        left, "[ 0 live ]  [ — tok/s ] · uwuclxdy 42% · 1h ago [████░░░░░░]",
+        "the future stamp dates nothing; the poll's own age draws"
+    );
+}
+
 /// Between the bootstrap's Queued marks and the first publish, a due
 /// reading has a fetch coming: the no-deadline arm must not date it as
 /// overdue (the Overview spins `queued` for it), so the age draws only

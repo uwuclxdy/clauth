@@ -841,6 +841,7 @@ pub(crate) fn forget_disk(name: &ProfileName, half: Half) {
             remove_profile_cache(name, PROFILE_FETCHED_CACHE_FILE);
             remove_profile_cache(name, KICK_BLOCK_CACHE_FILE);
             remove_profile_cache(name, crate::profile_cache::LIMIT_RESETS_FILE);
+            super::observed::drop_spool(name);
         }
         Half::ThirdParty => {
             // `third_party_auth.json` and `dead_key.json` stay: both verdicts

@@ -23086,6 +23086,20 @@ fn apply_usage_feeds_usage_stale_off_the_disk_cache_age() {
         !stale_for(body(42.0, "2000-01-01T00:00:00+00:00", None)),
         "an all-lapsed body publishes no row for a marker to qualify"
     );
+    // A status line reading that read the 5h figure inside the threshold
+    // keeps the cue off past the poll's age; once it too is past, it is back.
+    let tapped = |read_age_ms: u64| UsageInfo {
+        five_hour_read_at: Some(crate::usage::now_ms() - read_age_ms),
+        ..dated(threshold + 60_000, 42.0)
+    };
+    assert!(
+        !stale_for(tapped(60_000)),
+        "a figure a status line reading keeps current is not stale"
+    );
+    assert!(
+        stale_for(tapped(threshold + 60_000)),
+        "a figure nothing read inside the threshold is stale"
+    );
 }
 
 /// A probed account's figures go stale at its probe interval: 1000 s old is
