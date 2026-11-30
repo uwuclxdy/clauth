@@ -32037,6 +32037,26 @@ fn activate_adopted(cfg: &mut AppConfig, name: &ProfileName, account: &ProfileId
     })
 }
 
+/// The divergence adoption's landing: name the target active, force the live
+/// link onto it, then write the live settings for it. The profile is read
+/// once, as disk holds it after the overwrite, so the settings write is the
+/// one the build judged; `keys` is the strip list the caller captured before
+/// the activation replaced the marker. The settings write's refusals are
+/// decided first, so a torn record refuses before the marker and the link
+/// move.
+fn land_adopted_divergence(
+    cfg: &mut AppConfig,
+    name: &ProfileName,
+    account: &ProfileId,
+    keys: &[String],
+) -> Result<()> {
+    let fresh = crate::profile::read_profile(name)?;
+    crate::claude::refuse_live_apply_build(&fresh, keys)?;
+    activate_adopted(cfg, name, account)?;
+    force_link_profile_credentials(name)?;
+    crate::claude::apply_profile_to_claude_settings(&fresh, keys)
+}
+
 /// Replace `name`'s login with `snapshot` (a capture the name prompt collided
 /// on, or a `save into` its account id matched), landing only while `name`
 /// still holds `account`; from a divergence about `from_divergence`, only
@@ -32249,12 +32269,7 @@ fn run_confirm_action(app: &mut App, action: ConfirmAction) {
                         // profile as disk holds it: the overwrite mirrored only
                         // its own fields into memory, and a peer may have
                         // edited the rest meanwhile.
-                        let activated = activate_adopted(cfg, &name, &account)
-                            .and_then(|()| force_link_profile_credentials(&name))
-                            .and_then(|()| {
-                                let fresh = crate::profile::read_profile(&name)?;
-                                crate::claude::apply_profile_to_claude_settings(&fresh, &keys)
-                            });
+                        let activated = land_adopted_divergence(cfg, &name, &account, &keys);
                         Ok((plan_read_due, activated))
                     },
                 )
@@ -33455,8 +33470,9 @@ fn commit_capture_name(
     // divergence that no longer stands captures and detaches nothing.
     let capture = |cfg: &mut AppConfig, snapshot: CaptureSnapshot, detach: bool| {
         with_state_lock(|held| {
-            // Every refusal the create can raise, before the detach: a refused
-            // capture leaves the active account and its live link as they were.
+            // The create's settings-build refusals, the torn-record one
+            // included, before the detach: a refused capture leaves the active
+            // account and its live link as they were.
             validate_profile_name(&name, Harness::Claude, None)?;
             let profile = ProfileName::from(name.as_str());
             crate::actions::refuse_leftover_login(&profile)?;
@@ -33466,6 +33482,15 @@ fn commit_capture_name(
                 held,
             )?;
             if detach {
+                // `capture_into_profile` activates with the marker cleared, and
+                // that apply refuses over a torn record it must judge a model
+                // key of: decided before the live link and the marker move.
+                let target = Profile::new(
+                    name.clone(),
+                    snapshot.base_url.clone(),
+                    snapshot.api_key.clone(),
+                );
+                crate::actions::refuse_first_account_create(cfg, &target, held)?;
                 let _ = detach_credentials_link();
                 if let Ok(saved) = update_app_state(|s, held| s.set_active(None, held)) {
                     cfg.state = saved;
@@ -35991,3 +36016,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../../tests/inline/tui_held_question_dot.rs"]
 mod held_question_dot_tests;
+
+#[cfg(test)]
+#[path = "../../tests/inline/tui_app_torn_record.rs"]
+mod torn_record_tests;

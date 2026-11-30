@@ -512,6 +512,7 @@ fn switch_profile_locked_with(
         if !gated {
             bail!(GateNeeded);
         }
+        refuse_live_apply_before_credentials(config, &target, held)?;
         // Is the outgoing live file an UNCAPTURED CC re-login? `snapshot_active_
         // credentials` deliberately skips capturing that case (Diverged & not a
         // first-login), so dropping it would strand a fresh `/login` chain — keep
@@ -699,6 +700,7 @@ pub(crate) fn switch_profile_discard_gated(
             bail!(GateNeeded);
         }
         refuse_unanswered_outgoing(outgoing.as_ref(), answered, AnsweredLogin::Live)?;
+        refuse_live_apply_before_credentials(config, &fresh, held)?;
         force_link_profile_credentials(target)?;
         finish_switch(config, fresh, held)?;
         Ok(true)
@@ -855,7 +857,9 @@ pub(crate) fn switch_profile_reconciled_for_gated(
         if !gated {
             bail!(GateNeeded);
         }
-        let oauth_changed = if refuse_unanswered_outgoing(outgoing.as_ref(), answered, login)? {
+        let answered_live = refuse_unanswered_outgoing(outgoing.as_ref(), answered, login)?;
+        refuse_live_apply_before_credentials(config, &target, held)?;
+        let oauth_changed = if answered_live {
             snapshot_active_credentials(config)?;
             false
         } else if outgoing
@@ -1753,19 +1757,21 @@ pub(crate) fn switch_off_locked(config: &mut AppConfig) -> Result<Option<Profile
 /// record-vs-file confusion produced this bug twice, at `finish_switch` and at
 /// the reauth auto-activate arm, and a third copy is how it comes back.
 pub(crate) fn outgoing_env_keys(config: &AppConfig) -> Vec<String> {
+    outgoing_env_keys_for(config, config.state.active_profile.as_ref())
+}
+
+/// [`outgoing_env_keys`] with the memory marker given: `None` reads the
+/// fallback, the rule a flow that clears the marker before its own apply
+/// follows.
+fn outgoing_env_keys_for(config: &AppConfig, active: Option<&ProfileName>) -> Vec<String> {
+    if let Some(profile) = active.and_then(|n| config.find(n)) {
+        return profile.env.keys().cloned().collect();
+    }
     config
-        .state
-        .active_profile
-        .as_ref()
-        .and_then(|n| config.find(n))
-        .map(|p| p.env.keys().cloned().collect())
-        .unwrap_or_else(|| {
-            config
-                .profiles
-                .iter()
-                .flat_map(|p| p.env.keys().cloned())
-                .collect()
-        })
+        .profiles
+        .iter()
+        .flat_map(|p| p.env.keys().cloned())
+        .collect()
 }
 
 /// [`outgoing_env_keys`] plus the `[env]` keys of the account `state` (read
@@ -1783,6 +1789,55 @@ fn outgoing_env_keys_with_disk(config: &AppConfig, state: &AppState) -> Vec<Stri
         keys.extend(disk.env.into_keys());
     }
     keys
+}
+
+/// [`outgoing_env_keys_with_disk`] for an apply whose flow clears the active
+/// marker before it runs (a divergence capture): both sides read with no
+/// marker, so the list is every configured profile's `[env]` plus every roster
+/// account's. Read off a copy of `state`, so the refusal this list feeds is
+/// decided before the clear lands.
+fn outgoing_env_keys_with_marker_cleared(
+    config: &AppConfig,
+    state: &AppState,
+    held: &StateLockHeld,
+) -> Vec<String> {
+    let mut cleared = state.clone();
+    cleared.set_active(None, held);
+    let mut keys = outgoing_env_keys_for(config, None);
+    for disk in crate::claude::outgoing_profiles_on_disk(&cleared).flatten() {
+        keys.extend(disk.env.into_keys());
+    }
+    keys
+}
+
+/// The refusal a first-account create's live apply would raise, decided before
+/// a flow that detaches the live link and clears the marker first (a divergence
+/// capture into a new name) does either: `profile` is the profile the create
+/// saves, and the list is the one its activation applies with once the marker
+/// is cleared.
+pub(crate) fn refuse_first_account_create(
+    config: &AppConfig,
+    profile: &Profile,
+    held: &StateLockHeld,
+) -> Result<()> {
+    let state = load_fresh_state(held)?;
+    crate::claude::refuse_live_apply_build(
+        profile,
+        &outgoing_env_keys_with_marker_cleared(config, &state, held),
+    )
+}
+
+/// The live apply's refusals, decided before a switch installs the target's
+/// credentials: a switch that refuses over a torn record then leaves the live
+/// login, the active marker, `settings.json` and the record as they were. The
+/// keys are the strip list [`finish_switch`] applies with.
+fn refuse_live_apply_before_credentials(
+    config: &AppConfig,
+    target: &Profile,
+    held: &StateLockHeld,
+) -> Result<()> {
+    let state = load_fresh_state(held)?;
+    crate::claude::refuse_live_apply_build(target, &outgoing_env_keys_with_disk(config, &state))
 }
 
 /// [`outgoing_env_keys_with_disk`] off the state `profiles.toml` holds now, for
@@ -2019,9 +2074,10 @@ pub(crate) fn edit_profile_model(
 ) -> Result<()> {
     with_state_lock(|held| {
         let active = active_on_disk(name, held)?;
-        let (fresh, ()) = update_profile_config(name, |fresh| {
+        let (fresh, models_before) = update_profile_config(name, |fresh| {
+            let before = fresh.models.clone();
             edit(&mut fresh.models);
-            Ok(())
+            Ok(before)
         })?
         .with_context(|| format!("profile '{name}' not found"))?;
         if let Some(profile) = config.find_mut(name) {
@@ -2029,16 +2085,26 @@ pub(crate) fn edit_profile_model(
         }
 
         if active {
-            // A model-only edit never touches the generic `env` map, so passing
-            // this profile's own keys as `prev` strips nothing (the removal loop
-            // keeps every key the profile still carries). The model env keys
-            // (`ANTHROPIC_DEFAULT_*`/`CLAUDE_CODE_SUBAGENT_MODEL`) are set or
-            // cleared unconditionally inside `build_claude_settings_json`.
-            let prev_env_keys: Vec<String> = fresh.env.keys().cloned().collect();
-            apply_profile_to_claude_settings(&fresh, &prev_env_keys)?;
+            // A model-only edit never touches the generic `env` map, so its
+            // keys strip nothing. A row the edit cleared leaves only while the
+            // live file holds the value clauth wrote, which the pre-edit rows
+            // name.
+            apply_model_edit_live(&fresh, &models_before)?;
         }
         Ok(())
     })
+}
+
+/// Re-apply the active `fresh` to the live settings after an edit of its
+/// `[models]`, which held `models_before` until the edit.
+fn apply_model_edit_live(fresh: &Profile, models_before: &ModelSettings) -> Result<()> {
+    crate::claude::apply_edit_to_claude_settings(
+        fresh,
+        &[crate::claude::AccountRows {
+            env: &fresh.env,
+            models: models_before,
+        }],
+    )
 }
 
 /// Persist a profile's effort against the current config on disk. For the
@@ -2148,7 +2214,7 @@ pub(crate) fn edit_profile_preset(
     with_state_lock(|held| {
         let active = active_on_disk(name, held)?;
         let before = read_before_identities(name);
-        let (fresh, plan) = update_profile_config(name, |fresh| {
+        let (fresh, (plan, models_before)) = update_profile_config(name, |fresh| {
             // From the saved URL, as `edit_profile_endpoint` does: a "keep"
             // over an unused saved URL keeps it.
             let mut base_url = fresh.saved_base_url();
@@ -2156,7 +2222,7 @@ pub(crate) fn edit_profile_preset(
             // can carry it to memory without a second disk read.
             let mut models = fresh.models.clone();
             apply(&mut base_url, &mut models, &*fresh)?;
-            fresh.models = models;
+            let models_before = std::mem::replace(&mut fresh.models, models);
             fresh.replace_base_url(base_url);
             // Every endpoint edit re-derives the in-memory URL the way the next
             // load does: a keyless URL on an OAuth account hides in memory as
@@ -2184,7 +2250,7 @@ pub(crate) fn edit_profile_preset(
                 before.has_credentials,
             );
             forget_disk_plan(name, plan);
-            Ok(plan)
+            Ok((plan, models_before))
         })?
         .with_context(|| format!("profile '{name}' not found"))?;
         note_forget_plan(name, plan);
@@ -2197,8 +2263,7 @@ pub(crate) fn edit_profile_preset(
         }
 
         if active {
-            let prev_env_keys: Vec<String> = fresh.env.keys().cloned().collect();
-            apply_profile_to_claude_settings(&fresh, &prev_env_keys)?;
+            apply_model_edit_live(&fresh, &models_before)?;
         }
         Ok(())
     })
@@ -2240,7 +2305,8 @@ pub(crate) fn apply_rebind_account(
 ) -> Result<usize> {
     with_state_lock(|held| {
         let active = active_on_disk(name, held)?;
-        let (fresh, applied) = update_profile_config(name, |fresh| {
+        let (fresh, (applied, models_before)) = update_profile_config(name, |fresh| {
+            let models_before = fresh.models.clone();
             let mut applied = 0usize;
             for m in moves {
                 if fresh.models.field(m.row).cloned() == m.old {
@@ -2248,7 +2314,7 @@ pub(crate) fn apply_rebind_account(
                     applied += 1;
                 }
             }
-            Ok(applied)
+            Ok((applied, models_before))
         })?
         .context("profile not found")?;
         if applied == 0 {
@@ -2262,8 +2328,7 @@ pub(crate) fn apply_rebind_account(
         if active {
             // The profile as saved, never the caller's copy: its endpoint, key
             // and env can predate a peer's edit.
-            let prev_env_keys: Vec<String> = fresh.env.keys().cloned().collect();
-            if let Err(error) = apply_profile_to_claude_settings(&fresh, &prev_env_keys) {
+            if let Err(error) = apply_model_edit_live(&fresh, &models_before) {
                 return Err(anyhow::Error::new(RebindSavedBeforeFailure {
                     applied,
                     error,
@@ -2340,9 +2405,12 @@ pub(crate) fn edit_profile_env(
             .unwrap_or_default();
 
         if active {
-            crate::claude::apply_env_edit_to_claude_settings(
+            crate::claude::apply_edit_to_claude_settings(
                 &fresh,
-                &[&disk_before, &memory_before],
+                &[&disk_before, &memory_before].map(|env| crate::claude::AccountRows {
+                    env,
+                    models: &fresh.models,
+                }),
             )?;
         }
         Ok(())
@@ -2589,6 +2657,10 @@ pub(crate) fn rename_profile(
         // concurrent switch away is not reverted by a whole-state write.
         let was_active = state.active_profile.as_ref() == Some(old);
         state.rename_all_occurrences(old, new, held);
+        // The record's account can be one the marker does not name (a log-out
+        // leaves the live file written for it), so the marker save below never
+        // sees this rename.
+        crate::claude::note_renamed_account(old, new, held)?;
         save_app_state(&state)?;
         config.rename_all_occurrences(old, new, held);
         config.state = state.into_inner();
@@ -3018,10 +3090,12 @@ fn delete_profile_inner<C: std::ops::DerefMut<Target = AppConfig>>(
             // An active API profile's base_url + api_key (and model-tier keys)
             // live in ~/.claude/settings.json, not the credentials link. Capture
             // its custom env keys before removal so the unwire can strip those
-            // too.
+            // too. The apply's own refusals are decided before the link goes:
+            // a refused delete leaves it wired.
             let env_keys = active_env_keys(&config, name);
-            clear_claude_credentials()?;
             let blank = Profile::new(name.to_string(), None, None);
+            crate::claude::refuse_live_apply_build(&blank, &env_keys)?;
+            clear_claude_credentials()?;
             apply_profile_to_claude_settings(&blank, &env_keys)?;
         }
         // Dir before state: a failed removal keeps the profile in state so the
@@ -4468,11 +4542,12 @@ pub(crate) fn update_proxy_login(
             bail!("profile not found");
         }
         let minted = api_key.is_some();
-        let (mut fresh, relogin) = update_profile_config(name, |fresh| {
+        let (mut fresh, (relogin, models_before)) = update_profile_config(name, |fresh| {
+            let models_before = fresh.models.clone();
             match api_key {
                 Some(key) => fresh.api_key = Some(key),
                 None if crate::usage::profile_key_fingerprint(fresh).is_none() => {
-                    return Ok(ProxyRelogin::Keyless);
+                    return Ok((ProxyRelogin::Keyless, models_before));
                 }
                 None => {}
             }
@@ -4480,7 +4555,7 @@ pub(crate) fn update_proxy_login(
                 let trimmed = model.trim();
                 fresh.models.default = (!trimmed.is_empty()).then(|| trimmed.to_string());
             }
-            Ok(ProxyRelogin::Saved)
+            Ok((ProxyRelogin::Saved, models_before))
         })?
         .context("profile not found")?;
         if relogin == ProxyRelogin::Keyless {
@@ -4490,8 +4565,7 @@ pub(crate) fn update_proxy_login(
         fresh.proxy = Some(proxy.clone());
         fresh.has_unreadable_proxy_record = false;
         if (minted || model.is_some()) && state.active_profile.as_ref() == Some(name) {
-            let prev_env_keys: Vec<String> = fresh.env.keys().cloned().collect();
-            apply_profile_to_claude_settings(&fresh, &prev_env_keys)?;
+            apply_model_edit_live(&fresh, &models_before)?;
         }
         if minted {
             crate::profile_cache::clear_auth_expired(name);
@@ -4623,20 +4697,19 @@ pub(crate) fn set_profile_default_model(
     with_state_lock(|held| {
         require_profile_id(name, account, held)?;
         let active = active_on_disk(name, held)?;
-        let (fresh, ()) = update_profile_config(name, |fresh| {
+        let (fresh, models_before) = update_profile_config(name, |fresh| {
+            let models_before = fresh.models.clone();
             let trimmed = raw_model.trim();
             fresh.models.default = (!trimmed.is_empty()).then(|| trimmed.to_string());
-            Ok(())
+            Ok(models_before)
         })?
         .context("profile not found")?;
         if let Some(profile) = config.find_mut(name) {
             profile.models = fresh.models.clone();
         }
         if active {
-            // Model-only, as in `edit_profile_model`: the profile's own env
-            // keys as `prev` strip nothing.
-            let prev_env_keys: Vec<String> = fresh.env.keys().cloned().collect();
-            apply_profile_to_claude_settings(&fresh, &prev_env_keys)?;
+            // Model-only, as in `edit_profile_model`.
+            apply_model_edit_live(&fresh, &models_before)?;
         }
         Ok(())
     })
@@ -5248,7 +5321,8 @@ pub(crate) fn capture_into_profile(
         // AUTH-1: a fresh login/capture clears any stale auth-broken quarantine
         // for this name (e.g. a delete-then-relogin of a revoked account).
         state.set_auth_broken(&name, false);
-        let activation = activate_first_account(config, &mut state, &name, &footprint, held)?;
+        let activation =
+            activate_first_account(config, &mut state, &name, &profile, &footprint, held)?;
         let saved = save_app_state(&state);
         // A proven install writes its anchor inside its hold, after the state
         // write registered the profile (the anchor write requires it) and
@@ -5274,10 +5348,18 @@ pub(crate) fn capture_into_profile(
 /// marker on the fresh state, link the new store live and name it active.
 /// Returns the env keys its live settings write strips once the roster write
 /// landed, or `None` when another account is active.
+///
+/// The settings write's refusals are decided before the link and the marker. A
+/// refusal then saves the roster row and keeps the stored login, so the create
+/// leaves a registered, unlinked, inactive account rather than a half-active
+/// one. That row is unanchored (the state a failed anchor write also leaves),
+/// and the caller's in-memory config gains it only on its next reload: the
+/// refusal returns before the anchor seed and the roster add.
 fn activate_first_account(
     config: &mut AppConfig,
     state: &mut crate::profile::FreshState<'_>,
     name: &ProfileName,
+    profile: &Profile,
     footprint: &CreateFootprint,
     held: &StateLockHeld,
 ) -> Result<Option<Vec<String>>> {
@@ -5288,6 +5370,12 @@ fn activate_first_account(
     // incoming profile the helper answers with its keys, which strips nothing
     // that was already in the file.
     let stale_env_keys = outgoing_env_keys_with_disk(config, state);
+    if let Err(refusal) = crate::claude::refuse_live_apply_build(profile, &stale_env_keys) {
+        if let Err(save_err) = save_app_state(&*state) {
+            return Err(undo_unregistered_create(footprint, false, save_err));
+        }
+        return Err(refusal);
+    }
     if let Err(link_err) = link_profile_credentials(name) {
         return Err(rollback_first_account_create(name, footprint, link_err));
     }
@@ -5392,7 +5480,8 @@ pub(crate) fn create_profile_from_login(
         if !state.profiles.iter().any(|n| n == &name) {
             state.profiles.push(name.clone());
         }
-        let activation = activate_first_account(config, &mut state, &name, &footprint, held)?;
+        let activation =
+            activate_first_account(config, &mut state, &name, &profile, &footprint, held)?;
         let saved = save_app_state(&state);
         // The draft parked the login's uuid until `create account` fixed the
         // name.
@@ -5475,9 +5564,12 @@ pub(crate) fn overwrite_captured_profile(
 
 /// [`overwrite_captured_profile`], first disowning the active account when
 /// `deactivate` (the divergence capture): the live link detached and the
-/// marker cleared, inside the same hold and after the id check, so a refused
-/// overwrite leaves both as they were. Answers its proxy refusal apart from
-/// its other failures: the outer `Err` is a failed landing, the inner one
+/// marker cleared, inside the same hold and after the id check and the
+/// settings write's own refusal, so a refused overwrite leaves both as they
+/// were. Answers its proxy refusal apart from its other failures: the outer
+/// `Err` is a failed landing or a settings-write refusal — the deactivate
+/// block's, decided before any write, or an activating arm's, decided after the
+/// store write and before the link and the marker — the inner one
 /// [`overwrite_captured_profile_held`]'s refusal, which wrote nothing.
 pub(crate) fn overwrite_captured_profile_with(
     config: &mut AppConfig,
@@ -5510,9 +5602,11 @@ pub(crate) fn overwrite_captured_profile_with(
 /// [`refuse_relogin_off_proxy`]'s refusal, or [`CaptureRefused`] for a
 /// `config.toml` that cannot say whether `name` is an account on a proxy; each
 /// wrote nothing. With `deactivate` (a capture out of a divergence), the live
-/// link is detached and the active marker cleared once the refusal passed and
-/// `config`'s roster still holds the name, in the same hold as the overwrite,
-/// so a refusal or a name that roster no longer holds leaves both in place.
+/// link is detached and the active marker cleared once the refusals and the
+/// settings build this flow's activation would make have passed and `config`'s
+/// roster still holds the name, in the same hold as the overwrite, so a
+/// refusal (a torn record the settings build must judge included) or a name
+/// that roster no longer holds leaves both in place.
 pub(crate) fn overwrite_captured_profile_held(
     config: &mut AppConfig,
     name: &ProfileName,
@@ -5562,6 +5656,26 @@ pub(crate) fn overwrite_captured_profile_held(
         // `config.find` bail below fails that overwrite, which must leave the
         // active account in place.
         if deactivate && config.find(name).is_some() {
+            // The overwrite below makes the target active, and its settings
+            // write refuses over a torn record it must judge: decide that
+            // refusal before the detach and the marker clear, so a refused
+            // capture leaves the live login and the marker as they were. A
+            // disabled target takes no activation and lands no settings write,
+            // so its capture is not held to that build's refusals, and no test
+            // drives a disabled target here: this arm's only shipping caller
+            // refuses one first (`refuse_disabled_on_disk`) and
+            // `disable_profile` refuses the active account. The pre-check runs
+            // even when the clear below fails, since its outcome is only known
+            // after the marker write, and a refusal decided then could not
+            // leave the marker as it was: fail-closed, with the capture moving
+            // nothing.
+            let target = crate::profile::read_profile(name)?;
+            if !target.is_disabled() {
+                crate::claude::refuse_live_apply_build(
+                    &target,
+                    &outgoing_env_keys_with_marker_cleared(config, &state, held),
+                )?;
+            }
             // Best effort, as the divergence capture always was: the overwrite
             // below decides the outcome.
             let _ = crate::claude::detach_credentials_link();
@@ -5745,6 +5859,7 @@ pub(crate) fn overwrite_captured_profile_held(
             // the incoming profile the helper answers with its keys, which
             // strips nothing that was already in the file.
             let stale_env_keys = outgoing_env_keys_with_disk(config, &state);
+            crate::claude::refuse_live_apply_build(&fresh, &stale_env_keys)?;
             link_profile_credentials(name)?;
             state.set_active(Some(name.clone()), held);
             // Same settings write the `was_active` arm makes, for the same
@@ -5783,8 +5898,13 @@ pub(crate) fn overwrite_captured_profile_held(
             // live slot's MCP logins go with it. Pre-existing wherever the slot
             // is a symlink (the guard never ran there either); this branch
             // widens it to the hosts where the slot is a regular file.
-            force_link_profile_credentials(name)?;
+            //
+            // The settings write's refusals are decided before the relink: a
+            // torn record it must judge then leaves the live slot (an unsaved
+            // re-login included) as it was.
             let prev_env_keys: Vec<String> = fresh.env.keys().cloned().collect();
+            crate::claude::refuse_live_apply_build(&fresh, &prev_env_keys)?;
+            force_link_profile_credentials(name)?;
             apply_profile_to_claude_settings(&fresh, &prev_env_keys)?;
         }
         // AUTH-1: re-authenticating an existing profile (`clauth login <name>`) is

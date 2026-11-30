@@ -11,8 +11,8 @@ use crate::lock::{StateLockHeld, with_state_lock};
 use crate::lockorder::{RankedMutex, rank};
 use crate::logline::logline;
 use crate::profile::{
-    AppConfig, AppState, ClaudeCredentials, ModelPicker, Profile, ProfileName, atomic_write,
-    atomic_write_600, claude_dir, profile_dir, read_json_file, read_json_file_capped,
+    AppConfig, AppState, ClaudeCredentials, ModelPicker, ModelSettings, Profile, ProfileName,
+    atomic_write, atomic_write_600, claude_dir, profile_dir, read_json_file, read_json_file_capped,
     update_profile_login,
 };
 use crate::usage::{
@@ -6261,38 +6261,144 @@ pub(crate) fn apply_profile_to_claude_settings(
     with_state_lock(|_held| apply_profile_to_claude_settings_inner(profile, prev_env_keys, &[]))
 }
 
-/// [`apply_profile_to_claude_settings`] after an `[env]` edit of the active
-/// profile: `before` holds each copy of its env from before the edit. Disk
-/// already holds the edited map, so only these copies still name the values
-/// the live file may carry for a key the edit dropped or changed.
-pub(crate) fn apply_env_edit_to_claude_settings(
+/// One account's `[env]` and `[models]`, the rows a build writes into the
+/// live file.
+#[derive(Clone, Copy)]
+pub(crate) struct AccountRows<'a> {
+    pub(crate) env: &'a BTreeMap<String, String>,
+    pub(crate) models: &'a ModelSettings,
+}
+
+impl<'a> AccountRows<'a> {
+    pub(crate) fn of(profile: &'a Profile) -> Self {
+        Self {
+            env: &profile.env,
+            models: &profile.models,
+        }
+    }
+}
+
+/// [`apply_profile_to_claude_settings`] after an edit of the active profile's
+/// `[env]` or `[models]`: `before` holds each copy of its rows from before the
+/// edit. Disk already holds the edit, so only these copies still name the
+/// values the live file may carry for a key the edit dropped or changed.
+pub(crate) fn apply_edit_to_claude_settings(
     profile: &Profile,
-    before: &[&BTreeMap<String, String>],
+    before: &[AccountRows<'_>],
 ) -> Result<()> {
-    let prev_env_keys: Vec<String> = before.iter().flat_map(|env| env.keys().cloned()).collect();
+    let prev_env_keys: Vec<String> = before
+        .iter()
+        .flat_map(|rows| rows.env.keys().cloned())
+        .collect();
     with_state_lock(|_held| apply_profile_to_claude_settings_inner(profile, &prev_env_keys, before))
 }
 
-/// Carry the record's account from the marker a save replaces (`replaced`)
-/// to the one it lands (`active`); [`crate::profile::save_app_state`] calls
-/// it, under the same hold, for a state whose marker [`AppState::set_active`]
-/// moved, so a marker move by this clauth never reads as an older clauth's.
+/// Keep the record's account in step with the marker a save moves, from
+/// `replaced` (the marker disk held) to `active`;
+/// [`crate::profile::save_app_state`] calls it, under the same hold, for a
+/// state whose marker [`AppState::set_active`] moved, and `roster` is the
+/// state it saves. A marker move by this clauth then never reads as an older
+/// clauth's.
+///
+/// While the record has not judged the model keys (none yet, or no
+/// `models`), the live file's model values are still the ones written for
+/// `replaced`, whatever the marker names next: the record keeps that account
+/// and opens the migration (`migrating`), so the next live apply judges them
+/// against it ([`OutgoingModels`]) and closes it. A record already open keeps
+/// the account it names. A rename keeps the account, so the record follows
+/// the new name; with no live file there is nothing to judge, and the record
+/// stays as it is.
+///
 /// Only while the record agrees with `replaced`: a record naming another
 /// account is the evidence that an older clauth moved the marker, which only
 /// a live apply may consume, by judging the live file and then recording the
-/// marker it saw (the one its own following save replaces). Never stamps a
-/// record that does not exist yet (the first live apply's migration does),
-/// and leaves a torn one alone for the next apply that needs it to refuse.
+/// marker it saw. A torn record stays as it is, for the next apply that needs
+/// it to refuse.
+///
+/// The record's `marker` follows every move it agrees with, the open
+/// migration's included, so a live apply finding it apart from the disk
+/// marker knows a move none of these saves saw. One that disagrees is that
+/// evidence: an open migration can no longer name the account the live file
+/// was written for, so it judges against every account from here on, as an
+/// apply after such a move would, and the record keeps a marker the disk does
+/// not hold — the one this save replaced when it lands back on the record's
+/// own — so neither that move back nor a save past it hides the foreign one.
 pub(crate) fn note_active_marker(
     active: Option<&ProfileName>,
     replaced: Option<&ProfileName>,
+    roster: &[ProfileName],
     _held: &StateLockHeld,
 ) -> Result<()> {
-    if let Ok(Some(mut saved)) = read_saved_base_env()
-        && saved.active.as_ref() == replaced
-        && saved.active.as_ref() != active
-    {
-        saved.active = active.cloned();
+    if active == replaced {
+        return Ok(());
+    }
+    let Ok(found) = read_saved_base_env() else {
+        return Ok(());
+    };
+    let renamed = replaced.is_some_and(|name| !roster.contains(name));
+    let keeps_replaced = || -> Result<bool> { Ok(!renamed && claude_settings_path()?.exists()) };
+    let Some(mut saved) = found else {
+        if !keeps_replaced()? {
+            return Ok(());
+        }
+        return write_saved_base_env(&SavedBaseEnv {
+            active: replaced.cloned(),
+            migrating: true,
+            models: None,
+            marker: Some(LeftMarker(active.cloned())),
+            ..SavedBaseEnv::default()
+        });
+    };
+    match &saved.marker {
+        Some(LeftMarker(left)) if left.as_ref() != replaced => {
+            // A marker the record does not name: a move no save it saw made.
+            // It stays visible: a save landing on the record's own marker
+            // keeps the one this save replaced, and a save landing elsewhere
+            // leaves the record's marker off the disk's. An open migration
+            // can no longer name the account the live file was written for,
+            // whichever way the save lands.
+            if saved.migrating {
+                saved.active = None;
+            } else if active != left.as_ref() {
+                return Ok(());
+            }
+            if active == left.as_ref() {
+                saved.marker = Some(LeftMarker(replaced.cloned()));
+            }
+            return write_saved_base_env(&saved);
+        }
+        left => {
+            let keeps_marker = left.is_some();
+            if saved.active.as_ref() != replaced || (saved.migrating && !renamed) {
+                if !keeps_marker {
+                    return Ok(());
+                }
+            } else if saved.models.is_none() && !saved.migrating && keeps_replaced()? {
+                saved.migrating = true;
+            } else {
+                saved.active = active.cloned();
+            }
+        }
+    }
+    saved.marker = Some(LeftMarker(active.cloned()));
+    write_saved_base_env(&saved)
+}
+
+/// Follow a rename of the account the record names: a marker save sees only a
+/// rename of the account it names, so one the marker does not name leaves the
+/// record on a name no longer on the roster, which names no account for the
+/// next apply ([`OutgoingModels`]). `rename_profile` calls it before the save
+/// that lands the new name. A torn record stays as it is.
+pub(crate) fn note_renamed_account(
+    old: &ProfileName,
+    new: &ProfileName,
+    _held: &StateLockHeld,
+) -> Result<()> {
+    let Ok(Some(mut saved)) = read_saved_base_env() else {
+        return Ok(());
+    };
+    if saved.active.as_ref() == Some(old) {
+        saved.active = Some(new.clone());
         write_saved_base_env(&saved)?;
     }
     Ok(())
@@ -6309,15 +6415,17 @@ fn active_marker() -> Result<Option<ProfileName>> {
 fn apply_profile_to_claude_settings_inner(
     profile: &Profile,
     prev_env_keys: &[String],
-    before: &[&BTreeMap<String, String>],
+    before: &[AccountRows<'_>],
 ) -> Result<()> {
     let path = claude_settings_path()?;
     let Some(build) = live_settings_build(&path, profile, prev_env_keys, before)? else {
         // No live file: nothing an earlier clauth wrote can sit in it, so only
         // the stamp lands, naming the marker this apply saw.
         if !saved_base_env_path()?.exists() {
+            let seen = active_marker()?;
             let stamp = SavedBaseEnv {
-                active: active_marker()?,
+                marker: Some(LeftMarker(seen.clone())),
+                active: seen,
                 ..SavedBaseEnv::default()
             };
             write_saved_base_env(&stamp)?;
@@ -6334,7 +6442,7 @@ fn live_settings_build(
     path: &Path,
     profile: &Profile,
     prev_env_keys: &[String],
-    before: &[&BTreeMap<String, String>],
+    before: &[AccountRows<'_>],
 ) -> Result<Option<SettingsBuild>> {
     let has_anything = profile.base_url.is_some()
         || profile.api_key.is_some()
@@ -6372,10 +6480,15 @@ pub(crate) fn refuse_live_apply_build(profile: &Profile, prev_env_keys: &[String
 /// `modelPicker` the departing account wrote over one of the user's goes back
 /// to the user's; one that replaced none stays as the account wrote it
 /// ([`release_top_level`]). A picker the user has since edited or deleted
-/// stays as the user made it, and its entry retires. The other keys its
-/// profile fields wrote (endpoint, models, `apiKeyHelper`) stay as it wrote
-/// them, and so do their record entries. A carrier holding a covered model
-/// level is also cleared.
+/// stays as the user made it, and its entry retires. A model key the account
+/// wrote over one of the user's values (a `[models]` row, or a model key its
+/// `[env]` carries) goes back to the user's the same way, and also when the
+/// key is gone after a marker move no save saw ([`release_model_keys`]). The
+/// other keys its profile fields wrote
+/// (endpoint, a model key that replaced none, `apiKeyHelper`) stay as it
+/// wrote them, and so do their record entries; the record names each model
+/// value clauth wrote, so the next apply removes those and keeps the rest. A
+/// carrier holding a covered model level is also cleared.
 ///
 /// Errors when `settings.json` or the record cannot be read or written,
 /// leaving the live file as it was. The caller treats that as a failed
@@ -6402,16 +6515,30 @@ pub(crate) fn release_saved_base_env(
     };
     let unchanged_env = env.clone();
     let unchanged = settings.clone();
+    let prev_env_keys: Vec<String> = prev_env_keys
+        .iter()
+        .filter(|key| !is_model_env_key(key))
+        .cloned()
+        .collect();
     let mut record = settle_custom_env(
         &mut env,
         &BTreeMap::new(),
-        prev_env_keys,
+        &prev_env_keys,
         Some(&[]),
         settings.get("modelSettings").is_some()
             || RECORDED_TOP_LEVEL
                 .iter()
-                .any(|key| settings.get(key).is_some()),
+                .any(|key| settings.get(key).is_some())
+            || MODEL_KEYS
+                .iter()
+                .any(|&(key, in_env)| held_model_value(&settings, key, in_env).is_some()),
     )?;
+    let released_models = release_model_keys(&settings, &mut record)?;
+    for (key, in_env) in MODEL_KEYS {
+        if in_env {
+            put_back_model_key(&mut env, key, &released_models);
+        }
+    }
     // The per-model cover can also be live through the selected model's env
     // carrier. Release the carrier when it still holds a covered level.
     if env.get("CLAUDE_CODE_EFFORT_LEVEL").is_some_and(|value| {
@@ -6430,6 +6557,11 @@ pub(crate) fn release_saved_base_env(
         obj.insert("env".into(), env.into());
     }
     release_top_level(obj, &mut record)?;
+    for (key, in_env) in MODEL_KEYS {
+        if !in_env {
+            put_back_model_key(obj, key, &released_models);
+        }
+    }
     // A switch-off pins no model: every level a switch covered goes back.
     apply_live_model_effort(obj, &BTreeMap::new(), &mut record, &path)?;
     let content = if settings == unchanged {
@@ -6546,12 +6678,13 @@ fn wrote_digest(value: &serde_json::Value) -> String {
     hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
 }
 
-/// A present `base` field, a JSON `null` included, is the user's value; only a
-/// missing one reads as `None`.
-fn present_value<'de, D: serde::Deserializer<'de>>(
+/// A present field, a JSON `null` included, is `Some`; only a missing one
+/// reads as `None`. A `base` of `null` is the user's value, and a `marker` of
+/// `null` names no active account.
+fn present_value<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<serde_json::Value>, D::Error> {
-    serde::Deserialize::deserialize(deserializer).map(Some)
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 /// Every [`BaseEnvEntry`], keyed by env key (`keys`), by top-level key
@@ -6561,20 +6694,26 @@ fn present_value<'de, D: serde::Deserializer<'de>>(
 /// `~/.clauth/base-env.json` (0o600, read and written under the state flock)
 /// and is never deleted once written: the stamp says every cover since was
 /// landed by a clauth that records it. `active` is the account the last live
-/// apply left active (absent: none): an active marker that differs from it
-/// proves a clauth that predates the record (a daemon or TUI left running
-/// across an update) switched since, and only then are live values judged
-/// against the accounts' own. The values can be secrets, so neither type has
-/// `Debug` and nothing but the settings builds below reads it.
+/// apply left active (absent: none), kept in step with the marker
+/// ([`note_active_marker`]): an active marker that differs from it is read as
+/// a clauth that predates the record (a daemon or TUI left running across an
+/// update) having switched since, and only then are the env values judged
+/// against the accounts' own (the model keys also follow `marker`, below).
+/// While `migrating` is set it is instead the account the live file was last
+/// written for, which the migration judges the live file against, and
+/// `marker` alone says whether the marker moved behind the record's back. The
+/// values can be secrets, so neither type has `Debug` and nothing but the
+/// settings builds below reads it.
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SavedBaseEnv {
     v: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     active: Option<ProfileName>,
-    /// The migration's first live apply pre-wrote this record (its entries
-    /// are the crash guard) and its live write has not landed yet: the next
-    /// apply runs the migration again instead of trusting the stamp.
+    /// The next live apply runs the migration instead of trusting the stamp:
+    /// the migration's first live apply pre-wrote this record (its entries
+    /// are the crash guard) and its live write has not landed yet, or a
+    /// marker move left the model keys unjudged ([`note_active_marker`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     migrating: bool,
     keys: BTreeMap<String, BaseEnvEntry>,
@@ -6582,7 +6721,38 @@ struct SavedBaseEnv {
     top: BTreeMap<String, BaseEnvEntry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     model_effort: BTreeMap<String, BaseEnvEntry>,
+    /// What clauth last wrote under each model key ([`MODEL_KEYS`]) it set in
+    /// the live file, and the user's own value it replaced there, keyed by
+    /// settings key ([`ModelEntry`]). Absent (`None`) until the first
+    /// live apply of a clauth that records them judges the model keys: until
+    /// then a model key with no entry is judged against the account the live
+    /// file was last written for ([`OutgoingModels`]). A fresh stamp holds an
+    /// empty map, since no live file means no value clauth wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    models: Option<BTreeMap<String, ModelEntry>>,
+    /// The active marker this record can vouch for: the one the last marker
+    /// save or live apply that agreed with it left. A save finding the disk
+    /// marker moved writes it only when its own marker is the one this record
+    /// names, keeping the marker it replaced so the move stays visible; a save
+    /// landing elsewhere leaves it as it is, so the foreign move stays visible
+    /// too. A disk marker that differs from it is read as a move no such
+    /// clauth saw (an older clauth, a hand edit of `profiles.toml`), so the
+    /// model values are judged as [`Judge::Unseen`] ([`model_judgment`]).
+    /// Absent (`None`) in a record written before the field, which then reads
+    /// as it always did.
+    #[serde(
+        default,
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    marker: Option<LeftMarker>,
 }
+
+/// An active marker a save recorded: the account it named, or none (`null` on
+/// disk).
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+struct LeftMarker(Option<ProfileName>);
 
 const SAVED_BASE_ENV_VERSION: u32 = 2;
 
@@ -6595,7 +6765,39 @@ impl Default for SavedBaseEnv {
             keys: BTreeMap::new(),
             top: BTreeMap::new(),
             model_effort: BTreeMap::new(),
+            models: Some(BTreeMap::new()),
+            marker: None,
         }
+    }
+}
+
+/// What clauth last wrote under one model key of the live file: the SHA-256
+/// hex digest of that JSON value (`wrote`), and, as for a [`BaseEnvEntry`],
+/// the digest of the clauth value still live while a pre-write has moved
+/// `wrote` on (`pending`) and the user's own value a row wrote over (`base`,
+/// raw; `None` when there was none). A row writes over the key as it always
+/// has; a live apply onto an account without the row puts `base` back, or
+/// removes the key when there is none, only while the live value is one
+/// clauth wrote, or the key is gone after a marker move no save saw
+/// ([`model_owner`]); a session copy only removes it. Any other value (a
+/// `/model` pick, a hand edit) is the user's and stays.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct ModelEntry {
+    wrote: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    base: Option<serde_json::Value>,
+}
+
+impl ModelEntry {
+    fn wrote_live(&self, live: &serde_json::Value) -> bool {
+        let digest = wrote_digest(live);
+        digest == self.wrote || self.pending.as_ref() == Some(&digest)
     }
 }
 
@@ -6630,7 +6832,7 @@ fn read_saved_base_env() -> Result<Option<SavedBaseEnv>> {
     }
     let context = || {
         format!(
-            "{} holds your own ~/.claude/settings.json values that clauth replaced (env values, per-model effort levels, the modelPicker); repair it (removing it gives those values up)",
+            "{} holds your own ~/.claude/settings.json values that clauth replaced (env values, model keys, per-model effort levels, the modelPicker); repair it (removing it gives those values up)",
             path.display()
         )
     };
@@ -6932,8 +7134,18 @@ impl<'a> OutgoingValues<'a> {
 pub(crate) fn outgoing_profiles_on_disk(
     state: &AppState,
 ) -> impl Iterator<Item = Result<Profile>> + '_ {
-    let names = match state.active_profile.as_ref() {
-        Some(active) => std::slice::from_ref(active),
+    profiles_written_for(state, state.active_profile.as_ref())
+}
+
+/// The accounts a live file written for `account` names: that one, or with
+/// none every account on `state`'s roster. An account off the roster names
+/// nothing; one that no longer reads yields its error.
+fn profiles_written_for<'a>(
+    state: &'a AppState,
+    account: Option<&'a ProfileName>,
+) -> impl Iterator<Item = Result<Profile>> + 'a {
+    let names = match account {
+        Some(account) => std::slice::from_ref(account),
         None => state.profiles.as_slice(),
     };
     names
@@ -6953,9 +7165,9 @@ enum Judge {
     /// value is the user's, a missing key is the user's deletion, and no live
     /// value is compared with any account's.
     Recorded,
-    /// The marker differs, so a clauth that predates the record (a daemon or
-    /// TUI left running across an update) switched since, any number of
-    /// times: it moves the marker, deletes a covered key on its way out and
+    /// The marker differs, read as a clauth that predates the record (a daemon
+    /// or TUI left running across an update) having switched since, any number
+    /// of times: it moves the marker, deletes a covered key on its way out and
     /// writes the incoming account's value with no entry. A live value equal
     /// to any account's own is then clauth's, and a covered key it deleted
     /// gets `base` back.
@@ -7003,10 +7215,12 @@ enum Found {
 
 /// The record a live apply lands around its write: `captured` with each new
 /// or re-based entry, `landed` with every change. `judge` is how the apply
-/// judged the live values the record does not name.
+/// judged the live values the record does not name. `marker_moved`: the
+/// record's `marker` differs from the marker the build saw.
 struct RecordPlan {
     found: Found,
     judge: Judge,
+    marker_moved: bool,
     captured: SavedBaseEnv,
     landed: SavedBaseEnv,
 }
@@ -7051,11 +7265,13 @@ fn apply_live_model_effort(
 /// recorded account.
 /// A live apply reads the record whenever it exists, to stamp it; a sibling's
 /// build only when `env` holds a key the account lacks, the only kind an
-/// entry can change. One that does not parse refuses the build only when a
-/// covered key, a leaving key `prev_env_keys` lists and `env` holds, or a
-/// decision the caller makes on the same record (`record_needed`: a recorded
-/// top-level key, [`settle_top_level`], or a per-model level,
-/// [`apply_live_model_effort`]) needs one.
+/// entry can change, or when `record_needed` says the caller makes a
+/// decision on the same record. One that does not parse refuses the build
+/// only when a covered key, a leaving key `prev_env_keys` lists and `env`
+/// holds, or such a decision (`record_needed`: a model key the account leaves
+/// unset that the file holds, [`settle_model_keys`], a model key it sets,
+/// which its entry must name, a recorded top-level key, [`settle_top_level`],
+/// or a per-model level, [`apply_live_model_effort`]) needs one.
 fn settle_custom_env(
     env: &mut serde_json::Map<String, serde_json::Value>,
     profile_env: &BTreeMap<String, String>,
@@ -7076,7 +7292,7 @@ fn settle_custom_env(
         || prev_env_keys
             .iter()
             .any(|key| leaving(key) && env.contains_key(key));
-    let found = if live.is_some() || env.keys().any(|key| leaving(key)) {
+    let found = if live.is_some() || record_needed || env.keys().any(|key| leaving(key)) {
         match read_saved_base_env() {
             Ok(Some(saved)) => Found::Read(saved),
             Ok(None) => Found::Absent,
@@ -7092,7 +7308,7 @@ fn settle_custom_env(
     };
     // The marker this apply saw. The record keeps it: the marker's own saves
     // keep it from then on (`note_active_marker`), so a later apply finding a
-    // different one proves an older clauth moved it.
+    // different one reads it as an older clauth's move.
     let seen = match &found {
         Found::Absent | Found::Read(_) => Some(active_marker()?),
         Found::Unread => None,
@@ -7104,6 +7320,10 @@ fn settle_custom_env(
         Found::Read(saved) if Some(&saved.active) == seen.as_ref() => Judge::Recorded,
         Found::Read(_) => Judge::Unseen,
     };
+    let marker_moved = matches!(
+        &found,
+        Found::Read(saved) if saved.marker.as_ref().is_some_and(|left| Some(&left.0) != seen.as_ref())
+    );
     let mut outgoing = OutgoingValues::new(live.unwrap_or_default(), prev_env_keys);
     let mut captured = saved.clone();
     let mut landed = saved.clone();
@@ -7116,8 +7336,17 @@ fn settle_custom_env(
         if judge == Judge::Migrating {
             captured.migrating = true;
         }
+        // An open migration's `active` names the account the live file was
+        // last written for: with no record yet, the marker this apply saw.
+        if matches!(found, Found::Absent)
+            && let Some(seen) = &seen
+        {
+            captured.active.clone_from(seen);
+            captured.marker = Some(LeftMarker(seen.clone()));
+        }
         landed.migrating = false;
         if let Some(seen) = seen {
+            landed.marker = Some(LeftMarker(seen.clone()));
             landed.active = seen;
         }
     }
@@ -7167,13 +7396,404 @@ fn settle_custom_env(
     Ok(RecordPlan {
         found,
         judge,
+        marker_moved,
         captured,
         landed,
     })
 }
 
-/// The top-level `settings.json` keys a live apply records. `model` and
-/// `advisorModel` still set or remove unrecorded.
+/// The settings keys a `[models]` row writes, each with whether it lives in
+/// the `env` block (`false`: top level).
+const MODEL_KEYS: [(&str, bool); 7] = [
+    ("model", false),
+    ("advisorModel", false),
+    ("ANTHROPIC_DEFAULT_OPUS_MODEL", true),
+    ("ANTHROPIC_DEFAULT_SONNET_MODEL", true),
+    ("ANTHROPIC_DEFAULT_HAIKU_MODEL", true),
+    ("ANTHROPIC_DEFAULT_FABLE_MODEL", true),
+    ("CLAUDE_CODE_SUBAGENT_MODEL", true),
+];
+
+fn is_model_env_key(key: &str) -> bool {
+    MODEL_KEYS
+        .iter()
+        .any(|&(model_key, in_env)| in_env && model_key == key)
+}
+
+/// The value a build on an account with `rows` writes under model key `key`:
+/// its `[env]` entry for an env key (the build's "profile env last" pass lets
+/// it win), else its `[models]` row. `None`: the account leaves the key unset.
+fn account_model_value<'a>(rows: AccountRows<'a>, key: &str, in_env: bool) -> Option<&'a str> {
+    let models = rows.models;
+    let row = match key {
+        "model" => &models.default,
+        "advisorModel" => &models.advisor,
+        "ANTHROPIC_DEFAULT_OPUS_MODEL" => &models.opus,
+        "ANTHROPIC_DEFAULT_SONNET_MODEL" => &models.sonnet,
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL" => &models.haiku,
+        "ANTHROPIC_DEFAULT_FABLE_MODEL" => &models.fable,
+        "CLAUDE_CODE_SUBAGENT_MODEL" => &models.subagent,
+        _ => return None,
+    };
+    in_env
+        .then(|| rows.env.get(key))
+        .flatten()
+        .or(row.as_ref())
+        .map(String::as_str)
+}
+
+/// The value `settings` holds under model key `key`.
+fn held_model_value<'a>(
+    settings: &'a serde_json::Value,
+    key: &str,
+    in_env: bool,
+) -> Option<&'a serde_json::Value> {
+    if in_env {
+        settings.get("env")?.get(key)
+    } else {
+        settings.get(key)
+    }
+}
+
+/// The accounts' own model values, which name clauth's writes where the
+/// record cannot ([`Judge`]). Read off disk only when a judgment needs them;
+/// an account that no longer reads names nothing, so its value is kept.
+struct OutgoingModels<'a> {
+    /// An edit's pre-edit copies of the active account's rows.
+    before: &'a [AccountRows<'a>],
+    written_for: WrittenFor,
+    outgoing: Option<Vec<Profile>>,
+    roster: Option<Vec<Profile>>,
+}
+
+/// Which account the live file was last written for.
+enum WrittenFor {
+    /// The one the record names (`None`: every account).
+    Recorded(Option<ProfileName>),
+    /// No record says it: the one the marker on disk names.
+    Marker,
+}
+
+impl<'a> OutgoingModels<'a> {
+    fn new(record: &RecordPlan, before: &'a [AccountRows<'a>]) -> Self {
+        let written_for = match &record.found {
+            Found::Read(saved) => WrittenFor::Recorded(saved.active.clone()),
+            Found::Absent | Found::Unread => WrittenFor::Marker,
+        };
+        Self {
+            before,
+            written_for,
+            outgoing: None,
+            roster: None,
+        }
+    }
+
+    /// Whether the account the live file was last written for (every account
+    /// while that is none), or an edit's pre-edit copy of it, writes `live`
+    /// under `key`. The record names that account from the first marker move
+    /// on ([`note_active_marker`]); before it, the marker on disk does.
+    fn outgoing_names(
+        &mut self,
+        key: &str,
+        in_env: bool,
+        live: &serde_json::Value,
+    ) -> Result<bool> {
+        if names_model(self.before.iter().copied(), key, in_env, live) {
+            return Ok(true);
+        }
+        let profiles = match self.outgoing.take() {
+            Some(profiles) => profiles,
+            None => {
+                let state = crate::profile::load_app_state()?;
+                let account = match &self.written_for {
+                    WrittenFor::Recorded(account) => account.as_ref(),
+                    WrittenFor::Marker => state.active_profile.as_ref(),
+                };
+                profiles_written_for(&state, account)
+                    .filter_map(Result::ok)
+                    .collect()
+            }
+        };
+        let profiles = self.outgoing.insert(profiles);
+        Ok(names_model(
+            profiles.iter().map(AccountRows::of),
+            key,
+            in_env,
+            live,
+        ))
+    }
+
+    /// Whether any account on the roster, or an edit's pre-edit copy of one,
+    /// writes `live` under `key`.
+    fn roster_names(&mut self, key: &str, in_env: bool, live: &serde_json::Value) -> Result<bool> {
+        if names_model(self.before.iter().copied(), key, in_env, live) {
+            return Ok(true);
+        }
+        let profiles = match self.roster.take() {
+            Some(profiles) => profiles,
+            None => {
+                let state = crate::profile::load_app_state()?;
+                state
+                    .profiles
+                    .iter()
+                    .filter_map(|name| crate::profile::read_profile(name).ok())
+                    .collect()
+            }
+        };
+        let profiles = self.roster.insert(profiles);
+        Ok(names_model(
+            profiles.iter().map(AccountRows::of),
+            key,
+            in_env,
+            live,
+        ))
+    }
+}
+
+fn names_model<'a>(
+    accounts: impl IntoIterator<Item = AccountRows<'a>>,
+    key: &str,
+    in_env: bool,
+    live: &serde_json::Value,
+) -> bool {
+    live.as_str().is_some_and(|live| {
+        accounts
+            .into_iter()
+            .any(|rows| account_model_value(rows, key, in_env) == Some(live))
+    })
+}
+
+/// Whether clauth wrote the live value `live` under model key `key`: the
+/// record's entry names it, or, where the record cannot speak for the live
+/// file, an account's own value is `live`, judged as [`live_owner`] judges a
+/// cover. Before the record judged the model keys (`Migrating`, the upgrade
+/// case) that is the value of the account the live file was last written
+/// for; after an older clauth moved the marker (`Unseen`) any account's.
+/// Otherwise the value is the user's.
+fn model_written_by_clauth(
+    entry: Option<&ModelEntry>,
+    judge: Judge,
+    key: &str,
+    in_env: bool,
+    live: &serde_json::Value,
+    outgoing: &mut OutgoingModels<'_>,
+) -> Result<bool> {
+    if entry.is_some_and(|entry| entry.wrote_live(live)) {
+        return Ok(true);
+    }
+    Ok(match judge {
+        Judge::Recorded => false,
+        Judge::Migrating => entry.is_none() && outgoing.outgoing_names(key, in_env, live)?,
+        Judge::Unseen => outgoing.roster_names(key, in_env, live)?,
+    })
+}
+
+/// Whose the live value `live` under model key `key` is, as [`live_owner`]
+/// judges a cover's: clauth's ([`model_written_by_clauth`]), carrying the
+/// user's value its entry saved, or the user's. A key the live file lacks is
+/// the user's deletion, but after a marker move no save saw (`Unseen`), where
+/// a clauth that predates the record removed it on its way out, and its entry
+/// gets `base` back.
+fn model_owner<'e>(
+    entry: Option<&'e ModelEntry>,
+    judge: Judge,
+    key: &str,
+    in_env: bool,
+    live: Option<&serde_json::Value>,
+    outgoing: &mut OutgoingModels<'_>,
+) -> Result<LiveOwner<'e>> {
+    let base = entry.and_then(|entry| entry.base.as_ref());
+    let Some(live) = live else {
+        return Ok(match entry {
+            Some(_) if judge == Judge::Unseen => LiveOwner::Clauth(base),
+            Some(_) | None => LiveOwner::Missing,
+        });
+    };
+    Ok(
+        if model_written_by_clauth(entry, judge, key, in_env, live, outgoing)? {
+            LiveOwner::Clauth(base)
+        } else {
+            LiveOwner::User
+        },
+    )
+}
+
+/// The model entries `record` holds and how it judges a model key they do
+/// not name: a record that has not judged the model keys yet migrates them,
+/// unless the marker moved behind the record's back since (`Unseen`): its
+/// `marker` differs from the one the build saw, or, with no open migration,
+/// its `active` does. An open migration's account names nothing after such a
+/// move.
+fn model_judgment(record: &RecordPlan) -> (BTreeMap<String, ModelEntry>, Judge) {
+    match &record.found {
+        Found::Read(saved) => {
+            let judge = match &saved.models {
+                _ if record.marker_moved => Judge::Unseen,
+                Some(_) => record.judge,
+                None if record.judge == Judge::Unseen => Judge::Unseen,
+                None => Judge::Migrating,
+            };
+            (saved.models.clone().unwrap_or_default(), judge)
+        }
+        Found::Absent | Found::Unread => (BTreeMap::new(), record.judge),
+    }
+}
+
+/// The entry a pre-write lands for clauth's live value `held` under a key
+/// whose entry does not name it yet, so a crash before the live write still
+/// reads `held` as clauth's and keeps `base`.
+fn model_entry_naming(held: &serde_json::Value, base: Option<&serde_json::Value>) -> ModelEntry {
+    ModelEntry {
+        wrote: wrote_digest(held),
+        pending: None,
+        base: base.cloned(),
+    }
+}
+
+/// Decide the model keys ([`MODEL_KEYS`]) for a build on `profile` over
+/// `settings`, and return the ones it puts back, each with the user's value
+/// its entry saved (`None`: the key leaves). A key the account leaves unset
+/// goes back only while its live value is one clauth wrote ([`model_owner`]);
+/// any other value stays, and so does the user's deletion, except after a
+/// marker move no save saw ([`model_owner`]). A key the account sets is
+/// written over whatever the file holds, by the caller. With `live`
+/// (an edit's pre-edit copies of the account's rows, when it is one) the
+/// record follows: each written value gets an entry, saving the user's value
+/// it replaces as `base` or keeping the one an entry saved over clauth's own,
+/// a put-back key's entry keeps naming the live value until the live write
+/// lands, and a key the account leaves unset retires its entry after it. A
+/// session copy (no `live`) puts no saved value back: clauth's value leaves
+/// it.
+fn settle_model_keys(
+    settings: &serde_json::Value,
+    profile: &Profile,
+    record: &mut RecordPlan,
+    live: Option<&[AccountRows<'_>]>,
+) -> Result<BTreeMap<&'static str, Option<serde_json::Value>>> {
+    let (entries, judge) = model_judgment(record);
+    let mut outgoing = OutgoingModels::new(record, live.unwrap_or_default());
+    let mut captured = entries.clone();
+    let mut landed = BTreeMap::new();
+    let mut released = BTreeMap::new();
+    for (key, in_env) in MODEL_KEYS {
+        let entry = entries.get(key);
+        let held = held_model_value(settings, key, in_env);
+        let owner = model_owner(entry, judge, key, in_env, held, &mut outgoing)?;
+        let base = match owner {
+            LiveOwner::Clauth(base) => base,
+            LiveOwner::User => held,
+            LiveOwner::Missing => None,
+        };
+        let clauths = matches!(owner, LiveOwner::Clauth(_));
+        match account_model_value(AccountRows::of(profile), key, in_env) {
+            Some(value) => {
+                let landed_entry = ModelEntry {
+                    wrote: wrote_digest(&value.into()),
+                    pending: None,
+                    base: base.cloned(),
+                };
+                // As for a cover: the pre-write keeps the digest of the
+                // clauth value still live until the live write lands.
+                let pending = held
+                    .filter(|_| clauths)
+                    .map(wrote_digest)
+                    .filter(|digest| *digest != landed_entry.wrote);
+                let next = ModelEntry {
+                    pending,
+                    ..landed_entry.clone()
+                };
+                if entry != Some(&next) {
+                    captured.insert(key.to_string(), next);
+                }
+                landed.insert(key.to_string(), landed_entry);
+            }
+            None if clauths => {
+                if let Some(held) = held
+                    && !entry.is_some_and(|entry| entry.wrote_live(held))
+                {
+                    captured.insert(key.to_string(), model_entry_naming(held, base));
+                }
+                released.insert(key, base.filter(|_| live.is_some()).cloned());
+            }
+            None => {}
+        }
+    }
+    if live.is_some() {
+        record.captured.models = Some(captured);
+        record.landed.models = Some(landed);
+    }
+    Ok(released)
+}
+
+/// A switch-off's half of [`settle_model_keys`], returning the keys it puts
+/// back: it writes no model key, a value clauth wrote over one of the user's
+/// goes back to the user's while it is still live, and its entry retires.
+/// Every other value the departing account wrote stays live, and the record
+/// gains an entry for each one it does not name yet, so the next apply
+/// removes those; a value the user changed or deleted stays, and its entry
+/// retires. A record it did not read stays as it is.
+fn release_model_keys(
+    settings: &serde_json::Value,
+    record: &mut RecordPlan,
+) -> Result<BTreeMap<&'static str, Option<serde_json::Value>>> {
+    let mut released = BTreeMap::new();
+    if matches!(record.found, Found::Unread) {
+        return Ok(released);
+    }
+    let (entries, judge) = model_judgment(record);
+    let mut outgoing = OutgoingModels::new(record, &[]);
+    let mut captured = entries.clone();
+    let mut landed = entries.clone();
+    for (key, in_env) in MODEL_KEYS {
+        let entry = entries.get(key);
+        let held = held_model_value(settings, key, in_env);
+        let named = held.filter(|held| !entry.is_some_and(|entry| entry.wrote_live(held)));
+        match model_owner(entry, judge, key, in_env, held, &mut outgoing)? {
+            LiveOwner::Clauth(Some(base)) => {
+                if let Some(held) = named {
+                    captured.insert(key.to_string(), model_entry_naming(held, Some(base)));
+                }
+                released.insert(key, Some(base.clone()));
+                landed.remove(key);
+            }
+            LiveOwner::Clauth(None) => {
+                if let Some(held) = named {
+                    let entry = model_entry_naming(held, None);
+                    captured.insert(key.to_string(), entry.clone());
+                    landed.insert(key.to_string(), entry);
+                }
+            }
+            LiveOwner::User | LiveOwner::Missing => {
+                landed.remove(key);
+            }
+        }
+    }
+    record.captured.models = Some(captured);
+    record.landed.models = Some(landed);
+    Ok(released)
+}
+
+/// Land a put-back [`settle_model_keys`] or [`release_model_keys`] returns
+/// for `key` in `map`: the user's saved value, or no key when there is none.
+fn put_back_model_key(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    released: &BTreeMap<&'static str, Option<serde_json::Value>>,
+) {
+    match released.get(key) {
+        Some(Some(base)) => {
+            map.insert(key.into(), base.clone());
+        }
+        Some(None) => {
+            map.remove(key);
+        }
+        None => {}
+    }
+}
+
+/// The top-level `settings.json` keys a live apply records under `top`, each
+/// with a `base`; `model` and `advisorModel` ride the model entries instead
+/// ([`settle_model_keys`]).
 const RECORDED_TOP_LEVEL: [&str; 1] = ["modelPicker"];
 
 /// Each of [`RECORDED_TOP_LEVEL`] with the value `profile` writes there
@@ -7561,14 +8181,19 @@ fn model_picker_json(picker: &ModelPicker) -> Option<serde_json::Value> {
 /// not write stays. A sibling's build reads the record, never retires it.
 /// An `[env]` inference entry [`session_env`] leaves out, either one on a
 /// proxy account holding a slot key, counts as a key `profile` lacks.
-/// Also writes the profile's model config — the top-level `model` setting and
-/// the `ANTHROPIC_DEFAULT_*_MODEL` / `CLAUDE_CODE_SUBAGENT_MODEL` env keys —
-/// each set when present and removed when unset, so a switch never inherits the
-/// previous profile's model routing. The top-level `modelPicker` is set from
-/// the profile's `[model_picker]` when it has a live row; without one, a
-/// runtime copy holds none, and the live file's value clauth wrote goes back
-/// to the user's it replaced, or leaves when there was none, while a value
-/// clauth did not write stays ([`settle_top_level`]). Per-model levels are
+/// Also writes the profile's model config — the top-level `model` and
+/// `advisorModel` settings and the `ANTHROPIC_DEFAULT_*_MODEL` /
+/// `CLAUDE_CODE_SUBAGENT_MODEL` env keys — each set when present, and when
+/// unset, only while the file holds the value clauth last wrote there (the
+/// record's model entries, [`settle_model_keys`]), put back in the live file
+/// to the user's value that value replaced, else removed (a runtime copy only
+/// removes it), so a switch never inherits the previous profile's model
+/// routing and never drops a value the user set (a `/model` pick, a hand
+/// edit). The top-level `modelPicker` is
+/// set from the profile's `[model_picker]` when it has a live row; without
+/// one, a runtime copy holds none, and the live file's value clauth wrote
+/// goes back to the user's it replaced, or leaves when there was none, while
+/// a value clauth did not write stays ([`settle_top_level`]). Per-model levels are
 /// written under `modelSettings.<model>.effortLevel`. Fresh runtimes use
 /// [`effective_effort`] for the env carrier. A live settings write uses
 /// [`live_effort`] so a running session can pick up the selected model's level.
@@ -7584,11 +8209,27 @@ pub(crate) fn build_claude_settings_json(
     Ok(build_settings(base, profile, prev_env_keys, None)?.content)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The [`build_runtime_settings_json`] calls this thread has made, so a
+    /// test can tell a shared copy's refusal gate plus its recompute (two
+    /// builds) from an isolated copy's one. Test-only.
+    static RUNTIME_SETTINGS_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`RUNTIME_SETTINGS_BUILDS`]'s count so far.
+#[cfg(test)]
+pub(crate) fn runtime_settings_builds() -> usize {
+    RUNTIME_SETTINGS_BUILDS.with(std::cell::Cell::get)
+}
+
 pub(crate) fn build_runtime_settings_json(
     base: Option<&Path>,
     profile: &Profile,
     prev_env_keys: &[String],
 ) -> Result<(String, BTreeMap<String, String>)> {
+    #[cfg(test)]
+    RUNTIME_SETTINGS_BUILDS.with(|count| count.set(count.get() + 1));
     let build = build_settings(base, profile, prev_env_keys, None)?;
     Ok((build.content, build.runtime_levels))
 }
@@ -7612,12 +8253,13 @@ fn session_env(profile: &Profile) -> std::borrow::Cow<'_, BTreeMap<String, Strin
 }
 
 /// [`build_claude_settings_json`]'s body. `live` is `Some` when the build lands
-/// in `~/.claude/settings.json` itself ([`settle_custom_env`]).
+/// in `~/.claude/settings.json` itself, holding an edit's pre-edit copies of
+/// the account's rows ([`settle_custom_env`], [`settle_model_keys`]).
 fn build_settings(
     base: Option<&Path>,
     profile: &Profile,
     prev_env_keys: &[String],
-    live: Option<&[&BTreeMap<String, String>]>,
+    live: Option<&[AccountRows<'_>]>,
 ) -> Result<SettingsBuild> {
     let base_exists = matches!(base, Some(p) if p.exists());
     let mut settings: serde_json::Value = if base_exists && let Some(p) = base {
@@ -7630,19 +8272,52 @@ fn build_settings(
         settings["env"] = serde_json::json!({});
     }
 
+    // A model key the account leaves unset is decided against the record
+    // ([`settle_model_keys`]), never by the outgoing account's `[env]` list:
+    // the strip list would remove a value the user changed since.
+    let prev_env_keys: Vec<String> = prev_env_keys
+        .iter()
+        .filter(|key| !is_model_env_key(key))
+        .cloned()
+        .collect();
+    let model_decision = MODEL_KEYS.iter().any(|&(key, in_env)| {
+        account_model_value(AccountRows::of(profile), key, in_env).is_none()
+            && held_model_value(&settings, key, in_env).is_some()
+    });
     let top_level = recorded_top_level(profile);
     let top_needed = top_level
         .iter()
         .any(|(key, own)| own.is_some() || settings.get(key).is_some());
     let levels = model_effort_levels(profile);
     let needs_model_record = !levels.is_empty() || settings.get("modelSettings").is_some();
-    let record_needed = live.is_some() && (top_needed || needs_model_record);
+    // A live apply that writes a model key must record the value it writes:
+    // over a torn record no entry can land, so the row would read as the
+    // user's once the record is back and follow onto an account without it.
+    let writes_model_key = live.is_some()
+        && MODEL_KEYS.iter().any(|&(key, in_env)| {
+            account_model_value(AccountRows::of(profile), key, in_env).is_some()
+        });
+    let record_needed = model_decision
+        || (live.is_some() && (top_needed || needs_model_record))
+        || writes_model_key;
     let env = settings["env"]
         .as_object_mut()
         .context("settings.json `env` is not an object")?;
 
     let session_env = session_env(profile);
-    let mut record = settle_custom_env(env, &session_env, prev_env_keys, live, record_needed)?;
+    let before_envs: Option<Vec<&BTreeMap<String, String>>> =
+        live.map(|before| before.iter().map(|rows| rows.env).collect());
+    let mut record = settle_custom_env(
+        env,
+        &session_env,
+        &prev_env_keys,
+        before_envs.as_deref(),
+        record_needed,
+    )?;
+    let released_models = settle_model_keys(&settings, profile, &mut record, live)?;
+    let env = settings["env"]
+        .as_object_mut()
+        .context("settings.json `env` is not an object")?;
 
     match profile.base_url.as_deref() {
         Some(url) => {
@@ -7658,8 +8333,11 @@ fn build_settings(
     // previous profile's token.
     env.remove("ANTHROPIC_AUTH_TOKEN");
 
-    // Model-tier and subagent overrides — clauth-owned env keys, always set or
-    // cleared deterministically so a switch never inherits the prior profile's.
+    // Model-tier and subagent overrides: a row is written over whatever the
+    // file holds, and an unset one puts back the user's value the row
+    // replaced, or removes the key, only while clauth wrote its value
+    // (`released_models`), so a switch never inherits the prior profile's
+    // routing and never drops one the user set.
     let model_env = [
         ("ANTHROPIC_DEFAULT_OPUS_MODEL", &profile.models.opus),
         ("ANTHROPIC_DEFAULT_SONNET_MODEL", &profile.models.sonnet),
@@ -7672,9 +8350,7 @@ fn build_settings(
             Some(v) => {
                 env.insert(key.into(), v.clone().into());
             }
-            None => {
-                env.remove(key);
-            }
+            None => put_back_model_key(env, key, &released_models),
         }
     }
 
@@ -7714,28 +8390,25 @@ fn build_settings(
         Some(model) => {
             obj.insert("model".into(), model.into());
         }
-        None => {
-            obj.remove("model");
-        }
+        None => put_back_model_key(obj, "model", &released_models),
     }
-    // `advisorModel` is clauth-owned the same way `model` is: set when the
-    // profile has an `advisor` row, removed when it has none, so a profile
-    // without the row runs with the advisor off instead of inheriting the
-    // previous profile's (or a hand-set global) value.
+    // `advisorModel` is settled the same way `model` is: set when the profile
+    // has an `advisor` row, put back or removed when it has none while clauth
+    // wrote the value, so a profile without the row never inherits the
+    // previous profile's advisor and keeps one the user set (by hand or with
+    // `/advisor`).
     match profile.models.advisor.as_deref() {
         Some(model) => {
             obj.insert("advisorModel".into(), model.into());
         }
-        None => {
-            obj.remove("advisorModel");
-        }
+        None => put_back_model_key(obj, "advisorModel", &released_models),
     }
     // The recorded keys (`modelPicker`): the live file keeps the user's value
     // to put back and removes only the value clauth wrote, while a runtime
     // copy is clauth's own file, so it holds the account's value or none.
-    match live {
+    match before_envs.as_deref() {
         Some(before) => {
-            let mut outgoing = OutgoingValues::new(before, prev_env_keys);
+            let mut outgoing = OutgoingValues::new(before, &prev_env_keys);
             for (key, own) in top_level {
                 settle_top_level(obj, key, own, &mut outgoing, &mut record)?;
             }

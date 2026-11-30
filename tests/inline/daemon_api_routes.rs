@@ -4489,16 +4489,17 @@ fn switch_overwrite_applies_the_displaced_reading_forget() {
 /// outgoing forget still applies it on the Err arm, which this test pins.
 #[test]
 fn a_failed_rest_switch_still_applies_the_displaced_reading_forget() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
     let (config, stores, usage, usage_status) = switch_forget_fixture();
 
-    // Fail the switch's finish half after the reconcile snapshot noted the
-    // forget: a directory at settings.json refuses the merge-read inside
-    // `apply_profile_to_claude_settings`.
+    // Fail the switch's live write after the reconcile snapshot noted the
+    // forget: an empty settings.json reads cleanly, and the write itself
+    // fails while the fault is armed.
     let settings = crate::profile::claude_dir()
         .expect("claude dir")
         .join("settings.json");
-    std::fs::create_dir_all(&settings).expect("settings.json as dir");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let _fault = crate::claude::FailLiveSettingsWrite::new(&home);
 
     let ctx = ctx_with_stores(std::sync::Arc::clone(&config), stores);
 
