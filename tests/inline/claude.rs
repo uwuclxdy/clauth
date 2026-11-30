@@ -9100,7 +9100,8 @@ fn built_over_live(profile: &Profile) -> serde_json::Value {
 
 /// The live apply behind a switch: every model value clauth wrote leaves on
 /// an account without the rows (a preset's ids never follow onto it), every
-/// value the user set instead stays, and a row still writes over either.
+/// value the user set instead stays, and a row still writes over either; the
+/// user's value it wrote over comes back on the next account without rows.
 #[test]
 fn an_unset_model_row_removes_only_the_value_clauth_wrote_live() {
     let _home = HomeSandbox::new();
@@ -9136,7 +9137,7 @@ fn an_unset_model_row_removes_only_the_value_clauth_wrote_live() {
         "a row writes over the user's value"
     );
     apply_profile_to_claude_settings(&rowless, &[]).expect("rowless");
-    assert_eq!(model_values(&live_settings_value()), vec![None; 7]);
+    assert_eq!(model_values(&live_settings_value()), tagged_models("mine"));
 }
 
 /// A `clauth start` copy and the start walk's demand read build over the live

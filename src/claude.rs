@@ -6480,12 +6480,15 @@ pub(crate) fn refuse_live_apply_build(profile: &Profile, prev_env_keys: &[String
 /// `modelPicker` the departing account wrote over one of the user's goes back
 /// to the user's; one that replaced none stays as the account wrote it
 /// ([`release_top_level`]). A picker the user has since edited or deleted
-/// stays as the user made it, and its entry retires. The other keys its
-/// profile fields wrote (endpoint, models, `apiKeyHelper`) stay as it wrote
-/// them, a model key its `[env]` carries included, and so do their record
-/// entries; the record names each model value clauth wrote
-/// ([`keep_model_keys`]), so the next apply removes those and keeps the rest.
-/// A carrier holding a covered model level is also cleared.
+/// stays as the user made it, and its entry retires. A model key the account
+/// wrote over one of the user's values (a `[models]` row, or a model key its
+/// `[env]` carries) goes back to the user's the same way, and also when the
+/// key is gone after a marker move no save saw ([`release_model_keys`]). The
+/// other keys its profile fields wrote
+/// (endpoint, a model key that replaced none, `apiKeyHelper`) stay as it
+/// wrote them, and so do their record entries; the record names each model
+/// value clauth wrote, so the next apply removes those and keeps the rest. A
+/// carrier holding a covered model level is also cleared.
 ///
 /// Errors when `settings.json` or the record cannot be read or written,
 /// leaving the live file as it was. The caller treats that as a failed
@@ -6525,9 +6528,17 @@ pub(crate) fn release_saved_base_env(
         settings.get("modelSettings").is_some()
             || RECORDED_TOP_LEVEL
                 .iter()
-                .any(|key| settings.get(key).is_some()),
+                .any(|key| settings.get(key).is_some())
+            || MODEL_KEYS
+                .iter()
+                .any(|&(key, in_env)| held_model_value(&settings, key, in_env).is_some()),
     )?;
-    keep_model_keys(&settings, &mut record)?;
+    let released_models = release_model_keys(&settings, &mut record)?;
+    for (key, in_env) in MODEL_KEYS {
+        if in_env {
+            put_back_model_key(&mut env, key, &released_models);
+        }
+    }
     // The per-model cover can also be live through the selected model's env
     // carrier. Release the carrier when it still holds a covered level.
     if env.get("CLAUDE_CODE_EFFORT_LEVEL").is_some_and(|value| {
@@ -6546,6 +6557,11 @@ pub(crate) fn release_saved_base_env(
         obj.insert("env".into(), env.into());
     }
     release_top_level(obj, &mut record)?;
+    for (key, in_env) in MODEL_KEYS {
+        if !in_env {
+            put_back_model_key(obj, key, &released_models);
+        }
+    }
     // A switch-off pins no model: every level a switch covered goes back.
     apply_live_model_effort(obj, &BTreeMap::new(), &mut record, &path)?;
     let content = if settings == unchanged {
@@ -6706,7 +6722,8 @@ struct SavedBaseEnv {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     model_effort: BTreeMap<String, BaseEnvEntry>,
     /// What clauth last wrote under each model key ([`MODEL_KEYS`]) it set in
-    /// the live file, keyed by settings key. Absent (`None`) until the first
+    /// the live file, and the user's own value it replaced there, keyed by
+    /// settings key ([`ModelEntry`]). Absent (`None`) until the first
     /// live apply of a clauth that records them judges the model keys: until
     /// then a model key with no entry is judged against the account the live
     /// file was last written for ([`OutgoingModels`]). A fresh stamp holds an
@@ -6757,15 +6774,24 @@ impl Default for SavedBaseEnv {
 /// What clauth last wrote under one model key of the live file: the SHA-256
 /// hex digest of that JSON value (`wrote`), and, as for a [`BaseEnvEntry`],
 /// the digest of the clauth value still live while a pre-write has moved
-/// `wrote` on (`pending`). Unlike a cover it keeps no `base`: a row writes
-/// over the key as it always has, and an account without the row removes the
-/// key only while the live value is one clauth wrote. Any other value (a
+/// `wrote` on (`pending`) and the user's own value a row wrote over (`base`,
+/// raw; `None` when there was none). A row writes over the key as it always
+/// has; a live apply onto an account without the row puts `base` back, or
+/// removes the key when there is none, only while the live value is one
+/// clauth wrote, or the key is gone after a marker move no save saw
+/// ([`model_owner`]); a session copy only removes it. Any other value (a
 /// `/model` pick, a hand edit) is the user's and stays.
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct ModelEntry {
     wrote: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    base: Option<serde_json::Value>,
 }
 
 impl ModelEntry {
@@ -7562,6 +7588,36 @@ fn model_written_by_clauth(
     })
 }
 
+/// Whose the live value `live` under model key `key` is, as [`live_owner`]
+/// judges a cover's: clauth's ([`model_written_by_clauth`]), carrying the
+/// user's value its entry saved, or the user's. A key the live file lacks is
+/// the user's deletion, but after a marker move no save saw (`Unseen`), where
+/// a clauth that predates the record removed it on its way out, and its entry
+/// gets `base` back.
+fn model_owner<'e>(
+    entry: Option<&'e ModelEntry>,
+    judge: Judge,
+    key: &str,
+    in_env: bool,
+    live: Option<&serde_json::Value>,
+    outgoing: &mut OutgoingModels<'_>,
+) -> Result<LiveOwner<'e>> {
+    let base = entry.and_then(|entry| entry.base.as_ref());
+    let Some(live) = live else {
+        return Ok(match entry {
+            Some(_) if judge == Judge::Unseen => LiveOwner::Clauth(base),
+            Some(_) | None => LiveOwner::Missing,
+        });
+    };
+    Ok(
+        if model_written_by_clauth(entry, judge, key, in_env, live, outgoing)? {
+            LiveOwner::Clauth(base)
+        } else {
+            LiveOwner::User
+        },
+    )
+}
+
 /// The model entries `record` holds and how it judges a model key they do
 /// not name: a record that has not judged the model keys yet migrates them,
 /// unless the marker moved behind the record's back since (`Unseen`): its
@@ -7583,38 +7639,58 @@ fn model_judgment(record: &RecordPlan) -> (BTreeMap<String, ModelEntry>, Judge) 
     }
 }
 
+/// The entry a pre-write lands for clauth's live value `held` under a key
+/// whose entry does not name it yet, so a crash before the live write still
+/// reads `held` as clauth's and keeps `base`.
+fn model_entry_naming(held: &serde_json::Value, base: Option<&serde_json::Value>) -> ModelEntry {
+    ModelEntry {
+        wrote: wrote_digest(held),
+        pending: None,
+        base: base.cloned(),
+    }
+}
+
 /// Decide the model keys ([`MODEL_KEYS`]) for a build on `profile` over
-/// `settings`, and return the ones it removes: a key the account leaves unset
-/// leaves only while its live value is one clauth wrote
-/// ([`model_written_by_clauth`]); any other value stays. A key the account
-/// sets is written over whatever the file holds, by the caller. With `live`
+/// `settings`, and return the ones it puts back, each with the user's value
+/// its entry saved (`None`: the key leaves). A key the account leaves unset
+/// goes back only while its live value is one clauth wrote ([`model_owner`]);
+/// any other value stays, and so does the user's deletion, except after a
+/// marker move no save saw ([`model_owner`]). A key the account sets is
+/// written over whatever the file holds, by the caller. With `live`
 /// (an edit's pre-edit copies of the account's rows, when it is one) the
-/// record follows: each written value gets an entry, a removed key's entry
-/// keeps naming the value until the live write lands, and a key the account
-/// leaves unset retires its entry after it.
+/// record follows: each written value gets an entry, saving the user's value
+/// it replaces as `base` or keeping the one an entry saved over clauth's own,
+/// a put-back key's entry keeps naming the live value until the live write
+/// lands, and a key the account leaves unset retires its entry after it. A
+/// session copy (no `live`) puts no saved value back: clauth's value leaves
+/// it.
 fn settle_model_keys(
     settings: &serde_json::Value,
     profile: &Profile,
     record: &mut RecordPlan,
     live: Option<&[AccountRows<'_>]>,
-) -> Result<Vec<&'static str>> {
+) -> Result<BTreeMap<&'static str, Option<serde_json::Value>>> {
     let (entries, judge) = model_judgment(record);
     let mut outgoing = OutgoingModels::new(record, live.unwrap_or_default());
     let mut captured = entries.clone();
     let mut landed = BTreeMap::new();
-    let mut removed = Vec::new();
+    let mut released = BTreeMap::new();
     for (key, in_env) in MODEL_KEYS {
         let entry = entries.get(key);
         let held = held_model_value(settings, key, in_env);
-        let clauths = match held {
-            Some(held) => model_written_by_clauth(entry, judge, key, in_env, held, &mut outgoing)?,
-            None => false,
+        let owner = model_owner(entry, judge, key, in_env, held, &mut outgoing)?;
+        let base = match owner {
+            LiveOwner::Clauth(base) => base,
+            LiveOwner::User => held,
+            LiveOwner::Missing => None,
         };
+        let clauths = matches!(owner, LiveOwner::Clauth(_));
         match account_model_value(AccountRows::of(profile), key, in_env) {
             Some(value) => {
                 let landed_entry = ModelEntry {
                     wrote: wrote_digest(&value.into()),
                     pending: None,
+                    base: base.cloned(),
                 };
                 // As for a cover: the pre-write keeps the digest of the
                 // clauth value still live until the live write lands.
@@ -7632,20 +7708,12 @@ fn settle_model_keys(
                 landed.insert(key.to_string(), landed_entry);
             }
             None if clauths => {
-                // The pre-write names the value it removes, so a crash before
-                // the live write lands still reads it as clauth's.
                 if let Some(held) = held
                     && !entry.is_some_and(|entry| entry.wrote_live(held))
                 {
-                    captured.insert(
-                        key.to_string(),
-                        ModelEntry {
-                            wrote: wrote_digest(held),
-                            pending: None,
-                        },
-                    );
+                    captured.insert(key.to_string(), model_entry_naming(held, base));
                 }
-                removed.push(key);
+                released.insert(key, base.filter(|_| live.is_some()).cloned());
             }
             None => {}
         }
@@ -7654,45 +7722,77 @@ fn settle_model_keys(
         record.captured.models = Some(captured);
         record.landed.models = Some(landed);
     }
-    Ok(removed)
+    Ok(released)
 }
 
-/// A switch-off's half of [`settle_model_keys`]: it writes and removes no
-/// model key, so every value the departing account wrote stays live, and the
-/// record gains an entry for each one clauth wrote that it does not name yet.
-/// The next apply then removes those and keeps the rest, the user's. A record
-/// it did not read stays as it is.
-fn keep_model_keys(settings: &serde_json::Value, record: &mut RecordPlan) -> Result<()> {
+/// A switch-off's half of [`settle_model_keys`], returning the keys it puts
+/// back: it writes no model key, a value clauth wrote over one of the user's
+/// goes back to the user's while it is still live, and its entry retires.
+/// Every other value the departing account wrote stays live, and the record
+/// gains an entry for each one it does not name yet, so the next apply
+/// removes those; a value the user changed or deleted stays, and its entry
+/// retires. A record it did not read stays as it is.
+fn release_model_keys(
+    settings: &serde_json::Value,
+    record: &mut RecordPlan,
+) -> Result<BTreeMap<&'static str, Option<serde_json::Value>>> {
+    let mut released = BTreeMap::new();
     if matches!(record.found, Found::Unread) {
-        return Ok(());
+        return Ok(released);
     }
-    let (mut entries, judge) = model_judgment(record);
+    let (entries, judge) = model_judgment(record);
     let mut outgoing = OutgoingModels::new(record, &[]);
+    let mut captured = entries.clone();
+    let mut landed = entries.clone();
     for (key, in_env) in MODEL_KEYS {
-        let Some(held) = held_model_value(settings, key, in_env) else {
-            continue;
-        };
         let entry = entries.get(key);
-        if entry.is_some_and(|entry| entry.wrote_live(held)) {
-            continue;
-        }
-        if model_written_by_clauth(entry, judge, key, in_env, held, &mut outgoing)? {
-            entries.insert(
-                key.to_string(),
-                ModelEntry {
-                    wrote: wrote_digest(held),
-                    pending: None,
-                },
-            );
+        let held = held_model_value(settings, key, in_env);
+        let named = held.filter(|held| !entry.is_some_and(|entry| entry.wrote_live(held)));
+        match model_owner(entry, judge, key, in_env, held, &mut outgoing)? {
+            LiveOwner::Clauth(Some(base)) => {
+                if let Some(held) = named {
+                    captured.insert(key.to_string(), model_entry_naming(held, Some(base)));
+                }
+                released.insert(key, Some(base.clone()));
+                landed.remove(key);
+            }
+            LiveOwner::Clauth(None) => {
+                if let Some(held) = named {
+                    let entry = model_entry_naming(held, None);
+                    captured.insert(key.to_string(), entry.clone());
+                    landed.insert(key.to_string(), entry);
+                }
+            }
+            LiveOwner::User | LiveOwner::Missing => {
+                landed.remove(key);
+            }
         }
     }
-    record.captured.models = Some(entries.clone());
-    record.landed.models = Some(entries);
-    Ok(())
+    record.captured.models = Some(captured);
+    record.landed.models = Some(landed);
+    Ok(released)
 }
 
-/// The top-level `settings.json` keys a live apply records with a `base`.
-/// `model` and `advisorModel` keep only a digest of clauth's value
+/// Land a put-back [`settle_model_keys`] or [`release_model_keys`] returns
+/// for `key` in `map`: the user's saved value, or no key when there is none.
+fn put_back_model_key(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    released: &BTreeMap<&'static str, Option<serde_json::Value>>,
+) {
+    match released.get(key) {
+        Some(Some(base)) => {
+            map.insert(key.into(), base.clone());
+        }
+        Some(None) => {
+            map.remove(key);
+        }
+        None => {}
+    }
+}
+
+/// The top-level `settings.json` keys a live apply records under `top`, each
+/// with a `base`; `model` and `advisorModel` ride the model entries instead
 /// ([`settle_model_keys`]).
 const RECORDED_TOP_LEVEL: [&str; 1] = ["modelPicker"];
 
@@ -8083,11 +8183,13 @@ fn model_picker_json(picker: &ModelPicker) -> Option<serde_json::Value> {
 /// proxy account holding a slot key, counts as a key `profile` lacks.
 /// Also writes the profile's model config — the top-level `model` and
 /// `advisorModel` settings and the `ANTHROPIC_DEFAULT_*_MODEL` /
-/// `CLAUDE_CODE_SUBAGENT_MODEL` env keys — each set when present, and removed
-/// when unset only while the file holds the value clauth last wrote there
-/// (the record's model entries, [`settle_model_keys`]), so a switch never
-/// inherits the previous profile's model routing and never drops a value the
-/// user set (a `/model` pick, a hand edit). The top-level `modelPicker` is
+/// `CLAUDE_CODE_SUBAGENT_MODEL` env keys — each set when present, and when
+/// unset, only while the file holds the value clauth last wrote there (the
+/// record's model entries, [`settle_model_keys`]), put back in the live file
+/// to the user's value that value replaced, else removed (a runtime copy only
+/// removes it), so a switch never inherits the previous profile's model
+/// routing and never drops a value the user set (a `/model` pick, a hand
+/// edit). The top-level `modelPicker` is
 /// set from the profile's `[model_picker]` when it has a live row; without
 /// one, a runtime copy holds none, and the live file's value clauth wrote
 /// goes back to the user's it replaced, or leaves when there was none, while
@@ -8212,7 +8314,7 @@ fn build_settings(
         before_envs.as_deref(),
         record_needed,
     )?;
-    let removed_models = settle_model_keys(&settings, profile, &mut record, live)?;
+    let released_models = settle_model_keys(&settings, profile, &mut record, live)?;
     let env = settings["env"]
         .as_object_mut()
         .context("settings.json `env` is not an object")?;
@@ -8232,9 +8334,10 @@ fn build_settings(
     env.remove("ANTHROPIC_AUTH_TOKEN");
 
     // Model-tier and subagent overrides: a row is written over whatever the
-    // file holds, and an unset one removes the key only while clauth wrote
-    // its value (`removed_models`), so a switch never inherits the prior
-    // profile's routing and never drops one the user set.
+    // file holds, and an unset one puts back the user's value the row
+    // replaced, or removes the key, only while clauth wrote its value
+    // (`released_models`), so a switch never inherits the prior profile's
+    // routing and never drops one the user set.
     let model_env = [
         ("ANTHROPIC_DEFAULT_OPUS_MODEL", &profile.models.opus),
         ("ANTHROPIC_DEFAULT_SONNET_MODEL", &profile.models.sonnet),
@@ -8247,10 +8350,7 @@ fn build_settings(
             Some(v) => {
                 env.insert(key.into(), v.clone().into());
             }
-            None if removed_models.contains(&key) => {
-                env.remove(key);
-            }
-            None => {}
+            None => put_back_model_key(env, key, &released_models),
         }
     }
 
@@ -8290,23 +8390,18 @@ fn build_settings(
         Some(model) => {
             obj.insert("model".into(), model.into());
         }
-        None if removed_models.contains(&"model") => {
-            obj.remove("model");
-        }
-        None => {}
+        None => put_back_model_key(obj, "model", &released_models),
     }
     // `advisorModel` is settled the same way `model` is: set when the profile
-    // has an `advisor` row, removed when it has none while clauth wrote the
-    // value, so a profile without the row never inherits the previous
-    // profile's advisor and keeps one the user set (by hand or with `/advisor`).
+    // has an `advisor` row, put back or removed when it has none while clauth
+    // wrote the value, so a profile without the row never inherits the
+    // previous profile's advisor and keeps one the user set (by hand or with
+    // `/advisor`).
     match profile.models.advisor.as_deref() {
         Some(model) => {
             obj.insert("advisorModel".into(), model.into());
         }
-        None if removed_models.contains(&"advisorModel") => {
-            obj.remove("advisorModel");
-        }
-        None => {}
+        None => put_back_model_key(obj, "advisorModel", &released_models),
     }
     // The recorded keys (`modelPicker`): the live file keeps the user's value
     // to put back and removes only the value clauth wrote, while a runtime
