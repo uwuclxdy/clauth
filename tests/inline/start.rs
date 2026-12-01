@@ -4031,6 +4031,44 @@ fn a_global_advisor_model_counts_without_a_profile_row_only_when_the_user_set_it
     );
 }
 
+/// A torn record refuses the shared launch build while the walk's demand for
+/// the member keeps its own `[models] default`, as an isolated runtime does.
+#[test]
+fn a_torn_record_keeps_the_members_own_model_in_the_launch_demand() {
+    let home = HomeSandbox::new();
+    let claude = home.home().join(".claude");
+    fs::create_dir_all(&claude).unwrap();
+    fs::write(
+        claude.join("settings.json"),
+        r#"{"advisorModel":"global-advisor"}"#,
+    )
+    .unwrap();
+    crate::profile::atomic_write_600(
+        &crate::claude::saved_base_env_path().expect("record path"),
+        r#"{"models":"sk-saved-secret""#,
+    )
+    .expect("seed a torn record");
+    let mut p = Profile::new("member".to_string(), None, None);
+    p.models.default = Some("member-default".to_string());
+
+    let demand = member_launch_demand(
+        &p,
+        Isolation::Shared,
+        &[],
+        &[],
+        None,
+        EnvLeg::Caller,
+        None,
+        |_| None,
+    );
+    assert_eq!(
+        demand.models,
+        ["member-default"],
+        "the member's own default reaches the walk's demand"
+    );
+    assert!(!demand.unknown);
+}
+
 /// The advisor resolves through the child's `ANTHROPIC_DEFAULT_*_MODEL` alias
 /// remap like any other demand string, composites expanded first.
 #[test]

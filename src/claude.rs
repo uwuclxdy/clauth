@@ -6225,6 +6225,12 @@ pub(crate) fn model_sources_from_json(settings: &serde_json::Value) -> RuntimeMo
 /// The split-source form of the runtime overlay's model slots — same build,
 /// same overlay, structured so a caller judging the headline alone does not
 /// have to pick it out of a flattened list.
+///
+/// A build that refuses, such as over a torn `~/.clauth/base-env.json` that
+/// decides a model key, yields an isolated build of the member instead: its
+/// own `[env]` and `[models]` rows alone, none of the base's values. The
+/// refusal still gatekeeps the launch: the launch's own build over the same
+/// base propagates it ([`build_runtime_settings_json`]).
 pub(crate) fn runtime_model_sources(
     base: Option<&Path>,
     profile: &Profile,
@@ -6241,7 +6247,13 @@ pub(crate) fn runtime_model_sources(
             if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 logline!("clauth: {e:#}");
             }
-            return empty;
+            // The demand keeps what an isolated build of the member gives,
+            // none of the base's values. A fallback that fails too keeps the
+            // empty overlay, with no second line.
+            let Ok(json) = build_claude_settings_json(None, profile, stale_env_keys) else {
+                return empty;
+            };
+            json
         }
     };
     let Ok(settings) = serde_json::from_str::<serde_json::Value>(&json) else {

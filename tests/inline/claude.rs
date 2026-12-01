@@ -5917,6 +5917,240 @@ fn runtime_model_sources_read_the_runtime_models_and_drop_a_missing_default() {
     assert!(empty.model.is_none() && empty.fallbacks.is_none());
 }
 
+// ── a refused runtime build keeps the member's own model rows ──────────────
+
+/// The global model values a shared build reads off the live file, one per
+/// slot the demand draws from: a torn record cannot judge any of them
+/// clauth's, so none may reach the refused overlay.
+const GLOBAL_MODEL_VALUES: &str = r#"{
+  "model": "global-model",
+  "advisorModel": "global-advisor",
+  "agent": "global-agent",
+  "fallbackModel": ["global-fallback"],
+  "env": {
+    "ANTHROPIC_MODEL": "global-env-model",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "global-subagent",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "global-opus",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "global-haiku",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "global-sonnet",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL": "global-fable",
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"
+  }
+}"#;
+
+/// A member with its own `[models]` and `[env]` rows that leaves unset model
+/// keys `GLOBAL_MODEL_VALUES` holds, so a torn record refuses its shared build.
+fn member_with_own_rows() -> Profile {
+    let mut profile = Profile::new("member".to_string(), None, None);
+    profile.models.default = Some("member-default".to_string());
+    profile.models.subagent = Some("member-subagent".to_string());
+    profile.models.opus = Some("member-opus".to_string());
+    profile.env.insert(
+        "ANTHROPIC_MODEL".to_string(),
+        "member-env-model".to_string(),
+    );
+    profile
+}
+
+/// The refused overlay is the isolated build of the same member on every
+/// field `RuntimeModelSources` holds, so a leaked global value cannot hide
+/// behind a matching headline.
+fn assert_overlay_is_the_isolated_build(refused: &RuntimeModelSources, member: &Profile) {
+    let isolated = runtime_model_sources(None, member, &[]);
+    assert_eq!(refused.model, isolated.model);
+    assert_eq!(refused.agent, isolated.agent);
+    assert_eq!(refused.fallbacks, isolated.fallbacks);
+    assert_eq!(refused.advisor, isolated.advisor);
+    assert_eq!(refused.env_anthropic, isolated.env_anthropic);
+    assert_eq!(refused.env_subagent, isolated.env_subagent);
+    assert_eq!(refused.env_disable_advisor, isolated.env_disable_advisor);
+    assert_eq!(refused.env_opus, isolated.env_opus);
+    assert_eq!(refused.env_sonnet, isolated.env_sonnet);
+    assert_eq!(refused.env_haiku, isolated.env_haiku);
+    assert_eq!(refused.env_fable, isolated.env_fable);
+}
+
+/// A torn record refuses the shared launch build while the demand's overlay
+/// keeps the member's own `[models]`/`[env]` rows and no global value.
+#[test]
+fn a_refused_overlay_falls_back_to_the_members_own_model_rows() {
+    let _home = HomeSandbox::new();
+    seed_live_settings(GLOBAL_MODEL_VALUES);
+    atomic_write_600(&saved_base_env_record(), r#"{"models":"sk-saved-secret""#)
+        .expect("seed a torn record");
+    let member = member_with_own_rows();
+
+    let error = build_runtime_settings_json(
+        Some(&claude_settings_path().expect("settings path")),
+        &member,
+        &[],
+    )
+    .expect_err("the shared launch build still refuses");
+    assert!(
+        format!("{error:#}").contains("base-env.json"),
+        "names the record: {error:#}"
+    );
+
+    let refused = runtime_model_sources(
+        Some(&claude_settings_path().expect("settings path")),
+        &member,
+        &[],
+    );
+    assert_eq!(
+        refused.model.as_deref(),
+        Some("member-default"),
+        "the member's own default, never the empty overlay"
+    );
+    assert_eq!(refused.agent, None, "the global agent is not judged");
+    assert_eq!(
+        refused.fallbacks, None,
+        "the global fallback list is not judged"
+    );
+    assert_eq!(
+        refused.advisor, None,
+        "the global advisorModel is not judged"
+    );
+    assert_eq!(
+        refused.env_anthropic.as_deref(),
+        Some("member-env-model"),
+        "the member's own [env] model key"
+    );
+    assert_eq!(
+        refused.env_subagent.as_deref(),
+        Some("member-subagent"),
+        "the member's own [models] subagent row"
+    );
+    assert_eq!(
+        refused.env_opus.as_deref(),
+        Some("member-opus"),
+        "the member's own alias remap row"
+    );
+    assert_eq!(refused.env_disable_advisor, None);
+    assert_eq!(refused.env_sonnet, None);
+    assert_eq!(refused.env_haiku, None, "the global env model key");
+    assert_eq!(refused.env_fable, None);
+    assert_overlay_is_the_isolated_build(&refused, &member);
+}
+
+/// An IO fault on the record (a directory at its path) reaches the same
+/// fallback as a torn one.
+#[test]
+fn an_unreadable_record_falls_back_to_the_isolated_overlay() {
+    let _home = HomeSandbox::new();
+    seed_live_settings(GLOBAL_MODEL_VALUES);
+    fs::create_dir_all(saved_base_env_record()).expect("a directory at the record path");
+    let member = member_with_own_rows();
+
+    build_runtime_settings_json(
+        Some(&claude_settings_path().expect("settings path")),
+        &member,
+        &[],
+    )
+    .expect_err("an unreadable record still refuses the shared build");
+    let refused = runtime_model_sources(
+        Some(&claude_settings_path().expect("settings path")),
+        &member,
+        &[],
+    );
+    assert_eq!(refused.model.as_deref(), Some("member-default"));
+    assert_eq!(refused.advisor, None);
+    assert_overlay_is_the_isolated_build(&refused, &member);
+}
+
+/// A record naming a version this clauth does not read reaches the same
+/// fallback.
+#[test]
+fn a_record_naming_another_version_falls_back_to_the_isolated_overlay() {
+    let _home = HomeSandbox::new();
+    seed_live_settings(GLOBAL_MODEL_VALUES);
+    atomic_write_600(&saved_base_env_record(), r#"{"v":99,"keys":{}}"#)
+        .expect("seed a record of another version");
+    let member = member_with_own_rows();
+
+    build_runtime_settings_json(
+        Some(&claude_settings_path().expect("settings path")),
+        &member,
+        &[],
+    )
+    .expect_err("a record of another version still refuses the shared build");
+    let refused = runtime_model_sources(
+        Some(&claude_settings_path().expect("settings path")),
+        &member,
+        &[],
+    );
+    assert_eq!(refused.model.as_deref(), Some("member-default"));
+    assert_eq!(refused.advisor, None);
+    assert_overlay_is_the_isolated_build(&refused, &member);
+}
+
+/// A build that refuses on the live settings file itself, not the record,
+/// reaches the same fallback: the demand still carries the member's own rows.
+#[test]
+fn a_torn_live_settings_file_falls_back_to_the_isolated_overlay() {
+    let _home = HomeSandbox::new();
+    seed_live_settings(r#"{"model": "#);
+    let member = member_with_own_rows();
+
+    build_runtime_settings_json(
+        Some(&claude_settings_path().expect("settings path")),
+        &member,
+        &[],
+    )
+    .expect_err("a torn live settings file refuses the shared build");
+    let refused = runtime_model_sources(
+        Some(&claude_settings_path().expect("settings path")),
+        &member,
+        &[],
+    );
+    assert_eq!(refused.model.as_deref(), Some("member-default"));
+    assert_overlay_is_the_isolated_build(&refused, &member);
+}
+
+/// A record that reads fine keeps the shared overlay for the same member: the
+/// global `advisorModel` the record does not judge clauth's still counts,
+/// beside the member's own rows.
+#[test]
+fn a_record_that_reads_fine_keeps_the_shared_overlays_global_values() {
+    let _home = HomeSandbox::new();
+    seed_live_settings(GLOBAL_MODEL_VALUES);
+    atomic_write_600(
+        &saved_base_env_record(),
+        serde_json::to_vec(&SavedBaseEnv::default()).expect("ser"),
+    )
+    .expect("seed a record that reads");
+    let member = member_with_own_rows();
+
+    let overlay = runtime_model_sources(
+        Some(&claude_settings_path().expect("settings path")),
+        &member,
+        &[],
+    );
+    assert_eq!(overlay.model.as_deref(), Some("member-default"));
+    assert_eq!(
+        overlay.advisor.as_deref(),
+        Some("global-advisor"),
+        "the global advisorModel the record does not judge clauth's stays"
+    );
+    assert_eq!(overlay.agent.as_deref(), Some("global-agent"));
+    assert_eq!(overlay.fallbacks, Some(vec!["global-fallback".to_owned()]));
+    assert_eq!(
+        overlay.env_anthropic.as_deref(),
+        Some("member-env-model"),
+        "the member's own [env] row wins over the global one"
+    );
+    assert_eq!(
+        overlay.env_haiku.as_deref(),
+        Some("global-haiku"),
+        "a global model env key the record does not judge clauth's stays"
+    );
+    assert_eq!(overlay.env_disable_advisor.as_deref(), Some("1"));
+    assert_eq!(
+        overlay.env_subagent.as_deref(),
+        Some("member-subagent"),
+        "the member's own row"
+    );
+}
+
 // ── preserve_non_login_keys: every non-login key stays with its account ─────
 
 fn mint_for(name: &str) -> String {
