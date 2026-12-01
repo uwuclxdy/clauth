@@ -902,12 +902,14 @@ pub(crate) fn switch_profile_reconciled_for_gated(
 /// line. A save lands in `config` and the settle runs again; a save whose
 /// owner's store kept a later login lets the write go on over the item. The
 /// placement names every profile a save created, and a `replace` lets the write
-/// go on over an item it could not read.
+/// go on over an item it could not read. `answer` is what the caller was told
+/// about an unsaved live login (only `clauth delete` has one).
 #[cfg(target_os = "macos")]
 pub(crate) fn bare_item_placement_for_cli(
     config: &mut AppConfig,
     writer: crate::claude::BareItemWriter,
     settle: crate::claude::BareItemSettle,
+    answer: UnsavedLoginAnswer,
 ) -> Result<crate::claude::BareItemPlacement> {
     use std::io::IsTerminal as _;
 
@@ -918,7 +920,13 @@ pub(crate) fn bare_item_placement_for_cli(
     };
     // A test run from a shell has a terminal, and nobody at it.
     let terminal = !cfg!(test) && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    bare_item_placement_answering(config, writer, settle, terminal.then_some(&mut typed))
+    bare_item_placement_answering(
+        config,
+        writer,
+        settle,
+        terminal.then_some(&mut typed),
+        answer,
+    )
 }
 
 /// One line typed at a prompt, empty at a closed stdin.
@@ -949,13 +957,18 @@ fn cli_placement_sink(
 }
 
 /// [`bare_item_placement_for_cli`] with its terminal as `answers`: `None` where
-/// nobody can answer.
+/// nobody can answer. `answer` is what the caller was told about an unsaved
+/// live login (only `clauth delete` has one): a discard that
+/// [`discard_answer_item_cover`] finds [`DiscardItemCover::Covered`] lets the
+/// write go on with no question, entering the placement a `replace` answer
+/// enters.
 #[cfg(target_os = "macos")]
 pub(crate) fn bare_item_placement_answering(
     config: &mut AppConfig,
     writer: crate::claude::BareItemWriter,
     settle: crate::claude::BareItemSettle,
     mut answers: Option<PromptAnswers<'_>>,
+    mut answer: UnsavedLoginAnswer,
 ) -> Result<crate::claude::BareItemPlacement> {
     use crate::claude::{BareItemPlacement, BareItemSettle};
 
@@ -969,7 +982,16 @@ pub(crate) fn bare_item_placement_answering(
                 }
                 return Ok(cli_placement_sink(settled.placed, writer).having_created(created));
             }
-            BareItemSettle::NeedsChoice(unplaced) => unplaced,
+            BareItemSettle::NeedsChoice(unplaced) => {
+                if let DiscardItemCover::Covered(placed) = discard_answer_item_cover(
+                    answer,
+                    &unplaced,
+                    crate::claude::read_bare_keychain_item,
+                ) {
+                    return Ok(BareItemPlacement::enter_for(placed, writer).having_created(created));
+                }
+                unplaced
+            }
         };
         let Some(answers) = answers.as_deref_mut() else {
             crate::out::errln!("{}", bare_item_refusal_line(&unplaced.refusal(writer)));
@@ -991,6 +1013,10 @@ pub(crate) fn bare_item_placement_answering(
                         BareItemPlacement::enter_for(Some(placed), writer).having_created(created)
                     );
                 }
+                // The item's own question was answered: the settle after a
+                // save that placed nothing asks again rather than let the
+                // earlier discard cover the login the user chose to save.
+                answer = UnsavedLoginAnswer::Unasked;
             }
             BareItemChoice::Replace => {
                 let placed = crate::claude::read_bare_keychain_item()
@@ -1360,7 +1386,12 @@ pub(crate) fn switch_profile_cli(
         Some(writer) => {
             let settle = crate::claude::settle_bare_keychain_item(writer)
                 .map_err(report_failed_cli_settle)?;
-            Some(bare_item_placement_for_cli(&mut config, writer, settle)?)
+            Some(bare_item_placement_for_cli(
+                &mut config,
+                writer,
+                settle,
+                UnsavedLoginAnswer::Unasked,
+            )?)
         }
     };
 
@@ -2891,6 +2922,12 @@ impl std::fmt::Display for UnsavedLiveLogin {
 
 impl std::error::Error for UnsavedLiveLogin {}
 
+/// Whether `answer` discarded the live login whose file has `fingerprint`: the
+/// answer named the very login the file still holds.
+fn discards(answer: UnsavedLoginAnswer, fingerprint: Option<u64>) -> bool {
+    answer == UnsavedLoginAnswer::Discard(fingerprint)
+}
+
 /// Whether the hold may remove the live file: `unsaved` is its read of
 /// [`crate::claude::live_login_would_be_lost`], `live` its read of the live
 /// file's fingerprint. A read error propagates, so the operation fails closed: it
@@ -2901,7 +2938,7 @@ fn live_login_may_go(
     live: Option<u64>,
     answer: UnsavedLoginAnswer,
 ) -> Result<bool> {
-    Ok(!unsaved? || answer == UnsavedLoginAnswer::Discard(live))
+    Ok(!unsaved? || discards(answer, live))
 }
 
 /// Refuse, inside the caller's state-flock hold and before its first write, a
@@ -2920,6 +2957,61 @@ fn refuse_unsaved_live_login(
         name: name.clone(),
         op,
     })
+}
+
+/// What a discard answer covers of a settle's bare item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DiscardItemCover {
+    /// The answer covers nothing here: the item's own question or refusal
+    /// still comes.
+    Uncovered,
+    /// The answer covers the item: the caller's write enters the placement a
+    /// `replace` answer enters, under the placement key the item earns and
+    /// without its unread permit, so an item that turns unreadable before the
+    /// write goes only where clauth's own record or the sink's quarantine would
+    /// let any write go. `None` when the login earns no key
+    /// ([`crate::claude::bare_item_replacement`] answers `None`): the write
+    /// still goes on, and the writer guard judges it.
+    Covered(Option<[u8; 32]>),
+}
+
+/// What `answer`'s discard of the unsaved live login covers of the settle's
+/// readable item: [`DiscardItemCover::Covered`] when the answer named the very
+/// login the live file still holds (its fingerprint equals the answered one),
+/// and the item holds that same login (its non-empty refresh token equals the
+/// live file's). An item the settle could not read
+/// ([`crate::claude::BareItemUnplaced::Unread`]) is never covered: nothing
+/// proves what it holds. `read` reads the item only after those cheap checks
+/// hold, on the calling thread (a `security` call on macOS).
+pub(crate) fn discard_answer_item_cover(
+    answer: UnsavedLoginAnswer,
+    unplaced: &crate::claude::BareItemUnplaced,
+    read: impl FnOnce() -> Option<serde_json::Value>,
+) -> DiscardItemCover {
+    let UnsavedLoginAnswer::Discard(_) = answer else {
+        return DiscardItemCover::Uncovered;
+    };
+    if matches!(unplaced, crate::claude::BareItemUnplaced::Unread) {
+        return DiscardItemCover::Uncovered;
+    }
+    let live = crate::claude::read_live_login_file();
+    if !discards(answer, live.fingerprint) {
+        return DiscardItemCover::Uncovered;
+    }
+    let Some(live_refresh) = live
+        .creds
+        .as_ref()
+        .and_then(crate::profile::ClaudeCredentials::refresh_token)
+    else {
+        return DiscardItemCover::Uncovered;
+    };
+    let Some(item) = read() else {
+        return DiscardItemCover::Uncovered;
+    };
+    if crate::claude::login_refresh_token(&item) != Some(live_refresh) {
+        return DiscardItemCover::Uncovered;
+    }
+    DiscardItemCover::Covered(crate::claude::bare_item_replacement(&item))
 }
 
 /// The cached `/profile` address, only while it still belongs to the account's

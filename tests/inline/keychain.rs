@@ -4143,6 +4143,7 @@ fn asked(
         BareItemWriter::Switch,
         BareItemSettle::NeedsChoice(BareItemUnplaced::Unread),
         Some(&mut answers),
+        crate::actions::UnsavedLoginAnswer::Unasked,
     )
 }
 
@@ -4211,6 +4212,7 @@ fn no_terminal_refuses_an_unread_item() {
         BareItemWriter::Switch,
         BareItemSettle::NeedsChoice(BareItemUnplaced::Unread),
         None,
+        crate::actions::UnsavedLoginAnswer::Unasked,
     )
     .expect_err("nobody can answer");
 
@@ -4231,6 +4233,7 @@ fn a_no_terminal_refusal_reads_no_item_attribute() {
         BareItemWriter::Switch,
         BareItemSettle::NeedsChoice(BareItemUnplaced::Unread),
         None,
+        crate::actions::UnsavedLoginAnswer::Unasked,
     )
     .expect_err("nobody can answer");
 
@@ -4453,6 +4456,7 @@ fn a_cli_replace_answer_lets_the_adoption_and_the_sign_out_go_on() {
         crate::claude::BareItemWriter::SignOut,
         settle,
         Some(&mut answers),
+        crate::actions::UnsavedLoginAnswer::Unasked,
     )
     .expect("the answer carries the grant");
 
@@ -4520,6 +4524,7 @@ fn a_reconcile_save_whose_relink_read_fails_refuses_as_a_relink() {
         crate::claude::BareItemWriter::HeldCapture,
         settle,
         None,
+        crate::actions::UnsavedLoginAnswer::Unasked,
     )
     .expect("the placement");
 
@@ -4600,6 +4605,300 @@ fn a_delete_over_exit_36_with_a_first_login_pending_goes_on() {
     assert!(
         item_holds(&keychain, "theirs"),
         "exit 36 left the item alone"
+    );
+}
+
+/// `work` active with a stored login, `other` beside it, a plain live file
+/// holding `rt-new`, a login no store saved, and the item holding `item`'s
+/// login. Every `/profile` lookup answers one account, which both stores'
+/// tokens also answer, so the item's settle cannot place it.
+fn unsaved_delete_fixture<'h>(
+    home: &'h HomeSandbox,
+    item: &str,
+) -> (crate::testutil::EndpointSandbox<'h>, FakeKeychain) {
+    use crate::profile::{AppState, Profile, save_app_state, save_profile};
+    let (base, _served) = crate::testutil::serve_endpoints(16, |path, _| {
+        if path.starts_with("/api/oauth/profile") {
+            (
+                200,
+                r#"{"account":{"uuid":"u-new","email":"b@example.com"}}"#.to_string(),
+            )
+        } else {
+            (404, String::new())
+        }
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(home, &base);
+    for name in ["work", "other"] {
+        let mut profile = Profile::new(name.to_string(), None, None);
+        profile.credentials = Some(sample_creds(&format!("at-{name}"), &format!("rt-{name}")));
+        save_profile(&profile).expect("save profile");
+    }
+    save_app_state(&AppState {
+        active_profile: Some("work".into()),
+        profiles: vec!["work".into(), "other".into()],
+        ..AppState::default()
+    })
+    .expect("save state");
+    plain_live_file(&sample_creds("at-new", "rt-new"));
+    let keychain = FakeKeychain::arm(Some(&unread_login(item)));
+    (endpoints, keychain)
+}
+
+/// `clauth delete <active>` answered `d` at the unsaved-login question while
+/// the item holds that same login: the answer covers the item too, so the
+/// delete signs the item out and goes on with no Keychain question.
+#[test]
+fn a_delete_answered_d_signs_out_an_item_holding_that_same_login() {
+    use crate::profile::{load_app_state, profile_dir};
+    let home = HomeSandbox::new();
+    let (_endpoints, keychain) = unsaved_delete_fixture(&home, "new");
+
+    let deleted = crate::delete_confirmed("work", false, crate::DeleteConfirm::Prompt(&b"d\n"[..]));
+
+    assert!(
+        deleted.is_ok(),
+        "the delete went on: {:?}",
+        deleted.as_ref().err()
+    );
+    assert!(
+        !profile_dir(&ProfileName::from("work"))
+            .expect("dir")
+            .exists(),
+        "the account is gone"
+    );
+    assert_eq!(load_app_state().expect("state").active_profile, None);
+    assert!(
+        !item_holds(&keychain, "new"),
+        "the delete signed the item out: {:?}",
+        keychain.bare_item()
+    );
+}
+
+/// The near miss: the item holds another login no store saved. `d` answered
+/// for the live file's login alone, so the item's settle still cannot place
+/// it, and with nobody to ask the delete refuses with nothing moved.
+#[test]
+fn a_delete_answered_d_still_refuses_over_an_item_holding_another_login() {
+    use crate::profile::{load_app_state, profile_dir};
+    let home = HomeSandbox::new();
+    let (_endpoints, keychain) = unsaved_delete_fixture(&home, "elsewhere");
+    let live = crate::profile::claude_dir()
+        .expect("claude dir")
+        .join(".credentials.json");
+    let live_before = std::fs::read(&live).expect("live bytes");
+
+    let deleted = crate::delete_confirmed("work", false, crate::DeleteConfirm::Prompt(&b"d\n"[..]));
+
+    assert!(deleted.is_err(), "the delete refused");
+    assert!(
+        profile_dir(&ProfileName::from("work"))
+            .expect("dir")
+            .exists(),
+        "the account is kept"
+    );
+    assert_eq!(
+        load_app_state().expect("state").active_profile,
+        Some(ProfileName::from("work"))
+    );
+    assert_eq!(
+        std::fs::read(&live).expect("live bytes"),
+        live_before,
+        "the live login is untouched"
+    );
+    assert!(
+        item_holds(&keychain, "elsewhere"),
+        "the item is what it was: {:?}",
+        keychain.bare_item()
+    );
+}
+
+/// The item holds the live file's login under a newer access token (the same
+/// refresh chain, mirrored at another time): the refresh token names the
+/// login, so `d` covers the item and the delete signs it out.
+#[test]
+fn a_delete_answered_d_covers_an_item_whose_access_token_moved() {
+    use crate::profile::{load_app_state, profile_dir};
+    let home = HomeSandbox::new();
+    let (_endpoints, keychain) = unsaved_delete_fixture(&home, "new");
+    let mut item = unread_login("new");
+    item["claudeAiOauth"]["accessToken"] = serde_json::json!("at-rotated");
+    keychain.foreign_write(&item);
+
+    let deleted = crate::delete_confirmed("work", false, crate::DeleteConfirm::Prompt(&b"d\n"[..]));
+
+    assert!(
+        deleted.is_ok(),
+        "the delete went on: {:?}",
+        deleted.as_ref().err()
+    );
+    assert!(
+        !profile_dir(&ProfileName::from("work"))
+            .expect("dir")
+            .exists(),
+        "the account is gone"
+    );
+    assert_eq!(load_app_state().expect("state").active_profile, None);
+    assert!(
+        !item_holds(&keychain, "new"),
+        "the delete signed the item out: {:?}",
+        keychain.bare_item()
+    );
+}
+
+/// The item shares the live file's access token but holds another refresh
+/// chain: another login, so `d` covers nothing and the delete refuses with
+/// nothing moved.
+#[test]
+fn a_delete_answered_d_still_refuses_over_an_item_sharing_only_its_access_token() {
+    use crate::profile::{load_app_state, profile_dir};
+    let home = HomeSandbox::new();
+    let (_endpoints, keychain) = unsaved_delete_fixture(&home, "new");
+    let mut item = unread_login("new");
+    item["claudeAiOauth"]["refreshToken"] = serde_json::json!("rt-other-chain");
+    keychain.foreign_write(&item);
+    let live = crate::profile::claude_dir()
+        .expect("claude dir")
+        .join(".credentials.json");
+    let live_before = std::fs::read(&live).expect("live bytes");
+
+    let deleted = crate::delete_confirmed("work", false, crate::DeleteConfirm::Prompt(&b"d\n"[..]));
+
+    assert!(deleted.is_err(), "the delete refused");
+    assert!(
+        profile_dir(&ProfileName::from("work"))
+            .expect("dir")
+            .exists(),
+        "the account is kept"
+    );
+    assert_eq!(
+        load_app_state().expect("state").active_profile,
+        Some(ProfileName::from("work"))
+    );
+    assert_eq!(
+        std::fs::read(&live).expect("live bytes"),
+        live_before,
+        "the live login is untouched"
+    );
+    assert!(
+        item_holds(&keychain, "other-chain"),
+        "the item is what it was: {:?}",
+        keychain.bare_item()
+    );
+}
+
+/// `d` covers the item only until the item's own question is answered: a
+/// `save` there whose read fails leaves the login unsaved, and the settle
+/// after it asks again instead of taking the earlier `d`, even once the item
+/// reads as the live file's login.
+#[test]
+fn a_save_at_the_items_question_ends_what_d_covered() {
+    use crate::claude::{BareItemSettle, BareItemUnplaced, BareItemWriter};
+    let home = HomeSandbox::new();
+    let (_endpoints, keychain) = unsaved_delete_fixture(&home, "new");
+    let answered = crate::claude::live_file_fingerprint();
+    // The cover's read and the save's read fail; every read after them
+    // answers.
+    keychain.fail_next_reads(2);
+    let mut typed: std::collections::VecDeque<&str> = ["s\n", "c\n"].into();
+    let asks = std::cell::Cell::new(0);
+    let mut answers = || {
+        asks.set(asks.get() + 1);
+        Ok(typed.pop_front().unwrap_or_default().to_string())
+    };
+
+    let placed = crate::actions::bare_item_placement_answering(
+        &mut crate::profile::load_config().expect("config"),
+        BareItemWriter::SignOutOnly,
+        BareItemSettle::NeedsChoice(BareItemUnplaced::UnknownAccount),
+        Some(&mut answers),
+        crate::actions::UnsavedLoginAnswer::Discard(answered),
+    );
+
+    assert!(
+        placed.is_err(),
+        "the second question's cancel held the write"
+    );
+    assert_eq!(asks.get(), 2, "the item was asked about again");
+    assert!(item_holds(&keychain, "new"), "the item is what it was");
+}
+
+/// The prompt input that moves the live file to `mark`'s login and the item
+/// to the same, then answers `d`: the question read the old live file, so
+/// the answer names it while the settle meets the new one.
+struct MoveThenAnswer<'a> {
+    keychain: &'a FakeKeychain,
+    mark: &'a str,
+    moved: bool,
+    done: bool,
+}
+
+impl std::io::Read for MoveThenAnswer<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if !self.moved {
+            plain_live_file(&sample_creds(
+                &format!("at-{}", self.mark),
+                &format!("rt-{}", self.mark),
+            ));
+            self.keychain.foreign_write(&unread_login(self.mark));
+            self.moved = true;
+        }
+        if self.done {
+            return Ok(0);
+        }
+        self.done = true;
+        let line = b"d\n";
+        let n = line.len().min(buf.len());
+        buf[..n].copy_from_slice(&line[..n]);
+        Ok(n)
+    }
+}
+
+/// The question read the live file holding `rt-new`; while it was open the
+/// live file moved to `rt-moved`, which the item now holds too. The answer
+/// named the old login, so it covers nothing: with nobody to ask, the
+/// delete refuses and nothing moves.
+#[test]
+fn a_moved_live_file_never_lets_the_answer_cover_the_item() {
+    use crate::profile::{load_app_state, profile_dir};
+    let home = HomeSandbox::new();
+    let (_endpoints, keychain) = unsaved_delete_fixture(&home, "new");
+    let live = crate::profile::claude_dir()
+        .expect("claude dir")
+        .join(".credentials.json");
+    let moved_bytes =
+        serde_json::to_vec(&sample_creds("at-moved", "rt-moved")).expect("moved json");
+
+    let deleted = crate::delete_confirmed(
+        "work",
+        false,
+        crate::DeleteConfirm::Prompt(std::io::BufReader::new(MoveThenAnswer {
+            keychain: &keychain,
+            mark: "moved",
+            moved: false,
+            done: false,
+        })),
+    );
+
+    assert!(deleted.is_err(), "the delete refused");
+    assert!(
+        profile_dir(&ProfileName::from("work"))
+            .expect("dir")
+            .exists(),
+        "the account is kept"
+    );
+    assert_eq!(
+        load_app_state().expect("state").active_profile,
+        Some(ProfileName::from("work"))
+    );
+    assert_eq!(
+        std::fs::read(&live).expect("live bytes"),
+        moved_bytes,
+        "the moved live login is untouched"
+    );
+    assert!(
+        item_holds(&keychain, "moved"),
+        "the item is what it was: {:?}",
+        keychain.bare_item()
     );
 }
 

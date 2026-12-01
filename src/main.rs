@@ -1602,17 +1602,21 @@ fn run_oauth(reauth: bool, target: &str) -> Result<actions::CaptureSnapshot> {
 /// (`clauth delete`) or installs (`clauth static-token`, a first account's
 /// browser login); `None` where the command writes no live slot, or the
 /// write's mirror arm leaves the item alone: there is nothing to settle.
+/// `answer` is what the caller was told about an unsaved live login (only
+/// `clauth delete` has one): a discard covering a readable item holding that
+/// same login lets the write go on with no item question.
 #[cfg(target_os = "macos")]
 fn settle_bare_item_for_cli(
     config: &mut AppConfig,
     writer: Option<claude::BareItemWriter>,
+    answer: actions::UnsavedLoginAnswer,
 ) -> Result<Option<claude::BareItemPlacement>> {
     let Some(writer) = writer else {
         return Ok(None);
     };
     let settle =
         claude::settle_bare_keychain_item(writer).map_err(actions::report_failed_cli_settle)?;
-    actions::bare_item_placement_for_cli(config, writer, settle).map(Some)
+    actions::bare_item_placement_for_cli(config, writer, settle, answer).map(Some)
 }
 
 /// `clauth login <name> [--base-url <url>] [--api-key <key>] [--model <id>]` —
@@ -1746,7 +1750,11 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
                     } else {
                         None
                     };
-                    _placed = settle_bare_item_for_cli(&mut fresh, writer)?;
+                    _placed = settle_bare_item_for_cli(
+                        &mut fresh,
+                        writer,
+                        actions::UnsavedLoginAnswer::Unasked,
+                    )?;
                 }
                 if is_api {
                     use std::io::IsTerminal as _;
@@ -1815,7 +1823,7 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
                 .active_profile
                 .is_none()
                 .then_some(claude::BareItemWriter::Switch);
-            settle_bare_item_for_cli(&mut config, writer)?
+            settle_bare_item_for_cli(&mut config, writer, actions::UnsavedLoginAnswer::Unasked)?
         };
         #[cfg(target_os = "macos")]
         let prompt_created = placed
@@ -2935,7 +2943,7 @@ fn cmd_static_token_clear(name: &str, yes: bool) -> Result<()> {
                 claude::BareItemWriter::SignOutOnly,
             )
         });
-        settle_bare_item_for_cli(&mut fresh, writer)?
+        settle_bare_item_for_cli(&mut fresh, writer, actions::UnsavedLoginAnswer::Unasked)?
     };
     // Serialized on the rotation guard for the same reason the bare restore is:
     // a rotation in flight that still sees the flag set would re-stamp the
@@ -3255,7 +3263,9 @@ fn cmd_delete(name: &str, yes: bool, force: bool) -> Result<()> {
 /// [`cmd_delete`] past its terminal check. Over a live login no clauth account
 /// stores, which deleting the active account would remove, the prompt asks
 /// about that login instead of `[y/N]` while `--yes` and a piped run refuse,
-/// all naming the two accounts by email.
+/// all naming the two accounts by email. A `d` answer covers a readable
+/// Keychain item holding that same login too, so the delete's settle never
+/// asks about it again.
 fn delete_confirmed(
     name: &str,
     force: bool,
@@ -3320,6 +3330,7 @@ fn delete_confirmed(
     let _placed = settle_bare_item_for_cli(
         &mut config,
         was_active.then_some(claude::BareItemWriter::SignOutOnly),
+        answer,
     )?;
     loop {
         // Taken per attempt and dropped before the re-ask below: the question's
@@ -3783,6 +3794,7 @@ fn cmd_rolling_token(name: &str) -> Result<()> {
             &mut config,
             writer,
             settle,
+            actions::UnsavedLoginAnswer::Unasked,
         )?)
     } else {
         None
@@ -3989,6 +4001,7 @@ fn cmd_static_token(name: &str) -> Result<()> {
         settle_bare_item_for_cli(
             &mut config,
             writes.then_some(claude::BareItemWriter::Switch),
+            actions::UnsavedLoginAnswer::Unasked,
         )?
     };
     // The whole restore (flag flip + mint restore) serializes on the profile's

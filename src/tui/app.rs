@@ -2609,8 +2609,9 @@ enum BareItemOutcome {
         /// names its operation, and a `save` answer's refusal does too.
         writer: crate::claude::BareItemWriter,
     },
-    /// `replace`: the key the writer guards take to replace the item as the
-    /// answer found it, and the permit to replace one it cannot read.
+    /// `replace`, or an unsaved-login discard covering the item: the key the
+    /// writer guards take to replace the item as it was read, and, for a
+    /// `replace`, the permit to replace one it cannot read.
     Replace(BareItemGrant),
     /// `save` found no profile cached with the login's account: a new one
     /// takes it, under a name the user types.
@@ -20644,6 +20645,30 @@ fn spawn_bare_item_settle(app: &mut App, write: BareItemWrite, unattended: bool)
     let tx = app.bare_item_tx.clone();
     spawn_worker(move || {
         let writer = settle_writer(&write);
+        // A delete or log out carries what its unsaved-login question was
+        // told: a discard may cover a readable item holding that same login,
+        // so the item's own question never appears.
+        let unsaved_answer = match &write {
+            BareItemWrite::Delete { answer, .. } | BareItemWrite::BlankCredentials(_, answer) => {
+                *answer
+            }
+            BareItemWrite::BootRelink(_)
+            | BareItemWrite::Switch { .. }
+            | BareItemWrite::SwitchOff
+            | BareItemWrite::ClearSessionToken(_)
+            | BareItemWrite::UseRollingToken(_)
+            | BareItemWrite::Rename
+            | BareItemWrite::NewAccount
+            | BareItemWrite::NewCapturedAccount
+            | BareItemWrite::CaptureOverwrite { .. }
+            | BareItemWrite::AdoptDivergence { .. }
+            | BareItemWrite::DiscardDivergence(..)
+            | BareItemWrite::DivergenceOverwrite(..)
+            | BareItemWrite::ShellHeal { .. }
+            | BareItemWrite::CaptureName { .. }
+            | BareItemWrite::Login { .. } => UnsavedLoginAnswer::Unasked,
+        };
+        let grant_writer = write.grant_writer(writer);
         let answer = BareItemAnswerGuard::new(tx, write);
         let _check = check;
         // The item's modified time read beside the settle, on this worker: a
@@ -20661,12 +20686,33 @@ fn spawn_bare_item_settle(app: &mut App, write: BareItemWrite, unattended: bool)
                 writer: None,
             },
             Some(writer) => match settle_bare_keychain_item(source, writer) {
-                Ok(crate::claude::BareItemSettle::NeedsChoice(
-                    crate::claude::BareItemUnplaced::Unread,
-                )) if unattended => BareItemOutcome::RefusedUnread {
-                    mdat: modified,
-                    writer,
-                },
+                Ok(crate::claude::BareItemSettle::NeedsChoice(unplaced)) => {
+                    match crate::actions::discard_answer_item_cover(
+                        unsaved_answer,
+                        &unplaced,
+                        || source.and_then(|source| (source.read)()),
+                    ) {
+                        crate::actions::DiscardItemCover::Covered(placed) => {
+                            BareItemOutcome::Replace(BareItemGrant {
+                                placed,
+                                writer: grant_writer,
+                                ..BareItemGrant::default()
+                            })
+                        }
+                        crate::actions::DiscardItemCover::Uncovered
+                            if matches!(unplaced, crate::claude::BareItemUnplaced::Unread)
+                                && unattended =>
+                        {
+                            BareItemOutcome::RefusedUnread {
+                                mdat: modified,
+                                writer,
+                            }
+                        }
+                        crate::actions::DiscardItemCover::Uncovered => {
+                            BareItemOutcome::NeedsChoice { unplaced, writer }
+                        }
+                    }
+                }
                 other => settle_outcome(other, writer),
             },
         });
@@ -30436,54 +30482,75 @@ fn finish_delete(app: &mut App, name: &ProfileName, force: bool, answer: Unsaved
                 let grant: BareItemGrant = match ready {
                     Some(grant) => grant,
                     None => {
-                        // A panicking settle fails as a settle, so the toast
-                        // says what every other bare-item worker's does.
-                        let settle = catch_unwind(AssertUnwindSafe(|| {
-                            settle_bare_keychain_item(
+                        // A panicking settle or cover fails as a settle, so the
+                        // toast says what every other bare-item worker's does.
+                        let step = catch_unwind(AssertUnwindSafe(|| {
+                            // The drain shows a delete error's outer link alone,
+                            // and a settle's cause sits below it.
+                            let settle = settle_bare_keychain_item(
                                 source,
                                 crate::claude::BareItemWriter::SignOutOnly,
                             )
-                        }))
-                        .unwrap_or_else(|_| Err(anyhow::anyhow!(WORKER_PANICKED)));
-                        // The check ends with the settle, not with the
-                        // delete's own rescue walk after it.
-                        drop(check);
-                        // The drain shows a delete error's outer link alone,
-                        // and a settle's cause sits below it.
-                        match settle.map_err(|e| anyhow::anyhow!("{e:#}"))? {
-                            crate::claude::BareItemSettle::Settled(settled) => {
-                                if let Some(notice) = &settled.notice {
-                                    post_bare_item_notice(
-                                        &bare_item_tx,
-                                        &BareItemWrite::Delete {
-                                            name: name.clone(),
-                                            force,
-                                            answer,
-                                        },
-                                        notice,
-                                    );
-                                }
-                                BareItemGrant {
-                                    placed: settled.placed,
-                                    writer: crate::claude::BareItemWriter::SignOutOnly,
-                                    ..BareItemGrant::default()
-                                }
-                            }
-                            crate::claude::BareItemSettle::NeedsChoice(unplaced) => {
-                                let _ = bare_item_tx.send(BareItemAnswer {
-                                    write: BareItemWrite::Delete {
-                                        name: name.clone(),
-                                        force,
-                                        answer,
-                                    },
-                                    outcome: BareItemOutcome::NeedsChoice {
-                                        unplaced,
+                            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+                            match settle {
+                                crate::claude::BareItemSettle::Settled(settled) => {
+                                    if let Some(notice) = &settled.notice {
+                                        post_bare_item_notice(
+                                            &bare_item_tx,
+                                            &BareItemWrite::Delete {
+                                                name: name.clone(),
+                                                force,
+                                                answer,
+                                            },
+                                            notice,
+                                        );
+                                    }
+                                    Ok(Some(BareItemGrant {
+                                        placed: settled.placed,
                                         writer: crate::claude::BareItemWriter::SignOutOnly,
-                                    },
-                                });
-                                return Ok(DeleteRan::Held);
+                                        ..BareItemGrant::default()
+                                    }))
+                                }
+                                crate::claude::BareItemSettle::NeedsChoice(unplaced) => {
+                                    match crate::actions::discard_answer_item_cover(
+                                        answer,
+                                        &unplaced,
+                                        || source.and_then(|source| (source.read)()),
+                                    ) {
+                                        crate::actions::DiscardItemCover::Covered(placed) => {
+                                            Ok(Some(BareItemGrant {
+                                                placed,
+                                                writer: crate::claude::BareItemWriter::SignOutOnly,
+                                                ..BareItemGrant::default()
+                                            }))
+                                        }
+                                        crate::actions::DiscardItemCover::Uncovered => {
+                                            let _ = bare_item_tx.send(BareItemAnswer {
+                                                write: BareItemWrite::Delete {
+                                                    name: name.clone(),
+                                                    force,
+                                                    answer,
+                                                },
+                                                outcome: BareItemOutcome::NeedsChoice {
+                                                    unplaced,
+                                                    writer:
+                                                        crate::claude::BareItemWriter::SignOutOnly,
+                                                },
+                                            });
+                                            Ok(None)
+                                        }
+                                    }
+                                }
                             }
-                        }
+                        }))
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!(WORKER_PANICKED)))?;
+                        // The check ends with the settle and the cover's read,
+                        // not with the delete's own rescue walk after it.
+                        drop(check);
+                        let Some(grant) = step else {
+                            return Ok(DeleteRan::Held);
+                        };
+                        grant
                     }
                 };
                 Some(enter_bare_item_placement(grant))

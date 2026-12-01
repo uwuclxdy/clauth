@@ -2291,7 +2291,7 @@ fn bare_item_may_take_source(
 }
 
 /// The non-empty refresh token of `store`'s login.
-fn login_refresh_token(store: &serde_json::Value) -> Option<&str> {
+pub(crate) fn login_refresh_token(store: &serde_json::Value) -> Option<&str> {
     store
         .get("claudeAiOauth")?
         .get("refreshToken")?

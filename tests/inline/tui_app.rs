@@ -86850,3 +86850,404 @@ mod failed_item_read {
         );
     }
 }
+
+/// The unsaved-login question's `delete anyway` / `log out anyway` over a
+/// readable item: the answer covers an item holding the login it answered
+/// for, and no other.
+#[cfg(target_os = "macos")]
+mod answered_item {
+    use super::{App, land_bare_item_answers, login_creds, unsaved_question_open};
+    use crate::keychain::fake::FakeKeychain;
+    use crate::profile::{
+        AppConfig, AppState, ClaudeCredentials, Profile, ProfileName, load_app_state, profile_dir,
+        save_app_state, save_profile,
+    };
+    use crate::testutil::{HomeSandbox, key, write_live_creds};
+    use crate::tui::app::{Modal, ToastKind};
+    use ratatui::crossterm::event::KeyCode;
+
+    /// An expired login no store saved, so a settle asks about it with no
+    /// `/profile` lookup.
+    fn expired_login(mark: &str) -> serde_json::Value {
+        serde_json::json!({
+            "claudeAiOauth": {
+                "accessToken": format!("at-{mark}"),
+                "refreshToken": format!("rt-{mark}"),
+                "expiresAt": 1_000_000_000_000_u64,
+                "scopes": ["user:inference", "user:profile"],
+                "subscriptionType": "max"
+            }
+        })
+    }
+
+    /// A worker's settle over the item holding the live file's login: each
+    /// worker arms its own fake.
+    fn same_login_settle(
+        writer: crate::claude::BareItemWriter,
+    ) -> anyhow::Result<crate::claude::BareItemSettle> {
+        let _keychain = FakeKeychain::arm(Some(&expired_login("live")));
+        crate::claude::settle_bare_keychain_item(writer)
+    }
+
+    fn same_login_read() -> Option<serde_json::Value> {
+        let _keychain = FakeKeychain::arm(Some(&expired_login("live")));
+        crate::claude::read_bare_keychain_item()
+    }
+
+    fn same_login_modified() -> Option<String> {
+        let _keychain = FakeKeychain::arm(Some(&expired_login("live")));
+        crate::keychain::unread_bare_item_modified_at()
+    }
+
+    /// A worker's settle over the item holding another unsaved login.
+    fn other_login_settle(
+        writer: crate::claude::BareItemWriter,
+    ) -> anyhow::Result<crate::claude::BareItemSettle> {
+        let _keychain = FakeKeychain::arm(Some(&expired_login("elsewhere")));
+        crate::claude::settle_bare_keychain_item(writer)
+    }
+
+    fn other_login_read() -> Option<serde_json::Value> {
+        let _keychain = FakeKeychain::arm(Some(&expired_login("elsewhere")));
+        crate::claude::read_bare_keychain_item()
+    }
+
+    fn other_login_modified() -> Option<String> {
+        let _keychain = FakeKeychain::arm(Some(&expired_login("elsewhere")));
+        crate::keychain::unread_bare_item_modified_at()
+    }
+
+    /// `work` active with a stored login, `other` beside it, a plain live file
+    /// holding `rt-live`, a login no store saved, and a readable item.
+    ///
+    /// The test holds the [`HomeSandbox`] and [`no_profile`]'s sandbox.
+    struct Answered {
+        keychain: FakeKeychain,
+        app: App,
+        live_bytes: Vec<u8>,
+    }
+
+    impl Answered {
+        /// The item holds the live file's login.
+        fn same_login() -> Self {
+            Self::build(
+                "live",
+                super::super::BareItemSource {
+                    settle: same_login_settle,
+                    read: same_login_read,
+                    save: crate::claude::bare_item_save,
+                    modified: same_login_modified,
+                },
+            )
+        }
+
+        /// The item holds another login no store saved.
+        fn other_login() -> Self {
+            Self::build(
+                "elsewhere",
+                super::super::BareItemSource {
+                    settle: other_login_settle,
+                    read: other_login_read,
+                    save: crate::claude::bare_item_save,
+                    modified: other_login_modified,
+                },
+            )
+        }
+
+        fn build(item: &str, source: super::super::BareItemSource) -> Self {
+            let mut profiles = Vec::new();
+            for name in ["work", "other"] {
+                let mut profile = Profile::new(name.to_string(), None, None);
+                profile.credentials = Some(login_creds(&format!("rt-{name}")));
+                save_profile(&profile).expect("save profile");
+                profiles.push(profile);
+            }
+            let state = AppState {
+                active_profile: Some("work".into()),
+                profiles: vec!["work".into(), "other".into()],
+                preset_binds_offered: Some(crate::presets::builtin_binds_digest()),
+                ..AppState::default()
+            };
+            save_app_state(&state).expect("save state");
+            let live: ClaudeCredentials =
+                serde_json::from_value(expired_login("live")).expect("live login");
+            write_live_creds(&live);
+            let live_bytes = std::fs::read(live_path()).expect("live bytes");
+            let keychain = FakeKeychain::arm(Some(&expired_login(item)));
+            let mut app = App::new(AppConfig { state, profiles });
+            app.bare_item_source = Some(source);
+            Self {
+                keychain,
+                app,
+                live_bytes,
+            }
+        }
+
+        fn press(&mut self, code: KeyCode) {
+            super::super::handle_key(&mut self.app, key(code));
+        }
+
+        /// Start `op` on `work`, then answer its unsaved-login question
+        /// `delete anyway` / `log out anyway`.
+        fn answer_anyway(&mut self, op: &str) {
+            let work = ProfileName::from("work");
+            match op {
+                "delete" => super::super::perform_delete(&mut self.app, &work),
+                "log out" => super::super::run_confirm_action(
+                    &mut self.app,
+                    super::super::ConfirmAction::BlankCredentials("work".to_string()),
+                ),
+                other => panic!("no operation {other}"),
+            }
+            assert!(
+                unsaved_question_open(&self.app),
+                "{op}: the unsaved login is asked about first: {:?}",
+                self.app.modals.last()
+            );
+            self.press(KeyCode::Down);
+            self.press(KeyCode::Enter);
+            for _ in 0..2 {
+                for _ in 0..3 {
+                    super::super::drain_switch_gates(&mut self.app);
+                    land_bare_item_answers(&mut self.app);
+                }
+                super::super::join_test_workers();
+                super::super::drain_profile_delete(&mut self.app);
+            }
+        }
+
+        fn danger_toasts(&self) -> Vec<String> {
+            self.app
+                .toasts
+                .iter()
+                .filter(|toast| toast.kind == ToastKind::Danger)
+                .map(|toast| toast.body.clone())
+                .collect()
+        }
+
+        fn item_holds(&self, refresh: &str) -> bool {
+            self.keychain
+                .bare_item()
+                .is_some_and(|item| item.contains(refresh))
+        }
+    }
+
+    fn live_path() -> std::path::PathBuf {
+        crate::profile::claude_dir()
+            .expect("claude dir")
+            .join(".credentials.json")
+    }
+
+    /// `/profile` answers 404, so the question's live-address probe reads
+    /// `unknown`.
+    fn no_profile(home: &HomeSandbox) -> crate::testutil::EndpointSandbox<'_> {
+        let (base, _served) = crate::testutil::serve_endpoints(4, |_, _| (404, String::new()));
+        crate::testutil::EndpointSandbox::new(home, &base)
+    }
+
+    /// `delete anyway` over an item holding that same login: the delete goes
+    /// on with no Keychain question.
+    #[test]
+    fn delete_anyway_covers_an_item_holding_that_same_login() {
+        let home = HomeSandbox::new();
+        let _endpoints = no_profile(&home);
+        let mut rig = Answered::same_login();
+        rig.answer_anyway("delete");
+
+        assert!(
+            rig.app.modals.is_empty(),
+            "no Keychain question: {:?}",
+            rig.app.modals.last()
+        );
+        assert_eq!(rig.danger_toasts(), Vec::<String>::new(), "nothing refused");
+        assert!(
+            !profile_dir(&ProfileName::from("work"))
+                .expect("dir")
+                .exists(),
+            "the account is gone"
+        );
+        assert_eq!(
+            load_app_state().expect("state").active_profile,
+            None,
+            "the delete landed"
+        );
+    }
+
+    /// `log out anyway` over an item holding that same login: the log out
+    /// signs the item out with no Keychain question.
+    #[test]
+    fn log_out_anyway_covers_an_item_holding_that_same_login() {
+        let home = HomeSandbox::new();
+        let _endpoints = no_profile(&home);
+        let mut rig = Answered::same_login();
+        rig.answer_anyway("log out");
+
+        assert!(
+            rig.app.modals.is_empty(),
+            "no Keychain question: {:?}",
+            rig.app.modals.last()
+        );
+        assert_eq!(rig.danger_toasts(), Vec::<String>::new(), "nothing refused");
+        assert_eq!(
+            load_app_state().expect("state").active_profile,
+            None,
+            "the log out landed"
+        );
+        assert!(
+            !rig.item_holds("rt-live"),
+            "the log out signed the item out: {:?}",
+            rig.keychain.bare_item()
+        );
+    }
+
+    /// The near miss: the item holds another login no store saved, which the
+    /// answer never covered, so each operation asks about the item and moves
+    /// nothing until it is answered.
+    #[test]
+    fn an_answer_never_covers_an_item_holding_another_login() {
+        for op in ["delete", "log out"] {
+            let home = HomeSandbox::new();
+            let _endpoints = no_profile(&home);
+            let mut rig = Answered::other_login();
+            rig.answer_anyway(op);
+
+            let Some(Modal::BareItem(form)) = rig.app.modals.last() else {
+                panic!(
+                    "{op}: the Keychain question, got {:?}",
+                    rig.app.modals.last()
+                );
+            };
+            assert_eq!(
+                form.unplaced,
+                crate::claude::BareItemUnplaced::Expired,
+                "{op}"
+            );
+            assert!(
+                profile_dir(&ProfileName::from("work"))
+                    .expect("dir")
+                    .exists(),
+                "{op}: the account is kept"
+            );
+            assert_eq!(
+                load_app_state().expect("state").active_profile,
+                Some(ProfileName::from("work")),
+                "{op}: nothing landed"
+            );
+            assert_eq!(
+                std::fs::read(live_path()).expect("live bytes"),
+                rig.live_bytes,
+                "{op}: the live login is untouched"
+            );
+            assert!(
+                rig.item_holds("rt-elsewhere"),
+                "{op}: the item is what it was"
+            );
+        }
+    }
+
+    /// A worker's settle that could not read the item, which holds the live
+    /// file's login.
+    fn unread_same_login_settle(
+        writer: crate::claude::BareItemWriter,
+    ) -> anyhow::Result<crate::claude::BareItemSettle> {
+        let keychain = FakeKeychain::arm(Some(&expired_login("live")));
+        keychain.fail_reads(1);
+        crate::claude::settle_bare_keychain_item(writer)
+    }
+
+    /// A worker's read of the item that fails.
+    fn failed_read() -> Option<serde_json::Value> {
+        None
+    }
+
+    /// `log out anyway` over an item the settle could not read: nothing
+    /// proves what the settle met, so the answer never covers it, even when a
+    /// later read would show the live file's login, and the Keychain question
+    /// opens.
+    #[test]
+    fn an_answer_never_covers_an_item_the_settle_could_not_read() {
+        let home = HomeSandbox::new();
+        let _endpoints = no_profile(&home);
+        let mut rig = Answered::build(
+            "live",
+            super::super::BareItemSource {
+                settle: unread_same_login_settle,
+                read: same_login_read,
+                save: crate::claude::bare_item_save,
+                modified: same_login_modified,
+            },
+        );
+        rig.answer_anyway("log out");
+
+        let Some(Modal::BareItem(form)) = rig.app.modals.last() else {
+            panic!("the Keychain question, got {:?}", rig.app.modals.last());
+        };
+        assert_eq!(form.unplaced, crate::claude::BareItemUnplaced::Unread);
+        assert_eq!(
+            load_app_state().expect("state").active_profile,
+            Some(ProfileName::from("work")),
+            "nothing landed"
+        );
+        assert_eq!(
+            std::fs::read(live_path()).expect("live bytes"),
+            rig.live_bytes,
+            "the live login is untouched"
+        );
+    }
+
+    /// `log out anyway` over a readable item the cover's own read then fails
+    /// on: nothing shows the item holds the answered login, so the Keychain
+    /// question opens.
+    #[test]
+    fn an_answer_never_covers_an_item_its_own_read_misses() {
+        let home = HomeSandbox::new();
+        let _endpoints = no_profile(&home);
+        let mut rig = Answered::build(
+            "live",
+            super::super::BareItemSource {
+                settle: same_login_settle,
+                read: failed_read,
+                save: crate::claude::bare_item_save,
+                modified: same_login_modified,
+            },
+        );
+        rig.answer_anyway("log out");
+
+        let Some(Modal::BareItem(form)) = rig.app.modals.last() else {
+            panic!("the Keychain question, got {:?}", rig.app.modals.last());
+        };
+        assert_eq!(form.unplaced, crate::claude::BareItemUnplaced::Expired);
+        assert_eq!(
+            load_app_state().expect("state").active_profile,
+            Some(ProfileName::from("work")),
+            "nothing landed"
+        );
+        assert!(rig.item_holds("rt-live"), "the item is what it was");
+    }
+
+    /// `delete anyway` over an item holding that same login: the delete's
+    /// worker enters a placement that may replace the item, under no unread
+    /// permit.
+    #[test]
+    fn delete_anyway_lets_its_worker_replace_the_item() {
+        let home = HomeSandbox::new();
+        let _endpoints = no_profile(&home);
+        let mut rig = Answered::same_login();
+        *super::super::BARE_ITEM_PLACEMENTS.lock().unwrap() =
+            Some((expired_login("live"), Vec::new(), Vec::new()));
+        rig.answer_anyway("delete");
+
+        let (_, seen, permits) = super::super::BARE_ITEM_PLACEMENTS
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the probe stayed armed");
+        let here = std::thread::current().id();
+        assert!(
+            seen.iter()
+                .any(|(thread, replaceable)| *thread != here && *replaceable),
+            "the worker may replace the item: {seen:?}"
+        );
+        assert!(!permits.contains(&true), "no unread permit: {permits:?}");
+    }
+}

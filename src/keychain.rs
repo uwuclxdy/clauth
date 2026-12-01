@@ -486,6 +486,7 @@ pub(crate) mod fake {
     thread_local! {
         static ITEMS: RefCell<Option<Items>> = const { RefCell::new(None) };
         static READ_FAILURE: Cell<Option<i32>> = const { Cell::new(None) };
+        static FAILING_READS: Cell<usize> = const { Cell::new(0) };
         static READS: Cell<usize> = const { Cell::new(0) };
         static WRITES: Cell<u32> = const { Cell::new(0) };
         static ATTRIBUTES_FAIL: Cell<bool> = const { Cell::new(false) };
@@ -497,6 +498,7 @@ pub(crate) mod fake {
     pub(crate) struct FakeKeychain {
         prior: Option<Items>,
         prior_read_failure: Option<i32>,
+        prior_failing_reads: usize,
         prior_reads: usize,
         prior_writes: u32,
         prior_attributes_fail: bool,
@@ -513,6 +515,7 @@ pub(crate) mod fake {
             Self {
                 prior: ITEMS.replace(Some(items)),
                 prior_read_failure: READ_FAILURE.replace(None),
+                prior_failing_reads: FAILING_READS.replace(0),
                 prior_reads: READS.replace(0),
                 prior_writes: WRITES.replace(0),
                 prior_attributes_fail: ATTRIBUTES_FAIL.replace(false),
@@ -530,6 +533,12 @@ pub(crate) mod fake {
         /// Writes still land.
         pub(crate) fn fail_reads(&self, code: i32) {
             READ_FAILURE.set(Some(code));
+        }
+
+        /// The next `count` reads fail with exit 1, nothing on stderr, and every
+        /// read after them answers: a transient failure. Writes still land.
+        pub(crate) fn fail_next_reads(&self, count: usize) {
+            FAILING_READS.set(count);
         }
 
         /// From here on an attribute read fails too: `security` itself cannot
@@ -568,6 +577,7 @@ pub(crate) mod fake {
         fn drop(&mut self) {
             ITEMS.set(self.prior.take());
             READ_FAILURE.set(self.prior_read_failure);
+            FAILING_READS.set(self.prior_failing_reads);
             READS.set(self.prior_reads);
             WRITES.set(self.prior_writes);
             ATTRIBUTES_FAIL.set(self.prior_attributes_fail);
@@ -589,7 +599,14 @@ pub(crate) mod fake {
     pub(super) fn read(service: &str) -> Option<anyhow::Result<Option<String>>> {
         let item = ITEMS.with_borrow(|items| Some(items.as_ref()?.get(service).cloned()))?;
         READS.set(READS.get() + 1);
-        if let Some(code) = READ_FAILURE.get() {
+        let transient = || {
+            let left = FAILING_READS.get();
+            (left > 0).then(|| {
+                FAILING_READS.set(left - 1);
+                1
+            })
+        };
+        if let Some(code) = READ_FAILURE.get().or_else(transient) {
             let failed = Output {
                 status: ExitStatus::from_raw(code << 8),
                 stdout: Vec::new(),
