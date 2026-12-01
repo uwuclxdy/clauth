@@ -4299,3 +4299,186 @@ fn snapshot_rects_read_herdr_091_layouts() {
         Some((80, 24))
     );
 }
+
+// ── watcher pidfile ownership: one watch per pane ───────────────────────────
+
+/// The `tag_watch_secs` arm of [`chain_clauth_shim`], which the pidfile tests
+/// replace to log each watcher's start (a watcher asks for its interval once,
+/// as it starts) and to slow the answer.
+#[cfg(unix)]
+const TAG_WATCH_SECS_ARM: &str = "  herdr:tag_watch_secs) echo 1 ;;";
+
+/// A [`chain_setup`] sandbox whose `clauth` shim logs every watcher start to
+/// `watcher-starts` and answers `tag_watch_secs` after `interval_delay_secs`.
+#[cfg(unix)]
+fn pidfile_setup(interval_delay_secs: &str) -> ChainSetup {
+    let setup = chain_setup(None, "claude");
+    let shim = chain_clauth_shim("off");
+    assert!(
+        shim.contains(TAG_WATCH_SECS_ARM),
+        "the shim arm this setup replaces"
+    );
+    let logged_arm = format!(
+        "  herdr:tag_watch_secs) echo start >> \"$(dirname \"$0\")/watcher-starts\"; sleep {interval_delay_secs}; echo 1 ;;"
+    );
+    write_shim(
+        setup.home.home(),
+        "clauth",
+        &shim.replace(TAG_WATCH_SECS_ARM, &logged_arm),
+    );
+    setup
+}
+
+#[cfg(unix)]
+fn watcher_starts(setup: &ChainSetup) -> usize {
+    std::fs::read_to_string(setup.home.home().join("watcher-starts"))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+/// Starts the real `watch-profile.sh` for pane `p1` directly, as two hook runs
+/// that both found a stale pidfile would. Its `$$` is the child's pid.
+#[cfg(unix)]
+fn spawn_watcher(setup: &ChainSetup) -> std::process::Child {
+    std::process::Command::new("sh")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/herdr-plugin/watch-profile.sh"
+        ))
+        .arg("p1")
+        .arg(setup.home.home().join("state/watch-p1.pid"))
+        .env("HERDR_BIN_PATH", setup.home.home().join("herdr"))
+        .env("HERDR_PLUGIN_ID", "clauth")
+        .env("HERDR_PLUGIN_STATE_DIR", setup.home.home().join("state"))
+        // Never the host's /proc: see `report_profile_resolve_run_in`.
+        .env("CLAUTH_PROC_ROOT", setup.home.home().join("proc"))
+        .env("HOME", setup.home.home())
+        .env_remove("CODEX_HOME")
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                setup.home.home().display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("watch-profile.sh starts")
+}
+
+/// Waits (bounded, as a hang detector) until the pane's pidfile names `pid`.
+#[cfg(unix)]
+fn wait_for_pidfile_naming(setup: &ChainSetup, pid: u32) {
+    let pidfile = setup.home.home().join("state/watch-p1.pid");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if std::fs::read_to_string(&pidfile).is_ok_and(|text| text.trim() == pid.to_string()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("the pidfile never named watcher {pid}: {pidfile:?}");
+}
+
+/// Waits (bounded, as a hang detector) for a child to exit.
+#[cfg(unix)]
+fn wait_for_exit(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if let Some(status) = child.try_wait().expect("the watcher's status reads") {
+            return Some(status);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    None
+}
+
+/// A hook run while the pane's watcher is still starting spawns no second
+/// watcher. The first run claims the pidfile with its own pid, which dies when
+/// it exits; when the watcher wrote its own only after asking for its interval,
+/// a run in between read a dead pid and spawned a second watcher that lived as
+/// long as the pane. The slowed interval answer holds that window open.
+#[cfg(unix)]
+#[test]
+fn a_hook_while_the_watcher_starts_spawns_no_second_watcher() {
+    let setup = pidfile_setup("1");
+    chain_report(&setup, r#"{"agent":"claude"}"#);
+    chain_report(&setup, r#"{"agent":"claude"}"#);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while watcher_starts(&setup) == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // A second watcher would log its start as soon as it ran, well inside this.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(
+        watcher_starts(&setup),
+        1,
+        "one watcher for the pane, never one per hook run"
+    );
+    chain_stop(&setup);
+}
+
+/// Of two watchers on one pane (two hook runs that both found a stale
+/// pidfile), the one the pidfile does not name ends on its next tick and
+/// leaves the pidfile to the other: it never deletes a pidfile it lost.
+#[cfg(unix)]
+#[test]
+fn a_watcher_the_pidfile_does_not_name_ends_and_leaves_the_pidfile() {
+    let setup = pidfile_setup("0");
+    let pidfile = setup.home.home().join("state/watch-p1.pid");
+    let mut losing_watcher = spawn_watcher(&setup);
+    wait_for_pidfile_naming(&setup, losing_watcher.id());
+    let mut winning_watcher = spawn_watcher(&setup);
+    wait_for_pidfile_naming(&setup, winning_watcher.id());
+
+    let losing_status = wait_for_exit(&mut losing_watcher);
+    assert!(
+        losing_status.is_some_and(|status| status.success()),
+        "the watcher the pidfile no longer names ends cleanly: {losing_status:?}"
+    );
+    assert!(
+        winning_watcher
+            .try_wait()
+            .expect("the watcher's status reads")
+            .is_none(),
+        "the watcher the pidfile names keeps watching"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&pidfile)
+            .expect("the pidfile is still there")
+            .trim(),
+        winning_watcher.id().to_string(),
+        "the ending watcher left the winner's pidfile alone"
+    );
+    chain_stop(&setup);
+    let _ = wait_for_exit(&mut winning_watcher);
+}
+
+/// SIGTERM to a watcher releases its pidfile. A shell killed by a signal it
+/// does not trap skips its EXIT trap, so the pidfile outlived the watcher and
+/// named a pid the system could later give an unrelated process.
+#[cfg(unix)]
+#[test]
+fn a_watcher_ended_by_sigterm_releases_its_pidfile() {
+    let setup = pidfile_setup("0");
+    let pidfile = setup.home.home().join("state/watch-p1.pid");
+    let mut watcher = spawn_watcher(&setup);
+    wait_for_pidfile_naming(&setup, watcher.id());
+    let kill_status = std::process::Command::new("kill")
+        .args(["-TERM", &watcher.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(kill_status.success(), "the watcher was signalled");
+    assert!(
+        wait_for_exit(&mut watcher).is_some(),
+        "the watcher ends on SIGTERM"
+    );
+    assert!(
+        !pidfile.exists(),
+        "a watcher ended by SIGTERM releases its pidfile: {pidfile:?}"
+    );
+}

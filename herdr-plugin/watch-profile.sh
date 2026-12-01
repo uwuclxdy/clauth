@@ -15,6 +15,29 @@ set -u
 pane="${1:?usage: watch-profile.sh <pane-id> <pidfile>}"
 pidfile="${2:?usage: watch-profile.sh <pane-id> <pidfile>}"
 herdr_bin="${HERDR_BIN_PATH:-herdr}"
+
+# On the way out, release the pidfile only while it still names this watch, so
+# a watch that lost it never deletes the winner's. A shell killed by a signal it
+# does not trap skips its EXIT trap, so HUP and TERM exit through it instead
+# (INT too when run by hand; a background spawn starts with INT ignored, and an
+# ignored signal cannot be trapped). A trapped signal acts once the running
+# command returns, so a watch asked to stop finishes its current sleep first.
+# These come before the pidfile write, so no signal lands in between.
+release_pidfile() {
+    if [ "$(cat "$pidfile" 2>/dev/null)" = "$$" ]; then
+        rm -f "$pidfile"
+    fi
+}
+trap release_pidfile EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# Own the pidfile so `report-profile.sh` sees a live watch and does not spawn a
+# second one. It must name this watch before the loop's first ownership check
+# below; `report-profile.sh` writes the same pid after spawning, usually later.
+# A pidfile left behind by a SIGKILLed watch names a dead pid, which the next
+# spawn takes over, unless that pid has since been reused.
+echo "$$" > "$pidfile" 2>/dev/null
 # The tag_watch_secs knob wins over the env, which wins over the 5s default;
 # a predating clauth answers nothing, so the env/default chain still holds.
 interval=$(clauth herdr config get tag_watch_secs 2>/dev/null || printf '%s' "${CLAUTH_PROFILE_WATCH_INTERVAL:-5}")
@@ -37,14 +60,13 @@ pane_agent() {
     sed -n 's/"state_labels":.*//; s/"tokens":.*//; s/"agent_session":.*//; s/.*"agent":"\([^"]*\)".*/\1/p'
 }
 
-# Own the pidfile so `report-profile.sh` sees a live watch and does not spawn a
-# second one; drop it on the way out so a later run can. A pidfile left behind
-# by a killed watch self-heals: the next spawn sees a dead pid and takes over.
-echo "$$" > "$pidfile" 2>/dev/null
-trap 'rm -f "$pidfile"' EXIT
 
 fails=0
 while :; do
+    # Two hook runs that both found a stale pidfile each spawn a watch, and
+    # the pidfile names whichever write landed last. The other ends here on
+    # its next tick, so a pane never keeps two watches.
+    [ "$(cat "$pidfile" 2>/dev/null)" = "$$" ] || exit 0
     # The live agent herdr reports for the pane now, from `pane get` (carries
     # `agent` since v0.8.0; the `"agent":"` anchor keeps `display_agent` from
     # matching, the nested-object strip keeps `agent_session.agent` out, and an
