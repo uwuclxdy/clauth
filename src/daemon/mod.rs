@@ -3351,7 +3351,9 @@ struct Daemon {
 /// login in place; the leg retries it. Nobody can answer a question here, so
 /// an item the settle cannot place is refused the same way.
 fn relink_active_at_boot(active: &ProfileName) {
-    let _permit = crate::claude::BareItemPlacement::enter(None).replacing_unread();
+    let _permit =
+        crate::claude::BareItemPlacement::enter_for(None, crate::claude::BareItemWriter::Relink)
+            .replacing_unread();
     #[cfg(target_os = "macos")]
     let _placed = {
         let writer = crate::claude::BareItemWriter::Relink;
@@ -3360,7 +3362,10 @@ fn relink_active_at_boot(active: &ProfileName) {
                 if let Some(notice) = &settled.notice {
                     logline!("clauth daemon: {notice}");
                 }
-                Some(crate::claude::BareItemPlacement::enter(settled.placed))
+                Some(crate::claude::BareItemPlacement::enter_for(
+                    settled.placed,
+                    writer,
+                ))
             }
             Ok(crate::claude::BareItemSettle::NeedsChoice(unplaced)) => {
                 logline!("clauth daemon: {:#}", unplaced.refusal(writer));

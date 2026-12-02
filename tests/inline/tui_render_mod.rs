@@ -1235,8 +1235,8 @@ fn toast_app(kind: crate::tui::app::ToastKind, body: String) -> App {
 /// frame, whose budget is the 57 cells the wrap tests use.
 #[test]
 fn the_longest_first_account_refusal_fits_an_80_column_toast() {
-    let _home = crate::testutil::HomeSandbox::new();
     use crate::tui::app::ToastKind;
+    let _home = crate::testutil::HomeSandbox::new();
     let app = toast_app(
         ToastKind::Danger,
         "create failed\nmove ~/.claude/.credentials.json away, then try again: it differs from \

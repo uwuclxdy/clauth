@@ -311,7 +311,8 @@ fn a_first_capture_installs_over_the_login_it_just_saved() {
 }
 
 /// A second capture of another login installs the same way: its store holds
-/// the item's login, whichever profile the roster already names.
+/// the item's login, whichever profile the roster already names. A mint,
+/// which carries no refresh token, is held by its access token.
 #[test]
 fn a_second_capture_of_another_login_installs_over_it() {
     let _home = HomeSandbox::new();
@@ -325,9 +326,19 @@ fn a_second_capture_of_another_login_installs_over_it() {
         None
     ));
     let mint = serde_json::json!({ "claudeAiOauth": { "accessToken": "mint-acc" } });
-    assert!(
-        bare_item_may_take_source(&mint, &mint, None),
+    let tier = bare_item_login_tier(&mint).expect("a mint holds a login");
+    assert_eq!(
+        tier,
+        ("accessToken", "mint-acc"),
         "a mint matches on its access token"
+    );
+    assert!(store_holds_login_tier(&mint, tier));
+    assert!(
+        !store_holds_login_tier(
+            &serde_json::json!({ "claudeAiOauth": { "accessToken": "other-acc" } }),
+            tier
+        ),
+        "another mint holds another login"
     );
 }
 

@@ -1897,6 +1897,126 @@ fn the_proxy_delete_confirm_names_the_proxy_account() {
     );
 }
 
+/// A CLI delete of the ACTIVE proxy account over a live login no store saved:
+/// the unsaved-login question comes first, and a `c` there deletes nothing —
+/// the proxy is never sent the upstream DELETE and the profile stays.
+#[test]
+fn a_cancel_at_the_unsaved_login_question_deletes_nothing_on_the_proxy() {
+    use crate::testutil::EndpointSandbox;
+    let (home, stub, _config) = proxy_profile_on_stub(usage_body(500_000.0, 100.0));
+    let mut state = crate::profile::load_app_state().expect("state");
+    state.active_profile = Some(ProfileName::from("px"));
+    crate::profile::save_app_state(&state).expect("activate px");
+    let (base, _served) = crate::testutil::serve_endpoints(4, |path, _| {
+        if path.starts_with("/api/oauth/profile") {
+            (
+                200,
+                r#"{"account":{"uuid":"u-live","email":"b@example.com"}}"#.to_string(),
+            )
+        } else {
+            (404, String::new())
+        }
+    });
+    let _endpoints = EndpointSandbox::new(&home, &base);
+    crate::testutil::write_live_creds(&crate::testutil::oauth_pair("at-unsaved"));
+    assert!(
+        crate::claude::live_login_would_be_lost(&ProfileName::from("px")).expect("classify"),
+        "fixture control: the live login is one no store holds"
+    );
+    let out = crate::out::OutCapture::new();
+
+    let outcome = {
+        let _capture = out.capture_here();
+        crate::delete_confirmed(
+            "px",
+            false,
+            crate::DeleteConfirm::Prompt(std::io::Cursor::new("c\n".to_string())),
+        )
+    };
+
+    outcome.expect("an abort is no failure");
+    let stdout = String::from_utf8(out.snapshot()).expect("utf8 stdout");
+    assert_eq!(
+        stdout,
+        "clauth: ~/.claude holds a login no clauth account has saved, and deleting 'px' removes \
+         it\n  live login  b@example.com\n  'px'        unknown\n  d  delete   delete 'px' \
+         anyway; the unsaved login is lost for good\n  c  cancel   leave everything as it is\n  \
+         tip: save it first with:  clauth capture <name>\nchoose [d/c]: clauth: aborted. 'px' \
+         left in place.\n"
+    );
+    let state = stub.state();
+    assert_eq!(
+        (state.requests.clone(), state.deleted.clone()),
+        (Vec::<String>::new(), Vec::<String>::new()),
+        "(requests the proxy saw, accounts it deleted)"
+    );
+    assert!(
+        crate::profile::load_config()
+            .expect("reload")
+            .find(&ProfileName::from("px"))
+            .is_some(),
+        "the profile stays"
+    );
+}
+
+/// The same delete answered `d` at the unsaved-login question still meets the
+/// proxy `[y/N]`; an `n` there deletes nothing anywhere.
+#[test]
+fn a_no_at_the_proxy_confirm_after_d_deletes_nothing_on_the_proxy() {
+    use crate::testutil::EndpointSandbox;
+    let (home, stub, _config) = proxy_profile_on_stub(usage_body(500_000.0, 100.0));
+    let mut state = crate::profile::load_app_state().expect("state");
+    state.active_profile = Some(ProfileName::from("px"));
+    crate::profile::save_app_state(&state).expect("activate px");
+    let (base, _served) = crate::testutil::serve_endpoints(4, |path, _| {
+        if path.starts_with("/api/oauth/profile") {
+            (
+                200,
+                r#"{"account":{"uuid":"u-live","email":"b@example.com"}}"#.to_string(),
+            )
+        } else {
+            (404, String::new())
+        }
+    });
+    let _endpoints = EndpointSandbox::new(&home, &base);
+    crate::testutil::write_live_creds(&crate::testutil::oauth_pair("at-unsaved"));
+    let out = crate::out::OutCapture::new();
+
+    let outcome = {
+        let _capture = out.capture_here();
+        crate::delete_confirmed(
+            "px",
+            false,
+            crate::DeleteConfirm::Prompt(std::io::Cursor::new("d\nn\n".to_string())),
+        )
+    };
+
+    outcome.expect("an abort is no failure");
+    let stdout = String::from_utf8(out.snapshot()).expect("utf8 stdout");
+    assert_eq!(
+        stdout,
+        "clauth: ~/.claude holds a login no clauth account has saved, and deleting 'px' removes \
+         it\n  live login  b@example.com\n  'px'        unknown\n  d  delete   delete 'px' \
+         anyway; the unsaved login is lost for good\n  c  cancel   leave everything as it is\n  \
+         tip: save it first with:  clauth capture <name>\nchoose [d/c]: clauth: delete profile \
+         'px', its credentials, and its account on proxy \"stub\" (this also signs that account \
+         out of its provider)? [y/N] clauth: aborted. 'px' left in place.\n"
+    );
+    let state = stub.state();
+    assert_eq!(
+        (state.requests.clone(), state.deleted.clone()),
+        (Vec::<String>::new(), Vec::<String>::new()),
+        "(requests the proxy saw, accounts it deleted)"
+    );
+    assert!(
+        crate::profile::load_config()
+            .expect("reload")
+            .find(&ProfileName::from("px"))
+            .is_some(),
+        "the profile stays"
+    );
+}
+
 /// The login's progress and success lines, for the values the login hands
 /// them (the url and account already escaped by the caller).
 #[test]

@@ -961,7 +961,8 @@ fn cli_placement_sink(
 /// live login (only `clauth delete` has one): a discard that
 /// [`discard_answer_item_cover`] finds [`DiscardItemCover::Covered`] lets the
 /// write go on with no question, entering the placement a `replace` answer
-/// enters.
+/// enters, until the item's own question is answered: the settle after a
+/// `save` that placed nothing asks again.
 #[cfg(target_os = "macos")]
 pub(crate) fn bare_item_placement_answering(
     config: &mut AppConfig,
@@ -3435,6 +3436,10 @@ enum ProxyAccountAtRemoval {
     DeletedOnProxy,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per decision both delete callers hand the removal hold"
+)]
 fn delete_profile_inner<C: std::ops::DerefMut<Target = AppConfig>>(
     config: impl FnOnce() -> C,
     name: &ProfileName,
@@ -4605,7 +4610,7 @@ struct CreateFootprint {
     /// there too.
     #[cfg_attr(
         not(target_os = "macos"),
-        allow(
+        expect(
             dead_code,
             reason = "only the macOS undo's link removal reads it; the non-macOS undo always detaches"
         )
@@ -4657,8 +4662,7 @@ impl CreateFootprint {
             dir,
             files,
             live_was_absent: crate::claude::claude_credentials_path()
-                .map(|path| path.symlink_metadata().is_err_and(|e| no_such_path(&e)))
-                .unwrap_or(false),
+                .is_ok_and(|path| path.symlink_metadata().is_err_and(|e| no_such_path(&e))),
         })
     }
 

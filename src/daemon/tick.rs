@@ -33,12 +33,14 @@ impl super::Daemon {
     /// `run`, so this method is exactly the observable per-tick work.
     pub(super) fn tick(&mut self) {
         // One shared window for the WHOLE tick: the two drains below take
-        // state-lock acquisitions of their own (the switch drain two, its
-        // decision read and its hold), and per-acquisition arming handed a
-        // tick draining a queued switch AND a queued switch-off a fresh budget
-        // apiece — 40 s of stuck-keychain shell-outs, or a full
-        // `STATE_LOCK_TIMEOUT` (25 s) flock wait per acquisition, against the
-        // 30 s watchdog that aborts the daemon mid-switch. The window bounds
+        // state-lock acquisitions of their own (the switch drain's decision
+        // read, any AUTH-1 refresh landing and its hold; the switch-off
+        // drain's hold; on macOS a settle's carry into an owner's store), and
+        // per-acquisition arming handed a tick draining a queued switch AND a
+        // queued switch-off a fresh budget apiece — 40 s of stuck-keychain
+        // shell-outs, or a full `STATE_LOCK_TIMEOUT` (25 s) flock wait per
+        // acquisition, against the 30 s watchdog that aborts the daemon
+        // mid-switch. The window bounds
         // both: this clamped scope caps each flock wait to what the window
         // leaves, and once the window or the watchdog deadline is spent the
         // next drain is SKIPPED rather than handed a wait — its queue is
@@ -547,7 +549,7 @@ impl super::Daemon {
         // below and the AUTH-1 exemption. Both drop before the settle and the
         // gate.
         let outgoing = {
-            #[allow(
+            #[expect(
                 clippy::expect_used,
                 reason = "config mutex poisoning is unrecoverable"
             )]

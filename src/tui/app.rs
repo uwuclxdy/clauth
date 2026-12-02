@@ -8191,6 +8191,10 @@ impl App {
                         }
                         Err(e) => {
                             crate::logline::logline!("clauth: {e:#}");
+                            let _placed = enter_bare_item_placement(BareItemGrant {
+                                writer: own_writer,
+                                ..BareItemGrant::default()
+                            });
                             relink_at_boot(&active);
                             answer.disarm();
                         }
@@ -20409,8 +20413,7 @@ where
         };
         let replacing_unread = ready
             .as_ref()
-            .map(|grant| grant.replacing_unread.clone())
-            .unwrap_or_default();
+            .map_or_default(|grant| grant.replacing_unread.clone());
         // The item's modified time read beside the settle, on this worker: a
         // refusal of a queued switch records it in the latch. A resumed gate
         // runs no settle, so it reads nothing.
@@ -20529,9 +20532,7 @@ fn settle_writer(write: &BareItemWrite) -> Option<crate::claude::BareItemWriter>
             // draft names the active account), is the one the relink judges.
             // No active on disk reads as linkable, which asks more, never
             // less.
-            let active = crate::profile::load_app_state()
-                .ok()
-                .and_then(|state| state.active_profile.as_ref().cloned());
+            let active = crate::profile::active_profile_name();
             crate::claude::leave_settle_writer(
                 active
                     .as_ref()
@@ -20690,7 +20691,10 @@ fn spawn_bare_item_settle(app: &mut App, write: BareItemWrite, unattended: bool)
                     match crate::actions::discard_answer_item_cover(
                         unsaved_answer,
                         &unplaced,
-                        || source.and_then(|source| (source.read)()),
+                        || {
+                            let source = source?;
+                            (source.read)()
+                        },
                     ) {
                         crate::actions::DiscardItemCover::Covered(placed) => {
                             BareItemOutcome::Replace(BareItemGrant {
@@ -30286,9 +30290,16 @@ fn open_unsaved_login_question(app: &mut App, name: &ProfileName, op: UnsavedLog
     let seen = creds_fingerprint(live.as_ref());
     app.unsaved_login_probe = app.unsaved_login_probe.wrapping_add(1);
     let probe = app.unsaved_login_probe;
-    let tx = app.unsaved_login_probe_tx.clone();
+    let answer = UnsavedLoginProbeGuard {
+        tx: app.unsaved_login_probe_tx.clone(),
+        probe: Some(probe),
+    };
+    #[cfg(test)]
+    let panic_plant = UNSAVED_LOGIN_PROBE_PANICS.with(std::cell::Cell::get);
     spawn_worker(move || {
-        let _ = tx.send((probe, crate::actions::live_login_email(live.as_ref())));
+        #[cfg(test)]
+        assert!(!panic_plant, "test seam: the live-email probe panicked");
+        answer.send(crate::actions::live_login_email(live.as_ref()));
     });
     let account_email = crate::actions::cached_account_email(name);
     app.open_modal(Modal::UnsavedLogin(UnsavedLoginForm::new(
@@ -30299,6 +30310,30 @@ fn open_unsaved_login_question(app: &mut App, name: &ProfileName, op: UnsavedLog
         probe,
         account_email,
     )));
+}
+
+/// A live-address probe's answer for its [`Modal::UnsavedLogin`]. Dropped
+/// unsent, as a panicked worker drops it, it answers `None`, so the live row
+/// reads `unknown` rather than staying blank for the question's whole life.
+struct UnsavedLoginProbeGuard {
+    tx: std::sync::mpsc::Sender<(u64, Option<String>)>,
+    probe: Option<u64>,
+}
+
+impl UnsavedLoginProbeGuard {
+    fn send(mut self, email: Option<String>) {
+        if let Some(probe) = self.probe.take() {
+            drop(self.tx.send((probe, email)));
+        }
+    }
+}
+
+impl Drop for UnsavedLoginProbeGuard {
+    fn drop(&mut self) {
+        if let Some(probe) = self.probe.take() {
+            drop(self.tx.send((probe, None)));
+        }
+    }
 }
 
 /// Fill each open [`Modal::UnsavedLogin`]'s live address from the probe that
@@ -30515,7 +30550,10 @@ fn finish_delete(app: &mut App, name: &ProfileName, force: bool, answer: Unsaved
                                     match crate::actions::discard_answer_item_cover(
                                         answer,
                                         &unplaced,
-                                        || source.and_then(|source| (source.read)()),
+                                        || {
+                                            let source = source?;
+                                            (source.read)()
+                                        },
                                     ) {
                                         crate::actions::DiscardItemCover::Covered(placed) => {
                                             Ok(Some(BareItemGrant {
@@ -30525,7 +30563,7 @@ fn finish_delete(app: &mut App, name: &ProfileName, force: bool, answer: Unsaved
                                             }))
                                         }
                                         crate::actions::DiscardItemCover::Uncovered => {
-                                            let _ = bare_item_tx.send(BareItemAnswer {
+                                            drop(bare_item_tx.send(BareItemAnswer {
                                                 write: BareItemWrite::Delete {
                                                     name: name.clone(),
                                                     force,
@@ -30536,7 +30574,7 @@ fn finish_delete(app: &mut App, name: &ProfileName, force: bool, answer: Unsaved
                                                     writer:
                                                         crate::claude::BareItemWriter::SignOutOnly,
                                                 },
-                                            });
+                                            }));
                                             Ok(None)
                                         }
                                     }
@@ -30611,6 +30649,33 @@ impl DeleteWorkerPanics {
 impl Drop for DeleteWorkerPanics {
     fn drop(&mut self) {
         DELETE_WORKER_PANICS.with(|c| c.set(self.0));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by [`UnsavedLoginProbePanics`]: a live-email probe started on this
+    /// thread hands its worker a panic before the probe answers.
+    static UNSAVED_LOGIN_PROBE_PANICS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// Makes every live-email probe worker started on the calling thread panic
+/// until dropped.
+#[cfg(test)]
+pub(crate) struct UnsavedLoginProbePanics(bool);
+
+#[cfg(test)]
+impl UnsavedLoginProbePanics {
+    pub(crate) fn set() -> Self {
+        Self(UNSAVED_LOGIN_PROBE_PANICS.with(|c| c.replace(true)))
+    }
+}
+
+#[cfg(test)]
+impl Drop for UnsavedLoginProbePanics {
+    fn drop(&mut self) {
+        UNSAVED_LOGIN_PROBE_PANICS.with(|c| c.set(self.0));
     }
 }
 
@@ -30732,13 +30797,13 @@ fn start_rolling_switch(app: &mut App, name: &ProfileName) {
                             }))
                         }
                         Ok(crate::claude::BareItemSettle::NeedsChoice(unplaced)) => {
-                            let _ = bare_item_tx.send(BareItemAnswer {
+                            drop(bare_item_tx.send(BareItemAnswer {
                                 write: BareItemWrite::UseRollingToken(name.clone()),
                                 outcome: BareItemOutcome::NeedsChoice {
                                     unplaced,
                                     writer: crate::claude::BareItemWriter::Switch,
                                 },
-                            });
+                            }));
                             return Ok(RollingSwitchRan::Held {
                                 quarantined_misfill: pre.quarantined_misfill,
                             });
@@ -33388,8 +33453,7 @@ fn log_out(app: &mut App, name: &ProfileName, answer: UnsavedLoginAnswer) {
     let is_oauth = app
         .config()
         .find(name)
-        .map(|p| p.login_is_oauth())
-        .unwrap_or(true)
+        .is_none_or(crate::profile::Profile::login_is_oauth)
         && crate::profile::stored_proxy_claim_failing_closed(name)
             == crate::profile::ProxyClaim::None;
     if is_oauth && answer == UnsavedLoginAnswer::Unasked && removes_unsaved_live_login(app, name) {
@@ -36996,14 +37060,16 @@ pub(crate) static BARE_ITEM_PLACEMENTS: std::sync::Mutex<Option<BareItemPlacemen
     std::sync::Mutex::new(None);
 
 /// The item a test watches, and each placement entered while it does: the
-/// entering thread, whether the item could then be replaced there, and
-/// whether that placement held a replace permit. Recorded only while a test
-/// holds the watch armed, so the probe never grows on its own.
+/// entering thread, whether the item could then be replaced there, whether
+/// that placement held a replace permit, and the writer its refusal would
+/// name. Recorded only while a test holds the watch armed, so the probe never
+/// grows on its own.
 #[cfg(test)]
 pub(crate) type BareItemPlacements = (
     serde_json::Value,
     Vec<(std::thread::ThreadId, bool)>,
     Vec<bool>,
+    Vec<crate::claude::BareItemWriter>,
 );
 
 /// Records into [`BARE_ITEM_PLACEMENTS`] while a test watches; nothing is
@@ -37011,11 +37077,12 @@ pub(crate) type BareItemPlacements = (
 #[cfg(test)]
 fn probe_bare_item_placement() {
     if let Ok(mut probe) = BARE_ITEM_PLACEMENTS.lock()
-        && let Some((item, seen, permits)) = probe.as_mut()
+        && let Some((item, seen, permits, writers)) = probe.as_mut()
     {
         let replaceable = crate::claude::bare_item_may_be_replaced(item, None);
         seen.push((std::thread::current().id(), replaceable));
         permits.push(crate::claude::bare_item_replacing_unread());
+        writers.push(crate::claude::bare_item_writer());
     }
 }
 

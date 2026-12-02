@@ -7629,8 +7629,7 @@ fn a_panicking_capture_probe_drops_a_held_unsaved_login_resume() {
 
     let workers_before = super::TEST_WORKERS
         .lock()
-        .map(|workers| workers.len())
-        .unwrap_or_default();
+        .map_or_default(|workers| workers.len());
     // No endpoint stub: the test build's resolver panics inside the probe.
     super::spawn_capture_probe(
         &mut app,
@@ -7646,8 +7645,7 @@ fn a_panicking_capture_probe_drops_a_held_unsaved_login_resume() {
     assert_eq!(
         super::TEST_WORKERS
             .lock()
-            .map(|workers| workers.len())
-            .unwrap_or_default(),
+            .map_or_default(|workers| workers.len()),
         workers_before + 1,
         "the probe spawned a worker"
     );
@@ -7821,6 +7819,26 @@ fn the_unsaved_login_question_fills_the_live_address_once_its_probe_lands() {
             segments.iter().any(|s| s == row),
             "after the probe: {row:?} in {segments:?}"
         );
+    }
+}
+
+/// A live-address probe whose worker panics still answers its question: the
+/// live row reads `unknown` instead of staying blank.
+#[test]
+fn a_panicked_live_address_probe_reads_unknown() {
+    let home = crate::testutil::HomeSandbox::new();
+    let (mut app, _endpoints, _live, _before) = unsaved_live_login_app(&home);
+    cache_login_email("a", "a@example.com");
+
+    let panics = super::UnsavedLoginProbePanics::set();
+    super::perform_delete(&mut app, &ProfileName::from("a"));
+    drop(panics);
+    super::join_test_workers();
+    super::drain_unsaved_login_probe(&mut app);
+
+    let segments = bordered_segments(&app);
+    for row in ["live login  unknown", "'a'         a@example.com"] {
+        assert!(segments.iter().any(|s| s == row), "{row:?} in {segments:?}");
     }
 }
 
@@ -21836,6 +21854,47 @@ fn a_queued_switch_does_not_apply_when_the_lease_dies_inside_its_gate() {
     );
 }
 
+/// A refused-unread answer for a queued write that lands after this instance
+/// lost the fetch lease is dropped with no latch and no toast: the holder that
+/// took over decides.
+#[test]
+fn a_refused_unread_answer_after_the_lease_dies_latches_nothing() {
+    use crate::profile::{AppConfig, AppState, ProfileName};
+    let _home = crate::testutil::HomeSandbox::new();
+    let mut app = App::new(AppConfig {
+        state: AppState::default(),
+        profiles: vec![],
+    });
+    let lease = std::sync::Arc::clone(&app.fetch_lease);
+    lease.acquire_ticket().expect("take the fetch lease");
+    assert!(
+        lease.release_if_stale(
+            crate::usage::now_ms() + 2 * crate::daemon::LEASE_STALE_BOUND.as_millis() as u64,
+            crate::daemon::LEASE_STALE_BOUND,
+        ),
+        "the watchdog releases the holder"
+    );
+    assert!(!lease.fetches_here(), "the lease moved");
+    app.switch_gate_tx
+        .send(super::SwitchGateResult {
+            name: ProfileName::from("work"),
+            queued: true,
+            gate: super::SwitchGate::Held(super::BareItemOutcome::RefusedUnread {
+                mdat: Some("20261106000000Z".to_string()),
+                writer: crate::claude::BareItemWriter::Switch,
+            }),
+        })
+        .expect("send the gate answer");
+
+    super::drain_switch_gates(&mut app);
+
+    assert!(
+        app.unread_item_refusal.is_none(),
+        "the lost lease latches nothing"
+    );
+    assert!(app.toasts.is_empty(), "{:?}", app.toasts);
+}
+
 /// A user's switch is their own call: its gate answer lands and moves the
 /// account even when the watchdog releases the lease while the gate runs. Only
 /// a queue-dispatched decision is dropped.
@@ -21936,9 +21995,10 @@ fn queued_switch_held_by_a_settle(beta: &str, beta_expires_at: i64) -> App {
             key_rejected_cause: None,
         });
     // 1st tick: drain the queue, dispatch through the gate's settle.
-    // 2nd tick: drain the held answer into the question.
+    // 2nd tick: drain the held answer, whose question builds on a worker.
     super::on_tick(&mut app);
     super::on_tick(&mut app);
+    land_bare_item_answers(&mut app);
     assert!(
         matches!(app.modals.last(), Some(super::Modal::BareItem(_))),
         "fixture control: the settle held the switch into a question"
@@ -22082,6 +22142,7 @@ fn a_user_switch_resumed_from_a_held_settle_applies_after_a_release() {
         .expect("take the fetch lease");
     super::perform_switch(&mut app, &ProfileName::from("beta"));
     super::drain_switch_gates(&mut app);
+    land_bare_item_answers(&mut app);
     assert!(
         matches!(app.modals.last(), Some(super::Modal::BareItem(_))),
         "fixture control: the settle held the switch into a question"
@@ -65792,15 +65853,15 @@ fn replace_enters_the_placement_on_the_writing_thread() {
     );
     super::perform_switch_off(&mut app);
     land_bare_item_answers(&mut app);
-    *super::BARE_ITEM_PLACEMENTS.lock().unwrap() = Some((unsaved_item(), Vec::new(), Vec::new()));
+    *super::BARE_ITEM_PLACEMENTS.lock().unwrap() =
+        Some((unsaved_item(), Vec::new(), Vec::new(), Vec::new()));
     super::handle_key(&mut app, key(KeyCode::Char('p')));
     land_bare_item_answers(&mut app);
     let seen = super::BARE_ITEM_PLACEMENTS
         .lock()
         .unwrap()
         .take()
-        .map(|(_, seen, _)| seen)
-        .unwrap_or_default();
+        .map_or_default(|(_, seen, _, _)| seen);
     assert_eq!(
         seen,
         vec![(std::thread::current().id(), true)],
@@ -65923,7 +65984,8 @@ fn a_replaced_switch_gates_then_switches_holding_the_placement() {
     // The question's modified-time read runs on its own worker before the
     // modal shows.
     land_bare_item_answers(&mut app);
-    *super::BARE_ITEM_PLACEMENTS.lock().unwrap() = Some((unsaved_item(), Vec::new(), Vec::new()));
+    *super::BARE_ITEM_PLACEMENTS.lock().unwrap() =
+        Some((unsaved_item(), Vec::new(), Vec::new(), Vec::new()));
     super::handle_key(&mut app, key(KeyCode::Char('p')));
     land_bare_item_answers(&mut app);
     super::drain_switch_gates(&mut app);
@@ -65931,8 +65993,7 @@ fn a_replaced_switch_gates_then_switches_holding_the_placement() {
         .lock()
         .unwrap()
         .take()
-        .map(|(_, seen, _)| seen)
-        .unwrap_or_default();
+        .map_or_default(|(_, seen, _, _)| seen);
     assert!(
         app.config().is_active(&ProfileName::from("healthy")),
         "the switch ran"
@@ -66167,7 +66228,7 @@ fn an_active_delete_is_held_as_itself() {
     super::drain_profile_delete(&mut app);
     assert!(matches!(
         write,
-        super::BareItemWrite::Delete { ref name, force: false, .. } if name.as_str() == "work"
+        super::BareItemWrite::Delete { name, force: false, .. } if name.as_str() == "work"
     ));
     assert!(has_profile(&app, "work"));
     assert_eq!(stored_refresh("work").as_deref(), Some("rt-work"));
@@ -66381,7 +66442,7 @@ fn an_active_log_out_is_held_as_itself() {
     );
     assert!(matches!(
         held_write(&mut app),
-        super::BareItemWrite::BlankCredentials(ref name, _) if name.as_str() == "work"
+        super::BareItemWrite::BlankCredentials(name, _) if name.as_str() == "work"
     ));
     assert_eq!(stored_refresh("work").as_deref(), Some("rt-work"));
 }
@@ -73271,7 +73332,8 @@ fn a_held_rolling_switch_resumes_into_the_placement_and_arms_once() {
 
     // Answer Replace: the placement the answer bought must guard the
     // resumed worker's writes.
-    *super::BARE_ITEM_PLACEMENTS.lock().unwrap() = Some((unsaved_item(), Vec::new(), Vec::new()));
+    *super::BARE_ITEM_PLACEMENTS.lock().unwrap() =
+        Some((unsaved_item(), Vec::new(), Vec::new(), Vec::new()));
     super::handle_key(&mut app, key(KeyCode::Char('p')));
     land_bare_item_answers(&mut app);
     super::drain_rolling_switch(&mut app);
@@ -73280,8 +73342,7 @@ fn a_held_rolling_switch_resumes_into_the_placement_and_arms_once() {
         .lock()
         .unwrap()
         .take()
-        .map(|(_, seen, _)| seen)
-        .unwrap_or_default();
+        .map_or_default(|(_, seen, _, _)| seen);
     assert_eq!(seen.len(), 1, "the resumed worker entered the placement");
     assert_ne!(
         seen[0].0,
@@ -85143,7 +85204,7 @@ mod failed_item_read {
         rig.assert_nothing_moved("delete");
 
         *super::super::BARE_ITEM_PLACEMENTS.lock().unwrap() =
-            Some((unsaved_item(), Vec::new(), Vec::new()));
+            Some((unsaved_item(), Vec::new(), Vec::new(), Vec::new()));
         rig.press(KeyCode::Char('p'));
         rig.land();
         super::super::join_test_workers();
@@ -85153,7 +85214,7 @@ mod failed_item_read {
             .lock()
             .unwrap()
             .take()
-            .map(|(_, _, permits)| permits)
+            .map(|(_, _, permits, _)| permits)
             .unwrap_or_default();
         assert!(permits.contains(&true), "the worker entered the permit");
     }
@@ -85707,7 +85768,10 @@ mod failed_item_read {
             rig.app
                 .bare_item_tx
                 .send(BareItemAnswer {
-                    write: BareItemWrite::Switch(ProfileName::from("other")),
+                    write: BareItemWrite::Switch {
+                        name: ProfileName::from("other"),
+                        queued: true,
+                    },
                     outcome,
                 })
                 .expect("send");
@@ -85980,7 +86044,7 @@ mod failed_item_read {
     }
 
     /// A delete of the active account over exit 36 while its live file holds
-    /// a first login, its unsaved-login question answered `delete anyway`:
+    /// a first login, carrying a `delete anyway` answer for that login:
     /// the delete adopts nothing, so exit 36 leaves the item alone and the
     /// delete goes on with no Keychain question.
     #[test]
@@ -86404,6 +86468,70 @@ mod failed_item_read {
             "exit 36 lets the sign-out switch on"
         );
         assert!(rig.item_holds("item-ref"), "the item is untouched");
+    }
+
+    /// The rotation gate's re-spawn of a switch the scheduler queued keeps the
+    /// queued origin: over an unread item it refuses and latches like the first
+    /// attempt, and no question opens for a key nobody pressed.
+    #[test]
+    fn a_queued_switches_gate_respawn_refuses_over_an_unread_item() {
+        let mut rig = Unread::new();
+        // The gate re-spawn fires when the exemption's live-login read finds
+        // the login saved elsewhere; the seam poses that peer write. The live
+        // path is clauth's symlink, so it is replaced, never written through.
+        crate::testutil::switch_race_seam::plant(|| {
+            let live = crate::profile::claude_dir()
+                .expect("claude dir")
+                .join(".credentials.json");
+            std::fs::remove_file(&live).expect("drop the live link");
+            crate::testutil::write_live_creds(&login_creds("rt-other"));
+        });
+
+        super::super::switch_to(&mut rig.app, &ProfileName::from("work"), true);
+        rig.land();
+
+        assert!(rig.app.modals.is_empty(), "{:?}", rig.app.modals.last());
+        assert_eq!(
+            rig.danger_toasts(),
+            [format!("switch failed\n{UNREAD_LINE}")]
+        );
+        assert!(
+            rig.app.unread_item_refusal.is_some(),
+            "the refused re-spawn latches the login"
+        );
+    }
+
+    /// The bootstrap relink's settle-failed arm enters its write as the relink,
+    /// so a write refused there says `not relinking`: the placement the worker
+    /// enters carries the boot relink's writer.
+    #[test]
+    fn a_failed_boot_relink_enters_its_write_as_the_relink() {
+        let _home = HomeSandbox::new();
+        let mut app = super::bare_item_app(
+            vec![super::FakeSettle::Fail],
+            crate::claude::BareItemSave::Nothing,
+        );
+        *super::super::BARE_ITEM_PLACEMENTS.lock().unwrap() =
+            Some((super::unsaved_item(), Vec::new(), Vec::new(), Vec::new()));
+
+        app.spawn_bootstrap();
+        super::land_bare_item_answers(&mut app);
+
+        let (seen, writers) = super::super::BARE_ITEM_PLACEMENTS
+            .lock()
+            .unwrap()
+            .take()
+            .map_or_default(|(_, seen, _, writers)| (seen, writers));
+        assert_eq!(
+            writers,
+            vec![crate::claude::BareItemWriter::Relink],
+            "the failed relink's write enters as the relink"
+        );
+        assert!(
+            seen.iter()
+                .all(|(thread, _)| *thread != std::thread::current().id()),
+            "the placement was entered on the bootstrap worker"
+        );
     }
 
     /// The boot relink of an api-key account leaves the item alone, so an
@@ -87234,10 +87362,10 @@ mod answered_item {
         let _endpoints = no_profile(&home);
         let mut rig = Answered::same_login();
         *super::super::BARE_ITEM_PLACEMENTS.lock().unwrap() =
-            Some((expired_login("live"), Vec::new(), Vec::new()));
+            Some((expired_login("live"), Vec::new(), Vec::new(), Vec::new()));
         rig.answer_anyway("delete");
 
-        let (_, seen, permits) = super::super::BARE_ITEM_PLACEMENTS
+        let (_, seen, permits, _) = super::super::BARE_ITEM_PLACEMENTS
             .lock()
             .unwrap()
             .take()

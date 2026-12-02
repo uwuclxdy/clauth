@@ -43,7 +43,7 @@ pub(crate) const LOCK_FILENAME: &str = ".lock";
 /// so a shorter deadline would false-timeout a waiter during a legit slow switch;
 /// the daemon's 30 s `WATCHDOG_DEADLINE` caps it from above, so a main-loop drain
 /// waiting on the flock returns before the watchdog false-aborts. The tick's
-/// clamped window bounds every wait its drains' three acquisitions take to what
+/// clamped window bounds every wait its drains' acquisitions take to what
 /// that window leaves, so together they never spend more than it. What
 /// keeps the first bound from moving is [`SUBPROCESS_BUDGET`], which caps the
 /// shell-outs of one hold in aggregate rather than one at a time. On Linux the
@@ -72,7 +72,7 @@ pub(crate) fn state_lock_timeout() -> Duration {
 /// The flock deadline one acquisition waits out: [`state_lock_timeout()`],
 /// clamped to what the armed window leaves ONLY when the arming scope opted in
 /// via [`SharedSubprocessBudget::arm_clamped`] — the daemon's tick, whose drains'
-/// three acquisitions must not spend 3 × [`STATE_LOCK_TIMEOUT`] on waits. Flock waits spend
+/// acquisitions must not each spend a full [`STATE_LOCK_TIMEOUT`] on waits. Flock waits spend
 /// that window exactly like the keychain shell-outs do, so the second drain is
 /// never handed a fresh full timeout once the window is gone. Every other
 /// scope (each listed at [`SharedSubprocessBudget::arm`]) arms a budget for
@@ -116,13 +116,15 @@ fn flock_wait_deadline() -> Duration {
 ///
 /// It bounds ONE hold. A scope wider than one hold arms its own
 /// [`SharedSubprocessBudget`] instead — the daemon's tick, which drains
-/// `pending_switch` and `pending_switch_off` under three acquisitions (the
-/// switch drain two), arms one there so a tick doing both spends at most 1 ×
+/// `pending_switch` and `pending_switch_off` under acquisitions of their own
+/// (the switch drain's decision read, any AUTH-1 refresh landing and its hold;
+/// the switch-off drain's hold; on macOS a settle that carries a login into
+/// its owner's store), arms one there so a tick doing both spends at most 1 ×
 /// this against `WATCHDOG_DEADLINE`. The tick's window bounds its flock waits
 /// too, not just the shell-outs: each acquisition clamps its wait to what the
 /// window leaves (via [`SharedSubprocessBudget::arm_clamped`]), so wedged
-/// drains cannot spend 3 × [`STATE_LOCK_TIMEOUT`] on waits in one tick. A budget
-/// armed for shell-outs alone (each scope listed at
+/// drains cannot spend a full [`STATE_LOCK_TIMEOUT`] per acquisition on waits
+/// in one tick. A budget armed for shell-outs alone (each scope listed at
 /// [`SharedSubprocessBudget::arm`]) leaves flock waits at the full
 /// [`STATE_LOCK_TIMEOUT`]. An acquisition adopts
 /// the wider scope's budget (arm-if-not-armed) rather than replacing it.
@@ -671,11 +673,13 @@ pub(crate) fn with_state_lock_flag<T>(
 /// One shared budget for a scope WIDER than any single state-lock hold. The
 /// daemon's tick needs this: its two drains
 /// (`daemon::tick`'s `drain_pending_switch` and `drain_pending_switch_off`)
-/// take acquisitions of their own (the switch drain two, its decision read
-/// and its hold), and per-acquisition arming handed a tick draining both a
-/// fresh [`SUBPROCESS_BUDGET`] apiece — 40 s of stuck-keychain shell-outs, or
-/// a full [`STATE_LOCK_TIMEOUT`] (25 s) flock wait per acquisition, against
-/// the daemon's 30 s watchdog, which aborts it mid-switch. Armed once at the
+/// take acquisitions of their own (the switch drain's decision read, any
+/// AUTH-1 refresh landing and its hold; the switch-off drain's hold; on macOS
+/// a settle's carry into an owner's store), and per-acquisition arming handed
+/// a tick draining both a fresh [`SUBPROCESS_BUDGET`] apiece — 40 s of
+/// stuck-keychain shell-outs, or a full [`STATE_LOCK_TIMEOUT`] (25 s) flock
+/// wait per acquisition, against the daemon's 30 s watchdog, which aborts it
+/// mid-switch. Armed once at the
 /// top of the scope; every inner acquisition spends what is left of this one
 /// and disarms nothing on release ([`StateLock`] only clears a budget it armed
 /// itself). The tick also arms via [`SharedSubprocessBudget::arm_clamped`], so
@@ -732,8 +736,10 @@ impl SharedSubprocessBudget {
 
     /// [`arm`](Self::arm), plus clamp flock waits on this thread to what the
     /// window leaves. The daemon's tick is the one caller: its two drains take
-    /// three acquisitions (the switch drain two), so unclamped they could spend
-    /// 3 × [`STATE_LOCK_TIMEOUT`] (75 s) against the 30 s `WATCHDOG_DEADLINE`. The
+    /// an acquisition each for the switch drain's decision read, any AUTH-1
+    /// refresh landing and its hold, and the switch-off drain's hold (on macOS
+    /// a settle's carry too), so unclamped each could spend a full
+    /// [`STATE_LOCK_TIMEOUT`] against the 30 s `WATCHDOG_DEADLINE`. The
     /// clamp is arm-if-not-armed like the budget, so a nested guard adopts a
     /// wider clamped scope instead of re-arming it.
     pub(crate) fn arm_clamped(budget: Duration) -> Self {

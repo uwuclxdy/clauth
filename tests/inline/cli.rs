@@ -12352,10 +12352,10 @@ mod unsaved_login_delete {
         );
     }
 
-    /// The `--yes` refusal prints the approved sentence with the `clauth: `
-    /// prefix on stderr and exits 1 with no `Error:` line.
+    /// The `--yes` refusal prints its sentence with the `clauth: ` prefix on
+    /// stderr and exits 1 with no `Error:` line.
     #[test]
-    fn a_yes_refusal_prints_the_approved_line_on_stderr() {
+    fn a_yes_refusal_prints_its_clauth_line_on_stderr() {
         let home = HomeSandbox::new();
         let (base, _served) = crate::testutil::serve_endpoints(4, |path, _| {
             if path.starts_with("/api/oauth/profile") {
@@ -12445,10 +12445,10 @@ mod unsaved_login_delete {
         );
     }
 
-    /// The dispatch arm composes and prints the approved refusal: the wrapper
-    /// is what keeps `exit_code` from printing `Error:` over the sentence.
+    /// The dispatch arm composes and prints the refusal: the wrapper is what
+    /// keeps `exit_code` from printing `Error:` over the sentence.
     #[test]
-    fn a_yes_refusal_through_dispatch_prints_the_approved_line() {
+    fn a_yes_refusal_through_dispatch_prints_its_clauth_line() {
         let home = HomeSandbox::new();
         let (base, _served) = crate::testutil::serve_endpoints(4, |path, _| {
             if path.starts_with("/api/oauth/profile") {
@@ -12839,9 +12839,9 @@ mod unsaved_login_delete_question {
             Ok(&self.input[self.pos..])
         }
 
-        fn consume(&mut self, amt: usize) {
+        fn consume(&mut self, amount: usize) {
             let start = self.pos;
-            self.pos = (self.pos + amt).min(self.input.len());
+            self.pos = (self.pos + amount).min(self.input.len());
             if self.input[start..self.pos].contains(&b'\n') {
                 self.lines_seen += 1;
                 let callback = match self.lines_seen {
@@ -12968,8 +12968,7 @@ mod unsaved_login_delete_question {
     }
 
     /// With no terminal and no `--yes`, a piped delete over an unsaved login
-    /// refuses with the approved `--yes` sentence, never a dead-end `pass
-    /// --yes`.
+    /// refuses with the `--yes` sentence, never a dead-end `pass --yes`.
     #[test]
     fn a_piped_delete_over_an_unsaved_login_refuses_with_the_yes_line() {
         let home = HomeSandbox::new();

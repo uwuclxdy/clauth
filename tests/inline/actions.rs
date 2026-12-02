@@ -1378,6 +1378,9 @@ fn the_startup_one_shot_switches_off_over_a_login_another_account_stores() {
         &held,
     );
     assert!(crate::claude::live_login_saved_elsewhere(&"a".into()));
+    let b_store =
+        crate::profile::profile_subpath(&"b".into(), "credentials.json").expect("b's store path");
+    let b_before = std::fs::read(&b_store).expect("read b's store");
 
     assert_the_one_shot_switches_off(config, &usage_map);
 
@@ -1386,6 +1389,11 @@ fn the_startup_one_shot_switches_off_over_a_login_another_account_stores() {
         stored.as_ref().and_then(|c| c.refresh_token()),
         Some("rt-b"),
         "`b` keeps the login in its store"
+    );
+    assert_eq!(
+        std::fs::read(&b_store).expect("re-read b's store"),
+        b_before,
+        "`b`'s store is left byte for byte"
     );
 }
 
@@ -19523,7 +19531,7 @@ fn a_first_create_refusal_names_the_store_that_refused() {
     let file_refusal = capture_into_profile(
         &mut config,
         "work".to_string(),
-        Default::default(),
+        crate::profile::ModelSettings::default(),
         None,
         login_snapshot("work", None),
     )
@@ -20518,20 +20526,21 @@ fn every_save_app_state_call_under_src_is_a_known_site() {
 ///
 /// No live apply follows:
 /// - blanking and rollback: `actions.rs` `clear_profile_credentials`,
-///   `undo_unregistered_create`;
+///   `take_back_live_link`;
 /// - the relinks: `actions.rs` `rename_profile`, `relink_login_saved_elsewhere`,
 ///   `repoint_link_into_moved_dir`, `while_disk_names_active`,
 ///   `switch_profile_cli`, `switch_profile_noninteractive`; `tui/app.rs`
 ///   `switch_to`, `perform_clear_session_token`, `relink_at_boot`,
-///   `run_discard_divergence`, `run_divergence_choice`, `start_rolling_switch`,
+///   `run_discard_divergence`, `run_divergence_answer`, `start_rolling_switch`,
 ///   `run_body` (shutdown); `claude.rs` `adopt_first_login`; `daemon/mod.rs`
-///   `boot`; `main.rs` `clear_after_persist`, `cmd_rolling_token`,
+///   `relink_active_at_boot`; `main.rs` `clear_after_persist`, `cmd_rolling_token`,
 ///   `cmd_static_token`; `oauth.rs` `try_adopt_live_rotation`; `runtime.rs`
 ///   `relink_to_canonical`;
 /// - the marker views that mirror memory alone, wherever they sit: `actions.rs`
 ///   `mirror_active_on_disk` and its callers' own calls in the three switch
-///   flavors (at the top of each, before its pre-check) and in
-///   `outgoing_env_keys_with_marker_cleared`;
+///   flavors (at the top of each, before its pre-check), in
+///   `outgoing_env_keys_with_marker_cleared` and in `daemon/tick.rs`
+///   `drain_pending_switch`'s decision read;
 /// - the delete's and the rename's marker writes: `profile.rs` `remove` (the
 ///   delete's marker clear, reached through `delete_profile_inner`'s save after
 ///   its pre-checked blanking apply) and `rename_all_occurrences` (the rename's
@@ -20736,7 +20745,7 @@ actions.rs::switch_profile_locked_with::mirror_active_on_disk 1
 actions.rs::switch_profile_noninteractive::mirror_active_on_disk 2
 actions.rs::switch_profile_reconciled_for_gated::force_link_profile_credentials 2
 actions.rs::switch_profile_reconciled_for_gated::mirror_active_on_disk 1
-actions.rs::undo_unregistered_create::detach_credentials_link 1
+actions.rs::take_back_live_link::detach_credentials_link 1
 actions.rs::while_disk_names_active::mirror_active_on_disk 1
 claude.rs::adopt_first_login::force_link_profile_credentials 1
 claude.rs::clear_claude_credentials::keychain_sign_out 1
@@ -20749,7 +20758,8 @@ claude.rs::link_profile_credentials::keychain_mirror_source 1
 claude.rs::link_profile_credentials::publish_credential_link 1
 claude.rs::restore_bare_item::keychain_mirror_source 1
 claude.rs::restore_bare_item::keychain_sign_out 1
-daemon/mod.rs::boot::link_profile_credentials 1
+daemon/mod.rs::relink_active_at_boot::link_profile_credentials 1
+daemon/tick.rs::drain_pending_switch::mirror_active_on_disk 1
 harness.rs::force_install_credentials::force_link_profile_credentials 1
 harness.rs::force_install_credentials::install_credentials 1
 harness.rs::install_credentials::link_profile_credentials 1
@@ -20774,7 +20784,7 @@ tui/app.rs::perform_clear_session_token::force_link_profile_credentials 1
 tui/app.rs::relink_at_boot::link_profile_credentials 1
 tui/app.rs::run_body::detach_credentials_link 1
 tui/app.rs::run_discard_divergence::force_link_profile_credentials 1
-tui/app.rs::run_divergence_choice::force_link_profile_credentials 1
+tui/app.rs::run_divergence_answer::force_link_profile_credentials 1
 tui/app.rs::start_rolling_switch::force_link_profile_credentials 1
 tui/app.rs::switch_to::mirror_active_on_disk 1
 usage/scheduler.rs::apply_codex_switch_leased::set_active 1

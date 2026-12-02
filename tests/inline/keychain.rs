@@ -2341,6 +2341,48 @@ fn a_first_create_with_another_login_leaves_an_unsaved_item_and_rolls_back() {
     assert_eq!(keychain.bare_item(), Some(format!("{}\n", unsaved_item())));
 }
 
+/// An install the writer guard refuses publishes no link: a relink onto
+/// `other` over an item holding a login no store saved fails with the guard's
+/// refusal, and the live link still points at `work`'s store while the item
+/// keeps its login.
+#[test]
+fn an_install_the_guard_refuses_publishes_no_link() {
+    use crate::profile::{AppState, Profile, save_app_state, save_profile};
+    let _home = HomeSandbox::new();
+    for name in ["work", "other"] {
+        let mut profile = Profile::new(name.to_string(), None, None);
+        profile.credentials = Some(sample_creds(&format!("at-{name}"), &format!("rt-{name}")));
+        save_profile(&profile).expect("save profile");
+    }
+    save_app_state(&AppState {
+        active_profile: Some("work".into()),
+        profiles: vec!["work".into(), "other".into()],
+        ..AppState::default()
+    })
+    .expect("save state");
+    crate::claude::force_link_profile_credentials(&ProfileName::from("work")).expect("link");
+    let live = crate::profile::claude_dir()
+        .expect("claude dir")
+        .join(".credentials.json");
+    let link_before = std::fs::read_link(&live).expect("the live link");
+    let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+
+    let err = crate::claude::force_link_profile_credentials(&ProfileName::from("other"))
+        .expect_err("the guard refuses");
+
+    assert_eq!(
+        format!("{err:#}"),
+        "the macOS Keychain holds a login no clauth account has saved; not switching, so that \
+         login is not lost; save it first with:  clauth capture <name>"
+    );
+    assert_eq!(
+        std::fs::read_link(&live).expect("the live link"),
+        link_before,
+        "the link stays on work's store"
+    );
+    assert_eq!(keychain.bare_item(), Some(format!("{}\n", unsaved_item())));
+}
+
 /// `unsaved_item` after a Claude Code refresh: the same login block shape with
 /// a rotated pair.
 fn rotated_item() -> serde_json::Value {
@@ -4020,6 +4062,103 @@ fn the_daemons_boot_relink_writes_over_an_unread_item() {
     );
 }
 
+/// A refused boot relink reads as a relink in both of its lines: the settle's
+/// refusal keeps the startup relink's empty retry tail, and the write's guard
+/// refusal says `not relinking`, never `not switching`.
+#[test]
+fn a_refused_daemons_boot_relink_says_not_relinking() {
+    use crate::profile::{AppState, Profile, save_app_state, save_profile};
+    let _home = HomeSandbox::new();
+    for name in ["work", "other"] {
+        let mut profile = Profile::new(name.to_string(), None, None);
+        profile.credentials = Some(sample_creds(&format!("at-{name}"), &format!("rt-{name}")));
+        save_profile(&profile).expect("save profile");
+    }
+    save_app_state(&AppState {
+        active_profile: Some("work".into()),
+        profiles: vec!["work".into(), "other".into()],
+        ..AppState::default()
+    })
+    .expect("save state");
+    crate::claude::force_link_profile_credentials(&ProfileName::from("work")).expect("link");
+    // A login no store saved, expired by its own clock: the settle cannot
+    // place it without a lookup, and the write's guard refuses it.
+    let mut item = unsaved_item();
+    item["claudeAiOauth"]["expiresAt"] = serde_json::json!(1_000_000_000_000_u64);
+    let keychain = FakeKeychain::arm(Some(&item));
+    let lines = LogLines::new();
+    let capture = lines.capture_here();
+
+    crate::daemon::tests::relink_at_boot("work");
+
+    drop(capture);
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            "clauth daemon: the macOS Keychain holds a login no clauth account has saved (its \
+             access token expired or was revoked); not relinking, so that login is not lost; save \
+             it first with:  clauth capture <name>"
+                .to_string(),
+            "clauth: the macOS Keychain holds a login no clauth account claims; left it in place"
+                .to_string(),
+            "clauth daemon: the macOS Keychain holds a login no clauth account has saved; not \
+             relinking, so that login is not lost; save it first with:  clauth capture <name>; \
+             .credentials.json was not relinked to 'work'"
+                .to_string(),
+        ]
+    );
+    assert_eq!(keychain.bare_item(), Some(format!("{item}\n")));
+}
+
+/// A sign-out the writer guard refuses surfaces as a failure, never as a
+/// sign-out that landed: the forcing relink of an account storing no login
+/// leaves the live file and the item exactly as they were.
+#[test]
+fn a_refused_sign_out_keeps_the_live_file() {
+    use crate::claude::{BareItemPlacement, BareItemWriter};
+    use crate::profile::{AppState, Profile, save_app_state, save_profile};
+    let _home = HomeSandbox::new();
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(sample_creds("at-work", "rt-work"));
+    save_profile(&work).expect("save the login account");
+    save_profile(&Profile::new(
+        "k".to_string(),
+        Some("https://api.example.com".to_string()),
+        Some("sk-k".to_string()),
+    ))
+    .expect("save the key-only account");
+    save_app_state(&AppState {
+        active_profile: Some("work".into()),
+        profiles: vec!["work".into(), "k".into()],
+        ..AppState::default()
+    })
+    .expect("save state");
+    crate::claude::force_link_profile_credentials(&ProfileName::from("work")).expect("link");
+    let live = crate::profile::claude_dir()
+        .expect("claude dir")
+        .join(".credentials.json");
+    let before = std::fs::read(&live).expect("read the live file");
+    let keychain = FakeKeychain::arm(Some(&unsaved_item()));
+
+    let err = {
+        let _placed = BareItemPlacement::enter_for(None, BareItemWriter::SignOutOnly);
+        crate::claude::force_link_profile_credentials(&ProfileName::from("k"))
+            .expect_err("the guard refuses the sign-out")
+    };
+
+    assert_eq!(
+        format!("{err:#}"),
+        "the macOS Keychain holds a login no clauth account has saved; not signing out, so that \
+         login is not lost; save it first with:  clauth capture <name>"
+    );
+    assert_eq!(
+        std::fs::read(&live).expect("re-read the live file"),
+        before,
+        "the live file still holds work's login"
+    );
+    assert_eq!(keychain.bare_item(), Some(format!("{}\n", unsaved_item())));
+}
+
 #[test]
 fn the_daemons_switch_drain_writes_over_an_unread_item() {
     let route = UnreadRoute::new(36);
@@ -4559,8 +4698,7 @@ fn a_reconcile_save_whose_relink_read_fails_refuses_as_a_relink() {
 /// `clauth delete <active>` over exit 36 while the active account's live file
 /// holds a first login, answered `d` at the unsaved-login question: the
 /// delete's sign-out never adopts that login, so exit 36 leaves the item alone
-/// and the delete goes on. An unattended run over the same login refuses at
-/// the question instead.
+/// and the delete goes on.
 #[test]
 fn a_delete_over_exit_36_with_a_first_login_pending_goes_on() {
     use crate::profile::{

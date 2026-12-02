@@ -585,10 +585,6 @@ fn drains_exhausted_names_both_skip_triggers() {
 
 /// What the macOS Keychain's own tests drive: its fake is armed per thread, and
 /// each of these runs the daemon's leg on the caller's.
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(dead_code, reason = "the callers are the macOS Keychain tests")
-)]
 pub(crate) fn drain_queued_switch(target: &str) -> Vec<String> {
     let mut daemon = daemon_for(crate::profile::load_config().expect("config"));
     stage_switch(&daemon, target);
@@ -597,10 +593,6 @@ pub(crate) fn drain_queued_switch(target: &str) -> Vec<String> {
 }
 
 /// [`drain_queued_switch`] for a queued switch-off.
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(dead_code, reason = "the callers are the macOS Keychain tests")
-)]
 pub(crate) fn drain_queued_switch_off() {
     let mut daemon = daemon_for(crate::profile::load_config().expect("config"));
     *daemon
@@ -611,12 +603,24 @@ pub(crate) fn drain_queued_switch_off() {
 }
 
 /// The boot relink, on the calling thread.
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(dead_code, reason = "the callers are the macOS Keychain tests")
-)]
 pub(crate) fn relink_at_boot(active: &str) {
     super::relink_active_at_boot(&crate::profile::ProfileName::from(active));
+}
+
+/// The macOS Keychain tests call the three helpers above from a module the
+/// non-macOS test build does not compile, so this reference keeps them live
+/// there instead of an `#[expect(dead_code)]` the flip would leave unfulfilled.
+#[cfg(not(target_os = "macos"))]
+#[expect(
+    dead_code,
+    reason = "the referenced helpers' callers are the macOS Keychain tests"
+)]
+fn the_macos_keychain_helpers_stay_linked() {
+    let _ = (
+        drain_queued_switch as fn(&str) -> Vec<String>,
+        drain_queued_switch_off as fn(),
+        relink_at_boot as fn(&str),
+    );
 }
 
 // ── drain_pending_switch ──────────────────────────────────────────────────────

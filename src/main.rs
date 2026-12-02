@@ -3434,7 +3434,7 @@ fn unattended_delete_refusal(canonical: &str) -> anyhow::Error {
     )
 }
 
-/// `clauth delete`'s unsaved-login refusal prints as the approved `clauth: `
+/// `clauth delete`'s unsaved-login refusal prints as one `clauth: `
 /// sentence and exits 1 with no `Error:` line; every other error keeps
 /// [`exit_code`]'s rendering.
 fn report_delete_refusal(outcome: Result<()>) -> Result<()> {
@@ -3466,7 +3466,11 @@ fn confirm_unsaved_login_delete(
         DeleteConfirm::Prompt(input) => input,
     };
     let live = claude::read_live_login_file();
-    let emails = actions::UnsavedLoginEmails::read(canonical, live.creds.as_ref());
+    let emails = {
+        // The live login's `/profile` probe is a network call.
+        let _spinner = spinner::Spinner::start("clauth: looking up the unsaved login's account");
+        actions::UnsavedLoginEmails::read(canonical, live.creds.as_ref())
+    };
     outln!(
         "clauth: ~/.claude holds a login no clauth account has saved, and deleting '{canonical}' removes it"
     );
@@ -3499,6 +3503,8 @@ impl UnsavedLoginYesRefusal {
     /// The refusal over the live login as it reads now.
     fn read(name: &ProfileName) -> Self {
         let live = claude::read_claude_credentials().ok().flatten();
+        // The live login's `/profile` probe is a network call.
+        let _spinner = spinner::Spinner::start("clauth: looking up the unsaved login's account");
         Self {
             emails: actions::UnsavedLoginEmails::read(name, live.as_ref()),
             name: name.clone(),
@@ -3626,6 +3632,7 @@ fn cmd_rename(name: &str, new_name: &str) -> Result<()> {
         let placed = settle_bare_item_for_cli(
             &mut config,
             was_active.then_some(claude::BareItemWriter::Rename),
+            actions::UnsavedLoginAnswer::Unasked,
         )?;
         // The settle's prompt can save an unplaced login under the name typed
         // here, so the check above may no longer hold.

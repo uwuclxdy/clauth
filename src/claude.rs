@@ -2275,8 +2275,8 @@ fn bare_item_token_holders<'a>(
 /// its store before its roster write names it (#158). Any other item takes
 /// [`bare_item_may_be_replaced`]'s answer and its log line.
 #[cfg_attr(
-    not(target_os = "macos"),
-    allow(
+    all(not(target_os = "macos"), not(test)),
+    expect(
         dead_code,
         reason = "the caller is the macOS item mirror; the rule is pinned on every platform"
     )
@@ -2507,7 +2507,7 @@ impl std::error::Error for BareItemUnreadRefusal {}
 /// store already took the login.
 #[cfg_attr(
     not(target_os = "macos"),
-    allow(
+    expect(
         dead_code,
         reason = "the caller is the macOS item sink; the rule is pinned on every platform"
     )
@@ -2722,13 +2722,6 @@ thread_local! {
 
 /// What a placement's replace permit lets a write do over an item it could
 /// not read.
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "the callers are the macOS item writers and settle; the rule is pinned on every platform"
-    )
-)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum UnreadPermit {
     /// No answer stands: the sink proves the item by its record.
@@ -2850,8 +2843,8 @@ impl Drop for BareItemPlacement {
 /// Whether a [`BareItemPlacement`]'s replace permit lives on this thread: the
 /// daemon's unconditional one, or a person's answer.
 #[cfg_attr(
-    not(target_os = "macos"),
-    allow(
+    all(not(target_os = "macos"), not(test)),
+    expect(
         dead_code,
         reason = "the callers are the macOS item writers and settle; the rule is pinned on every platform"
     )
@@ -2863,8 +2856,8 @@ pub(crate) fn bare_item_replacing_unread() -> bool {
 /// The permit a [`BareItemPlacement`] leaves on this thread, so the sink can
 /// judge an answer-bound write by the item's modified time.
 #[cfg_attr(
-    not(target_os = "macos"),
-    allow(
+    all(not(target_os = "macos"), not(test)),
+    expect(
         dead_code,
         reason = "the caller is the macOS item sink; the rule is pinned on every platform"
     )
@@ -2875,11 +2868,14 @@ pub(crate) fn bare_item_replace_permit() -> UnreadPermit {
 
 /// The writer a [`BareItemPlacement`] carries for a sink refusal's verb: the
 /// settle's own, or `Relink` for a capture whose store write landed before
-/// its relink. `Switch` where no placement stands, and in the daemon legs,
-/// whose permit leaves only their changed-item refusals reachable.
+/// its relink. `Switch` where no placement stands and in the daemon's
+/// switch-off drain; the daemon's switch drain carries its settle's writer,
+/// which follows [`switch_settle_writer`], and the daemon's and the TUI's
+/// boot relinks enter [`BareItemWriter::Relink`]. The daemon legs' permit
+/// leaves only their changed-item refusals reachable.
 #[cfg_attr(
-    not(target_os = "macos"),
-    allow(
+    all(not(target_os = "macos"), not(test)),
+    expect(
         dead_code,
         reason = "the callers are the macOS item sinks; the rule is pinned on every platform"
     )
