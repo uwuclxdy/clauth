@@ -5957,17 +5957,30 @@ fn member_with_own_rows() -> Profile {
 /// behind a matching headline.
 fn assert_overlay_is_the_isolated_build(refused: &RuntimeModelSources, member: &Profile) {
     let isolated = runtime_model_sources(None, member, &[]);
-    assert_eq!(refused.model, isolated.model);
-    assert_eq!(refused.agent, isolated.agent);
-    assert_eq!(refused.fallbacks, isolated.fallbacks);
-    assert_eq!(refused.advisor, isolated.advisor);
-    assert_eq!(refused.env_anthropic, isolated.env_anthropic);
-    assert_eq!(refused.env_subagent, isolated.env_subagent);
-    assert_eq!(refused.env_disable_advisor, isolated.env_disable_advisor);
-    assert_eq!(refused.env_opus, isolated.env_opus);
-    assert_eq!(refused.env_sonnet, isolated.env_sonnet);
-    assert_eq!(refused.env_haiku, isolated.env_haiku);
-    assert_eq!(refused.env_fable, isolated.env_fable);
+    let RuntimeModelSources {
+        model,
+        agent,
+        fallbacks,
+        advisor,
+        env_anthropic,
+        env_subagent,
+        env_disable_advisor,
+        env_opus,
+        env_sonnet,
+        env_haiku,
+        env_fable,
+    } = refused;
+    assert_eq!(*model, isolated.model);
+    assert_eq!(*agent, isolated.agent);
+    assert_eq!(*fallbacks, isolated.fallbacks);
+    assert_eq!(*advisor, isolated.advisor);
+    assert_eq!(*env_anthropic, isolated.env_anthropic);
+    assert_eq!(*env_subagent, isolated.env_subagent);
+    assert_eq!(*env_disable_advisor, isolated.env_disable_advisor);
+    assert_eq!(*env_opus, isolated.env_opus);
+    assert_eq!(*env_sonnet, isolated.env_sonnet);
+    assert_eq!(*env_haiku, isolated.env_haiku);
+    assert_eq!(*env_fable, isolated.env_fable);
 }
 
 /// A torn record refuses the shared launch build while the demand's overlay
@@ -6148,6 +6161,78 @@ fn a_record_that_reads_fine_keeps_the_shared_overlays_global_values() {
         overlay.env_subagent.as_deref(),
         Some("member-subagent"),
         "the member's own row"
+    );
+}
+
+/// A refused shared build whose fallback build fails too — the base-less build
+/// cannot resolve its `apiKeyHelper` exe — keeps the empty overlay, with no
+/// panic: the arm the fallback's own failure reaches.
+#[test]
+fn a_refused_overlay_whose_fallback_build_fails_too_stays_empty() {
+    let home = HomeSandbox::new();
+    seed_live_settings(GLOBAL_MODEL_VALUES);
+    atomic_write_600(&saved_base_env_record(), r#"{"models":"sk-saved-secret""#)
+        .expect("seed a torn record");
+    let mut member = member_with_own_rows();
+    member.api_key = Some("sk-ant-api03-fallback-fails".to_string());
+    let fault = FailApiKeyHelperExe::new(&home);
+
+    let error = build_runtime_settings_json(
+        Some(&claude_settings_path().expect("settings path")),
+        &member,
+        &[],
+    )
+    .expect_err("the shared launch build still refuses");
+    assert!(
+        format!("{error:#}").contains("base-env.json"),
+        "the shared refusal is the torn record, not the armed fault: {error:#}"
+    );
+    build_claude_settings_json(None, &member, &[])
+        .expect_err("the base-less build fails while the fault is armed");
+    build_claude_settings_json(None, &Profile::new("keyless".to_string(), None, None), &[])
+        .expect("a member with no api key never reaches the helper's exe");
+
+    let refused = runtime_model_sources(
+        Some(&claude_settings_path().expect("settings path")),
+        &member,
+        &[],
+    );
+    let RuntimeModelSources {
+        model,
+        agent,
+        fallbacks,
+        advisor,
+        env_anthropic,
+        env_subagent,
+        env_disable_advisor,
+        env_opus,
+        env_sonnet,
+        env_haiku,
+        env_fable,
+    } = refused;
+    assert_eq!(model, None);
+    assert_eq!(agent, None);
+    assert_eq!(fallbacks, None);
+    assert_eq!(advisor, None);
+    assert_eq!(env_anthropic, None);
+    assert_eq!(env_subagent, None);
+    assert_eq!(env_disable_advisor, None);
+    assert_eq!(env_opus, None);
+    assert_eq!(env_sonnet, None);
+    assert_eq!(env_haiku, None);
+    assert_eq!(env_fable, None);
+
+    drop(fault);
+    assert_eq!(
+        runtime_model_sources(
+            Some(&claude_settings_path().expect("settings path")),
+            &member,
+            &[],
+        )
+        .model
+        .as_deref(),
+        Some("member-default"),
+        "the same refused call falls back to the member's own rows once the fault is gone"
     );
 }
 

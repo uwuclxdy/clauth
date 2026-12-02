@@ -6964,6 +6964,38 @@ impl Drop for FailBaseEnvLanding<'_> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test seam: [`build_settings`]' `apiKeyHelper` leg fails as a
+    /// `current_exe` error would while armed through [`FailApiKeyHelperExe`].
+    /// Thread-local like [`RUNTIME_SETTINGS_BUILDS`], so a sibling test
+    /// building settings on another thread never sees the fault.
+    static FAIL_API_KEY_HELPER_EXE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// Test-only RAII: arm the `current_exe` failure for the guard's lifetime,
+/// borrowing the home sandbox as [`FailBaseEnvSave`] does.
+#[cfg(test)]
+pub(crate) struct FailApiKeyHelperExe<'a>(
+    std::marker::PhantomData<&'a crate::testutil::HomeSandbox>,
+);
+
+#[cfg(test)]
+impl<'a> FailApiKeyHelperExe<'a> {
+    pub(crate) fn new(_home: &'a crate::testutil::HomeSandbox) -> Self {
+        FAIL_API_KEY_HELPER_EXE.with(|armed| armed.set(true));
+        Self(std::marker::PhantomData)
+    }
+}
+
+#[cfg(test)]
+impl Drop for FailApiKeyHelperExe<'_> {
+    fn drop(&mut self) {
+        FAIL_API_KEY_HELPER_EXE.with(|armed| armed.set(false));
+    }
+}
+
 /// Whether a covered key's base value is saved and restored: every custom key
 /// but the ones the build sets or clears from a profile field, whose live
 /// value is never the user's to put back.
@@ -8462,6 +8494,11 @@ fn build_settings(
     // mint — symmetric with the fail-closed behavior at the other end.
     let has_api_key = has_usable_api_key(profile);
     if has_api_key {
+        #[cfg(test)]
+        if FAIL_API_KEY_HELPER_EXE.with(std::cell::Cell::get) {
+            return Err(std::io::Error::from_raw_os_error(2))
+                .context("resolving current_exe for apiKeyHelper");
+        }
         let exe = env::current_exe().context("resolving current_exe for apiKeyHelper")?;
         obj.insert(
             "apiKeyHelper".into(),
