@@ -16,14 +16,20 @@ pane="${1:?usage: watch-profile.sh <pane-id> <pidfile>}"
 pidfile="${2:?usage: watch-profile.sh <pane-id> <pidfile>}"
 herdr_bin="${HERDR_BIN_PATH:-herdr}"
 
-# On the way out, release the pidfile only while it still names this watch, so
-# a watch that lost it never deletes the winner's. A shell killed by a signal it
-# does not trap skips its EXIT trap, so HUP and TERM exit through it instead
-# (INT too when run by hand; a background spawn starts with INT ignored, and an
-# ignored signal cannot be trapped). A trapped signal acts once the running
-# command returns, so a watch asked to stop finishes its current sleep first.
-# These come before the pidfile write, so no signal lands in between.
+# On the way out, end the interval's sleep (see `sleep_one_interval`) if one
+# is running, and release the pidfile only while it still names this watch, so
+# a watch that lost it never deletes the winner's. dash and busybox ash skip
+# the EXIT trap when a signal they do not trap kills them (bash runs it), so
+# HUP and TERM exit through it instead, and every shell releases the pidfile
+# alike (INT too when run by hand; a background spawn starts with INT ignored,
+# and an ignored signal cannot be trapped). A trapped signal still waits for a
+# running `herdr`, `clauth` or `report-profile.sh` call to return, which is
+# brief. These come before the pidfile write, so no signal lands in between.
+sleep_pid=
 release_pidfile() {
+    if [ -n "$sleep_pid" ]; then
+        kill "$sleep_pid" 2>/dev/null
+    fi
     if [ "$(cat "$pidfile" 2>/dev/null)" = "$$" ]; then
         rm -f "$pidfile"
     fi
@@ -60,6 +66,17 @@ pane_agent() {
     sed -n 's/"state_labels":.*//; s/"tokens":.*//; s/"agent_session":.*//; s/.*"agent":"\([^"]*\)".*/\1/p'
 }
 
+# Waits one interval. The sleep runs in the background under `wait`, because a
+# trapped signal interrupts `wait` at once but acts on a foreground command only
+# once it returns: a stop would otherwise wait out the sleep, up to the 1 h cap.
+# The EXIT trap ends a sleep that a signal cut short.
+sleep_one_interval() {
+    sleep "$interval" &
+    sleep_pid=$!
+    wait "$sleep_pid"
+    sleep_pid=
+}
+
 
 fails=0
 while :; do
@@ -78,7 +95,7 @@ while :; do
         if [ "$fails" -ge 3 ]; then
             break
         fi
-        sleep "$interval"
+        sleep_one_interval
         continue
     }
     fails=0
@@ -100,5 +117,5 @@ while :; do
     HERDR_PANE_ID="$pane" HERDR_PLUGIN_EVENT_JSON='' HERDR_PLUGIN_CONTEXT_JSON='' \
         CLAUTH_PANE_AGENT="$live" \
         "$dir/report-profile.sh" >/dev/null 2>&1 || true
-    sleep "$interval"
+    sleep_one_interval
 done

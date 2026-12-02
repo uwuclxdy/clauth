@@ -4309,9 +4309,10 @@ fn snapshot_rects_read_herdr_091_layouts() {
 const TAG_WATCH_SECS_ARM: &str = "  herdr:tag_watch_secs) echo 1 ;;";
 
 /// A [`chain_setup`] sandbox whose `clauth` shim logs every watcher start to
-/// `watcher-starts` and answers `tag_watch_secs` after `interval_delay_secs`.
+/// `watcher-starts` and answers `tag_watch_secs` with `interval_secs` after
+/// `interval_delay_secs`.
 #[cfg(unix)]
-fn pidfile_setup(interval_delay_secs: &str) -> ChainSetup {
+fn pidfile_setup(interval_delay_secs: &str, interval_secs: &str) -> ChainSetup {
     let setup = chain_setup(None, "claude");
     let shim = chain_clauth_shim("off");
     assert!(
@@ -4319,7 +4320,7 @@ fn pidfile_setup(interval_delay_secs: &str) -> ChainSetup {
         "the shim arm this setup replaces"
     );
     let logged_arm = format!(
-        "  herdr:tag_watch_secs) echo start >> \"$(dirname \"$0\")/watcher-starts\"; sleep {interval_delay_secs}; echo 1 ;;"
+        "  herdr:tag_watch_secs) echo start >> \"$(dirname \"$0\")/watcher-starts\"; sleep {interval_delay_secs}; echo {interval_secs} ;;"
     );
     write_shim(
         setup.home.home(),
@@ -4335,6 +4336,66 @@ fn watcher_starts(setup: &ChainSetup) -> usize {
         .unwrap_or_default()
         .lines()
         .count()
+}
+
+/// How many `pane get` calls the herdr shim has answered (its `getcount`):
+/// one per hook run, and one per watcher tick.
+#[cfg(unix)]
+fn pane_get_calls(setup: &ChainSetup) -> u32 {
+    std::fs::read_to_string(setup.home.home().join("getcount"))
+        .ok()
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Puts a `sleep` shim first on the sandbox's PATH. It logs each call as
+/// `<seconds> <pid>` to `sleeps`, then `exec`s the real `sleep` (found past the
+/// sandbox dir, which [`spawn_watcher`] puts first), so the logged pid is the
+/// sleep's own. A test reads it to tell when a watcher is inside an interval's
+/// sleep, and which process that sleep is.
+#[cfg(unix)]
+fn write_sleep_shim(setup: &ChainSetup) {
+    write_shim(
+        setup.home.home(),
+        "sleep",
+        "echo \"$1 $$\" >> \"$(dirname \"$0\")/sleeps\"\nPATH=${PATH#*:}\nexec sleep \"$@\"",
+    );
+}
+
+/// Waits (bounded, as a hang detector) until the [`write_sleep_shim`] log shows
+/// a sleep of `interval_secs`, and returns that sleep's pid.
+#[cfg(unix)]
+fn wait_for_interval_sleep(setup: &ChainSetup, interval_secs: &str) -> u32 {
+    let sleeps = setup.home.home().join("sleeps");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        let logged = std::fs::read_to_string(&sleeps).unwrap_or_default();
+        let interval_sleep_pid = logged.lines().find_map(|line| {
+            let (seconds, pid) = line.split_once(' ')?;
+            if seconds != interval_secs {
+                return None;
+            }
+            pid.parse().ok()
+        });
+        if let Some(pid) = interval_sleep_pid {
+            return pid;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("the watcher never started its {interval_secs} s interval sleep: {sleeps:?}");
+}
+
+/// Whether process `pid` has ended: `ps` lists it no longer, or only as a
+/// zombie that its new parent has yet to reap.
+#[cfg(unix)]
+fn process_has_ended(pid: u32) -> bool {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .expect("ps runs");
+    let state = String::from_utf8_lossy(&out.stdout);
+    let state = state.trim();
+    state.is_empty() || state.starts_with('Z')
 }
 
 /// Starts the real `watch-profile.sh` for pane `p1` directly, as two hook runs
@@ -4405,15 +4466,25 @@ fn wait_for_exit(child: &mut std::process::Child) -> Option<std::process::ExitSt
 #[cfg(unix)]
 #[test]
 fn a_hook_while_the_watcher_starts_spawns_no_second_watcher() {
-    let setup = pidfile_setup("1");
+    let setup = pidfile_setup("1", "1");
     chain_report(&setup, r#"{"agent":"claude"}"#);
     chain_report(&setup, r#"{"agent":"claude"}"#);
+    // Wait for the first watcher's second tick instead of a fixed time. A
+    // second watcher would be spawned moments after the first, and by the
+    // first's second tick it has had the first's whole start (the slowed
+    // interval answer included) and an interval to log its own. The wait grows
+    // with the runner's load, where a fixed one let a loaded runner pass a
+    // regression.
+    let pane_gets_by_the_hook_runs = pane_get_calls(&setup);
+    let two_ticks_later = pane_gets_by_the_hook_runs + 2;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while watcher_starts(&setup) == 0 && std::time::Instant::now() < deadline {
+    while pane_get_calls(&setup) < two_ticks_later && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    // A second watcher would log its start as soon as it ran, well inside this.
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(
+        pane_get_calls(&setup) >= two_ticks_later,
+        "the watcher ticked twice within the hang bound"
+    );
     assert_eq!(
         watcher_starts(&setup),
         1,
@@ -4428,7 +4499,7 @@ fn a_hook_while_the_watcher_starts_spawns_no_second_watcher() {
 #[cfg(unix)]
 #[test]
 fn a_watcher_the_pidfile_does_not_name_ends_and_leaves_the_pidfile() {
-    let setup = pidfile_setup("0");
+    let setup = pidfile_setup("0", "1");
     let pidfile = setup.home.home().join("state/watch-p1.pid");
     let mut losing_watcher = spawn_watcher(&setup);
     wait_for_pidfile_naming(&setup, losing_watcher.id());
@@ -4458,21 +4529,28 @@ fn a_watcher_the_pidfile_does_not_name_ends_and_leaves_the_pidfile() {
     let _ = wait_for_exit(&mut winning_watcher);
 }
 
-/// SIGTERM to a watcher releases its pidfile. A shell killed by a signal it
-/// does not trap skips its EXIT trap, so the pidfile outlived the watcher and
-/// named a pid the system could later give an unrelated process.
+/// Sends SIGTERM to process `pid` with the system `kill`.
+#[cfg(unix)]
+fn send_sigterm(pid: u32) {
+    let kill_status = std::process::Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(kill_status.success(), "process {pid} was signalled");
+}
+
+/// SIGTERM to a watcher releases its pidfile. dash and busybox ash (the `sh`
+/// of Debian, Ubuntu and Alpine) skip the EXIT trap when a signal they do not
+/// trap kills them, so the pidfile outlived the watcher and named a pid the
+/// system could later give an unrelated process.
 #[cfg(unix)]
 #[test]
 fn a_watcher_ended_by_sigterm_releases_its_pidfile() {
-    let setup = pidfile_setup("0");
+    let setup = pidfile_setup("0", "1");
     let pidfile = setup.home.home().join("state/watch-p1.pid");
     let mut watcher = spawn_watcher(&setup);
     wait_for_pidfile_naming(&setup, watcher.id());
-    let kill_status = std::process::Command::new("kill")
-        .args(["-TERM", &watcher.id().to_string()])
-        .status()
-        .expect("kill runs");
-    assert!(kill_status.success(), "the watcher was signalled");
+    send_sigterm(watcher.id());
     assert!(
         wait_for_exit(&mut watcher).is_some(),
         "the watcher ends on SIGTERM"
@@ -4480,5 +4558,47 @@ fn a_watcher_ended_by_sigterm_releases_its_pidfile() {
     assert!(
         !pidfile.exists(),
         "a watcher ended by SIGTERM releases its pidfile: {pidfile:?}"
+    );
+}
+
+/// The interval the mid-interval SIGTERM test answers: far past the 10 s bound
+/// that [`wait_for_exit`] gives the watcher to end.
+#[cfg(unix)]
+const LONG_INTERVAL_SECS: &str = "60";
+
+/// SIGTERM ends a watcher at once even mid-interval, and the watcher ends its
+/// interval's `sleep` too. A trapped signal acts on a foreground command only
+/// once it returns, so a watcher that slept in the foreground waited out the
+/// interval before it stopped: up to an hour at the `tag_watch_secs` cap.
+#[cfg(unix)]
+#[test]
+fn a_watcher_sigtermed_mid_interval_ends_at_once_with_its_sleep() {
+    let setup = pidfile_setup("0", LONG_INTERVAL_SECS);
+    write_sleep_shim(&setup);
+    let pidfile = setup.home.home().join("state/watch-p1.pid");
+    let mut watcher = spawn_watcher(&setup);
+    let interval_sleep_pid = wait_for_interval_sleep(&setup, LONG_INTERVAL_SECS);
+    send_sigterm(watcher.id());
+    let exit_status = wait_for_exit(&mut watcher);
+    if exit_status.is_none() {
+        // Do not leave a failed run's watcher polling after the test.
+        let _ = watcher.kill();
+        let _ = watcher.wait();
+    }
+    assert!(
+        exit_status.is_some(),
+        "a watcher SIGTERMed mid-interval ends at once, not after its {LONG_INTERVAL_SECS} s sleep"
+    );
+    assert!(
+        !pidfile.exists(),
+        "the watcher released its pidfile: {pidfile:?}"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !process_has_ended(interval_sleep_pid) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        process_has_ended(interval_sleep_pid),
+        "the watcher ended its interval's sleep (pid {interval_sleep_pid}) on its way out"
     );
 }
