@@ -244,3 +244,11 @@ if ! ( umask 077; set -C; echo "$$" > "$pidfile" ) 2>/dev/null; then
 fi
 dir=$(dirname "$0")
 "$dir/watch-profile.sh" "$pane" "$pidfile" </dev/null >/dev/null 2>&1 &
+# Name the watcher in the pidfile before this run exits. Until now the pidfile
+# names this run (or, past a stale claim, a dead earlier pid), and neither
+# outlives it; were the watcher's own write the only one, a hook firing before
+# it lands would read a dead pid and spawn a second watcher. `$!` is the pid the
+# watcher writes too, so the order of the two writes does not matter. A failed
+# write is left for the watcher's own: it must not fail the hook.
+{ echo "$!" > "$pidfile"; } 2>/dev/null
+exit 0
