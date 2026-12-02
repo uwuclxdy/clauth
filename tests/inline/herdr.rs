@@ -4542,8 +4542,7 @@ fn send_sigterm(pid: u32) {
 /// SIGTERM to a watcher releases its pidfile. dash and busybox ash (the `sh`
 /// of Debian, Ubuntu and Alpine) skip the EXIT trap when a signal they do not
 /// trap kills them, so the pidfile outlived the watcher and named a pid the
-/// system could later give an unrelated process. bash runs the trap either
-/// way, so where `sh` is bash (macOS) this passes on the old script too.
+/// system could later give an unrelated process.
 #[cfg(unix)]
 #[test]
 fn a_watcher_ended_by_sigterm_releases_its_pidfile() {
