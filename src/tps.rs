@@ -8,9 +8,11 @@
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::ffi::OsStr;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -79,10 +81,33 @@ pub(crate) const STALE_AFTER_MS: u64 = 30_000;
 /// hold it, and per-account views skip it.
 pub(crate) const UNATTRIBUTED: &str = "*";
 
-/// How often the producer re-walks the transcript stores for new files. Between
-/// walks it only tails the bytes appended to the files it already knows, so a
-/// 1 s tick never pays a whole-tree walk.
+/// How often the producer re-walks the transcript stores for new files when no
+/// OS filesystem watcher covers `~/.claude/projects` (and how often watched
+/// mode checks `~/.clauth/profiles` for isolated runtime stores). Between walks
+/// it only tails the bytes appended to the files it already knows, so a 1 s
+/// tick never pays a whole-tree walk.
 const DISCOVER_INTERVAL_MS: u64 = 5_000;
+
+/// Safety-net whole-tree walk cadence when a recursive OS watcher covers
+/// `~/.claude/projects` (macOS FSEvents / Windows ReadDirectoryChangesW):
+/// creates, appends, resumed cold files and deletes arrive via watcher events,
+/// so the full walk only heals a dropped event.
+const WATCHED_DISCOVER_INTERVAL_MS: u64 = 5 * 60_000;
+
+/// In watched mode, hot files whose mtime sits within this window of `now_ms`
+/// are still stat'd every 1 s tick as a zero-lag backstop beside watcher
+/// events; older hot files (up to 48 h) are swept on
+/// [`HOT_RESWEEP_INTERVAL_MS`] unless an event names them sooner.
+const RECENT_TAIL_WINDOW_MS: u64 = 2 * 60_000;
+
+/// Safety-net re-stat cadence for dormant hot files (older than
+/// [`RECENT_TAIL_WINDOW_MS`]) when the OS watcher is healthy.
+const HOT_RESWEEP_INTERVAL_MS: u64 = 30_000;
+
+/// Bounded watcher queue cap; an overflow sets the rescan flag instead of
+/// growing memory unboundedly during a burst.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const WATCH_CHANNEL_CAP: usize = 4096;
 
 /// Recursion depth of the store walk (`projects/<slug>/<session>/subagents/`).
 const WALK_DEPTH: usize = 8;
@@ -761,6 +786,178 @@ struct Observed {
     swap_seed: Option<(String, u64)>,
 }
 
+/// Optional recursive OS watcher over `~/.claude/projects` (macOS FSEvents and
+/// Windows ReadDirectoryChangesW, both O(1) kernel handles regardless of
+/// subdirectory count). On other platforms (Linux inotify, where recursive
+/// watches allocate one watch descriptor per subdirectory) this stays inactive
+/// and [`Producer`] falls back to periodic `walk_jsonl`.
+#[derive(Default)]
+struct TranscriptWatch {
+    /// Whether this producer should arm an OS watcher when `~/.claude/projects`
+    /// exists (`true` in the live scheduler, `false` in synchronous unit tests
+    /// that drive synthetic clocks).
+    enabled: bool,
+    /// The `~/.claude/projects` path currently watched, in the caller's path
+    /// spelling (matches `Producer::files` keys).
+    watched_root: Option<PathBuf>,
+    /// Canonical spelling of `watched_root` (e.g. `/private/var/...` on macOS
+    /// when `watched_root` starts with `/var/...`), used to map OS event paths
+    /// back into `Producer::files`'s key space without creating duplicates.
+    canonical_root: Option<PathBuf>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    _watcher: Option<notify::RecommendedWatcher>,
+    rx: Option<crossbeam_channel::Receiver<PathBuf>>,
+    rescan: Arc<AtomicBool>,
+    /// Last time `discover_isolated` checked `~/.clauth/profiles`.
+    last_isolated_discover_ms: u64,
+    /// Last time `tail_all` swept all dormant hot files in watched mode.
+    last_hot_resweep_ms: u64,
+}
+
+impl std::fmt::Debug for TranscriptWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TranscriptWatch")
+            .field("enabled", &self.enabled)
+            .field("active", &self.is_active())
+            .field("watched_root", &self.watched_root)
+            .finish()
+    }
+}
+
+impl TranscriptWatch {
+    fn enabled() -> Self {
+        Self {
+            enabled: true,
+            ..Self::default()
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.rx.is_some() && self.watched_root.is_some()
+    }
+
+    fn disarm(&mut self) {
+        self.watched_root = None;
+        self.canonical_root = None;
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            self._watcher = None;
+        }
+        self.rx = None;
+    }
+
+    /// Arm a recursive watcher on `projects` when enabled and not already
+    /// watching that path. Returns `true` if a watcher was newly armed (so the
+    /// caller runs one baseline `discover` after arming, closing the race
+    /// between the walk and event delivery).
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn ensure_armed(&mut self, projects: &Path) -> bool {
+        use notify::{EventKind, RecursiveMode, Watcher as _};
+
+        if !self.enabled {
+            return false;
+        }
+        if self.is_active() && self.watched_root.as_deref() == Some(projects) {
+            return false;
+        }
+        if !projects.is_dir() {
+            self.disarm();
+            return false;
+        }
+        self.disarm();
+        let (tx, rx) = crossbeam_channel::bounded::<PathBuf>(WATCH_CHANNEL_CAP);
+        let rescan = Arc::new(AtomicBool::new(false));
+        let cb_rescan = Arc::clone(&rescan);
+        let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            let Ok(event) = res else {
+                cb_rescan.store(true, AtomicOrdering::Release);
+                return;
+            };
+            if matches!(event.kind, EventKind::Access(_)) {
+                return;
+            }
+            if event.need_rescan() {
+                cb_rescan.store(true, AtomicOrdering::Release);
+            }
+            for path in event.paths {
+                if let Err(crossbeam_channel::TrySendError::Full(_)) = tx.try_send(path) {
+                    cb_rescan.store(true, AtomicOrdering::Release);
+                    break;
+                }
+            }
+        });
+        let Ok(mut watcher) = watcher else {
+            return false;
+        };
+        if watcher.watch(projects, RecursiveMode::Recursive).is_err() {
+            return false;
+        }
+        self.watched_root = Some(projects.to_path_buf());
+        self.canonical_root = crate::canonical::identity(projects).ok();
+        self._watcher = Some(watcher);
+        self.rx = Some(rx);
+        self.rescan = rescan;
+        true
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn ensure_armed(&mut self, _projects: &Path) -> bool {
+        false
+    }
+
+    /// Map an OS-reported path back to `watched_root`'s spelling (handling
+    /// macOS `/private/var` vs `/var` symlinks). Returns `None` for paths
+    /// outside the watched tree.
+    fn map_event_path(&self, raw: PathBuf) -> Option<PathBuf> {
+        let root = self.watched_root.as_deref()?;
+        if raw.starts_with(root) {
+            return Some(raw);
+        }
+        if let Some(canon) = self.canonical_root.as_deref()
+            && let Ok(rel) = raw.strip_prefix(canon)
+        {
+            return Some(root.join(rel));
+        }
+        None
+    }
+
+    /// Drain all pending watcher signals without blocking. Returns
+    /// `(needs_rescan, mapped_paths)`. If the watcher channel disconnected,
+    /// disarms and requests a rescan so polling takes over.
+    fn drain(&mut self) -> (bool, Vec<PathBuf>) {
+        let mut needs_rescan = self.rescan.swap(false, AtomicOrdering::AcqRel);
+        let mut raw_paths = Vec::new();
+        let mut disconnected = false;
+        if let Some(rx) = &self.rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(path) => raw_paths.push(path),
+                    Err(crossbeam_channel::TryRecvError::Empty) => break,
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if disconnected {
+            self.disarm();
+            return (true, Vec::new());
+        }
+        let mut mapped = Vec::with_capacity(raw_paths.len());
+        for raw in raw_paths {
+            if let Some(path) = self.map_event_path(raw) {
+                mapped.push(path);
+            }
+        }
+        // Check rescan once more in case a callback set it while we drained.
+        if self.rescan.swap(false, AtomicOrdering::AcqRel) {
+            needs_rescan = true;
+        }
+        (needs_rescan, mapped)
+    }
+}
+
 /// The tail reader + attribution + windowing, owned by the lease holder.
 #[derive(Debug, Default)]
 pub(crate) struct Producer {
@@ -915,6 +1112,12 @@ pub(crate) struct Producer {
     last_reload_ms: u64,
     /// When the last whole-tree walk ran.
     last_discover_ms: u64,
+    /// Optional recursive OS watcher over `~/.claude/projects`.
+    watch: TranscriptWatch,
+    /// Count of full `discover()` whole-tree walks run by this producer, for
+    /// tests pinning that watched mode avoids 5 s full walks.
+    #[cfg(test)]
+    discover_count: u64,
     /// The proxies serving token records, polled every tick.
     poller: crate::proxy_tokens::Poller,
     /// Records whose transcript twin has not been read yet, by message id,
@@ -933,6 +1136,17 @@ pub(crate) struct Producer {
 
 impl Producer {
     pub(crate) fn new() -> Self {
+        Self::new_with_watch(TranscriptWatch::default())
+    }
+
+    /// Production constructor used by the live scheduler thread: arms a
+    /// recursive OS watcher over `~/.claude/projects` where supported
+    /// (macOS/Windows) so 1 s ticks avoid whole-tree polling walks.
+    pub(crate) fn new_watched() -> Self {
+        Self::new_with_watch(TranscriptWatch::enabled())
+    }
+
+    fn new_with_watch(watch: TranscriptWatch) -> Self {
         let dir = crate::profile::clauth_dir().ok();
         let speed_ledger = dir
             .as_deref()
@@ -946,6 +1160,7 @@ impl Producer {
             days_file,
             loaded_owed,
             ever_dirty: true,
+            watch,
             ..Self::default()
         }
     }
@@ -1085,13 +1300,41 @@ impl Producer {
         // `whole_since` to the new cutoff. A rebuild of owed days re-reads
         // every file touched since its floor the same way.
         let reread = self.whole_since.is_some_and(|w| cutoff < w) || floor < cutoff;
-        if reread
+        let armed_now = crate::profile::claude_dir()
+            .ok()
+            .map(|d| d.join("projects"))
+            .is_some_and(|projects| self.watch.ensure_armed(&projects));
+        let (watch_rescan, event_paths) = if self.watch.is_active() {
+            self.watch.drain()
+        } else {
+            (false, Vec::new())
+        };
+        let mut dirty_paths = HashSet::new();
+        let discover_interval = if self.watch.is_active() {
+            WATCHED_DISCOVER_INTERVAL_MS
+        } else {
+            DISCOVER_INTERVAL_MS
+        };
+        let full_discover = reread
+            || armed_now
+            || watch_rescan
             || self.files.is_empty()
             || now_ms < self.last_discover_ms
-            || now_ms - self.last_discover_ms >= DISCOVER_INTERVAL_MS
-        {
+            || now_ms - self.last_discover_ms >= discover_interval;
+        if full_discover {
             self.discover(now_ms);
             self.last_discover_ms = now_ms;
+            self.watch.last_isolated_discover_ms = now_ms;
+        } else {
+            if !event_paths.is_empty() {
+                self.apply_watch_paths(&event_paths, cutoff, &mut dirty_paths);
+            }
+            if now_ms < self.watch.last_isolated_discover_ms
+                || now_ms - self.watch.last_isolated_discover_ms >= DISCOVER_INTERVAL_MS
+            {
+                self.discover_isolated(now_ms);
+                self.watch.last_isolated_discover_ms = now_ms;
+            }
         }
         if reread {
             // Every append moves a file's mtime past its new lines, so only a
@@ -1109,7 +1352,15 @@ impl Producer {
         // Observe before reading, so every line this tick reads takes the
         // member in force at its span start.
         self.observe_sessions(now_ms);
-        self.tail_all(now_ms, floor);
+        let full_hot_sweep = !self.watch.is_active()
+            || reread
+            || full_discover
+            || now_ms < self.watch.last_hot_resweep_ms
+            || now_ms - self.watch.last_hot_resweep_ms >= HOT_RESWEEP_INTERVAL_MS;
+        if full_hot_sweep {
+            self.watch.last_hot_resweep_ms = now_ms;
+        }
+        self.tail_all(now_ms, floor, &dirty_paths, full_hot_sweep);
         self.whole_since = Some(self.whole_since.map_or(floor, |w| w.min(floor)));
         self.take_token_records(now_ms);
 
@@ -1511,36 +1762,17 @@ impl Producer {
     /// and nothing below the join delivers. A hot new file joins at 0 and is
     /// read with the cutoff skip. A file that vanished is dropped.
     fn discover(&mut self, now_ms: u64) {
+        #[cfg(test)]
+        {
+            self.discover_count += 1;
+        }
         let cutoff = cutoff_ms(now_ms);
         let mut found: HashMap<PathBuf, Walked> = HashMap::new();
         if let Ok(projects) = crate::profile::claude_dir().map(|d| d.join("projects")) {
             walk_jsonl(&projects, WALK_DEPTH, &mut found);
         }
         // Isolated runtimes keep their own store under `profiles/<name>/runtime-isolated-<sid>/projects`.
-        if let Ok(profiles) = crate::profile::clauth_dir().map(|d| d.join("profiles"))
-            && let Ok(entries) = std::fs::read_dir(&profiles)
-        {
-            for profile in entries.flatten() {
-                let Ok(children) = std::fs::read_dir(profile.path()) else {
-                    continue;
-                };
-                for child in children.flatten() {
-                    let Some(name) = child.file_name().to_str().map(str::to_string) else {
-                        continue;
-                    };
-                    if !name.starts_with("runtime-isolated") {
-                        continue;
-                    }
-                    if crate::runtime::sid_of_runtime_dir_name(&name).is_none() {
-                        continue;
-                    }
-                    let projects = child.path().join("projects");
-                    if projects.is_dir() {
-                        walk_jsonl(&projects, WALK_DEPTH, &mut found);
-                    }
-                }
-            }
-        }
+        walk_isolated_projects(&mut found);
         self.files.retain(|path, _| found.contains_key(path));
         self.last_user
             .retain(|path, _| self.files.contains_key(path));
@@ -1555,46 +1787,161 @@ impl Producer {
             !by_path.is_empty()
         });
         for (path, w) in found {
-            match self.files.entry(path) {
-                Entry::Occupied(mut e) => {
-                    e.get_mut().mtime_ms = w.mtime_ms;
+            self.upsert_walked(path, w, cutoff);
+        }
+        self.rebuild_runtimes();
+    }
+
+    /// Lightweight 5 s scan for isolated runtime stores (`profiles/*/runtime-isolated-*`)
+    /// when `~/.claude/projects` itself is covered by the OS watcher. Costs
+    /// only a handful of shallow `read_dir` calls when no isolated runtime
+    /// exists, and walks only the isolated stores that do.
+    fn discover_isolated(&mut self, now_ms: u64) {
+        let mut found: HashMap<PathBuf, Walked> = HashMap::new();
+        walk_isolated_projects(&mut found);
+        let had_isolated = !self.runtimes.is_empty()
+            || self.files.values().any(|e| e.runtime.is_some());
+        if found.is_empty() && !had_isolated {
+            return;
+        }
+        let cutoff = cutoff_ms(now_ms);
+        self.files
+            .retain(|path, e| e.runtime.is_none() || found.contains_key(path));
+        self.last_user
+            .retain(|path, _| self.files.contains_key(path));
+        self.spend_cap_recoveries.retain(|_, by_path| {
+            by_path.retain(|path, _| self.files.contains_key(path));
+            !by_path.is_empty()
+        });
+        for (path, w) in found {
+            self.upsert_walked(path, w, cutoff);
+        }
+        self.rebuild_runtimes();
+    }
+
+    /// Apply incremental filesystem events from [`TranscriptWatch`] to
+    /// `self.files` without walking the whole `~/.claude/projects` tree.
+    fn apply_watch_paths(
+        &mut self,
+        paths: &[PathBuf],
+        cutoff: u64,
+        dirty_paths: &mut HashSet<PathBuf>,
+    ) {
+        let mut seen = HashSet::with_capacity(paths.len());
+        for path in paths {
+            if !seen.insert(path) {
+                continue;
+            }
+            if path
+                .components()
+                .any(|c| c.as_os_str() == OsStr::new("tool-results"))
+            {
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                match std::fs::metadata(path) {
+                    Ok(meta) if meta.is_file() => {
+                        let walked = Walked {
+                            mtime_ms: mtime_of(&meta),
+                            len: meta.len(),
+                            created: meta.created().ok(),
+                        };
+                        self.upsert_walked(path.clone(), walked, cutoff);
+                        dirty_paths.insert(path.clone());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        self.prune_removed_path(path);
+                    }
+                    _ => {}
                 }
-                Entry::Vacant(v) => {
-                    let hot = w.mtime_ms >= cutoff;
-                    // A cold entry at a path holding a 429 this producer
-                    // already delivered must read the line again in its new
-                    // life, or a latch holding its uuid keeps comparing
-                    // against the old life and falls back to stamps. The
-                    // re-read starts at byte 0 with the join length as its
-                    // position bound, so the delivered line's position moves
-                    // and nothing below the join delivers; a cold entry with
-                    // no delivered 429 keeps the join-at-length read.
-                    let session = session_key(v.key()).unwrap_or_default();
-                    let reread = hot
-                        || self.delivered_facts.get(&session).is_some_and(|delivered| {
-                            delivered.values().any(|pos| pos.file == *v.key())
-                        });
-                    let runtime = isolated_sid(v.key());
-                    let rank = Arc::new(FileRank {
-                        path: v.key().clone(),
-                        created: w.created,
-                    });
-                    let life = next_life(&mut self.next_life);
-                    v.insert(FileEntry {
-                        offset: if hot { 0 } else { w.len },
-                        life,
-                        mtime_ms: w.mtime_ms,
-                        read_mtime: w.mtime_ms,
-                        ident: None,
-                        tail: None,
-                        rank,
-                        session,
-                        runtime,
-                        reread,
-                    });
+            } else {
+                match std::fs::metadata(path) {
+                    Ok(meta) if meta.is_dir() => {
+                        // A directory was created, renamed in, or had entries
+                        // moved: walk ONLY this subtree (not all of `projects/`).
+                        let depth = self
+                            .watch
+                            .watched_root
+                            .as_deref()
+                            .and_then(|root| path.strip_prefix(root).ok())
+                            .map(|rel| WALK_DEPTH.saturating_sub(rel.components().count()))
+                            .unwrap_or(WALK_DEPTH);
+                        if depth > 0 {
+                            let mut sub = HashMap::new();
+                            walk_jsonl(path, depth, &mut sub);
+                            for (file_path, w) in sub {
+                                self.upsert_walked(file_path.clone(), w, cutoff);
+                                dirty_paths.insert(file_path);
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        // A directory may have been removed or renamed away.
+                        self.prune_removed_path(path);
+                    }
+                    _ => {}
                 }
             }
         }
+    }
+
+    fn upsert_walked(&mut self, path: PathBuf, w: Walked, cutoff: u64) {
+        match self.files.entry(path) {
+            Entry::Occupied(mut e) => {
+                e.get_mut().mtime_ms = w.mtime_ms;
+            }
+            Entry::Vacant(v) => {
+                let hot = w.mtime_ms >= cutoff;
+                // A cold entry at a path holding a 429 this producer already
+                // delivered must read the line again in its new life, or a
+                // latch holding its uuid keeps comparing against the old life
+                // and falls back to stamps. The re-read starts at byte 0 with
+                // the join length as its position bound, so the delivered
+                // line's position moves and nothing below the join delivers; a
+                // cold entry with no delivered 429 keeps the join-at-length
+                // read.
+                let session = session_key(v.key()).unwrap_or_default();
+                let reread = hot
+                    || self.delivered_facts.get(&session).is_some_and(|delivered| {
+                        delivered.values().any(|pos| pos.file == *v.key())
+                    });
+                let runtime = isolated_sid(v.key());
+                let rank = Arc::new(FileRank {
+                    path: v.key().clone(),
+                    created: w.created,
+                });
+                let life = next_life(&mut self.next_life);
+                v.insert(FileEntry {
+                    offset: if hot { 0 } else { w.len },
+                    life,
+                    mtime_ms: w.mtime_ms,
+                    read_mtime: w.mtime_ms,
+                    ident: None,
+                    tail: None,
+                    rank,
+                    session,
+                    runtime,
+                    reread,
+                });
+            }
+        }
+    }
+
+    fn prune_removed_path(&mut self, removed: &Path) {
+        let before = self.files.len();
+        self.files.retain(|p, _| !p.starts_with(removed));
+        if self.files.len() == before {
+            return;
+        }
+        self.last_user
+            .retain(|path, _| self.files.contains_key(path));
+        self.spend_cap_recoveries.retain(|_, by_path| {
+            by_path.retain(|path, _| self.files.contains_key(path));
+            !by_path.is_empty()
+        });
+    }
+
+    fn rebuild_runtimes(&mut self) {
         // A key in several isolated runtimes takes one whose live row exists
         // (its `current_member` is who spends the session; a dead runtime
         // only offers its launch profile), else any; among equals the
@@ -1636,17 +1983,30 @@ impl Producer {
     }
 
     /// Tail only the hot set — files whose recorded mtime is at or after
-    /// `floor` (the retention cutoff, or an owed-day rebuild's lower floor) —
-    /// so an unchanged tree costs one `stat` per hot file. A file whose
-    /// identity changed or that shrank re-reads from byte 0; one that grew, or
-    /// whose mtime moved at equal length, first checks the bytes before its
-    /// offset and re-reads from byte 0 when they changed. The response dedupe
-    /// by id makes every re-read count each response once.
-    fn tail_all(&mut self, now_ms: u64, floor: u64) {
+    /// `floor` (the retention cutoff, or an owed-day rebuild's lower floor).
+    /// When the OS watcher is active and `full_hot_sweep` is `false`, only
+    /// watcher-dirtied, recently-active, reread-flagged, and isolated-runtime
+    /// hot files are stat'd on 1 s ticks; dormant hot files are caught by the
+    /// watcher immediately on write and by the periodic safety-net sweep.
+    fn tail_all(
+        &mut self,
+        now_ms: u64,
+        floor: u64,
+        dirty_paths: &HashSet<PathBuf>,
+        full_hot_sweep: bool,
+    ) {
+        let recent_floor = now_ms.saturating_sub(RECENT_TAIL_WINDOW_MS);
         let hot: Vec<PathBuf> = self
             .files
             .iter()
-            .filter(|(_, e)| e.mtime_ms >= floor)
+            .filter(|(p, e)| {
+                e.mtime_ms >= floor
+                    && (full_hot_sweep
+                        || e.reread
+                        || e.runtime.is_some()
+                        || e.mtime_ms >= recent_floor
+                        || dirty_paths.contains(*p))
+            })
             .map(|(p, _)| p.clone())
             .collect();
         // One owner-store load for every session a read may meet first (a
@@ -3256,8 +3616,39 @@ struct Walked {
     created: Option<SystemTime>,
 }
 
+/// Walk isolated runtime stores under `profiles/<name>/runtime-isolated-<sid>/projects`.
+fn walk_isolated_projects(out: &mut HashMap<PathBuf, Walked>) {
+    let Ok(profiles) = crate::profile::clauth_dir().map(|d| d.join("profiles")) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&profiles) else {
+        return;
+    };
+    for profile in entries.flatten() {
+        let Ok(children) = std::fs::read_dir(profile.path()) else {
+            continue;
+        };
+        for child in children.flatten() {
+            let Some(name) = child.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if !name.starts_with("runtime-isolated") {
+                continue;
+            }
+            if crate::runtime::sid_of_runtime_dir_name(&name).is_none() {
+                continue;
+            }
+            let projects = child.path().join("projects");
+            if projects.is_dir() {
+                walk_jsonl(&projects, WALK_DEPTH, out);
+            }
+        }
+    }
+}
+
 /// Recursively collect `*.jsonl` paths with their mtime (epoch ms), length and
-/// birth time.
+/// birth time. Skips Claude Code's `tool-results` directories, which store raw
+/// tool output blobs rather than conversation transcripts.
 fn walk_jsonl(dir: &Path, depth: usize, out: &mut HashMap<PathBuf, Walked>) {
     if depth == 0 {
         return;
@@ -3271,6 +3662,9 @@ fn walk_jsonl(dir: &Path, depth: usize, out: &mut HashMap<PathBuf, Walked>) {
         };
         let path = entry.path();
         if file_type.is_dir() {
+            if entry.file_name() == OsStr::new("tool-results") {
+                continue;
+            }
             walk_jsonl(&path, depth - 1, out);
         } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
             let Ok(meta) = entry.metadata() else {

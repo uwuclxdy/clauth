@@ -6759,8 +6759,13 @@ const SPEND_CAP_IN_FLIGHT_GRACE_MS: u64 = 30_000;
 // state is the producer's home: it survives across ticks without a field on
 // [`SchedulerState`] (whose literal constructions the tests pin).
 thread_local! {
-    static TPS_PRODUCER: std::cell::RefCell<crate::tps::Producer> =
-        std::cell::RefCell::new(crate::tps::Producer::new());
+    static TPS_PRODUCER: std::cell::RefCell<crate::tps::Producer> = std::cell::RefCell::new(
+        if cfg!(test) {
+            crate::tps::Producer::new()
+        } else {
+            crate::tps::Producer::new_watched()
+        }
+    );
     /// The lease generation the producer's last leased pass ran under: the
     /// exit save's ticket. A watchdog release moves the lease's generation, so
     /// a life that lost the lease, or re-took it with no producer pass since
