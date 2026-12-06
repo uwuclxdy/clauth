@@ -349,6 +349,28 @@ fn tick_heals_a_broken_plugin_registration() {
     );
 }
 
+#[test]
+fn tick_reads_job_trees_once_for_holds_and_status() {
+    let _home = HomeSandbox::new();
+    crate::plugin_host::arm_heal_throttle_for_test();
+    crate::herdr::arm_heal_throttle_for_test();
+    let config = persist(
+        vec![profile_with_creds("alpha", "at-alpha")],
+        Some("alpha"),
+        90_000,
+    );
+    link_active_clean("alpha");
+    let mut daemon = daemon_for(config);
+
+    crate::claude_jobs::reset_job_trees_reads();
+    daemon.tick();
+    assert_eq!(
+        crate::claude_jobs::job_trees_reads(),
+        1,
+        "one daemon tick must share a single job_trees() walk between holds and status.json"
+    );
+}
+
 /// The tick's herdr leg is the herdr-heal call site twin: one tick over a
 /// stale registry reaches the fake herdr install when the saved `[update]`
 /// toggle is on, and — after the tick's own reload picks a freshly persisted

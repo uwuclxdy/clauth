@@ -103,6 +103,11 @@ const BARE_ITEM_SCAN_EVERY_TICKS: u64 = 30;
 /// `.credentials.json`, one `security` read each.
 #[cfg(target_os = "macos")]
 const STALE_COPY_SWEEP_EVERY_TICKS: u64 = 300;
+/// How often (in `TICK`s) the tick runs the plugin-registration pre-check and
+/// install-path repoint (`plugin_host::heal_detached`): at boot (tick 0), then
+/// every ~30 s, matching the other file-scanning maintenance legs rather than
+/// re-reading `installed_plugins.json` and agentgear's marker files every 1 s.
+const PLUGIN_HEAL_EVERY_TICKS: u64 = 30;
 /// How often (in `TICK`s) the tick's `held question dot` leg runs
 /// (`herdr_detect::watch_detached`): the leg decides by file reads alone, then
 /// runs a due pass, which spawns herdr, per ~30 s. With the toggle off only a
@@ -2931,13 +2936,17 @@ impl BackgroundHolds {
     /// Drain finished adoptions, then adopt every fixed pair a job names and
     /// every handed-off chain session a job names, and release every hold no
     /// job names any more. Never takes the rotation lock or the state flock.
-    fn reconcile(&mut self, names: Vec<ProfileName>, stale_env_keys: Vec<String>) {
+    fn reconcile_in(
+        &mut self,
+        names: Vec<ProfileName>,
+        stale_env_keys: Vec<String>,
+        jobs: &crate::claude_jobs::JobTrees,
+    ) {
         let now = crate::usage::now_ms();
         self.drain_adoptions(now);
         let Some(work) = self.work.clone() else {
             return;
         };
-        let jobs = crate::claude_jobs::job_trees();
         let released: Vec<BackgroundKey> = self
             .held
             .iter()
@@ -2997,7 +3006,7 @@ impl BackgroundHolds {
         // job names.
         for name in names {
             let key = BackgroundKey::Account(name.clone());
-            if !self.queue_adoption(&work, key, &jobs, &stale_env_keys, now, None) {
+            if !self.queue_adoption(&work, key, jobs, &stale_env_keys, now, None) {
                 return;
             }
         }
@@ -3018,7 +3027,7 @@ impl BackgroundHolds {
             if !self.queue_adoption(
                 &work,
                 key,
-                &jobs,
+                jobs,
                 &stale_env_keys,
                 now,
                 Some((tree, probe, row.session_id.clone())),
@@ -3335,6 +3344,9 @@ struct Daemon {
     /// ([`STALE_COPY_SWEEP_EVERY_TICKS`]).
     #[cfg(target_os = "macos")]
     bare_item_scan_ticks: u64,
+    /// Ticks since boot, for the plugin-registration pre-check's cadence
+    /// ([`PLUGIN_HEAL_EVERY_TICKS`]).
+    plugin_heal_ticks: u64,
     /// Ticks since boot, for the `held question dot` leg's cadence
     /// ([`HERDR_DETECT_EVERY_TICKS`]).
     #[cfg(not(windows))]
@@ -3466,6 +3478,7 @@ impl Daemon {
             background: BackgroundHolds::new(),
             #[cfg(target_os = "macos")]
             bare_item_scan_ticks: 0,
+            plugin_heal_ticks: 0,
             #[cfg(not(windows))]
             herdr_detect_ticks: 0,
             #[cfg(unix)]
@@ -3766,6 +3779,17 @@ impl Daemon {
     /// Hands back the codex roster the body was built from, so the tick's name
     /// notices read it from this one load rather than a second.
     fn write_status(&mut self) -> Option<crate::codex_profiles::CodexState> {
+        let jobs = crate::claude_jobs::job_trees();
+        self.write_status_in(&jobs)
+    }
+
+    /// [`Self::write_status`] against a job store the tick already read, so
+    /// `reconcile_background_holds_in` and `write_status_in` share one
+    /// `job_trees()` walk per tick.
+    pub(super) fn write_status_in(
+        &mut self,
+        jobs: &crate::claude_jobs::JobTrees,
+    ) -> Option<crate::codex_profiles::CodexState> {
         let interval = self.refresh_interval.load(Ordering::Relaxed);
         let snapshot = self.live_stores().snapshot();
         let live = snapshot.signals();
@@ -3779,7 +3803,7 @@ impl Daemon {
         };
         // `false`: hide disabled accounts by default, matching `status_oneshot`.
         let (body, codex) =
-            status_json::build_status_with_codex(&cfg_snap, interval, Some(&live), false);
+            status_json::build_status_with_codex_in(&cfg_snap, interval, Some(&live), false, jobs);
         match serde_json::to_vec_pretty(&body) {
             Ok(json) => {
                 if let Err(e) = atomic_write_600_fast(&self.status_path, &json) {
