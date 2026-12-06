@@ -10898,7 +10898,11 @@ fn apply_watch_paths_tracks_create_resume_and_delete_without_full_walk() {
     // 3. Delete the new file and confirm prune_removed_path drops it.
     std::fs::remove_file(&new_file).unwrap();
     dirty.clear();
-    p.apply_watch_paths(&[new_file.clone()], cutoff_ms(now + 3_000), &mut dirty);
+    p.apply_watch_paths(
+        std::slice::from_ref(&new_file),
+        cutoff_ms(now + 3_000),
+        &mut dirty,
+    );
     assert!(!p.files.contains_key(&new_file));
 }
 
@@ -10972,4 +10976,69 @@ fn watched_producer_skips_5s_full_walks_and_receives_live_events() {
     );
     // Drop producer before HomeSandbox cleans up the watched directory.
     drop(p);
+}
+
+#[test]
+fn conversations_cache_skips_absent_and_unchanged_settled_records() {
+    let home = HomeSandbox::new();
+    reg(None);
+    let now = ms("2026-09-22T12:05:00.000Z");
+    let store = global_store(home.home());
+    // Two sessions: `with-rec` has a settled conversation record, `no-rec` has none.
+    write_lines(
+        &store.join("with-rec.jsonl"),
+        &[
+            user(&iso(now - 5_000), "with-rec"),
+            assistant(&iso(now - 3_000), "with-rec", "msg_1", 300),
+        ],
+    );
+    write_lines(
+        &store.join("no-rec.jsonl"),
+        &[
+            user(&iso(now - 5_000), "no-rec"),
+            assistant(&iso(now - 3_000), "no-rec", "msg_2", 300),
+        ],
+    );
+    let conv_dir = home.home().join(".clauth/conversations");
+    std::fs::create_dir_all(&conv_dir).unwrap();
+    let rec_path = conv_dir.join("with-rec.json");
+    std::fs::write(&rec_path, br#"{"resolved":"alpha"}"#).unwrap();
+    // Backdate record mtime past the 1 s racy-write guard so the per-file cache arms.
+    let settled = SystemTime::now() - Duration::from_secs(60);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&rec_path)
+        .unwrap()
+        .set_modified(settled)
+        .unwrap();
+
+    let mut p = Producer::new();
+    p.tick(now);
+    assert_eq!(p.current.get("with-rec").and_then(|o| o.as_deref()), Some("alpha"));
+    assert_eq!(p.current.get("no-rec").and_then(|o| o.as_deref()), None);
+    let reads_after_first = p.conv_cache.record_reads;
+    assert_eq!(
+        reads_after_first, 1,
+        "only the existing record must be read; absent sessions cost zero reads"
+    );
+
+    // Subsequent ticks with unchanged settled record do zero record reads.
+    p.tick(now + 1_000);
+    p.tick(now + 2_000);
+    assert_eq!(
+        p.conv_cache.record_reads, reads_after_first,
+        "unchanged settled conversation record must hit the cache"
+    );
+
+    // Updating the record invalidates the cache and updates attribution.
+    std::fs::write(&rec_path, br#"{"resolved":"beta"}"#).unwrap();
+    p.tick(now + 3_000);
+    assert_eq!(
+        p.current.get("with-rec").and_then(|o| o.as_deref()),
+        Some("beta")
+    );
+    assert!(
+        p.conv_cache.record_reads > reads_after_first,
+        "modified record must be re-read"
+    );
 }

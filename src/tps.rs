@@ -13,7 +13,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -786,6 +786,233 @@ struct Observed {
     swap_seed: Option<(String, u64)>,
 }
 
+/// Settled directory metadata for `~/.clauth/conversations/`: only `Some` when
+/// the directory's mtime (and ctime on unix) is at least 1 s in the past, so a
+/// same-tick create/rename/delete on a coarse-mtime filesystem cannot collide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ConvDirSig {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    #[cfg(unix)]
+    ctime_secs: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+impl ConvDirSig {
+    fn of_settled(meta: &std::fs::Metadata) -> Option<Self> {
+        if !meta.is_dir() {
+            return None;
+        }
+        let now = SystemTime::now();
+        let modified = meta.modified().ok()?;
+        if now.duration_since(modified).ok()? < Duration::from_secs(1) {
+            return None;
+        }
+        let since_epoch = modified.duration_since(UNIX_EPOCH).ok()?;
+        #[cfg(unix)]
+        let (dev, ino, ctime_secs, ctime_nsec) = {
+            use std::os::unix::fs::MetadataExt;
+            let ctime_secs = meta.ctime();
+            let ctime_nsec = meta.ctime_nsec();
+            if ctime_secs < 0 || ctime_nsec < 0 {
+                return None;
+            }
+            let ctime = UNIX_EPOCH
+                + Duration::new(ctime_secs as u64, (ctime_nsec as u32).min(999_999_999));
+            if now.duration_since(ctime).ok()? < Duration::from_secs(1) {
+                return None;
+            }
+            (meta.dev(), meta.ino(), ctime_secs, ctime_nsec)
+        };
+        Some(Self {
+            #[cfg(unix)]
+            dev,
+            #[cfg(unix)]
+            ino,
+            mtime_secs: since_epoch.as_secs(),
+            mtime_nanos: since_epoch.subsec_nanos(),
+            #[cfg(unix)]
+            ctime_secs,
+            #[cfg(unix)]
+            ctime_nsec,
+        })
+    }
+}
+
+/// Settled file metadata for one `~/.clauth/conversations/<sid>.json` record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ConvFileSig {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    len: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+}
+
+impl ConvFileSig {
+    fn of_settled(meta: &std::fs::Metadata) -> Option<Self> {
+        if !meta.is_file() {
+            return None;
+        }
+        let modified = meta.modified().ok()?;
+        if SystemTime::now().duration_since(modified).ok()? < Duration::from_secs(1) {
+            return None;
+        }
+        let since_epoch = modified.duration_since(UNIX_EPOCH).ok()?;
+        #[cfg(unix)]
+        let (dev, ino) = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino())
+        };
+        Some(Self {
+            #[cfg(unix)]
+            dev,
+            #[cfg(unix)]
+            ino,
+            len: meta.len(),
+            mtime_secs: since_epoch.as_secs(),
+            mtime_nanos: since_epoch.subsec_nanos(),
+        })
+    }
+}
+
+type ResolvedAccount = (String, Option<u64>);
+
+#[derive(Debug)]
+struct CachedConvRecord {
+    sig: Option<ConvFileSig>,
+    value: Option<ResolvedAccount>,
+}
+
+/// Racy-safe metadata cache over `~/.clauth/conversations/` so
+/// [`Producer::observe_sessions`] does not `open()` hundreds of absent or
+/// unchanged conversation records every 1 s tick.
+#[derive(Debug, Default)]
+struct ConversationsCache {
+    dir: Option<PathBuf>,
+    dir_sig: Option<ConvDirSig>,
+    dir_absent: bool,
+    present: HashSet<String>,
+    records: HashMap<String, CachedConvRecord>,
+    #[cfg(test)]
+    record_reads: u64,
+}
+
+impl ConversationsCache {
+    fn refresh(&mut self) {
+        let Some(conv_dir) = crate::profile::clauth_dir()
+            .ok()
+            .map(|d| d.join("conversations"))
+        else {
+            self.dir = None;
+            self.dir_sig = None;
+            self.dir_absent = true;
+            self.present.clear();
+            self.records.clear();
+            return;
+        };
+        let meta = match std::fs::metadata(&conv_dir) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.dir = Some(conv_dir);
+                self.dir_sig = None;
+                self.dir_absent = true;
+                self.present.clear();
+                self.records.clear();
+                return;
+            }
+            Err(_) => {
+                // Unknown error: clear settled cache so per-session lookups
+                // fall through directly without guessing.
+                self.dir = None;
+                self.dir_sig = None;
+                self.dir_absent = false;
+                self.present.clear();
+                self.records.clear();
+                return;
+            }
+        };
+        let sig = ConvDirSig::of_settled(&meta);
+        if self.dir.as_deref() == Some(conv_dir.as_path())
+            && !self.dir_absent
+            && sig.is_some()
+            && self.dir_sig == sig
+        {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(&conv_dir) else {
+            self.dir = None;
+            self.dir_sig = None;
+            self.dir_absent = false;
+            self.present.clear();
+            self.records.clear();
+            return;
+        };
+        self.present.clear();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if let Some(stem) = name.strip_suffix(".json") {
+                self.present.insert(stem.to_owned());
+            }
+        }
+        self.records.retain(|k, _| self.present.contains(k));
+        self.dir = Some(conv_dir);
+        self.dir_sig = sig;
+        self.dir_absent = false;
+    }
+
+    fn resolved_account_at(&mut self, session: &str) -> Option<(String, Option<u64>)> {
+        if self.dir_absent {
+            return None;
+        }
+        let Some(conv_dir) = self.dir.as_deref() else {
+            #[cfg(test)]
+            {
+                self.record_reads += 1;
+            }
+            return crate::hook_note::resolved_account_at(session);
+        };
+        if !self.present.contains(session) {
+            return None;
+        }
+        let path = conv_dir.join(format!("{session}.json"));
+        let Ok(meta) = std::fs::metadata(&path) else {
+            self.records.remove(session);
+            return None;
+        };
+        let fsig = ConvFileSig::of_settled(&meta);
+        if fsig.is_some()
+            && let Some(cached) = self.records.get(session)
+            && cached.sig == fsig
+        {
+            return cached.value.clone();
+        }
+        #[cfg(test)]
+        {
+            self.record_reads += 1;
+        }
+        let val = crate::hook_note::resolved_account_at(session);
+        self.records.insert(
+            session.to_owned(),
+            CachedConvRecord {
+                sig: fsig,
+                value: val.clone(),
+            },
+        );
+        val
+    }
+}
+
 /// Optional recursive OS watcher over `~/.claude/projects` (macOS FSEvents and
 /// Windows ReadDirectoryChangesW, both O(1) kernel handles regardless of
 /// subdirectory count). On other platforms (Linux inotify, where recursive
@@ -1114,6 +1341,8 @@ pub(crate) struct Producer {
     last_discover_ms: u64,
     /// Optional recursive OS watcher over `~/.claude/projects`.
     watch: TranscriptWatch,
+    /// Racy-safe cache of `~/.clauth/conversations/` hook records.
+    conv_cache: ConversationsCache,
     /// Count of full `discover()` whole-tree walks run by this producer, for
     /// tests pinning that watched mode avoids 5 s full walks.
     #[cfg(test)]
@@ -1240,6 +1469,7 @@ impl Producer {
     ) -> Snapshot {
         let current = || lease.is_none_or(crate::daemon::LeaseTicket::is_current);
         self.store_mtime = store_mtime_now();
+        self.conv_cache.refresh();
         let cutoff = cutoff_ms(now_ms);
         let today = day_of_ms(now_ms);
         let yesterday = day_of_ms(now_ms - DAY_MS);
@@ -1570,6 +1800,7 @@ impl Producer {
                 self.timeline.records_unsaved = true;
             }
         }
+        self.conv_cache.refresh();
         for session in &sessions {
             let observed = self.observe_sources(session);
             self.observe_first(session, &observed, now_ms);
@@ -2804,51 +3035,54 @@ impl Producer {
     /// files: an isolated runtime's live row (its `current_member` follows
     /// swaps), then the hook's resolved account, then the owner store, then
     /// the isolated store's launch profile.
-    fn observe_sources(&self, session: &str) -> Observed {
-        let hook = || crate::hook_note::resolved_account_at(session);
+    fn observe_sources(&mut self, session: &str) -> Observed {
         // A session new to the batch (its first read) loads the store alone.
-        let owner = || match self.store_owners.get(session) {
+        let owner = |store_owners: &HashMap<String, Option<String>>| match store_owners.get(session)
+        {
             Some(owner) => owner.clone(),
             None => crate::sessions::owners_of([session.to_owned()])
                 .remove(session)
                 .flatten(),
         };
-        let Some((sid, profile)) = self.session_isolated.get(session) else {
-            return match hook() {
+        let isolated = self.session_isolated.get(session).cloned();
+        let Some((sid, profile)) = isolated else {
+            return match self.conv_cache.resolved_account_at(session) {
                 Some((member, at)) => Observed {
                     member: Some(member),
                     since: at,
                     swap_seed: None,
                 },
                 None => Observed {
-                    member: owner(),
+                    member: owner(&self.store_owners),
                     since: None,
                     swap_seed: None,
                 },
             };
         };
-        if let Some(row) = crate::live_sessions::get(sid) {
+        if let Some(row) = crate::live_sessions::get(&sid) {
             let swap_seed = match (&row.current_member, row.last_swap_at) {
                 (Some(current), Some(at)) if *current != row.start_profile => {
                     Some((row.start_profile.clone(), at))
                 }
                 _ => None,
             };
-            let since = row.last_swap_at.or_else(|| hook().and_then(|(_, at)| at));
+            let since = row
+                .last_swap_at
+                .or_else(|| self.conv_cache.resolved_account_at(session).and_then(|(_, at)| at));
             return Observed {
                 member: Some(row.current_member.unwrap_or(row.start_profile)),
                 since,
                 swap_seed,
             };
         }
-        match hook() {
+        match self.conv_cache.resolved_account_at(session) {
             Some((member, at)) => Observed {
                 member: Some(member),
                 since: at,
                 swap_seed: None,
             },
             None => Observed {
-                member: owner().or_else(|| Some(profile.clone())),
+                member: owner(&self.store_owners).or(Some(profile)),
                 since: None,
                 swap_seed: None,
             },
@@ -2940,6 +3174,81 @@ impl Producer {
             self.derive_days(live_days);
         }
 
+        let prev = self.settled_through;
+        let speed_lo = prev.saturating_sub(LIVE_WINDOW_MS);
+        let settle_lo = prev.saturating_sub(LIVE_WINDOW_MS);
+        let settle_hi = s.saturating_sub(1);
+        let settle_rate_active = prev < s;
+
+        // Fast path: when nothing changed (`!dirty` and no day owes a
+        // from-scratch settle re-derive), only responses whose support touches
+        // the advancing settle slice `[prev - LIVE_WINDOW_MS, s - 1]` (or
+        // `[prev - LIVE_WINDOW_MS, frozen_cutoff)` for speed) can affect
+        // settled peaks. Filtering before `group_responses` avoids rebuilding
+        // three BTreeMaps over 48 h of responses on every 1 s tick.
+        if !dirty && self.settle_rederive.is_empty() {
+            let slice_rs: Vec<&Resp> = self
+                .responses
+                .values()
+                .filter(|r| {
+                    (r.end_ms >= speed_lo && r.end_ms < frozen_cutoff)
+                        || (settle_rate_active
+                            && match r.span() {
+                                Some((start, _)) => r.end_ms >= settle_lo && start <= settle_hi,
+                                None => r.end_ms >= settle_lo && r.end_ms <= settle_hi,
+                            })
+                })
+                .collect();
+            if slice_rs.is_empty() {
+                self.settled_through = self.settled_through.max(s);
+                self.last_peaks_days = Some(days);
+                return;
+            }
+            let (attr_total, attr_by_account, attr_by_model) = group_responses(&slice_rs);
+            let settle_days: BTreeSet<String> =
+                BTreeSet::from([today.to_owned(), yesterday.to_owned()]);
+            let settle_speed: Vec<&Resp> = slice_rs
+                .iter()
+                .copied()
+                .filter(|r| r.end_ms >= speed_lo && r.end_ms < frozen_cutoff)
+                .collect();
+            if !settle_speed.is_empty() {
+                let fresh_settled_speed = speed_peaks_over(&settle_speed, &settle_days);
+                self.settled_speed = merge_speed_peaks(&self.settled_speed, &fresh_settled_speed);
+            }
+            for (day, day_start) in [
+                (today, day_start_ms(today)),
+                (yesterday, day_start_ms(yesterday)),
+            ] {
+                let full_hi = day_start + DAY_MS - 1;
+                let lo = prev.max(day_start);
+                let hi = settle_hi.min(full_hi);
+                if lo > hi {
+                    continue;
+                }
+                let settled_rp =
+                    day_rate_peaks(&attr_total, &attr_by_account, &attr_by_model, lo, hi);
+                if is_empty_rate_peaks(&settled_rp) {
+                    continue;
+                }
+                let merged = merge_rate_peaks(
+                    self.settled_rate_peaks
+                        .get(day)
+                        .cloned()
+                        .unwrap_or_default(),
+                    settled_rp,
+                );
+                if is_empty_rate_peaks(&merged) {
+                    self.settled_rate_peaks.remove(day);
+                } else {
+                    self.settled_rate_peaks.insert(day.to_owned(), merged);
+                }
+            }
+            self.settled_through = self.settled_through.max(s);
+            self.last_peaks_days = Some(days);
+            return;
+        }
+
         let attr_rs: Vec<&Resp> = self.responses.values().collect();
         let (attr_total, attr_by_account, attr_by_model) = group_responses(&attr_rs);
         let settle_days: BTreeSet<String> =
@@ -2950,8 +3259,6 @@ impl Producer {
         // support touches them (the sweep's own O(n) filter); speed over the
         // responses ending in [prev - LIVE, s - LIVE). Never re-sort over every
         // response.
-        let prev = self.settled_through;
-        let speed_lo = prev.saturating_sub(LIVE_WINDOW_MS);
         let settle_speed: Vec<&Resp> = attr_rs
             .iter()
             .copied()
