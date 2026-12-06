@@ -766,6 +766,89 @@ fn a_torn_first_read_with_nothing_parsed_yet_is_fable_alone() {
     assert_eq!(credit_billed_families(), vec!["fable".to_string()]);
 }
 
+#[test]
+fn credit_billed_families_caches_settled_file_and_invalidates_on_change() {
+    let _home = HomeSandbox::new();
+    let path = home_dir().expect("sandboxed home").join(".claude.json");
+    write_json(
+        &path,
+        &json!({
+            "cachedGrowthBookFeatures": {"tengu_calm_seal": ["Mythos"]},
+            "projects": {"/a/b": {"history": [1, 2, 3]}}
+        }),
+    );
+    // Backdate mtime past the 1s racy-write guard so the metadata signature
+    // is cacheable.
+    set_mtime(
+        &path,
+        std::time::SystemTime::now() - Duration::from_secs(60),
+    );
+    let before = CREDIT_BILLED_READS.load(Ordering::Relaxed);
+    assert_eq!(
+        credit_billed_families(),
+        vec!["fable".to_string(), "mythos".to_string()]
+    );
+    let after_first = CREDIT_BILLED_READS.load(Ordering::Relaxed);
+    assert_eq!(after_first, before + 1, "first call must read the file");
+
+    // Repeated calls against the unchanged settled file hit the metadata cache.
+    for _ in 0..5 {
+        assert_eq!(
+            credit_billed_families(),
+            vec!["fable".to_string(), "mythos".to_string()]
+        );
+    }
+    assert_eq!(
+        CREDIT_BILLED_READS.load(Ordering::Relaxed),
+        after_first,
+        "unchanged settled file must not be re-read"
+    );
+
+    // Modifying the file invalidates the cache on the very next call.
+    write_json(
+        &path,
+        &json!({"cachedGrowthBookFeatures": {"tengu_calm_seal": ["Mythos", "Opus"]}}),
+    );
+    set_mtime(
+        &path,
+        std::time::SystemTime::now() - Duration::from_secs(30),
+    );
+    assert_eq!(
+        credit_billed_families(),
+        vec!["fable".to_string(), "mythos".to_string(), "opus".to_string()]
+    );
+    assert_eq!(
+        CREDIT_BILLED_READS.load(Ordering::Relaxed),
+        after_first + 1,
+        "changed file must be re-read"
+    );
+}
+
+#[test]
+fn credit_billed_families_handles_non_object_shapes() {
+    let _home = HomeSandbox::new();
+    let path = home_dir().expect("sandboxed home").join(".claude.json");
+    write_json(
+        &path,
+        &json!({"cachedGrowthBookFeatures": {"tengu_calm_seal": ["Mythos"]}}),
+    );
+    assert_eq!(
+        credit_billed_families(),
+        vec!["fable".to_string(), "mythos".to_string()]
+    );
+
+    // Non-object top-level JSON keeps the last good parse (same as torn JSON).
+    fs::write(&path, b"[1, 2, 3]").expect("write array");
+    assert_eq!(
+        credit_billed_families(),
+        vec!["fable".to_string(), "mythos".to_string()]
+    );
+
+    // Non-object cachedGrowthBookFeatures inside a valid object resets to fable alone.
+    write_json(&path, &json!({"cachedGrowthBookFeatures": ["not", "obj"]}));
+    assert_eq!(credit_billed_families(), vec!["fable".to_string()]);
+}
+
 // ── N-wrapper rewrite fan-out (#137) ────────────────────────────────────────
 //
 // `sync_paths` reads every member, picks the newest winner and rewrites each
