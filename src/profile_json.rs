@@ -465,7 +465,6 @@ pub(crate) struct Window {
     /// its stamp is undated or ahead of the clock. `default` so a reader stays
     /// additive-tolerant of an older writer.
     #[serde(default)]
-    #[schema(required = true)]
     pub(crate) read_at: Option<String>,
 }
 

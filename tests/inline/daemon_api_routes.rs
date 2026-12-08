@@ -17,6 +17,7 @@ use super::*;
 use crate::profile::{
     AppConfig, AppState, ConfigHandle, DivergenceChoice, save_app_state, save_profile,
 };
+use crate::profile_json::Window;
 use crate::testutil::{
     DEVICE, HomeSandbox, OTHER_TOKEN, TOKEN, body_json, call, ctx_with, peer, req, seed_device,
     stored_profile, write_feed,
@@ -5472,9 +5473,13 @@ fn documents(schema: &str, key: &str) -> bool {
 /// key added after v0.16.0 (`gateway`, `proxies`, `tps`) or one marked
 /// `#[serde(default)]` (`active_codex_profile`, the codex chain slots,
 /// `clauth_version`) stays documented but optional. A new status key joins this
-/// list only if v0.16.0 already emitted it. Nested objects follow the same rule,
-/// which no test here pins: a field added to one after the release that
-/// introduced the object stays optional.
+/// list only if v0.16.0 already emitted it. Nested objects follow the same rule:
+/// a field added to one after the release that introduced the object stays
+/// optional. Only `ProfileEntry`, `ProxySlot` and `Window` have their required
+/// sets pinned here ([`profile_entry_requires_only_what_every_supported_daemon_sends`],
+/// [`proxy_slot_requires_the_fields_it_shipped_with`],
+/// [`window_row_requires_only_what_every_supported_daemon_sends`]); no test
+/// pins the other nested objects'.
 #[test]
 fn status_body_requires_only_what_every_supported_daemon_sends() {
     assert_eq!(
@@ -5561,6 +5566,63 @@ fn profile_entry_requires_only_what_every_supported_daemon_sends() {
         served_schema("ProfileEntry")["properties"]["disabled"]["type"],
         serde_json::json!("boolean"),
         "disabled is a plain boolean"
+    );
+}
+
+/// [`status_body_requires_only_what_every_supported_daemon_sends`] for one
+/// `profiles[].windows[]` row: `read_at` joined the object after v0.18.2, so it
+/// is documented but optional while the keys every supported daemon sends stay
+/// required.
+#[test]
+fn window_row_requires_only_what_every_supported_daemon_sends() {
+    assert_eq!(
+        served_required("Window"),
+        ["label", "resets_at", "utilization_pct"],
+        "Window's required set"
+    );
+    assert!(documents("Window", "read_at"), "Window documents read_at");
+}
+
+/// A window row clauth emits always carries `read_at`, a string or `null`, in
+/// the struct's key order: the schema leaves it optional because an older
+/// daemon's rows omit the key.
+#[test]
+fn window_rows_emit_read_at() {
+    assert_eq!(
+        serde_json::to_string(&Window {
+            label: "5h".to_string(),
+            utilization_pct: 42.5,
+            resets_at: Some("2026-12-07T12:00:00Z".to_string()),
+            read_at: Some("2026-12-07T11:59:00Z".to_string()),
+        })
+        .expect("a window row serializes"),
+        r#"{"label":"5h","utilization_pct":42.5,"resets_at":"2026-12-07T12:00:00Z","read_at":"2026-12-07T11:59:00Z"}"#,
+        "a dated window row's wire bytes"
+    );
+    assert_eq!(
+        serde_json::to_string(&Window {
+            label: "7d".to_string(),
+            utilization_pct: 13.0,
+            resets_at: None,
+            read_at: None,
+        })
+        .expect("a window row serializes"),
+        r#"{"label":"7d","utilization_pct":13.0,"resets_at":null,"read_at":null}"#,
+        "an undated window row's wire bytes"
+    );
+}
+
+/// An older daemon's window row has no `read_at` key; the reader defaults it
+/// to `None` and keeps every other field.
+#[test]
+fn window_row_without_read_at_deserializes() {
+    let row: Window =
+        serde_json::from_str(r#"{"label":"5h","utilization_pct":42.5,"resets_at":null}"#)
+            .expect("a pre-read_at window row parses");
+    assert_eq!(
+        serde_json::to_string(&row).expect("a window row serializes"),
+        r#"{"label":"5h","utilization_pct":42.5,"resets_at":null,"read_at":null}"#,
+        "the defaulted row"
     );
 }
 
