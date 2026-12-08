@@ -815,7 +815,11 @@ fn credit_billed_families_caches_settled_file_and_invalidates_on_change() {
     );
     assert_eq!(
         credit_billed_families(),
-        vec!["fable".to_string(), "mythos".to_string(), "opus".to_string()]
+        vec![
+            "fable".to_string(),
+            "mythos".to_string(),
+            "opus".to_string()
+        ]
     );
     assert_eq!(
         CREDIT_BILLED_READS.load(Ordering::Relaxed),

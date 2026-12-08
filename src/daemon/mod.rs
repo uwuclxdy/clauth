@@ -2933,6 +2933,14 @@ impl BackgroundHolds {
         }
     }
 
+    /// [`Self::reconcile_in`] against a fresh job-store read, for tests that
+    /// drive the holds without a daemon tick.
+    #[cfg(all(test, target_os = "linux"))]
+    fn reconcile(&mut self, names: Vec<ProfileName>, stale_env_keys: Vec<String>) {
+        let jobs = crate::claude_jobs::job_trees();
+        self.reconcile_in(names, stale_env_keys, &jobs);
+    }
+
     /// Drain finished adoptions, then adopt every fixed pair a job names and
     /// every handed-off chain session a job names, and release every hold no
     /// job names any more. Never takes the rotation lock or the state flock.

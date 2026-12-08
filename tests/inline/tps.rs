@@ -10818,7 +10818,11 @@ fn walk_jsonl_skips_tool_results_directories() {
     write_lines(&tool, &[user("2026-09-22T12:00:00.000Z", "s1")]);
 
     let mut found = HashMap::new();
-    walk_jsonl(&home.home().join(".claude/projects"), WALK_DEPTH, &mut found);
+    walk_jsonl(
+        &home.home().join(".claude/projects"),
+        WALK_DEPTH,
+        &mut found,
+    );
     assert!(found.contains_key(&real));
     assert!(found.contains_key(&sub));
     assert!(
@@ -11014,7 +11018,10 @@ fn conversations_cache_skips_absent_and_unchanged_settled_records() {
 
     let mut p = Producer::new();
     p.tick(now);
-    assert_eq!(p.current.get("with-rec").and_then(|o| o.as_deref()), Some("alpha"));
+    assert_eq!(
+        p.current.get("with-rec").and_then(|o| o.as_deref()),
+        Some("alpha")
+    );
     assert_eq!(p.current.get("no-rec").and_then(|o| o.as_deref()), None);
     let reads_after_first = p.conv_cache.record_reads;
     assert_eq!(

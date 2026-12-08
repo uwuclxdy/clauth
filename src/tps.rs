@@ -822,8 +822,8 @@ impl ConvDirSig {
             if ctime_secs < 0 || ctime_nsec < 0 {
                 return None;
             }
-            let ctime = UNIX_EPOCH
-                + Duration::new(ctime_secs as u64, (ctime_nsec as u32).min(999_999_999));
+            let ctime =
+                UNIX_EPOCH + Duration::new(ctime_secs as u64, (ctime_nsec as u32).min(999_999_999));
             if now.duration_since(ctime).ok()? < Duration::from_secs(1) {
                 return None;
             }
@@ -2030,8 +2030,8 @@ impl Producer {
     fn discover_isolated(&mut self, now_ms: u64) {
         let mut found: HashMap<PathBuf, Walked> = HashMap::new();
         walk_isolated_projects(&mut found);
-        let had_isolated = !self.runtimes.is_empty()
-            || self.files.values().any(|e| e.runtime.is_some());
+        let had_isolated =
+            !self.runtimes.is_empty() || self.files.values().any(|e| e.runtime.is_some());
         if found.is_empty() && !had_isolated {
             return;
         }
@@ -3066,9 +3066,11 @@ impl Producer {
                 }
                 _ => None,
             };
-            let since = row
-                .last_swap_at
-                .or_else(|| self.conv_cache.resolved_account_at(session).and_then(|(_, at)| at));
+            let since = row.last_swap_at.or_else(|| {
+                self.conv_cache
+                    .resolved_account_at(session)
+                    .and_then(|(_, at)| at)
+            });
             return Observed {
                 member: Some(row.current_member.unwrap_or(row.start_profile)),
                 since,
