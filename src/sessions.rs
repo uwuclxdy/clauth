@@ -87,6 +87,9 @@ const WALK_MAX_DEPTH: usize = 8;
 /// answers no-match for, so a target that has to end in a spawned session picks
 /// from this set and the browsing surfaces keep the full one.
 const TOP_LEVEL_DEPTH: usize = 2;
+/// The dir Claude Code keeps a project's notes in, `projects/<slug>/memory`. It
+/// holds no transcripts.
+const MEMORY_DIR_NAME: &str = "memory";
 
 /// The fixed mask a secret-shaped substring is replaced with.
 const MASK: &str = "[REDACTED]";
@@ -762,16 +765,24 @@ fn preview_until(entry: Walked, want: TailWant) -> (SessionInfo, Labels) {
     (info, tail.labels)
 }
 
-/// Recursively collect `*.jsonl` paths under `dir` (depth-capped). A symlinked
-/// directory is treated as a file and never descended, bounding the walk.
+/// Recursively collect `*.jsonl` paths under one store's `projects` dir
+/// (depth-capped). A symlinked directory is treated as a file and never
+/// descended, bounding the walk.
 ///
 /// Returns `false` when any directory could not be read — the depth cap
 /// truncating a subtree included — so a caller whose answer depends on seeing
 /// EVERY transcript (the prune) can refuse rather than mistake a partial walk
-/// for a complete one. A skipped symlinked directory hides a subtree the same
-/// way, so it too marks the walk incomplete. The collected paths are still
-/// returned: the read paths keep their fail-soft behavior and ignore the flag.
-fn collect_jsonl(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> bool {
+/// for a complete one. A skipped symlink that may hide transcripts
+/// ([`symlink_may_hide_transcripts`]) marks the walk incomplete the same way.
+/// The collected paths are still returned: the read paths keep their fail-soft
+/// behavior and ignore the flag.
+fn collect_jsonl(projects: &Path, depth: usize, out: &mut Vec<PathBuf>) -> bool {
+    collect_jsonl_under(projects, projects, depth, out)
+}
+
+/// [`collect_jsonl`]'s recursion: walk `dir`, a directory at or below
+/// `projects`.
+fn collect_jsonl_under(projects: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> bool {
     if depth == 0 {
         return false;
     }
@@ -789,13 +800,11 @@ fn collect_jsonl(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> bool {
             continue;
         };
         let path = entry.path();
-        if file_type.is_symlink() {
-            // Never followed (bounds the walk), but a link hides whatever it
-            // points at, so the walk did not see everything under it.
+        if file_type.is_symlink() && symlink_may_hide_transcripts(projects, &path) {
             complete = false;
         }
         if file_type.is_dir() {
-            if !collect_jsonl(&path, depth - 1, out) {
+            if !collect_jsonl_under(projects, &path, depth - 1, out) {
                 complete = false;
             }
         } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
@@ -803,6 +812,26 @@ fn collect_jsonl(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> bool {
         }
     }
     complete
+}
+
+/// Whether `link`, a symlink the walk of `projects` does not follow, may hide
+/// transcripts from it. Two kinds cannot:
+///
+/// - `<project>/memory`, where Claude Code keeps a project's notes. Matched by
+///   position as well as name: `CLAUDE_CODE_PROJECT_DIR_NAME` can name a whole
+///   project `memory`.
+/// - a link to a regular file, which has no subtree. One named `*.jsonl` is
+///   collected like any transcript.
+///
+/// Any other link may, a dangling one included: its target may be on a disk that
+/// is not mounted now. A linked directory's contents are never consulted, since
+/// an unmounted mount point reads as an empty one.
+fn symlink_may_hide_transcripts(projects: &Path, link: &Path) -> bool {
+    let is_directly_in_a_project = link.parent().and_then(Path::parent) == Some(projects);
+    let is_project_memory =
+        is_directly_in_a_project && link.file_name().is_some_and(|name| name == MEMORY_DIR_NAME);
+    let is_link_to_file = link.metadata().is_ok_and(|target| target.is_file());
+    !(is_project_memory || is_link_to_file)
 }
 
 /// A workflow run's journal (`…/workflows/wf_<id>/journal.jsonl`): a run log,
@@ -1327,9 +1356,9 @@ fn touched_since(path: &Path, since: SystemTime) -> bool {
 /// A shared run also prunes the owner store in the same pass — the destructive
 /// half. It drops every owner whose id has no transcript in the walked global
 /// tree, refused on two guards ([`prepare_prune`]): an incomplete walk (some
-/// subtree unreadable, the depth cap truncated, or a symlinked dir skipped) and
-/// an empty walk (never read as "no transcripts exist") both skip the prune
-/// rather than bulk-reap.
+/// subtree unreadable, the depth cap truncated, or a skipped symlink that may
+/// hide transcripts) and an empty walk (never read as "no transcripts exist")
+/// both skip the prune rather than bulk-reap.
 ///
 /// The keep-set and refusal checks are computed above the state flock; they
 /// read nothing it protects, and a session going live between the read and the
@@ -1415,8 +1444,8 @@ struct PruneKeep {
 /// The refusal checks plus the keep-set, or `None` when the prune is refused.
 ///
 /// Two walk guards are load-bearing. An INCOMPLETE walk — some directory below
-/// the root could not be read, the depth cap truncated a subtree, or a
-/// symlinked dir hid one — is refused: [`collect_jsonl`] reports the partial
+/// the root could not be read, the depth cap truncated a subtree, or a skipped
+/// symlink may hide one — is refused: [`collect_jsonl`] reports the partial
 /// failure, and pruning on a walk that silently missed a subtree is a bulk
 /// reap. An EMPTY walk is refused, never treated as "no transcripts exist": a
 /// genuinely empty global store and a walk that saw nothing answer the same,
