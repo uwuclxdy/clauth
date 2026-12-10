@@ -7,6 +7,8 @@
 //! [`preview`] reads ONE transcript's bounded HEAD and seek-from-end TAIL for
 //! its workspace and message previews — never a full-transcript parse, which
 //! the token subsystem already shows is too heavy to run per index build.
+//! Between them, [`Walked::is_unattended`] tells one transcript's chat from an
+//! unattended run off its first and last records, for the sessions API alone.
 //! [`build_index`] previews the whole walk; a page previews only its rows,
 //! through [`preview_labelled`], whose one tail walk also finds the [`Labels`].
 //! [`read_page`] serves one transcript's records backward from a byte cursor
@@ -34,7 +36,8 @@ use crate::pricing::PriceTable;
 use crate::profile::{atomic_write_600, claude_dir, clauth_dir, mkdir_700};
 
 // Test-only ledger of transcript opens, so `clauth sessions --live` can prove
-// it opens none: every preview/history transcript read in this module bumps
+// it opens none and the sessions API's listing that it opens only what it
+// must: every preview/history/classifying transcript read in this module bumps
 // it, and the `--live` test asserts the counter stays put. Rescue/move reads
 // and opens through `crate::tokens` / `crate::tps` are not counted.
 // Thread-local so parallel `cargo test` threads never share a count.
@@ -73,6 +76,11 @@ const TAIL_MAX: u64 = 1024 * 1024;
 /// empty page takes that one record whatever its size, so no record is ever
 /// truncated or unreachable.
 pub(crate) const PAGE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// The two windows [`Walked::is_unattended`] reads at most: a transcript's
+/// first bytes, where its first records name their entrypoint, and its last
+/// ones, where a person who took the session over typed.
+const ORIGIN_HEAD_BYTES: u64 = 256 * 1024;
+const ORIGIN_TAIL_BYTES: u64 = 64 * 1024;
 /// Preview length cap, in terminal cells and characters (not bytes — the cut lands between
 /// graphemes, so a two-cell glyph is never split).
 const PREVIEW_MAX_CELLS: usize = 200;
@@ -147,14 +155,11 @@ pub(crate) struct WorkspaceGroup {
     pub(crate) sessions: Vec<SessionInfo>,
 }
 
-/// Compile a static redaction pattern. Each pattern is a compile-time constant,
-/// so an `Err` is a code bug the module's own tests catch, never a runtime path.
-#[allow(
-    clippy::expect_used,
-    reason = "static redaction pattern is a valid regex"
-)]
+/// Compile a static pattern. Each pattern is a compile-time constant, so an
+/// `Err` is a code bug the module's own tests catch, never a runtime path.
+#[expect(clippy::expect_used, reason = "a static pattern is a valid regex")]
 fn compile(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("valid redaction regex")
+    Regex::new(pattern).expect("a static pattern is a valid regex")
 }
 
 // Layered preview redaction. Ordering is load-bearing: the precise provider
@@ -677,6 +682,79 @@ pub(crate) fn read_page(
     })
 }
 
+/// The top-level fields of a record that tell a person's session from an
+/// unattended run.
+#[derive(Deserialize)]
+struct Origin {
+    entrypoint: Option<String>,
+    #[serde(rename = "promptSource")]
+    prompt_source: Option<String>,
+    #[serde(rename = "sessionKind")]
+    session_kind: Option<String>,
+}
+
+impl Origin {
+    /// Whether this record shows a person: an entrypoint outside the `sdk-`
+    /// family, a typed prompt (a session an agent launched inherits the agent's
+    /// `sdk-` entrypoint), or a background session, which can record `sdk-cli`
+    /// too.
+    fn shows_a_person(&self) -> bool {
+        self.entrypoint
+            .as_deref()
+            .is_some_and(|entrypoint| !entrypoint.starts_with("sdk-"))
+            || self.prompt_source.as_deref() == Some("typed")
+            || self.session_kind.as_deref() == Some("bg")
+    }
+}
+
+/// Matches every line whose record can pass [`Origin::shows_a_person`], and
+/// some that cannot (a key nested in the record), so it only spares a parse.
+static MAY_SHOW_A_PERSON: LazyLock<Regex> = LazyLock::new(|| {
+    compile(r#""(?:promptSource|sessionKind)"|"entrypoint"\s*:\s*"(?:[^s]|s[^d]|sd[^k]|sdk[^-])"#)
+});
+
+/// Whether a transcript of `len` bytes is an unattended run: some record names
+/// an `sdk-` entrypoint and none shows a person, over its first
+/// [`ORIGIN_HEAD_BYTES`] and last [`ORIGIN_TAIL_BYTES`], or over all of it when
+/// the two meet. It returns at the first record that shows a person. A record
+/// a window cuts does not count: neither part of it parses as an object.
+fn reads_unattended(mut src: impl Read + Seek, len: u64) -> std::io::Result<bool> {
+    let windows = if len > ORIGIN_HEAD_BYTES + ORIGIN_TAIL_BYTES {
+        [
+            (0, ORIGIN_HEAD_BYTES),
+            (len - ORIGIN_TAIL_BYTES, ORIGIN_TAIL_BYTES),
+        ]
+    } else {
+        [(0, len), (len, 0)]
+    };
+    let mut names_sdk = false;
+    let mut line = Vec::new();
+    for (start, size) in windows {
+        src.seek(SeekFrom::Start(start))?;
+        let mut reader = BufReader::new(src.by_ref().take(size));
+        loop {
+            line.clear();
+            if reader.read_until(b'\n', &mut line)? == 0 {
+                break;
+            }
+            let Ok(text) = std::str::from_utf8(&line) else {
+                continue;
+            };
+            if names_sdk && !MAY_SHOW_A_PERSON.is_match(text) {
+                continue;
+            }
+            let Ok(origin) = serde_json::from_str::<Origin>(text) else {
+                continue;
+            };
+            if origin.shows_a_person() {
+                return Ok(false);
+            }
+            names_sdk |= origin.entrypoint.is_some();
+        }
+    }
+    Ok(names_sdk)
+}
+
 /// The session id: the transcript filename stem. CC names each transcript
 /// `<sessionId>.jsonl` and `--resume <id>` resolves by that stem, so it is the
 /// authoritative id — unlike the in-file `sessionId`, which a resume copy
@@ -697,9 +775,11 @@ fn mtime_of(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
-/// One transcript the walk located: its filename stem, mtime and store, with
-/// nothing opened. [`preview`] turns it into a [`SessionInfo`] by reading the
-/// head and tail — the per-row cost a page pays for its rows alone.
+/// One transcript the walk located: its filename stem, mtime, store and depth,
+/// with nothing opened. [`preview`] turns it into a [`SessionInfo`] by reading
+/// the head and tail — the per-row cost a page pays for its rows alone.
+/// [`is_unattended`](Self::is_unattended) is the one read a page also pays for
+/// a transcript it leaves out.
 #[derive(Debug, Clone)]
 pub(crate) struct Walked {
     /// The transcript filename stem, the same id [`SessionInfo::id`] carries.
@@ -708,12 +788,33 @@ pub(crate) struct Walked {
     /// File mtime, the listing's ordering key.
     pub(crate) updated: SystemTime,
     pub(crate) source: SessionSource,
+    /// Whether it lies below [`TOP_LEVEL_DEPTH`], under a session's own
+    /// directory: a subagent's transcript.
+    nested: bool,
 }
 
 impl Walked {
     /// The listing's sort key, for [`newest_first`].
     pub(crate) fn sort_key(&self) -> (SystemTime, &str) {
         (self.updated, &self.id)
+    }
+
+    /// Whether this is a run nobody talks to: a nested transcript, which is
+    /// not opened (its records carry the parent session's entrypoint), or one
+    /// [`reads_unattended`] finds no person in. One that cannot be read is not:
+    /// an unknown session stays with the chats.
+    pub(crate) fn is_unattended(&self) -> bool {
+        if self.nested {
+            return true;
+        }
+        #[cfg(test)]
+        bump_transcript_open();
+        File::open(&self.path)
+            .and_then(|file| {
+                let len = file.metadata()?.len();
+                reads_unattended(file, len)
+            })
+            .unwrap_or(false)
     }
 }
 
@@ -835,6 +936,9 @@ fn walk_store(projects: &Path, source: &SessionSource, by_id: &mut HashMap<Strin
         let (Some(id), Some(updated)) = (session_id_from_path(&path), mtime_of(&path)) else {
             continue;
         };
+        let nested = path
+            .strip_prefix(projects)
+            .is_ok_and(|below| below.components().count() > TOP_LEVEL_DEPTH);
         insert_newest(
             by_id,
             Walked {
@@ -842,6 +946,7 @@ fn walk_store(projects: &Path, source: &SessionSource, by_id: &mut HashMap<Strin
                 path,
                 updated,
                 source: source.clone(),
+                nested,
             },
         );
     }

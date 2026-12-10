@@ -2866,6 +2866,202 @@ fn locate_answers_from_both_stores_by_stem_alone() {
     drop(lock_file);
 }
 
+/// Every byte range a reader handed out, so a test sees the reads themselves.
+struct Traced<R> {
+    inner: R,
+    at: u64,
+    reads: Vec<(u64, u64)>,
+}
+
+impl<R> Traced<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            at: 0,
+            reads: Vec::new(),
+        }
+    }
+}
+
+impl<R: Read> Read for Traced<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.reads.push((self.at, self.at + n as u64));
+        }
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+impl<R: Seek> Seek for Traced<R> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.at = self.inner.seek(pos)?;
+        Ok(self.at)
+    }
+}
+
+const SDK_RECORD: &[u8] = br#"{"type":"user","promptSource":"sdk","entrypoint":"sdk-cli"}"#;
+const TYPED_RECORD: &[u8] = br#"{"type":"user","promptSource":"typed","entrypoint":"sdk-cli"}"#;
+
+/// An unattended run's transcript of exactly `len` bytes, every line one
+/// `sdk-cli` record, with `record` overwriting the bytes from `at` on as a
+/// line of its own.
+fn unattended_transcript(len: usize, at: usize, record: &[u8]) -> Vec<u8> {
+    let mut bytes: Vec<u8> = [SDK_RECORD, b"\n"].concat().repeat(len / 10);
+    bytes.truncate(len);
+    if let Some(before) = at.checked_sub(1) {
+        bytes[before] = b'\n';
+    }
+    let end = at + record.len();
+    bytes[at..end].copy_from_slice(record);
+    if let Some(after) = bytes.get_mut(end) {
+        *after = b'\n';
+    }
+    bytes
+}
+
+/// A person's record counts wherever the first 256 KiB or the last 64 KiB
+/// hold it whole, their edges included, and not between the two. A transcript
+/// of at most 320 KiB has no between, so a record across the 256 KiB line
+/// counts there.
+#[test]
+fn a_persons_record_counts_in_the_first_256_kib_and_the_last_64_kib() {
+    const KIB: usize = 1024;
+    let whole = TYPED_RECORD.len();
+    for (case, len, at, unattended) in [
+        ("the first record", 1024 * KIB, 0, false),
+        (
+            "the head's last bytes",
+            1024 * KIB,
+            256 * KIB - whole,
+            false,
+        ),
+        ("right after the head", 1024 * KIB, 256 * KIB, true),
+        ("right before the tail", 1024 * KIB, 960 * KIB - whole, true),
+        ("the tail's first bytes", 1024 * KIB, 960 * KIB, false),
+        ("the last record", 1024 * KIB, 1024 * KIB - whole, false),
+        ("across 256 KiB of 320", 320 * KIB, 256 * KIB - 20, false),
+        ("across 256 KiB of 321", 321 * KIB, 256 * KIB - 20, true),
+    ] {
+        let bytes = unattended_transcript(len, at, TYPED_RECORD);
+        assert_eq!(bytes.len(), len, "{case}: the fixture's size");
+        assert_eq!(
+            reads_unattended(std::io::Cursor::new(bytes), len as u64).unwrap(),
+            unattended,
+            "{case}"
+        );
+    }
+}
+
+/// Once a record named an `sdk-` entrypoint, a later one still counts however
+/// near its entrypoint comes to that family, however its key is spaced, and
+/// past a line that is not text.
+#[test]
+fn a_record_after_an_sdk_one_still_shows_a_person() {
+    for (later, unattended) in [
+        (br#"{"entrypoint":"sdk-py"}"#.as_slice(), true),
+        (br#"{"entrypoint":"sdk-"}"#, true),
+        (br#"{"entrypoint":null}"#, true),
+        (
+            br#"{"nested":{"entrypoint":"cli"},"entrypoint":"sdk-cli"}"#,
+            true,
+        ),
+        (b"\xff{\"entrypoint\":\"cli\"}", true),
+        (br#"{"entrypoint":""}"#, false),
+        (br#"{"entrypoint":"s"}"#, false),
+        (br#"{"entrypoint":"sd"}"#, false),
+        (br#"{"entrypoint":"sdk"}"#, false),
+        (br#"{"entrypoint":"sdk_cli"}"#, false),
+        (br#"{"entrypoint":"cli"}"#, false),
+        (br#"{"entrypoint" : "cli"}"#, false),
+        (br#"{"promptSource" : "typed"}"#, false),
+        (br#"{"sessionKind" : "bg"}"#, false),
+        (b"\xff\n{\"entrypoint\":\"cli\"}", false),
+        (b"\n{\"entrypoint\":\"cli\"}", false),
+    ] {
+        let bytes = [SDK_RECORD, b"\n", later].concat();
+        let len = bytes.len() as u64;
+        assert_eq!(
+            reads_unattended(std::io::Cursor::new(bytes), len).unwrap(),
+            unattended,
+            "{}",
+            later.escape_ascii()
+        );
+    }
+}
+
+/// An unattended run costs its first 256 KiB and its last 64 KiB and not a
+/// byte between them; a person's record ends the reading where it stands.
+#[test]
+fn classifying_reads_the_two_windows_and_stops_at_a_persons_record() {
+    const MIB: usize = 1024 * 1024;
+    let reads = |bytes: Vec<u8>| {
+        let len = bytes.len() as u64;
+        let mut traced = Traced::new(std::io::Cursor::new(bytes));
+        let unattended = reads_unattended(&mut traced, len).unwrap();
+        (unattended, traced.reads)
+    };
+    let total = |reads: &[(u64, u64)]| reads.iter().map(|(from, to)| to - from).sum::<u64>();
+
+    let (unattended, every) = reads(unattended_transcript(MIB, 0, SDK_RECORD));
+    assert!(unattended, "no record shows a person");
+    assert_eq!(total(&every), 327_680, "256 KiB and 64 KiB");
+    assert_eq!(
+        every
+            .iter()
+            .filter(|(from, to)| *to > 262_144 && *from < 983_040)
+            .collect::<Vec<_>>(),
+        Vec::<&(u64, u64)>::new(),
+        "nothing between the two windows"
+    );
+
+    let (unattended, first) = reads(unattended_transcript(MIB, 0, TYPED_RECORD));
+    assert!(!unattended, "the first record shows a person");
+    assert!(
+        total(&first) <= 16_384,
+        "one settled record reads {} bytes",
+        total(&first)
+    );
+
+    let (unattended, head_end) = reads(unattended_transcript(
+        MIB,
+        262_144 - TYPED_RECORD.len(),
+        TYPED_RECORD,
+    ));
+    assert!(!unattended, "the head's last record shows a person");
+    assert_eq!(total(&head_end), 262_144, "the tail is never read");
+}
+
+/// A read that fails midway is an error, never the answer of the records read
+/// before it.
+#[test]
+fn a_transcript_that_stops_reading_midway_classifies_as_an_error() {
+    struct Failing;
+    impl Read for Failing {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("the disk went away"))
+        }
+    }
+    struct SeekableChain<R>(R);
+    impl<R: Read> Read for SeekableChain<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+    impl<R> Seek for SeekableChain<R> {
+        fn seek(&mut self, _: SeekFrom) -> std::io::Result<u64> {
+            Ok(0)
+        }
+    }
+    let head = [SDK_RECORD, b"\n"].concat();
+    let src = SeekableChain(head.as_slice().chain(Failing));
+    assert_eq!(
+        reads_unattended(src, 1024).unwrap_err().to_string(),
+        "the disk went away"
+    );
+}
+
 /// The machine timestamp the listing and the sessions API share.
 #[test]
 fn updated_iso_is_the_utc_machine_shape_and_clamps_pre_epoch() {

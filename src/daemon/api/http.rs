@@ -227,7 +227,7 @@ impl Request {
     }
 
     /// The value of `key`, when it was given one. Same deliberately unparsed
-    /// scan as [`flag`](Self::flag): the query string has two keys in total.
+    /// scan as [`flag`](Self::flag): no route takes more than three keys.
     pub(crate) fn param(&self, key: &str) -> Option<&str> {
         self.query
             .split('&')

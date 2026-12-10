@@ -5649,12 +5649,46 @@ fn status_serves_the_banked_resets_each_account_read() {
     assert_eq!(count("alpha"), 2, "alpha reached the route");
 }
 
-/// `SessionRow`'s additive `via`/`lacks`/`caps` stay optional: documented, but
-/// absent from `required`, so a generated client never types them as required.
+/// The session listing's `unattended` is documented as an optional boolean
+/// query parameter that says a page may come back short and what a client does
+/// then, and the row's field as a boolean.
 #[test]
-fn session_row_keeps_its_reach_fields_optional() {
+fn the_listing_documents_its_unattended_filter_and_the_short_page() {
+    let doc = openapi_document_bytes().expect("document serializes");
+    let value: serde_json::Value = serde_json::from_slice(&doc).expect("json");
+    let get = &value["paths"]["/api/v1/sessions"]["get"];
+    assert_eq!(
+        get["parameters"]
+            .as_array()
+            .expect("the listing documents parameters")
+            .iter()
+            .find(|parameter| parameter["name"] == "unattended"),
+        Some(&serde_json::json!({
+            "name": "unattended",
+            "in": "query",
+            "description": "`false` lists only chats, `true` only unattended runs (subagents, delegates, `claude -p` scripts); absent for every session. A filtered request examines at most 2000 transcripts, so a page can hold fewer rows than `limit`, or none: keep passing `next_before` as `before` until `next_before` is `null`",
+            "required": false,
+            "schema": {"type": "boolean"},
+        }))
+    );
+    assert_eq!(
+        get["responses"]["400"]["description"],
+        "a limit outside 1..=200, a before that no earlier page issued, or an unattended other than true or false (`bad_request`)"
+    );
+    assert_eq!(
+        served_schema("SessionRow")["properties"]["unattended"]["type"],
+        serde_json::json!("boolean"),
+        "the row's field"
+    );
+}
+
+/// `SessionRow`'s additive `via`/`lacks`/`caps`/`unattended` stay optional:
+/// documented, but absent from `required`, so a generated client never types
+/// them as required.
+#[test]
+fn session_row_keeps_its_additive_fields_optional() {
     let required = served_required("SessionRow");
-    for additive in ["via", "lacks", "caps"] {
+    for additive in ["via", "lacks", "caps", "unattended"] {
         assert!(
             documents("SessionRow", additive),
             "SessionRow documents {additive}"

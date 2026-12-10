@@ -207,6 +207,7 @@ fn the_listing_pages_newest_first_across_both_stores_with_a_round_trip_cursor() 
                 "via": [],
                 "lacks": [],
                 "caps": [],
+                "unattended": false,
             }],
             "next_before": null,
         })
@@ -433,6 +434,391 @@ fn a_bad_cursor_or_limit_is_400() {
         ok.status, 200,
         "the bounds are inclusive and the cursor shape is accepted"
     );
+}
+
+/// One transcript record: a user line plus `fields` at its top level.
+fn record(fields: serde_json::Value) -> String {
+    let mut record =
+        serde_json::json!({"cwd": "/w/app", "message": {"role": "user", "content": "go"}});
+    let serde_json::Value::Object(fields) = fields else {
+        panic!("{fields} is no object of fields");
+    };
+    for (key, value) in fields {
+        record[key] = value;
+    }
+    record.to_string()
+}
+
+fn sdk_record() -> String {
+    record(serde_json::json!({"entrypoint": "sdk-cli", "promptSource": "sdk"}))
+}
+
+fn desk_record() -> String {
+    record(serde_json::json!({"entrypoint": "cli", "promptSource": "typed"}))
+}
+
+/// A transcript nested under a session's own directory in the global store.
+fn nested_session(sb: &HomeSandbox, rel: &str, lines: &[String], mtime_secs: u64) {
+    let path = sb
+        .home()
+        .join(format!(".claude/projects/-w-app/s-parent/{rel}.jsonl"));
+    write_lines(&path, lines);
+    set_mtime(
+        &path,
+        SystemTime::UNIX_EPOCH + Duration::from_secs(mtime_secs),
+    );
+}
+
+/// `GET /api/v1/sessions?<query>` as the paired control device, its 200 body.
+fn listing(ctx: &ApiContext, query: &str) -> serde_json::Value {
+    let resp = call(
+        ctx,
+        &req("GET", &format!("/api/v1/sessions?{query}"), Some(TOKEN), ""),
+    );
+    assert_eq!(resp.status, 200, "{query}");
+    body_json(&resp)
+}
+
+/// A listing's `(id, unattended)` rows in order.
+fn kinds(listing: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
+    listing["sessions"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| {
+            let id = row["id"].as_str().expect("id").to_string();
+            (id, row["unattended"].clone())
+        })
+        .collect()
+}
+
+fn ids(listing: &serde_json::Value) -> Vec<String> {
+    kinds(listing).into_iter().map(|(id, _)| id).collect()
+}
+
+/// Every id the listing yields when `next_before` is followed to its `null`,
+/// `query` naming the filter and the page size.
+fn followed(ctx: &ApiContext, query: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    let mut before = String::new();
+    for _ in 0..100 {
+        let page = listing(ctx, &format!("{query}{before}"));
+        seen.extend(ids(&page));
+        match page["next_before"].as_str() {
+            Some(cursor) => before = format!("&before={cursor}"),
+            None => return seen,
+        }
+    }
+    panic!("{query} never reached a null next_before: {seen:?}");
+}
+
+/// What tells a chat from an unattended run, one transcript a case: an `sdk-`
+/// entrypoint without any sign of a person, each sign alone, the same words
+/// quoted instead of recorded, every nested transcript, and the transcripts
+/// that say nothing. The two filters split the listing on it, in its order.
+#[test]
+fn a_row_says_whether_its_run_was_unattended_and_each_filter_keeps_one_kind() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sb = HomeSandbox::new();
+    let ctx = ctx();
+    let field = |key: &str, value: &str| record(serde_json::json!({key: value}));
+    let quoting = record(serde_json::json!({
+        "entrypoint": "sdk-cli",
+        "message": {"role": "user", "content": r#"{"promptSource":"typed","sessionKind":"bg"}"#},
+        "toolUseResult": {"promptSource": "typed", "sessionKind": "bg", "entrypoint": "cli"},
+    }));
+    // Newest first, as the listing orders them.
+    let top_level: [(&str, Vec<String>, bool); 18] = [
+        ("s-sdk-cli", vec![sdk_record(), sdk_record()], true),
+        ("s-sdk-py", vec![field("entrypoint", "sdk-py")], true),
+        (
+            "s-late-sdk",
+            vec![user_line("x", "/w", "hi"), sdk_record()],
+            true,
+        ),
+        ("s-quoting", vec![sdk_record(), quoting.clone()], true),
+        ("s-quoting-first", vec![quoting], true),
+        (
+            "s-other-source",
+            vec![sdk_record(), field("promptSource", "system")],
+            true,
+        ),
+        (
+            "s-other-kind",
+            vec![sdk_record(), field("sessionKind", "interactive")],
+            true,
+        ),
+        (
+            "s-torn-desk",
+            vec![sdk_record(), desk_record()[1..].to_string()],
+            true,
+        ),
+        ("s-desk", vec![desk_record()], false),
+        (
+            "s-sdk-then-cli",
+            vec![sdk_record(), field("entrypoint", "cli")],
+            false,
+        ),
+        (
+            "s-cli-then-sdk",
+            vec![field("entrypoint", "cli"), sdk_record()],
+            false,
+        ),
+        (
+            "s-typed",
+            vec![sdk_record(), field("promptSource", "typed")],
+            false,
+        ),
+        (
+            "s-bg",
+            vec![sdk_record(), field("sessionKind", "bg")],
+            false,
+        ),
+        (
+            "s-typed-first",
+            vec![r#"{"promptSource" : "typed", "entrypoint" : "sdk-cli"}"#.to_string()],
+            false,
+        ),
+        (
+            "s-near-sdk",
+            vec![sdk_record(), field("entrypoint", "sdk")],
+            false,
+        ),
+        ("s-unnamed", vec![user_line("s-unnamed", "/w", "hi")], false),
+        (
+            "s-garbage",
+            vec![
+                "not json".to_string(),
+                r#"{"entrypoint":"sdk-cli","#.to_string(),
+            ],
+            false,
+        ),
+        ("s-empty", Vec::new(), false),
+    ];
+    let mut expected = Vec::new();
+    for ((id, lines, unattended), mtime) in top_level.iter().zip((1_000..2_000).rev()) {
+        global_session(&sb, id, lines, mtime);
+        expected.push(((*id).to_string(), serde_json::json!(unattended)));
+    }
+    let denied = global_session(&sb, "s-unreadable", &[sdk_record()], 900);
+    nested_session(&sb, "subagents/agent-a1", &[desk_record()], 800);
+    nested_session(
+        &sb,
+        "subagents/workflows/wf_1/agent-b2",
+        &[desk_record()],
+        700,
+    );
+    nested_session(&sb, "subagents/agent-silent", &[], 600);
+    let lock = live_isolated_session(&sb, "iso", "s-iso-sdk", &[sdk_record()], 500);
+    for (id, unattended) in [
+        ("s-unreadable", false),
+        ("agent-a1", true),
+        ("agent-b2", true),
+        ("agent-silent", true),
+        ("s-iso-sdk", true),
+    ] {
+        expected.push((id.to_string(), serde_json::json!(unattended)));
+    }
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(&denied).is_ok() {
+        eprintln!("SKIPPING s-unreadable: this process opens a mode-0 file");
+        fs::set_permissions(&denied, fs::Permissions::from_mode(0o600)).unwrap();
+        write_lines(&denied, &[]);
+        set_mtime(&denied, SystemTime::UNIX_EPOCH + Duration::from_mins(15));
+    }
+
+    let every = kinds(&listing(&ctx, "limit=200"));
+    let chats = kinds(&listing(&ctx, "limit=200&unattended=false"));
+    let runs = kinds(&listing(&ctx, "limit=200&unattended=true"));
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o600)).unwrap();
+    drop(lock);
+
+    assert_eq!(every, expected);
+    let only = |kind: bool| -> Vec<(String, serde_json::Value)> {
+        expected
+            .iter()
+            .filter(|(_, unattended)| *unattended == serde_json::json!(kind))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(chats, only(false));
+    assert_eq!(runs, only(true));
+}
+
+/// Following `next_before` to its `null` yields each session of the kind once
+/// and in the listing's order, whatever the page size: across equal mtimes,
+/// both stores and nested transcripts. A cursor is a place in the listing, so
+/// one any page issued carries on under any other filter.
+#[test]
+fn following_the_cursor_yields_each_session_once_under_any_filter() {
+    let sb = HomeSandbox::new();
+    let ctx = ctx();
+    global_session(&sb, "s-a", &[sdk_record()], 3_000);
+    global_session(&sb, "s-b", &[desk_record()], 2_000);
+    global_session(&sb, "s-c", &[sdk_record()], 2_000);
+    let chat = live_isolated_session(&sb, "iso", "s-d", &[desk_record()], 2_000);
+    global_session(&sb, "s-e", &[desk_record()], 2_000);
+    let run = live_isolated_session(&sb, "other", "s-f", &[sdk_record()], 2_000);
+    nested_session(&sb, "subagents/agent-g", &[desk_record()], 1_500);
+    global_session(&sb, "s-h", &[desk_record()], 1_000);
+    global_session(&sb, "s-i", &[sdk_record()], 500);
+
+    let every = [
+        "s-a", "s-b", "s-c", "s-d", "s-e", "s-f", "agent-g", "s-h", "s-i",
+    ];
+    let chats = ["s-b", "s-d", "s-e", "s-h"];
+    let runs = ["s-a", "s-c", "s-f", "agent-g", "s-i"];
+    for limit in 1..=10 {
+        let limit = format!("limit={limit}");
+        assert_eq!(followed(&ctx, &limit), every, "{limit}");
+        assert_eq!(
+            followed(&ctx, &format!("{limit}&unattended=false")),
+            chats,
+            "{limit}"
+        );
+        assert_eq!(
+            followed(&ctx, &format!("{limit}&unattended=true")),
+            runs,
+            "{limit}"
+        );
+    }
+
+    // Each page below ends at `s-c` or `s-d`; the next one starts right after.
+    for (issuer, reader, rest) in [
+        ("limit=3", "unattended=false", vec!["s-d", "s-e", "s-h"]),
+        (
+            "limit=2&unattended=true",
+            "limit=50",
+            vec!["s-d", "s-e", "s-f", "agent-g", "s-h", "s-i"],
+        ),
+        (
+            "limit=2&unattended=false",
+            "unattended=true",
+            vec!["s-f", "agent-g", "s-i"],
+        ),
+    ] {
+        let page = listing(&ctx, issuer);
+        let cursor = page["next_before"].as_str().expect("more sessions follow");
+        assert_eq!(
+            ids(&listing(&ctx, &format!("{reader}&before={cursor}"))),
+            rest,
+            "{issuer} then {reader}"
+        );
+    }
+    drop((chat, run));
+}
+
+/// A filtered request examines 2,000 transcripts and no more: past that bound
+/// it answers what it found with a cursor right after the last one it
+/// examined, and `null` is for an index with nothing left. A nested transcript
+/// counts and is never opened.
+#[test]
+fn a_filtered_page_stops_after_2000_transcripts_and_resumes_after_them() {
+    let sb = HomeSandbox::new();
+    let ctx = ctx();
+    for n in 0..1_990u64 {
+        global_session(&sb, &format!("s-{n:04}"), &[sdk_record()], 100_000 - n);
+    }
+    for n in 1_990..2_000u64 {
+        nested_session(
+            &sb,
+            &format!("subagents/agent-{n}"),
+            &[desk_record()],
+            100_000 - n,
+        );
+    }
+    crate::sessions::reset_transcript_opens();
+    let whole = listing(&ctx, "unattended=false");
+    assert_eq!(
+        (ids(&whole), &whole["next_before"]),
+        (Vec::new(), &serde_json::Value::Null),
+        "2,000 transcripts are one request's worth"
+    );
+    assert_eq!(
+        crate::sessions::transcript_opens(),
+        1_990,
+        "each top-level transcript opens once, a nested one never"
+    );
+
+    global_session(&sb, "s-next", &[desk_record()], 90_000);
+    global_session(&sb, "s-last", &[sdk_record()], 80_000);
+    crate::sessions::reset_transcript_opens();
+    let bounded = listing(&ctx, "unattended=false");
+    assert_eq!(
+        ids(&bounded),
+        Vec::<String>::new(),
+        "the chat lies past the bound"
+    );
+    // base64url of `98001000000000:agent-1999`, the 2,000th transcript's
+    // mtime in nanoseconds and its id.
+    assert_eq!(
+        bounded["next_before"],
+        serde_json::json!("OTgwMDEwMDAwMDAwMDA6YWdlbnQtMTk5OQ"),
+        "the cursor of the last transcript examined"
+    );
+    assert_eq!(
+        crate::sessions::transcript_opens(),
+        1_990,
+        "nothing past the bound opens"
+    );
+    let rest = listing(
+        &ctx,
+        "unattended=false&before=OTgwMDEwMDAwMDAwMDA6YWdlbnQtMTk5OQ",
+    );
+    assert_eq!(ids(&rest), ["s-next"]);
+    assert_eq!(rest["next_before"], serde_json::Value::Null);
+
+    // Rows found before the bound still come back, on a short page.
+    global_session(&sb, "s-first", &[desk_record()], 200_000);
+    let short = listing(&ctx, "unattended=false&limit=2");
+    assert_eq!(ids(&short), ["s-first"]);
+    assert!(short["next_before"].is_string(), "more is left to examine");
+    assert_eq!(
+        followed(&ctx, "unattended=false&limit=2"),
+        ["s-first", "s-next"]
+    );
+}
+
+/// A listing without the parameter opens its page's transcripts alone, three
+/// times a row: the head, the tail and the kind.
+#[test]
+fn an_unfiltered_page_opens_only_its_own_transcripts() {
+    let sb = HomeSandbox::new();
+    let ctx = ctx();
+    for n in 0..5u64 {
+        global_session(&sb, &format!("s-{n}"), &[sdk_record()], 5_000 - n);
+    }
+    crate::sessions::reset_transcript_opens();
+    let page = listing(&ctx, "limit=2");
+    assert_eq!(ids(&page), ["s-0", "s-1"]);
+    assert_eq!(crate::sessions::transcript_opens(), 6);
+}
+
+/// `unattended` is `true` or `false` and nothing near either.
+#[test]
+fn an_unattended_value_other_than_true_or_false_is_400() {
+    let _sb = HomeSandbox::new();
+    let ctx = ctx();
+    for value in ["", "1", "0", "True", "FALSE", "yes", "true%20", "null"] {
+        let resp = call(
+            &ctx,
+            &req(
+                "GET",
+                &format!("/api/v1/sessions?unattended={value}"),
+                Some(TOKEN),
+                "",
+            ),
+        );
+        assert_eq!(
+            (resp.status, body_json(&resp)),
+            (
+                400,
+                serde_json::json!({"ok": false, "error": "bad_request"})
+            ),
+            "{value:?}"
+        );
+    }
 }
 
 /// The captured transcript paged in two: the newest four records, then the

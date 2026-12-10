@@ -1,13 +1,18 @@
 //! `GET /api/v1/sessions` and `GET /api/v1/sessions/{id}` — the Claude Code
 //! transcript index a page at a time, and one transcript's records verbatim.
 //!
-//! Both read the stores `clauth sessions` browses through [`crate::sessions`]
-//! and pay only for the rows they return: the listing walks filenames and
-//! mtimes, cuts its page, then previews those rows alone; the history page
-//! walks one transcript's lines backward from a byte cursor. clauth owns no
-//! transcript-turn parser: a record is one JSONL line parsed as a JSON object
-//! and handed over as it was written, so a Claude Code record change never
-//! needs a clauth release, and the clients hand-model what they render.
+//! Both read the stores `clauth sessions` browses through [`crate::sessions`].
+//! The listing walks filenames and mtimes, then goes down them newest first
+//! until its page is full, previewing the rows it returns and nothing else.
+//! Without a filter those rows are all it opens. `?unattended=` drops the
+//! sessions of the other kind, so such a page also reads the first and last
+//! records of each top-level transcript it passes over, at most
+//! [`LISTING_EXAMINED_MAX`] a request; past that it answers a short page whose
+//! cursor carries on. The history page walks one transcript's lines backward
+//! from a byte cursor and pays only for the records it returns. clauth owns no
+//! transcript-turn parser: a history record is one JSONL line parsed as a JSON
+//! object and handed over as it was written, so a Claude Code record change
+//! never needs a clauth release, and the clients hand-model what they render.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -24,6 +29,10 @@ use crate::sessions::{Labels, PAGE_MAX_BYTES, SessionInfo, SessionSource, Walked
 
 const LISTING_LIMIT_DEFAULT: usize = 50;
 const LISTING_LIMIT_MAX: usize = 200;
+/// Transcripts one listing request examines at most. It binds a filtered
+/// listing alone, whose rows can lie any distance apart: an unfiltered one
+/// keeps every transcript it examines, so it stops at its `limit`.
+const LISTING_EXAMINED_MAX: usize = 2_000;
 const HISTORY_LIMIT_DEFAULT: usize = 100;
 const HISTORY_LIMIT_MAX: usize = 500;
 
@@ -38,14 +47,17 @@ pub(crate) struct SessionsBody {
     ok: bool,
     /// Newest first: `updated` descending, then `id` ascending.
     sessions: Vec<SessionRow>,
-    /// The `before` of the next page, `null` when this page ends the index.
+    /// The `before` of the next page, `null` only when this page ends the
+    /// index. With `unattended` set it can follow a page shorter than `limit`,
+    /// an empty one included: more sessions may lie behind it.
     #[schema(required = true)]
     next_before: Option<String>,
 }
 
 /// One row of the transcript index: the fields `clauth sessions --json`
-/// emits minus its `tokens`/`cost`, plus the session's name, git branch and
-/// the store the transcript lives in.
+/// emits minus its `tokens`/`cost`, plus the session's name, git branch, the
+/// store the transcript lives in, how a command reaches it and whether it is
+/// an unattended run.
 #[derive(Serialize, ToSchema)]
 pub(crate) struct SessionRow {
     /// The transcript filename stem, the id `GET /api/v1/sessions/{id}` pages.
@@ -96,10 +108,22 @@ pub(crate) struct SessionRow {
     /// both declared.
     #[schema(required = false)]
     caps: Vec<String>,
+    /// `true` for a run nobody talks to: a subagent's transcript, or a session
+    /// an SDK or `claude -p` started that shows no sign of a person in its
+    /// first 256 KiB or last 64 KiB. `false` for a chat, a background session
+    /// included, and for a transcript that does not say. Absent from a daemon
+    /// older than the field.
+    #[schema(required = false)]
+    unattended: bool,
 }
 
 impl SessionRow {
-    fn new(info: SessionInfo, labels: Labels, Reach { via, lacks, caps }: Reach) -> Self {
+    fn new(
+        info: SessionInfo,
+        labels: Labels,
+        unattended: bool,
+        Reach { via, lacks, caps }: Reach,
+    ) -> Self {
         Self {
             id: info.id,
             last_ran_profile: info.last_ran_profile,
@@ -116,6 +140,7 @@ impl SessionRow {
             via,
             lacks,
             caps,
+            unattended,
         }
     }
 }
@@ -154,9 +179,10 @@ pub(crate) struct HistoryRecord {
     record: serde_json::Value,
 }
 
-/// The listing cursor: the last row's `(updated, id)`, base64url-encoded so it
-/// survives whatever query encoding a client applies. Opaque to clients by
-/// contract.
+/// The listing cursor: the `(updated, id)` of the last transcript the page
+/// examined (its last row, unless a filter dropped later ones), base64url-encoded
+/// so it survives whatever query encoding a client applies. It names a place in
+/// the index and no filter, so it works with any. Opaque to clients by contract.
 struct Cursor {
     updated: SystemTime,
     id: String,
@@ -213,20 +239,23 @@ fn limit_param(req: &Request, default: usize, max: usize) -> Option<usize> {
 
 /// `GET /api/v1/sessions` — a page of the transcript index, newest first.
 ///
-/// The walk lists every transcript from filenames and mtimes alone, the cursor
-/// and limit cut the page, and only the rows on it are previewed (a bounded
-/// head and tail read each) and stamped with their owner — so the whole-store
-/// index `clauth sessions` builds is never paid per request.
+/// The walk lists every transcript from filenames and mtimes alone. The page
+/// goes down them from the cursor until it holds `limit` rows or has examined
+/// [`LISTING_EXAMINED_MAX`], reading each one's kind
+/// ([`Walked::is_unattended`]), and only the rows it keeps are previewed (a
+/// bounded head and tail read each) and stamped with their owner — so the
+/// whole-store index `clauth sessions` builds is never paid per request.
 #[utoipa::path(
     get,
     path = "/api/v1/sessions",
     params(
         ("limit" = Option<u32>, Query, description = "rows per page, 1..=200 (default 50)", minimum = 1, maximum = 200),
-        ("before" = Option<String>, Query, description = "the `next_before` of an earlier page; absent for the newest page")
+        ("before" = Option<String>, Query, description = "the `next_before` of an earlier page, whatever its `unattended`; absent for the newest page"),
+        ("unattended" = Option<bool>, Query, description = "`false` lists only chats, `true` only unattended runs (subagents, delegates, `claude -p` scripts); absent for every session. A filtered request examines at most 2000 transcripts, so a page can hold fewer rows than `limit`, or none: keep passing `next_before` as `before` until `next_before` is `null`")
     ),
     responses(
-        (status = 200, description = "a page of the Claude Code transcript index across the shared store and every live isolated store, newest first, previews redacted like `clauth sessions --json`; each row also carries its `via`/`lacks` reach and the `caps` its live mod declared, its `title` and `git_branch` (both `null` when the tail window holds none), at the cost of one `herdr pane list` at 2 s per request", body = SessionsBody),
-        (status = 400, description = "a limit outside 1..=200, or a before that no earlier page issued (`bad_request`)", body = ErrorBody),
+        (status = 200, description = "a page of the Claude Code transcript index across the shared store and every live isolated store, newest first, previews redacted like `clauth sessions --json`; each row also carries its `via`/`lacks` reach and the `caps` its live mod declared, its `title` and `git_branch` (both `null` when the tail window holds none) and whether it is an `unattended` run, at the cost of one `herdr pane list` at 2 s per request; with `unattended` set, a page shorter than `limit` or empty ends the index only when `next_before` is `null`", body = SessionsBody),
+        (status = 400, description = "a limit outside 1..=200, a before that no earlier page issued, or an unattended other than true or false (`bad_request`)", body = ErrorBody),
         (status = 401, description = "no bearer, or one matching no paired device (`unauthorized`)", body = ErrorBody),
         (status = 403, description = "a page's origin outside the app_origins list (`origin_not_allowed`); a device paired by a newer clauth with a tier this one does not know (`device_tier_unknown`)", body = ErrorBody),
         (status = 500, description = "the device list does not read (`internal`)", body = ErrorBody)
@@ -244,6 +273,12 @@ pub(crate) fn sessions(ctx: &ApiContext, req: &Request, _: &Caller<'_>) -> Respo
             None => return Response::error(400, "bad_request"),
         },
     };
+    let wanted = match req.param("unattended") {
+        None => None,
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        Some(_) => return Response::error(400, "bad_request"),
+    };
 
     let mut rows: Vec<Walked> = crate::sessions::walk()
         .into_iter()
@@ -254,20 +289,24 @@ pub(crate) fn sessions(ctx: &ApiContext, req: &Request, _: &Caller<'_>) -> Respo
         })
         .collect();
     rows.sort_by(|a, b| newest_first(a.sort_key(), b.sort_key()));
-    let more = rows.len() > limit;
-    rows.truncate(limit);
 
-    let mut page: Vec<(SessionInfo, Labels)> = rows
-        .into_iter()
-        .map(crate::sessions::preview_labelled)
-        .collect();
-    crate::sessions::annotate_owners_of(page.iter_mut().map(|(info, _)| info));
-    let next_before = if more {
-        page.last()
-            .map(|(last, _)| Cursor::encode(last.updated, &last.id))
-    } else {
-        None
-    };
+    let mut rows = rows.into_iter();
+    let mut page: Vec<(SessionInfo, Labels, bool)> = Vec::new();
+    let mut last_examined = None;
+    for row in rows.by_ref().take(LISTING_EXAMINED_MAX) {
+        last_examined = Some(Cursor::encode(row.updated, &row.id));
+        let unattended = row.is_unattended();
+        if wanted.is_some_and(|wanted| wanted != unattended) {
+            continue;
+        }
+        let (info, labels) = crate::sessions::preview_labelled(row);
+        page.push((info, labels, unattended));
+        if page.len() == limit {
+            break;
+        }
+    }
+    let next_before = last_examined.filter(|_| !rows.as_slice().is_empty());
+    crate::sessions::annotate_owners_of(page.iter_mut().map(|(info, ..)| info));
     // The reach inputs, each at most one bounded call per listing: the bridge's
     // live instances, and one `herdr pane list` through the seam.
     let mod_sessions = mod_sessions(ctx);
@@ -278,9 +317,9 @@ pub(crate) fn sessions(ctx: &ApiContext, req: &Request, _: &Caller<'_>) -> Respo
             ok: true,
             sessions: page
                 .into_iter()
-                .map(|(info, labels)| {
+                .map(|(info, labels, unattended)| {
                     let reach = reach(&mod_sessions, &pane_ids, &info.id);
-                    SessionRow::new(info, labels, reach)
+                    SessionRow::new(info, labels, unattended, reach)
                 })
                 .collect(),
             next_before,
