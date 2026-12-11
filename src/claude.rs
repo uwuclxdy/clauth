@@ -8923,6 +8923,8 @@ fn build_settings(
 
     // The env carrier, `""` when unset: an empty value is no value, so a
     // running session falls back to a level set with `/effort`, else the
+    // `--effort` it was launched with (profiles.toml's `start_effort`; CC
+    // 2.1.337 returns to it once the carrier is `""` again), else the
     // per-model level its own settings held for the model when it started,
     // else the model default; removing the key leaves it on the old value (CC
     // 2.1.317 re-reads only this carrier). An account-wide effort rides it.

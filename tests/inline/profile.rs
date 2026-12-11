@@ -5393,6 +5393,69 @@ fn app_state_bell_command_round_trips_through_a_save() {
     );
 }
 
+/// `start_effort` is a hand-edited key: a save writes it back and a reload
+/// reads it, while a state that never set it renders no `start_effort` line,
+/// so an untouched profiles.toml stays as it was.
+#[test]
+fn app_state_start_effort_round_trips_through_a_save() {
+    let _home = HomeSandbox::new();
+    save_app_state(&AppState {
+        start_effort: Some("max".to_string()),
+        ..AppState::default()
+    })
+    .expect("save state with a start effort");
+    assert_eq!(
+        load_app_state().expect("reload").start_effort.as_deref(),
+        Some("max")
+    );
+    let rendered = toml::to_string_pretty(&AppState::default()).expect("render the default");
+    assert!(!rendered.contains("start_effort"), "{rendered}");
+}
+
+/// The start effort is one of `START_LEVELS` after trimming, handed back as
+/// the constant so a launch's argv never carries the operator's text. Every
+/// other hand edit reads as unset: blank, another letter case, a Claude Code
+/// mode, a sentinel, the carrier's `med`, a token budget, an option.
+#[test]
+fn the_start_effort_reads_only_a_level() {
+    let read = |value: Option<&str>| {
+        AppState {
+            start_effort: value.map(str::to_string),
+            ..AppState::default()
+        }
+        .start_effort()
+    };
+    for level in crate::model_effort::START_LEVELS {
+        assert_eq!(read(Some(level)), Some(level), "{level}");
+    }
+    assert_eq!(read(Some(" max ")), Some("max"));
+    for value in [
+        None,
+        Some(""),
+        Some("  "),
+        Some("MAX"),
+        Some("ultracode"),
+        Some("auto"),
+        Some("med"),
+        Some("32000"),
+        Some("--model"),
+    ] {
+        assert_eq!(read(value), None, "{value:?}");
+    }
+}
+
+/// `start_effort` is a string: a number fails the parse, the way a wrong type
+/// fails every modelled profiles.toml key, so it never reads as a level.
+#[test]
+fn a_non_string_start_effort_fails_the_load() {
+    let err = toml::from_str::<AppState>("profiles = []\nstart_effort = 5\n")
+        .expect_err("a number is no start effort");
+    assert_eq!(
+        err.message(),
+        "invalid type: integer `5`, expected a string"
+    );
+}
+
 // ── the refresh chain's stage, from the loader's side ────────────────────────
 
 use crate::testutil::hold_state_flock;

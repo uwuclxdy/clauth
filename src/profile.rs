@@ -1481,6 +1481,15 @@ pub(crate) struct AppState {
     /// and no API route writes a program to run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) bell_command: Option<String>,
+    /// The reasoning effort a session clauth launches starts at when its
+    /// account sets none of its own, passed to `claude` as `--effort` so
+    /// `/effort` still changes it ([`crate::model_effort::launch_effort`]).
+    /// `None` = no flag, so an untouched profiles.toml launches exactly as
+    /// before the key existed. Only a hand edit of profiles.toml sets it: no
+    /// TUI row and no API route writes it. Read through
+    /// [`AppState::start_effort`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) start_effort: Option<String>,
     /// Opt-in master switch for spending real money: when on, the auto-switch
     /// chain may pick a member whose subscription windows are spent but whose
     /// account still has pay-as-you-go budget, bounded by that member's
@@ -1838,6 +1847,18 @@ impl AppState {
         self.context_nudge_threshold_tokens
             .filter(|v| (MIN_CONTEXT_NUDGE_TOKENS..=MAX_CONTEXT_NUDGE_TOKENS).contains(v))
     }
+
+    /// The effective start effort: a [`crate::model_effort::START_LEVELS`]
+    /// value after trimming, returned as that constant so argv never carries
+    /// operator text. Any other hand edit reads as unset, the fail-safe of
+    /// [`AppState::context_nudge_threshold_tokens`]; a launch logs it once
+    /// ([`crate::model_effort::launch_effort`]).
+    pub(crate) fn start_effort(&self) -> Option<&'static str> {
+        let value = self.start_effort.as_deref()?.trim();
+        crate::model_effort::START_LEVELS
+            .into_iter()
+            .find(|level| *level == value)
+    }
 }
 
 fn default_show_estimates() -> bool {
@@ -1974,6 +1995,7 @@ impl Default for AppState {
             burn_aware_switching: false,
             walk_order: None,
             bell_command: None,
+            start_effort: None,
             spend_budget_switching: false,
             switch_off_when_budget_spent: default_switch_off_when_budget_spent(),
             preemptive_rotation: default_preemptive_rotation(),

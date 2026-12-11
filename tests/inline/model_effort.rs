@@ -1681,3 +1681,123 @@ fn the_carrier_and_the_row_agree_on_every_selected_model_input() {
         }
     }
 }
+
+/// `start_effort` takes the per-model levels plus `max`, so a level Claude
+/// Code adds to [`LEVELS`] reds here until `START_LEVELS` takes it too.
+#[test]
+fn start_levels_are_the_per_model_levels_and_max() {
+    assert_eq!(START_LEVELS[..LEVELS.len()], LEVELS);
+    assert_eq!(START_LEVELS[LEVELS.len()..], ["max"]);
+}
+
+/// [`launch_effort`] starts an account at profiles.toml's level only while it
+/// sets no effort of its own, read the way the Setup row reads it: an `effort`
+/// Claude Code drops under a selected model (`ultracode`) shows nothing, so
+/// that account starts at the key's level. An effort the account sets, per
+/// model, account-wide or in `[env]`, launches as before the key existed.
+#[test]
+fn the_launch_effort_starts_only_an_account_that_sets_no_effort() {
+    let state = AppState {
+        start_effort: Some("max".to_string()),
+        ..AppState::default()
+    };
+    let with_env = |value: &str| {
+        let mut p = profile("p", None, None, &[]);
+        p.env
+            .insert("CLAUDE_CODE_EFFORT_LEVEL".to_string(), value.to_string());
+        p
+    };
+    let starts = [
+        ("nothing set", profile("p", None, None, &[])),
+        ("a blank effort", profile("p", None, Some("  "), &[])),
+        ("an empty [env] carrier", with_env("")),
+        (
+            "an effort Claude Code drops under a selected model",
+            profile("p", Some("opus"), Some("ultracode"), &[]),
+        ),
+    ];
+    for (case, p) in starts {
+        assert_eq!(launch_effort(&state, &p, &[]), Some("max"), "{case}");
+    }
+    let keeps = [
+        (
+            "an account-wide effort",
+            profile("p", None, Some("medium"), &[]),
+        ),
+        (
+            "a selected model's level",
+            profile("p", Some("opus"), Some("high"), &[]),
+        ),
+        (
+            "a [model_effort] entry",
+            profile("p", None, None, &[("sonnet", "high")]),
+        ),
+        ("an [env] level", with_env("high")),
+        ("an [env] sentinel", with_env("auto")),
+    ];
+    for (case, p) in keeps {
+        assert_eq!(launch_effort(&state, &p, &[]), None, "{case}");
+    }
+    assert_eq!(
+        launch_effort(&AppState::default(), &profile("p", None, None, &[]), &[]),
+        None,
+        "the key unset"
+    );
+}
+
+/// The caller's own `--effort` before `--`, in either spelling, takes the
+/// start effort's place, so argv never carries two. One after `--` is prompt
+/// text, and a longer flag that only opens with `--effort` is another flag.
+#[test]
+fn a_callers_own_effort_takes_the_start_efforts_place() {
+    let state = AppState {
+        start_effort: Some("max".to_string()),
+        ..AppState::default()
+    };
+    let p = profile("p", None, None, &[]);
+    let args = |words: &[&str]| words.iter().map(|w| (*w).to_string()).collect::<Vec<_>>();
+    for words in [
+        &["--effort", "low"][..],
+        &["--effort=low"],
+        &["--verbose", "--effort", "low"],
+    ] {
+        assert_eq!(launch_effort(&state, &p, &args(words)), None, "{words:?}");
+    }
+    for words in [&["--", "--effort"][..], &["--effortless"]] {
+        assert_eq!(
+            launch_effort(&state, &p, &args(words)),
+            Some("max"),
+            "{words:?}"
+        );
+    }
+}
+
+/// A start effort that is no level reads as unset, and a launch logs it once
+/// per value and process, the way `[model_effort]` logs an entry Claude Code
+/// would drop: the file, the key, the value and what it takes. A level, padded
+/// or not, logs nothing.
+#[test]
+fn a_start_effort_that_is_no_level_is_logged_once_and_starts_nothing() {
+    let logs = crate::logline::LogLines::new();
+    let _capture = logs.capture_here();
+    let p = profile("p", None, None, &[]);
+    for level in ["max", " max "] {
+        let state = AppState {
+            start_effort: Some(level.to_string()),
+            ..AppState::default()
+        };
+        assert_eq!(launch_effort(&state, &p, &[]), Some("max"), "{level:?}");
+    }
+    let state = AppState {
+        start_effort: Some("Maximum".to_string()),
+        ..AppState::default()
+    };
+    assert_eq!(launch_effort(&state, &p, &[]), None);
+    assert_eq!(launch_effort(&state, &p, &[]), None);
+    assert_eq!(
+        logs.snapshot(),
+        [
+            "clauth: profiles.toml: start_effort \"Maximum\" skipped: it takes only low, medium, high, xhigh, max"
+        ]
+    );
+}

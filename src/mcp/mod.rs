@@ -5016,6 +5016,13 @@ fn run_delegate(opts: DelegateOpts<'_>) -> std::result::Result<serde_json::Value
     if let Some(mode) = opts.permission_mode {
         command.args(["--permission-mode", mode]);
     }
+    // profiles.toml's start effort, unless `args` name the caller's own
+    // ([`crate::model_effort::launch_effort`]). No word gate: argv opens with
+    // `-p`, so no word of `args` is read as a subcommand.
+    if let Some(level) = crate::model_effort::launch_effort(&config.state, target, &opts.extra_args)
+    {
+        command.args(["--effort", level]);
+    }
     if let Some(id) = opts.resume {
         // One word, so an id starting with `-` is never read as an option
         // (claude's own launches pass `--resume=<id>` the same way).
