@@ -240,6 +240,9 @@ struct Snap {
     per_model_effort: bool,
     invalid_effort_entry: bool,
     has_model_effort: bool,
+    /// profiles.toml's start effort ([`crate::profile::AppState::start_effort`]):
+    /// the level a launch on an account that sets no effort starts at.
+    start_effort: Option<&'static str>,
     opus: String,
     sonnet: String,
     haiku: String,
@@ -434,6 +437,7 @@ impl Snap {
             per_model_effort: false,
             invalid_effort_entry: false,
             has_model_effort: false,
+            start_effort: None,
             opus: String::new(),
             sonnet: String::new(),
             haiku: String::new(),
@@ -536,6 +540,7 @@ fn build_snap(app: &App, readings: &ReadingsSnapshot, with_text: bool) -> Snap {
         SetupSelection::Item(MainItemKind::Profile(i)) => i,
         _ => {
             let mut snap = Snap::blank("+ new account");
+            snap.start_effort = cfg.state.start_effort();
             let stash = new_draft.and_then(|d| d.captured_login.as_ref());
             // Mirror commit_new_account's consume rule: a typed base url flips the
             // form to API mode and the mint will be discarded, so no stale ✓. The
@@ -594,6 +599,7 @@ fn build_snap(app: &App, readings: &ReadingsSnapshot, with_text: bool) -> Snap {
                 per_model_effort: crate::model_effort::selected_model(&p.models).is_some(),
                 invalid_effort_entry: crate::model_effort::invalid_selected_entry(p),
                 has_model_effort: !p.model_effort.is_empty(),
+                start_effort: cfg.state.start_effort(),
                 opus: text(&p.models.opus),
                 sonnet: text(&p.models.sonnet),
                 haiku: text(&p.models.haiku),
@@ -1467,6 +1473,13 @@ fn row_hint(row: ConfigRow, snap: &Snap, value: &str) -> Option<String> {
                 .any(|(key, value)| key == "CLAUDE_CODE_EFFORT_LEVEL" && !value.is_empty()) =>
         {
             "CLAUDE_CODE_EFFORT_LEVEL in [env] overrides the account's effort levels"
+        }
+        ConfigRow::Effort
+            if value.trim().is_empty() && !snap.has_model_effort && snap.start_effort.is_some() =>
+        {
+            return snap.start_effort.map(|level| {
+                format!("no effort set: clauth starts sessions at {level}; /effort changes it")
+            });
         }
         ConfigRow::Effort if snap.per_model_effort && value.trim().is_empty() => {
             "no level for this model: /effort and Claude Code's default apply"
