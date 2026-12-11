@@ -1600,6 +1600,133 @@ fn prune_refuses_a_walk_that_skipped_a_symlinked_project_dir() {
     );
 }
 
+/// The owner ids left after a shared run over a global tree holding one real
+/// transcript, `top`, and a link at `link_at` (relative to `projects/`) to
+/// `target`. The store starts with `owner_ids`. The run window opens after every
+/// transcript was written, so the prune is the store's only writer.
+#[cfg(unix)]
+fn owners_left_after_a_run_over_a_link(
+    sb: &HomeSandbox,
+    link_at: &str,
+    target: &Path,
+    owner_ids: &[&str],
+) -> Vec<String> {
+    let path = store_path().unwrap();
+    let mut store = SessionProfiles::default();
+    for id in owner_ids {
+        store
+            .sessions
+            .insert((*id).into(), SessionOwner::Known("A".into()));
+    }
+    save_store(&path, &store).unwrap();
+
+    let projects = global_projects(sb);
+    write_jsonl(
+        &projects.join("-w-top/top.jsonl"),
+        &[user_line("top", "/w/top", "top work")],
+    );
+    let link = projects.join(link_at);
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target, &link).unwrap();
+
+    let after_every_write = SystemTime::now() + Duration::from_secs(60);
+    stamp_run_sessions("shared", &projects, false, after_every_write);
+
+    let mut left: Vec<String> = load_store(&path).sessions.into_keys().collect();
+    left.sort();
+    left
+}
+
+/// A project's `memory/` holds Claude Code's notes, never a transcript, so one
+/// linked elsewhere (a notes repo, say) hides no owner and the prune still runs.
+#[cfg(unix)]
+#[test]
+fn prune_runs_past_a_symlinked_memory_dir() {
+    let sb = HomeSandbox::new();
+    let notes = sb.home().join("notes");
+    fs::create_dir_all(&notes).unwrap();
+
+    let left = owners_left_after_a_run_over_a_link(&sb, "-w-top/memory", &notes, &["gone", "top"]);
+    assert_eq!(left, ["top"], "only the owner with no transcript is reaped");
+}
+
+/// A link to a file has no subtree to hide, and one named `*.jsonl` is collected
+/// like any transcript: the prune runs and keeps the linked id's owner.
+#[cfg(unix)]
+#[test]
+fn prune_runs_past_a_symlinked_transcript_and_keeps_its_owner() {
+    let sb = HomeSandbox::new();
+    let transcript = sb.home().join("elsewhere/original.jsonl");
+    write_jsonl(&transcript, &[user_line("agent-linked", "/w/top", "sub")]);
+
+    let left = owners_left_after_a_run_over_a_link(
+        &sb,
+        "-w-top/s-main/subagents/agent-linked.jsonl",
+        &transcript,
+        &["agent-linked", "gone", "top"],
+    );
+    assert_eq!(left, ["agent-linked", "top"]);
+}
+
+/// Only `<project>/memory` is the notes dir. `CLAUDE_CODE_PROJECT_DIR_NAME` can
+/// name a whole project `memory`, and that one holds transcripts.
+#[cfg(unix)]
+#[test]
+fn prune_refuses_a_symlinked_project_named_memory() {
+    let sb = HomeSandbox::new();
+    let outside = sb.home().join("linked-store");
+    write_jsonl(
+        &outside.join("hidden.jsonl"),
+        &[user_line("hidden", "/w/link", "hidden work")],
+    );
+
+    let left = owners_left_after_a_run_over_a_link(&sb, "memory", &outside, &["hidden", "top"]);
+    assert_eq!(left, ["hidden", "top"]);
+}
+
+/// A dangling link may name a project dir on a disk that is not mounted now, so
+/// its transcripts are unseen rather than gone.
+#[cfg(unix)]
+#[test]
+fn prune_refuses_a_dangling_symlink() {
+    let sb = HomeSandbox::new();
+    let unmounted = sb.home().join("unmounted/store");
+
+    let left = owners_left_after_a_run_over_a_link(&sb, "-w-link", &unmounted, &["hidden", "top"]);
+    assert_eq!(left, ["hidden", "top"]);
+}
+
+/// An empty linked dir may be the mount point of a disk that is not mounted now,
+/// so it is no proof that the project has no transcripts.
+#[cfg(unix)]
+#[test]
+fn prune_refuses_an_empty_symlinked_project_dir() {
+    let sb = HomeSandbox::new();
+    let mount_point = sb.home().join("mount-point");
+    fs::create_dir_all(&mount_point).unwrap();
+
+    let left =
+        owners_left_after_a_run_over_a_link(&sb, "-w-link", &mount_point, &["hidden", "top"]);
+    assert_eq!(left, ["hidden", "top"]);
+}
+
+/// The target decides, not the link's name: a `*.jsonl` link to a directory is
+/// collected as one path while it hides every transcript under its target.
+#[cfg(unix)]
+#[test]
+fn prune_refuses_a_jsonl_named_symlink_to_a_dir() {
+    let sb = HomeSandbox::new();
+    let outside = sb.home().join("linked-store");
+    write_jsonl(
+        &outside.join("hidden.jsonl"),
+        &[user_line("hidden", "/w/link", "hidden work")],
+    );
+
+    let left =
+        owners_left_after_a_run_over_a_link(&sb, "-w-top/dir.jsonl", &outside, &["hidden", "top"]);
+    assert_eq!(left, ["hidden", "top"]);
+}
+
 /// A walk capped at depth 0 cannot descend into its target dir at all, so it did
 /// not see everything under it and must report incomplete — the flag the prune
 /// relies on to refuse rather than bulk-reap.
