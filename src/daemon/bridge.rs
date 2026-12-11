@@ -56,7 +56,8 @@ pub(crate) const SUBSCRIBER_BOUND: usize = 64;
 const CONTROL_GRACE: Duration = Duration::from_secs(5);
 
 /// How long the asks route waits for a mod declaring [`Cap::AnswerReceipts`]
-/// to report the answer it was handed.
+/// to report the answer it was handed, and the agents stop route for one
+/// declaring [`Cap::AgentStop`] to report the stop.
 const RECEIPT_WAIT: Duration = Duration::from_secs(5);
 
 /// How often the sweep closes silent instances, so a silent session's end
@@ -128,6 +129,12 @@ const KEPT_PROMPT_OUTCOMES: usize = 16;
 /// every such turn rides the poll's query, so this bounds both the query's
 /// share of the 16 KiB bridge head budget and the snapshot one instance grows.
 const MAX_OPEN_AGENT_TURNS: usize = 64;
+
+/// How long the hub remembers a subagent's aborted last turn: the agents
+/// listing's own ended window, past which no row can read the mark. One entry
+/// is two ids, far smaller than the transcript its run already left on disk,
+/// so the memory follows the work rather than a count.
+const ABORTED_KEEP: Duration = Duration::from_hours(24);
 
 /// How long the accept loop pauses after an error it cannot attribute to one
 /// connection, so a persistent failure cannot spin a core (mirrors the REST
@@ -262,8 +269,8 @@ impl Awaited {
     }
 }
 
-/// The state behind an awaited answer's shared cell.
-fn read_state(cell: &Mutex<AwaitState>) -> AwaitState {
+/// The state behind a cell a waiting route shares with its instance.
+fn read_state<S: Copy>(cell: &Mutex<S>) -> S {
     *cell
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -308,6 +315,142 @@ fn answer_receipt(value: &Value) -> Option<(&str, Receipt)> {
     Some((ask, receipt))
 }
 
+/// The run a phone's stop names, by the id its own engine knows it by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StopRun<'a> {
+    /// A subagent of `session`. `follow_up` goes into that session's prompt
+    /// queue once its mod reports the subagent stopped.
+    Subagent {
+        session: &'a str,
+        agent: &'a str,
+        follow_up: &'a str,
+    },
+    /// A delegate, with the conversation and the claude process that started
+    /// it: `None` and `0` where its record names neither.
+    Delegate {
+        host_session: Option<&'a str>,
+        host_pid: u32,
+        job: &'a str,
+    },
+}
+
+impl StopRun<'_> {
+    /// The command a mod stops the run on, `stop` being the id its receipt
+    /// names.
+    fn command(&self, stop: &str) -> Value {
+        match self {
+            Self::Subagent { agent, .. } => {
+                json!({"kind": "stop_agent", "stop": stop, "agent": agent})
+            }
+            Self::Delegate { job, .. } => json!({"kind": "stop_agent", "stop": stop, "job": job}),
+        }
+    }
+
+    /// The instance that can stop the run, as [`run_owner`] takes it.
+    fn owner(&self) -> (Option<&str>, u32) {
+        match *self {
+            Self::Subagent { session, .. } => (Some(session), 0),
+            Self::Delegate {
+                host_session,
+                host_pid,
+                ..
+            } => (host_session, host_pid),
+        }
+    }
+}
+
+/// A stop command queued for a mod that neither its receipt, its deadline nor
+/// the instance's end has settled. Every route asking for the same run waits
+/// on this one command, so a run is stopped once and followed up once.
+struct AwaitedStop {
+    /// The id the command carries and the receipt repeats, so a receipt of an
+    /// earlier stop of the run never settles this one.
+    stop: String,
+    run: AwaitedRun,
+    deadline: Instant,
+    state: Arc<Mutex<StopState>>,
+}
+
+/// The run an [`AwaitedStop`] is for, with what its receipt settles.
+enum AwaitedRun {
+    Subagent { agent: String, follow_up: String },
+    Delegate { job: String },
+}
+
+impl AwaitedStop {
+    fn is_for(&self, run: &StopRun<'_>) -> bool {
+        match (&self.run, run) {
+            (AwaitedRun::Subagent { agent, .. }, StopRun::Subagent { agent: asked, .. }) => {
+                agent == asked
+            }
+            (AwaitedRun::Delegate { job }, StopRun::Delegate { job: asked, .. }) => job == asked,
+            _ => false,
+        }
+    }
+
+    fn settle(&self, state: StopState) {
+        *self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
+    }
+
+    /// How the stop ends without a receipt: taken back while its command is
+    /// still among `queued`, else left out with the mod.
+    fn unreceipted(&self, queued: &VecDeque<Value>) -> StopState {
+        if queued_stop(queued, &self.stop).is_some() {
+            StopState::Withdrawn
+        } else {
+            StopState::Unconfirmed
+        }
+    }
+}
+
+/// Where the command of the stop `stop` sits in `queued`.
+fn queued_stop(queued: &VecDeque<Value>, stop: &str) -> Option<usize> {
+    queued.iter().position(|command| {
+        command.get("kind").and_then(Value::as_str) == Some("stop_agent")
+            && command.get("stop").and_then(Value::as_str) == Some(stop)
+    })
+}
+
+/// Where one [`AwaitedStop`] stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StopState {
+    /// Its routes wait on the mod's receipt.
+    Pending,
+    /// The mod stopped the run.
+    Stopped,
+    /// The run had ended when the mod looked for it.
+    NotRunning,
+    /// No poll took the command in time: it was taken back, never to apply.
+    Withdrawn,
+    /// A poll took the command and no receipt came in time.
+    Unconfirmed,
+}
+
+/// What a mod declaring [`Cap::AgentStop`] reports of one stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StopReceipt {
+    /// A subagent ended on it, or a delegate's server took the ask to stop.
+    Taken,
+    /// Nothing was running under the id.
+    NotFound,
+}
+
+/// A `stop_receipt` event's stop and receipt, or `None` for one the daemon
+/// cannot read: a missing or non-string `stop`, or a state other than
+/// `stopped`, `asked` or `not_found`.
+fn stop_receipt(value: &Value) -> Option<(&str, StopReceipt)> {
+    let stop = value.get("stop")?.as_str()?;
+    let receipt = match value.get("state")?.as_str()? {
+        "stopped" | "asked" => StopReceipt::Taken,
+        "not_found" => StopReceipt::NotFound,
+        _ => return None,
+    };
+    Some((stop, receipt))
+}
+
 /// Which edge of a subagent's turn an `agent_turn` event reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TurnEdge {
@@ -332,11 +475,15 @@ struct AgentTurn<'a> {
     agent_id: &'a str,
     edge: TurnEdge,
     turn: &'a str,
+    /// Whether an `end` says the turn was aborted: the phone's stop, the
+    /// desk's, an interrupt. A mod that predates the mark sends none.
+    aborted: bool,
 }
 
 /// An `agent_turn` event's fields, or `None` for one the daemon cannot read: a
 /// missing, empty or non-string `agent_id`, a `state` other than `start` or
-/// `end`, or a missing, empty or non-string `turn`.
+/// `end`, or a missing, empty or non-string `turn`. An `aborted` other than
+/// `true` reads as no mark.
 fn agent_turn(value: &Value) -> Option<AgentTurn<'_>> {
     let agent_id = value
         .get("agent_id")?
@@ -355,6 +502,8 @@ fn agent_turn(value: &Value) -> Option<AgentTurn<'_>> {
         agent_id,
         edge,
         turn,
+        aborted: edge == TurnEdge::End
+            && value.get("aborted").and_then(Value::as_bool) == Some(true),
     })
 }
 
@@ -410,10 +559,10 @@ struct FileTail {
 pub(crate) struct Hub {
     listening: bool,
     resolver: PeerResolver,
-    /// A random nonce minted at construction: prompt ids carry it, so an id an
-    /// earlier daemon run minted — still queued in a live mod — collides with
-    /// one this run mints only by a 2^-64 chance.
-    prompt_nonce: u64,
+    /// A random nonce minted at construction: prompt and stop ids carry it, so
+    /// an id an earlier daemon run minted — still held by a live mod — collides
+    /// with one this run mints only by a 2^-64 chance.
+    id_nonce: u64,
     inner: Mutex<Inner>,
     changed: Condvar,
     /// Live `/events` subscribers; a full channel is dropped on the next
@@ -423,8 +572,8 @@ pub(crate) struct Hub {
     /// opening while no open ask is held for the phone announces the session's
     /// `blocked` transition through it (WP-8).
     push: Mutex<Option<crate::push::Queue>>,
-    /// How long [`Hub::answer`] waits on a receipt-declaring mod's receipt:
-    /// [`RECEIPT_WAIT`], or a test's own bound.
+    /// How long [`Hub::answer`] and [`Hub::stop_run`] wait on a
+    /// receipt-declaring mod's receipt: [`RECEIPT_WAIT`], or a test's own bound.
     receipt_wait: Duration,
     /// Test-only: the virtual clock's offset past [`Instant::now`], so a test
     /// pins the silence close without sleeping 40 s.
@@ -509,6 +658,12 @@ struct Inner {
     /// The last minted prompt id's counter, hub-wide, so no client ever sees
     /// one id name two prompts; the hub's nonce keeps ids unique across runs.
     last_prompt: u64,
+    /// The last minted stop id's counter, hub-wide as `last_prompt` is.
+    last_stop: u64,
+    /// Subagents whose last turn ended aborted, as `(session, agent_id, noted
+    /// at)`, oldest first, kept for [`ABORTED_KEEP`]. It outlives the instance
+    /// that reported it and dies with the daemon.
+    aborted_agents: VecDeque<(String, String, Instant)>,
     /// Prompts silence closes set aside, keyed by the closed instance's pid.
     /// A pid never holds a kept set and a live instance at once: the contact
     /// that mints the pid's next instance settles its kept set first
@@ -524,6 +679,39 @@ impl Inner {
             .iter()
             .map(|(pid, kept)| (*pid, kept.proc_start.clone(), kept.session_id.clone()))
             .collect()
+    }
+
+    /// The live, non-ending instances, as `(pid, session)`.
+    fn taking_commands(&self) -> impl Iterator<Item = (u32, &str)> + Clone {
+        self.instances
+            .iter()
+            .filter(|(_, live)| !live.ending)
+            .map(|(pid, live)| (*pid, live.session_id.as_str()))
+    }
+
+    /// Remember how the last turn of `session`'s subagent `agent` stands at
+    /// `now`: a turn that opened or ended by itself forgets an earlier abort,
+    /// and a mark past [`ABORTED_KEEP`] can never be read again.
+    fn note_agent_turn(&mut self, now: Instant, session: &str, agent: &str, aborted: bool) {
+        self.forget_stale_aborts(now);
+        self.aborted_agents
+            .retain(|(held_session, held, _)| held_session != session || held != agent);
+        if aborted {
+            self.aborted_agents
+                .push_back((session.to_owned(), agent.to_owned(), now));
+        }
+    }
+
+    /// Forget the abort marks past [`ABORTED_KEEP`], which no listed row can
+    /// reach: the deque is oldest first.
+    fn forget_stale_aborts(&mut self, now: Instant) {
+        while self
+            .aborted_agents
+            .front()
+            .is_some_and(|(_, _, noted)| now.saturating_duration_since(*noted) > ABORTED_KEEP)
+        {
+            self.aborted_agents.pop_front();
+        }
     }
 
     /// Remove the instance a refused first contact just minted at `pid`,
@@ -577,6 +765,10 @@ caps! {
     /// to the check it holds, or no hold found for it. The asks route answers
     /// such a mod's answer only once the receipt says what became of it.
     AnswerReceipts => "answer_receipts",
+    /// The mod stops one subagent or delegate it is told to and reports what
+    /// became of it (`stop_receipt`). The agents route sends a stop to such a
+    /// mod alone.
+    AgentStop => "agent_stop",
 }
 
 impl Cap {
@@ -621,6 +813,9 @@ struct Live {
     /// receipt or the ask's close has not settled, by ask id: at most one per
     /// ask, which is out of `open_asks` while its answer is.
     awaited: HashMap<String, Awaited>,
+    /// Stops queued for a mod declaring [`Cap::AgentStop`] and not settled
+    /// yet, at most one per run.
+    stops: Vec<AwaitedStop>,
     /// Whether this instance sent (or reserved) a `blocked` push: set in the
     /// same lock hold that decides to push, cleared only by
     /// [`Hub::note_ask_opened`]'s rollback when no push queue is wired. Beside
@@ -727,6 +922,7 @@ impl Live {
             open_asks: Vec::new(),
             closed_asks: HashMap::new(),
             awaited: HashMap::new(),
+            stops: Vec::new(),
             announced: false,
             cwd: Value::Null,
             interactive: Value::Null,
@@ -758,6 +954,35 @@ impl Live {
     /// commands even while one poll answer after another fails to write.
     fn owned(&self) -> usize {
         self.commands.len() + self.inflight
+    }
+
+    /// Settle the stop `stop` with no receipt: withdrawn and unqueued when no
+    /// poll took its command, else unconfirmed. Both halves share the caller's
+    /// hold of the hub lock, the lock a poll drains under, so a stop answered
+    /// as withdrawn can never reach the mod.
+    fn close_stop(&mut self, stop: &str) -> StopState {
+        let Some(at) = self.stops.iter().position(|held| held.stop == stop) else {
+            return StopState::Unconfirmed;
+        };
+        let awaited = self.stops.remove(at);
+        let state = awaited.unreceipted(&self.commands);
+        if let Some(at) = queued_stop(&self.commands, stop) {
+            self.commands.remove(at);
+        }
+        awaited.settle(state);
+        state
+    }
+
+    /// Settle the stop `stop` on the mod's receipt, handing back the run it
+    /// was for; `None` for a stop nothing waits on any more.
+    fn settle_stop(&mut self, stop: &str, receipt: StopReceipt) -> Option<AwaitedRun> {
+        let at = self.stops.iter().position(|held| held.stop == stop)?;
+        let awaited = self.stops.remove(at);
+        awaited.settle(match receipt {
+            StopReceipt::Taken => StopState::Stopped,
+            StopReceipt::NotFound => StopState::NotRunning,
+        });
+        Some(awaited.run)
     }
 
     /// The prompts this instance holds with no outcome yet: the count a
@@ -876,7 +1101,8 @@ struct Kept {
     /// The closed instance's prompts with no outcome yet, in mint order.
     prompts: Vec<MintedPrompt>,
     /// Its prompt commands no poll drained, in queue order. Its other
-    /// commands answered or interrupted a session that has ended.
+    /// commands answered, interrupted or stopped something of a session that
+    /// has ended.
     commands: VecDeque<Value>,
 }
 
@@ -1042,12 +1268,117 @@ pub(crate) enum PromptDelivery {
     NoMod,
 }
 
+/// What a queued prompt may spend against [`MAX_QUEUED_COMMANDS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PromptRoom {
+    /// A prompt a client sent: both caps are hard.
+    Capped,
+    /// The follow-up of a stop the mod confirmed. The stop was admitted only
+    /// below the cap and its own command left the queue when the mod took it,
+    /// so the follow-up takes that slot back instead of being dropped. At most
+    /// one rides per stop route in flight, so the queue overshoots by no more
+    /// than the stops held open.
+    StopFollowUp,
+}
+
 /// The live, non-ending instances holding one session id, as the command
 /// routes count them.
 enum Holders {
     One(u32),
     Many,
     None,
+}
+
+/// The instance among `live` that holds a run started in `session` by the
+/// claude process `pid` (`0` where unknown, and for a subagent, whose session
+/// is its process's own). A `/clear` moves a process to another session id, so
+/// the process wins over another one now on the id it left; two instances on
+/// the id are refused, as every command route refuses them.
+fn run_owner<'a>(
+    live: impl Iterator<Item = (u32, &'a str)> + Clone,
+    session: Option<&str>,
+    pid: u32,
+) -> Holders {
+    let still_there = pid != 0 && live.clone().any(|(held, _)| held == pid);
+    let mut on_session = live
+        .filter(|(_, held)| session == Some(*held))
+        .map(|(held, _)| held);
+    match (on_session.next(), on_session.next()) {
+        (Some(_), Some(_)) => Holders::Many,
+        (Some(one), None) if !still_there => Holders::One(one),
+        _ if still_there => Holders::One(pid),
+        _ => Holders::None,
+    }
+}
+
+/// What the agents listing reads off the hub, taken under one lock hold.
+#[derive(Default)]
+pub(crate) struct RunHosts {
+    hosts: Vec<RunHost>,
+    /// [`Inner::aborted_agents`].
+    aborted: HashSet<(String, String)>,
+}
+
+/// One live, non-ending instance as [`RunHosts`] holds it.
+struct RunHost {
+    pid: u32,
+    session: String,
+    /// Whether its mod declares [`Cap::AgentStop`].
+    stops: bool,
+    /// The subagents it holds an open turn of.
+    open: HashSet<String>,
+}
+
+impl RunHosts {
+    /// Whether a live instance on `session` holds an open turn of `agent`.
+    pub(crate) fn holds_turn(&self, session: &str, agent: &str) -> bool {
+        self.hosts
+            .iter()
+            .any(|host| host.session == session && host.open.contains(agent))
+    }
+
+    /// Whether a mod reported the last turn of `session`'s `agent` aborted.
+    pub(crate) fn turn_aborted(&self, session: &str, agent: &str) -> bool {
+        self.aborted
+            .contains(&(session.to_owned(), agent.to_owned()))
+    }
+
+    /// Whether a stop of a run started in `session` by process `pid` would
+    /// reach a mod that takes one.
+    pub(crate) fn can_stop(&self, session: Option<&str>, pid: u32) -> bool {
+        let live = self
+            .hosts
+            .iter()
+            .map(|host| (host.pid, host.session.as_str()));
+        match run_owner(live, session, pid) {
+            Holders::One(owner) => self
+                .hosts
+                .iter()
+                .any(|host| host.pid == owner && host.stops),
+            Holders::Many | Holders::None => false,
+        }
+    }
+}
+
+/// What [`Hub::stop_run`] answers a stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StopOutcome {
+    /// The mod stopped the run; a subagent's follow-up prompt is queued.
+    Stopped,
+    /// The run ended before the mod could stop it.
+    NotRunning,
+    /// Two live instances are on the run's session.
+    Ambiguous,
+    /// No live instance owns the run, or its mod declares no
+    /// [`Cap::AgentStop`].
+    NotStoppable,
+    /// The instance's command queue is at [`MAX_QUEUED_COMMANDS`]: nothing is
+    /// queued.
+    Busy,
+    /// No poll took the stop in time: it was taken back and can stop nothing.
+    Withdrawn,
+    /// A poll took the stop and no receipt came in time: the run may stop yet.
+    Unconfirmed,
 }
 
 /// What [`Hub::answer`] found on the mod side of an ask answer.
@@ -1138,10 +1469,10 @@ impl PollAnswer {
     }
 }
 
-/// A fresh nonce for this hub's prompt ids. Randomness here buys uniqueness
-/// across daemon runs, not secrecy: an id only has to never collide with one
-/// an earlier run already handed a mod.
-fn mint_prompt_nonce() -> u64 {
+/// A fresh nonce for this hub's prompt and stop ids. Randomness here buys
+/// uniqueness across daemon runs, not secrecy: an id only has to never collide
+/// with one an earlier run already handed a mod.
+fn mint_id_nonce() -> u64 {
     let mut bytes = [0u8; 8];
     match getrandom::fill(&mut bytes) {
         Ok(()) => u64::from_le_bytes(bytes),
@@ -1155,8 +1486,9 @@ impl Hub {
         Self::build(listening, resolver, RECEIPT_WAIT)
     }
 
-    /// A hub whose asks route waits `receipt_wait` on a receipt instead of
-    /// [`RECEIPT_WAIT`], so a test drives the deadline in milliseconds.
+    /// A hub whose asks and stop routes wait `receipt_wait` on a receipt
+    /// instead of [`RECEIPT_WAIT`], so a test drives the deadline in
+    /// milliseconds.
     #[cfg(test)]
     pub(crate) fn with_receipt_wait(
         listening: bool,
@@ -1170,7 +1502,7 @@ impl Hub {
         Arc::new(Self {
             listening,
             resolver,
-            prompt_nonce: mint_prompt_nonce(),
+            id_nonce: mint_id_nonce(),
             inner: Mutex::new(Inner::default()),
             changed: Condvar::new(),
             subs: Mutex::new(Subscribers::default()),
@@ -1263,6 +1595,22 @@ impl Hub {
             guard = g;
         }
         true
+    }
+
+    /// Test-only: how many routes wait on a stop of `pid`'s instance, each
+    /// holding its stop's cell from the queueing to its answer.
+    #[cfg(test)]
+    pub(crate) fn stops_waiting(&self, pid: u32) -> usize {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.instances.get(&pid).map_or(0, |live| {
+            live.stops
+                .iter()
+                .map(|awaited| Arc::strong_count(&awaited.state) - 1)
+                .sum()
+        })
     }
 
     /// Open a bounded frame subscription for a stream authenticated as `tier`;
@@ -1372,14 +1720,19 @@ impl Hub {
     /// The end frames for a closing instance: every open ask, and every ask
     /// whose awaited answer sent no close frame yet, closes `by: session_end`,
     /// every prompt still queued drops `session_end`, then the `end` status
-    /// (SB-13). Every removal path that emits end frames calls this, so the one
-    /// notify here wakes any wait, poll or asks route parked on the instance,
-    /// and every prompt the instance still holds queued gets its drop. The two
+    /// (SB-13). A stop still awaited settles with it, its command gone with the
+    /// instance's queue. Every removal path that emits end frames calls this,
+    /// so the one notify here wakes any wait, poll, asks or stop route parked
+    /// on the instance, and every prompt the instance still holds queued gets
+    /// its drop. The two
     /// first-contact arms emit nothing: a refused one puts its prompts back
     /// ([`Inner::unmint`]), an `end` one drops them through
     /// [`Hub::drop_queued`]. A silence close that is not ending takes the
     /// queued prompts out into a [`Kept`] set first, so it sends no drop.
     fn emit_instance_end(&self, live: &Live) {
+        for awaited in &live.stops {
+            awaited.settle(awaited.unreceipted(&live.commands));
+        }
         let unclosed = live
             .awaited
             .iter()
@@ -1607,6 +1960,7 @@ impl Hub {
             }
             Some("answer_receipt") => "answer_receipt",
             Some("agent_turn") => "agent_turn",
+            Some("stop_receipt") => "stop_receipt",
             _ => return (400, error_value("bad_request")),
         };
         let report = if kind == "prompt" {
@@ -1630,6 +1984,14 @@ impl Hub {
                 return (400, error_value("bad_request"));
             };
             Some(agent)
+        } else {
+            None
+        };
+        let stopped = if kind == "stop_receipt" {
+            let Some(stopped) = stop_receipt(&value) else {
+                return (400, error_value("bad_request"));
+            };
+            Some(stopped)
         } else {
             None
         };
@@ -1764,6 +2126,7 @@ impl Hub {
 
         let mut opened_wait = false;
         let mut append_agent: Option<Option<String>> = None;
+        let mut settled_run: Option<AwaitedRun> = None;
         let (status, body) = match kind {
             "start" => {
                 // A start of an older load than the current one changes nothing.
@@ -1934,6 +2297,7 @@ impl Hub {
                     agent_id,
                     edge,
                     turn,
+                    ..
                 }) = agent
                 {
                     match edge {
@@ -1969,8 +2333,24 @@ impl Hub {
                 }
                 (200, json!({ "ok": true }))
             }
+            "stop_receipt" => {
+                if let Some((stop, receipt)) = stopped {
+                    let run = live.settle_stop(stop, receipt);
+                    self.changed.notify_all();
+                    if receipt == StopReceipt::Taken {
+                        settled_run = run;
+                    }
+                }
+                (200, json!({ "ok": true }))
+            }
             _ => unreachable!("the kind was validated above"),
         };
+        if let Some(turn) = &agent {
+            inner.note_agent_turn(self.now(), named, turn.agent_id, turn.aborted);
+        }
+        if let Some(AwaitedRun::Subagent { agent, follow_up }) = settled_run {
+            self.follow_up_stop(&mut inner, peer_pid, named, &agent, &follow_up);
+        }
         drop(inner);
 
         // The locate, the transcript tail and the ask-open push all run with no
@@ -1986,6 +2366,33 @@ impl Hub {
             self.note_ask_opened(peer_pid, generation);
         }
         (status, body)
+    }
+
+    /// What a subagent the mod just reported stopped leaves behind: its turn is
+    /// over and was aborted, whatever order its own `end` comes in, and its
+    /// session is told once, by a prompt queued under the receipt's own lock
+    /// hold.
+    fn follow_up_stop(
+        &self,
+        inner: &mut Inner,
+        pid: u32,
+        session: &str,
+        agent: &str,
+        follow_up: &str,
+    ) {
+        if let Some(live) = inner.instances.get_mut(&pid) {
+            live.agent_turns.retain(|(held, _)| held != agent);
+        }
+        inner.note_agent_turn(self.now(), session, agent, true);
+        if !matches!(
+            self.queue_prompt(inner, pid, follow_up, PromptRoom::StopFollowUp),
+            PromptDelivery::Queued { .. }
+        ) {
+            logline!(
+                "clauth bridge: session '{}' took no follow-up prompt for a stopped subagent",
+                sanitize_for_log(session)
+            );
+        }
     }
 
     /// Whether a live mod instance holds `session` (WP-8): the follower skips
@@ -2746,6 +3153,18 @@ impl Hub {
             Holders::Many => return PromptDelivery::Ambiguous,
             Holders::One(pid) => pid,
         };
+        self.queue_prompt(&mut inner, pid, text, PromptRoom::Capped)
+    }
+
+    /// [`Hub::deliver_prompt`] for the instance at `pid`, under the caller's
+    /// lock hold.
+    fn queue_prompt(
+        &self,
+        inner: &mut Inner,
+        pid: u32,
+        text: &str,
+        room: PromptRoom,
+    ) -> PromptDelivery {
         if let Some(refusal) = PromptRefusal::of(text) {
             return PromptDelivery::Refused(refusal);
         }
@@ -2753,11 +3172,11 @@ impl Hub {
             instances,
             last_prompt,
             ..
-        } = &mut *inner;
-        let live = instances
-            .get_mut(&pid)
-            .unwrap_or_else(|| unreachable!("the holder was counted under this lock hold"));
-        if live.owned() >= MAX_QUEUED_COMMANDS {
+        } = inner;
+        let Some(live) = instances.get_mut(&pid) else {
+            return PromptDelivery::NoMod;
+        };
+        if room == PromptRoom::Capped && live.owned() >= MAX_QUEUED_COMMANDS {
             return PromptDelivery::Busy;
         }
         if !live.prompt_reports {
@@ -2766,11 +3185,11 @@ impl Hub {
             self.changed.notify_all();
             return PromptDelivery::Queued { prompt: None };
         }
-        if live.queued_prompts() >= MAX_QUEUED_COMMANDS {
+        if room == PromptRoom::Capped && live.queued_prompts() >= MAX_QUEUED_COMMANDS {
             return PromptDelivery::PromptsBusy;
         }
         *last_prompt += 1;
-        let prompt = format!("p-{:x}-{last_prompt:x}", self.prompt_nonce);
+        let prompt = format!("p-{:x}-{last_prompt:x}", self.id_nonce);
         live.commands
             .push_back(json!({"kind": "prompt", "text": text, "prompt": prompt}));
         live.prompts.push(MintedPrompt {
@@ -2780,7 +3199,7 @@ impl Hub {
         self.changed.notify_all();
         self.broadcast(
             "session.prompt",
-            PromptState::Queued.frame(session, &prompt),
+            PromptState::Queued.frame(&live.session_id, &prompt),
         );
         PromptDelivery::Queued {
             prompt: Some(prompt),
@@ -3024,6 +3443,165 @@ impl Hub {
         }
     }
 
+    /// The hub under its lock with every silent or moved instance closed first:
+    /// each live peer is re-resolved once, off every hub lock (SB-10).
+    fn revalidated(&self) -> MutexGuard<'_, Inner> {
+        let records: Vec<(u32, String, String)> = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.close_silent(&mut inner, self.now());
+            inner
+                .instances
+                .iter()
+                .map(|(pid, live)| (*pid, live.proc_start.clone(), live.session_id.clone()))
+                .collect()
+        };
+        let moved = self.moved_records(&records);
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.close_moved(&mut inner, &moved);
+        inner
+    }
+
+    /// What the agents listing needs of the live mods: whose subagents have an
+    /// open turn, whose were aborted, and who takes a stop.
+    pub(crate) fn run_hosts(&self) -> RunHosts {
+        let mut inner = self.revalidated();
+        inner.forget_stale_aborts(self.now());
+        RunHosts {
+            hosts: inner
+                .instances
+                .iter()
+                .filter(|(_, live)| !live.ending)
+                .map(|(pid, live)| RunHost {
+                    pid: *pid,
+                    session: live.session_id.clone(),
+                    stops: live.caps.contains(&Cap::AgentStop),
+                    open: live.agent_turns.iter().map(|(id, _)| id.clone()).collect(),
+                })
+                .collect(),
+            aborted: inner
+                .aborted_agents
+                .iter()
+                .map(|(session, agent, _)| (session.clone(), agent.clone()))
+                .collect(),
+        }
+    }
+
+    /// Stop `run` through the mod of the instance that owns it, waiting on the
+    /// mod's receipt for up to the receipt wait. A second stop of a run whose
+    /// first is still awaited joins it: one command, one answer for both.
+    pub(crate) fn stop_run(&self, run: &StopRun<'_>) -> StopOutcome {
+        let mut inner = self.revalidated();
+        let (session, pid) = run.owner();
+        let pid = match run_owner(inner.taking_commands(), session, pid) {
+            Holders::One(pid) => pid,
+            Holders::Many => return StopOutcome::Ambiguous,
+            Holders::None => return StopOutcome::NotStoppable,
+        };
+        let Inner {
+            instances,
+            last_stop,
+            ..
+        } = &mut *inner;
+        let live = instances
+            .get_mut(&pid)
+            .unwrap_or_else(|| unreachable!("the owner was found under this lock hold"));
+        if !live.caps.contains(&Cap::AgentStop) {
+            return StopOutcome::NotStoppable;
+        }
+        if let StopRun::Subagent { agent, .. } = run
+            && !live.agent_turns.iter().any(|(held, _)| held == agent)
+        {
+            return StopOutcome::NotRunning;
+        }
+        let (stop, deadline, state) =
+            if let Some(awaited) = live.stops.iter().find(|awaited| awaited.is_for(run)) {
+                (
+                    awaited.stop.clone(),
+                    awaited.deadline,
+                    Arc::clone(&awaited.state),
+                )
+            } else {
+                if live.owned() >= MAX_QUEUED_COMMANDS {
+                    return StopOutcome::Busy;
+                }
+                *last_stop += 1;
+                let stop = format!("s-{:x}-{last_stop:x}", self.id_nonce);
+                let deadline = Instant::now() + self.receipt_wait;
+                let state = Arc::new(Mutex::new(StopState::Pending));
+                live.commands.push_back(run.command(&stop));
+                live.stops.push(AwaitedStop {
+                    stop: stop.clone(),
+                    run: match *run {
+                        StopRun::Subagent {
+                            agent, follow_up, ..
+                        } => AwaitedRun::Subagent {
+                            agent: agent.to_owned(),
+                            follow_up: follow_up.to_owned(),
+                        },
+                        StopRun::Delegate { job, .. } => AwaitedRun::Delegate {
+                            job: job.to_owned(),
+                        },
+                    },
+                    deadline,
+                    state: Arc::clone(&state),
+                });
+                self.changed.notify_all();
+                (stop, deadline, state)
+            };
+        let generation = live.generation;
+        self.await_stop(inner, pid, generation, &stop, deadline, &state)
+    }
+
+    /// Block until the stop `stop` on `pid`'s instance settles, parked on the
+    /// hub's own wake. The outcome is read from `state`, the cell every route
+    /// waiting on this stop shares, so an instance gone since the receipt
+    /// still answers what the receipt said. An ending instance polls no more,
+    /// so its stop settles at once, as one at its deadline does.
+    fn await_stop(
+        &self,
+        mut inner: MutexGuard<'_, Inner>,
+        pid: u32,
+        generation: u64,
+        stop: &str,
+        deadline: Instant,
+        state: &Mutex<StopState>,
+    ) -> StopOutcome {
+        loop {
+            let mut standing = read_state(state);
+            let now = Instant::now();
+            if standing == StopState::Pending {
+                standing = match inner.instances.get_mut(&pid) {
+                    Some(live) if live.generation == generation => {
+                        if live.ending || now >= deadline {
+                            live.close_stop(stop)
+                        } else {
+                            StopState::Pending
+                        }
+                    }
+                    _ => StopState::Unconfirmed,
+                };
+            }
+            match standing {
+                StopState::Pending => {}
+                StopState::Stopped => return StopOutcome::Stopped,
+                StopState::NotRunning => return StopOutcome::NotRunning,
+                StopState::Withdrawn => return StopOutcome::Withdrawn,
+                StopState::Unconfirmed => return StopOutcome::Unconfirmed,
+            }
+            inner = self
+                .changed
+                .wait_timeout(inner, deadline.saturating_duration_since(now))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
+
     /// The session ids with a live mod instance, for the listing's `via`, each
     /// with its `caps`: the capabilities every live, non-ending instance on the
     /// id declared, since a command could reach either of two (SB-4) while an
@@ -3033,18 +3611,7 @@ impl Hub {
     /// no named id to scope by (A#15) — off every hub lock, so a moved or
     /// silent instance cannot claim its old id (SB-10).
     pub(crate) fn live_session_caps(&self) -> HashMap<String, BTreeSet<Cap>> {
-        let records: Vec<(u32, String, String)> = {
-            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            self.close_silent(&mut inner, self.now());
-            inner
-                .instances
-                .iter()
-                .map(|(pid, live)| (*pid, live.proc_start.clone(), live.session_id.clone()))
-                .collect()
-        };
-        let moved = self.moved_records(&records);
-        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        self.close_moved(&mut inner, &moved);
+        let inner = self.revalidated();
         let mut sessions: HashMap<String, BTreeSet<Cap>> = HashMap::new();
         for live in inner.instances.values().filter(|live| !live.ending) {
             match sessions.entry(live.session_id.clone()) {
@@ -4006,7 +4573,8 @@ fn serve(
             // poll delivered newer commands requeues the older ones behind them
             // (order holds within the queue, not across that race). An
             // application-level ack per applied command would close both; an
-            // answer to a mod declaring answer receipts has one (`Hub::answer`).
+            // answer to a mod declaring answer receipts has one (`Hub::answer`),
+            // and so does every stop (`Hub::stop_run`).
             let written = write_response(&mut stream, status, &body);
             match drained {
                 // A failed write never delivered them: put them back at the

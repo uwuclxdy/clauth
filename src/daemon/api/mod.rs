@@ -30,6 +30,7 @@
 //!     framing rules that makes safe. No async runtime.
 
 pub(crate) mod agent;
+pub(crate) mod agents;
 pub(crate) mod chain;
 pub(crate) mod create;
 pub(crate) mod devices;

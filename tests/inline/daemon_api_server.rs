@@ -1216,12 +1216,13 @@ fn a_plaintext_client_gets_nothing_back() {
 }
 
 /// The connection cap: the only thing between a flood and unbounded thread
-/// creation. Serialized against the other tests in this file by
-/// `LIVE_CONNECTIONS` being process-global, so it restores the counter itself.
+/// creation. `LIVE_CONNECTIONS` is process-global, so it restores the counter
+/// itself, and the sandbox it holds serializes it against the one other test
+/// that claims slots (`stops_parked_at_the_connection_cap_free_it_one_by_one`).
 #[test]
 fn the_connection_cap_admits_up_to_the_limit_and_releases_on_drop() {
-    // Nothing else in this binary claims a slot outside an accept loop, and no
-    // accept loop runs in tests.
+    let _home = HomeSandbox::new();
+    // No accept loop runs in tests.
     assert_eq!(
         LIVE_CONNECTIONS.load(std::sync::atomic::Ordering::Acquire),
         0

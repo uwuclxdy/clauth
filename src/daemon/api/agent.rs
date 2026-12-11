@@ -321,14 +321,14 @@ const SESSION_NOT_LIVE: &str =
 /// The ask route's own no-reach sentence: it is mod-only, so a session whose
 /// mod died while its herdr pane lives has no reach here (B#18).
 const ASK_NOT_LIVE: &str = "no live mod instance with that id";
-const SESSION_AMBIGUOUS: &str =
+pub(super) const SESSION_AMBIGUOUS: &str =
     "two live sessions share that id; refused rather than handed to either";
 #[cfg(unix)]
 const PROMPT_COMMAND: &str = "Claude Code reads a prompt starting with / as a command and refuses it from the phone; type it at the session's terminal";
 #[cfg(unix)]
 const PROMPT_BLANK: &str = "the prompt holds only whitespace";
 #[cfg(unix)]
-const SESSION_BUSY: &str = "the mod's command queue is full; retry after its next poll";
+pub(super) const SESSION_BUSY: &str = "the mod's command queue is full; retry after its next poll";
 #[cfg(unix)]
 const SESSION_PROMPTS_BUSY: &str =
     "the session holds too many prompts that have not run yet; retry once some of them run";

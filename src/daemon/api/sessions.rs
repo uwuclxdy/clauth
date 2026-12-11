@@ -101,11 +101,12 @@ pub(crate) struct SessionRow {
     #[schema(required = false)]
     lacks: Vec<String>,
     /// The capabilities the session's live mod declared: `notes` (it applies
-    /// an answer's notes) and `answer_receipts` (it confirms each answer, so
-    /// the asks route answers once the answer took); empty without a live mod, or once every
-    /// instance on the id is ending (`via` still lists `mod`: an ending
-    /// instance takes no more answers). Two live mods on one id list only what
-    /// both declared.
+    /// an answer's notes), `answer_receipts` (it confirms each answer, so
+    /// the asks route answers once the answer took) and `agent_stop` (it stops
+    /// one subagent or delegate for the agents stop route); empty without a
+    /// live mod, or once every instance on the id is ending (`via` still lists
+    /// `mod`: an ending instance takes no more answers). Two live mods on one
+    /// id list only what both declared.
     #[schema(required = false)]
     caps: Vec<String>,
     /// `true` for a run nobody talks to: a subagent's transcript, or a session
@@ -227,7 +228,7 @@ impl Cursor {
 
 /// `?limit=` within `1..=max`, `default` when absent; `None` when present and
 /// not that.
-fn limit_param(req: &Request, default: usize, max: usize) -> Option<usize> {
+pub(super) fn limit_param(req: &Request, default: usize, max: usize) -> Option<usize> {
     match req.param("limit") {
         None => Some(default),
         Some(raw) => raw

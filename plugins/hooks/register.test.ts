@@ -1684,8 +1684,8 @@ test('CL3: the clear end goes out under the ended id, and the new id start carri
   expect(bridge.events.filter(b => b.kind === 'end').map(b => b.session)).toEqual(['sid-1'])
   const starts = bridge.events.filter(b => b.kind === 'start').map(({ seq, load, ...rest }) => rest)
   expect(starts).toEqual([
-    { session: 'sid-1', kind: 'start', cwd: '/w', interactive: true, prompt_reports: true, caps: ['notes', 'answer_receipts'] },
-    { session: 'sid-2', kind: 'start', cwd: '/w', interactive: true, prompt_reports: true, caps: ['notes', 'answer_receipts'] },
+    { session: 'sid-1', kind: 'start', cwd: '/w', interactive: true, prompt_reports: true, caps: ['notes', 'answer_receipts', 'agent_stop'] },
+    { session: 'sid-2', kind: 'start', cwd: '/w', interactive: true, prompt_reports: true, caps: ['notes', 'answer_receipts', 'agent_stop'] },
   ])
 })
 
@@ -2451,13 +2451,13 @@ test('PQ8: a delivered prompt is reported by its id, and one with no id reports 
   expect(promptReports(bridge)).toEqual([{ prompt: 'p7', state: 'delivered' }])
 })
 
-test('PQ9: the start event tells the daemon this mod reports prompt outcomes, takes notes and sends answer receipts', async ($, on) => {
+test('PQ9: the start event tells the daemon this mod reports prompt outcomes, takes notes, sends answer receipts and stops agents', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   await clock.settle()
   const starts = bridge.events.filter(e => e.kind === 'start')
   expect(starts.map(({ seq, load, ...rest }) => rest)).toEqual([
-    { session: 'sid-1', kind: 'start', cwd: '/home/u', interactive: true, prompt_reports: true, caps: ['notes', 'answer_receipts'] },
+    { session: 'sid-1', kind: 'start', cwd: '/home/u', interactive: true, prompt_reports: true, caps: ['notes', 'answer_receipts', 'agent_stop'] },
   ])
 })
 
@@ -2505,7 +2505,7 @@ test('PQ15: every poll tells the daemon this mod reports prompt outcomes', async
 
 // A restarted daemon meets a live mod by its poll first, so every poll names
 // the mod's capabilities as well as its start.
-test('PQ23: every poll tells the daemon this mod takes notes and sends answer receipts', async ($, on) => {
+test('PQ23: every poll tells the daemon this mod takes notes, sends answer receipts and stops agents', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   await clock.advance(PARK_MS)
@@ -2513,7 +2513,7 @@ test('PQ23: every poll tells the daemon this mod takes notes and sends answer re
   const polls = bridge.fetches.filter(f => f.url.includes('/poll?'))
   expect(polls.length).toBeGreaterThan(1)
   for (const f of polls) {
-    expect(/[?&]caps=notes,answer_receipts(&|$)/.test(f.url)).toBe(true)
+    expect(/[?&]caps=notes,answer_receipts,agent_stop(&|$)/.test(f.url)).toBe(true)
   }
 })
 
@@ -4034,6 +4034,145 @@ test('L8: asks post in check order, however long an earlier ask reads', async ($
   ])
   const seqs = asks.map(b => b.seq as number)
   expect(seqs).toEqual([...seqs].sort((a, b) => a - b))
+})
+
+// --- stopping a subagent from the phone (group ST) ---
+
+// The stop receipts the mod posted, in post order, as the daemon reads them.
+function stopReceipts(bridge: { events: EventBody[] }) {
+  return bridge.events
+    .filter(e => e.kind === 'stop_receipt')
+    .map(({ seq: _seq, kind: _kind, ...rest }) => rest)
+}
+
+// Answers the mod's TaskStop calls with what `answer` gives each id, recording
+// every call the mod makes.
+function installTaskStop(on: On, answer: (id: string) => ToolCallResult | Promise<ToolCallResult>) {
+  const calls: unknown[] = []
+  on('tool.call', ($, e) => {
+    const { tool, task_id: id } = e as unknown as { tool: string; task_id: string }
+    calls.push({ tool, task_id: id })
+    return answer(id)
+  })
+  return calls
+}
+
+// TaskStop's two answers as Claude Code 2.1.341 gave them.
+const taskStopped = (id: string): ToolCallResult => ({
+  result: { message: `Successfully stopped task: ${id} (look)`, task_id: id, task_type: 'local_agent', command: 'look' },
+})
+const taskUnknown = (id: string): ToolCallResult => ({
+  result: `Error: No task found with ID: ${id}`,
+  text: `<tool_use_error>No task found with ID: ${id}</tool_use_error>`,
+  isError: true,
+})
+
+test('ST1: a phone stop ends one subagent with TaskStop, background or nested, and posts its receipt', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  const calls = installTaskStop(on, taskStopped)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'look', turnId: 't1', agentId: 'outer' })
+  await $.turn.start({ text: 'look', turnId: 't2', agentId: 'inner' })
+  bridge.poll.commands = [
+    { kind: 'stop_agent', stop: 's1', agent: 'inner' },
+    { kind: 'stop_agent', stop: 's2', agent: 'outer' },
+  ]
+  await clock.advance(PARK_MS)
+  await clock.settle()
+  expect(calls).toEqual([
+    { tool: 'TaskStop', task_id: 'inner' },
+    { tool: 'TaskStop', task_id: 'outer' },
+  ])
+  expect(stopReceipts(bridge)).toEqual([
+    { session: 'sid-1', stop: 's1', state: 'stopped' },
+    { session: 'sid-1', stop: 's2', state: 'stopped' },
+  ])
+})
+
+test('ST2: a stop of a subagent that already ended posts not_found; one TaskStop cannot name while its turn is open posts nothing', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  installTaskStop(on, taskUnknown)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'look', turnId: 't1', agentId: 'forked' })
+  bridge.poll.commands = [
+    { kind: 'stop_agent', stop: 's1', agent: 'ended' },
+    { kind: 'stop_agent', stop: 's2', agent: 'forked' },
+  ]
+  await clock.advance(PARK_MS)
+  await clock.settle()
+  expect(stopReceipts(bridge)).toEqual([{ session: 'sid-1', stop: 's1', state: 'not_found' }])
+})
+
+test('ST3: a TaskStop that was refused, failed or answered for another task claims nothing', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  const answers: Record<string, () => ToolCallResult> = {
+    denied: () => ({ deny: 'not here' }) as ToolCallResult,
+    thrown: () => {
+      throw new Error('engine gone')
+    },
+    odd: () => ({ result: 'Error: something else', text: 'something else', isError: true }),
+    other: () => taskStopped('another'),
+  }
+  const calls = installTaskStop(on, id => answers[id]!())
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  bridge.poll.commands = Object.keys(answers).map(agent => ({ kind: 'stop_agent', stop: `s-${agent}`, agent }))
+  await clock.advance(PARK_MS)
+  await clock.settle()
+  expect(calls).toHaveLength(4)
+  expect(stopReceipts(bridge)).toEqual([])
+})
+
+test('ST4: a TaskStop that hangs holds up neither the poll nor the prompt behind it', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  const submissions: string[] = []
+  on('prompt.submit', ($, e, next) => {
+    submissions.push(e.text)
+    return { text: e.text }
+  })
+  let release: (value: ToolCallResult) => void = () => {}
+  installTaskStop(on, () => new Promise<ToolCallResult>(resolve => {
+    release = resolve
+  }))
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  bridge.poll.commands = [{ kind: 'stop_agent', stop: 's1', agent: 'a1' }]
+  await clock.advance(PARK_MS)
+  bridge.poll.commands = [{ kind: 'prompt', text: 'next' }]
+  await clock.advance(PARK_MS)
+  await clock.advance(PARK_MS)
+  expect(submissions).toEqual(['next'])
+  expect(stopReceipts(bridge)).toEqual([])
+  release(taskStopped('a1'))
+  await clock.settle()
+  expect(stopReceipts(bridge)).toEqual([{ session: 'sid-1', stop: 's1', state: 'stopped' }])
+})
+
+test('ST5: a stop command naming no stop or no run does nothing, and an unknown kind is skipped', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  const calls = installTaskStop(on, taskStopped)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  bridge.poll.commands = [
+    { kind: 'stop_agent', agent: 'a1' },
+    { kind: 'stop_agent', stop: 's1' },
+    { kind: 'stop_agent', stop: 's2', agent: 7 },
+    { kind: 'stop_everything', stop: 's3', agent: 'a1' },
+    { kind: 'stop_agent', stop: 's4', agent: 'a4' },
+  ]
+  await clock.advance(PARK_MS)
+  await clock.settle()
+  expect(calls).toEqual([{ tool: 'TaskStop', task_id: 'a4' }])
+  expect(stopReceipts(bridge)).toEqual([{ session: 'sid-1', stop: 's4', state: 'stopped' }])
+})
+
+test('ST6: an aborted subagent turn says so on its end, an answered one does not', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  await $.turn.complete({ ...agentEnd('a1'), reason: 'aborted' as 'answer', isAborted: true })
+  await $.turn.complete(agentEnd('a2'))
+  await clock.settle()
+  expect(turnPosts(bridge)).toEqual([
+    { session: 'sid-1', kind: 'agent_turn', agent_id: 'a1', state: 'end', turn: 't-a1', aborted: true },
+    { session: 'sid-1', kind: 'agent_turn', agent_id: 'a2', state: 'end', turn: 't-a2' },
+  ])
 })
 
 // --- under the organization's policy plugin (group S) ---

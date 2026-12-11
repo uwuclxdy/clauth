@@ -429,6 +429,9 @@ fn the_route_table_is_exactly_this() {
             ("POST", "/sessions/{id}/prompt", Access::Control),
             ("POST", "/sessions/{id}/interrupt", Access::Control),
             ("POST", "/sessions/{id}/asks/{ask}", Access::Control),
+            ("GET", "/agents", Access::View),
+            ("HEAD", "/agents", Access::View),
+            ("POST", "/agents/{id}/stop", Access::Control),
             ("GET", "/gateway", Access::View),
             ("HEAD", "/gateway", Access::View),
             ("GET", "/proxies", Access::View),
@@ -1015,6 +1018,198 @@ fn backtick_tokens(description: &str) -> Result<Vec<String>, ()> {
         rest = &after_open[close + 1..];
     }
     Ok(tokens)
+}
+
+/// Every answer of the two agents routes past the auth layer's, as `(method,
+/// path, documented status, answer)`: five sessions' subagents, each open on a
+/// mod that gives the stop another end, under a short receipt wait.
+fn agent_answers(
+    config: &ConfigHandle,
+    status_path: &Path,
+) -> Vec<(&'static str, &'static str, u16, Response)> {
+    use crate::daemon::bridge::{Cap, Hub, Instance, MAX_QUEUED_COMMANDS, PeerResolver};
+
+    const LISTING: &str = "/agents";
+    const STOP: &str = "/agents/{id}/stop";
+    const CAPS: &[Cap] = &[Cap::AgentStop];
+    // Two processes on one session, and one whose mod declares nothing.
+    let sessions: [(u32, &str, &[Cap]); 6] = [
+        (100, "stops", CAPS),
+        (101, "mute", CAPS),
+        (102, "full", CAPS),
+        (103, "twice", CAPS),
+        (104, "twice", CAPS),
+        (105, "old", &[]),
+    ];
+    let resolver: PeerResolver = Box::new(move |pid| {
+        let (_, session, _) = sessions.iter().find(|(held, ..)| *held == pid)?;
+        Some(Instance {
+            session_id: (*session).to_string(),
+            proc_start: "1".to_string(),
+        })
+    });
+    let hub = Hub::with_receipt_wait(true, resolver, Duration::from_secs(1));
+    let projects = crate::profile::claude_dir()
+        .expect("claude dir")
+        .join("projects/-w");
+    for (pid, session, caps) in sessions {
+        assert_eq!(
+            hub.poll_declaring(pid, session, Duration::ZERO, caps).0,
+            200
+        );
+        let turn = serde_json::json!({"session": session, "seq": 1, "kind": "agent_turn", "agent_id": session, "state": "start", "turn": "t"});
+        assert_eq!(hub.event(pid, turn.to_string().as_bytes()).0, 200);
+        let dir = projects.join(session).join("subagents");
+        std::fs::create_dir_all(&dir).expect("the subagents dir");
+        for (agent, meta) in [(session, "{}"), ("ended", r#"{"finished":true}"#)] {
+            std::fs::write(dir.join(format!("agent-{agent}.jsonl")), "{}\n").expect("transcript");
+            std::fs::write(dir.join(format!("agent-{agent}.meta.json")), meta).expect("meta");
+        }
+    }
+    assert!(
+        (0..=MAX_QUEUED_COMMANDS).any(|_| matches!(
+            hub.deliver("full", serde_json::json!({"kind": "interrupt"})),
+            crate::daemon::bridge::ModDelivery::Busy
+        )),
+        "the cap must refuse a command once the queue is full"
+    );
+
+    let ctx = ApiContext::for_tests_with_bridge(
+        std::sync::Arc::clone(config),
+        status_path.to_path_buf(),
+        panes::absent_probe(),
+        std::sync::Arc::clone(&hub),
+    );
+    let list = |query: &str| {
+        call(
+            &ctx,
+            &req(
+                "GET",
+                &format!("{API_PREFIX}/agents{query}"),
+                Some(TOKEN),
+                "",
+            ),
+        )
+    };
+    let stop = |agent: &str| {
+        call(
+            &ctx,
+            &req(
+                "POST",
+                &format!("{API_PREFIX}/agents/agent:{agent}/stop"),
+                Some(TOKEN),
+                "",
+            ),
+        )
+    };
+    let mut answers = vec![
+        ("GET", LISTING, 200, list("")),
+        ("GET", LISTING, 400, list("?limit=0")),
+        ("POST", STOP, 404, stop("nobody")),
+        ("POST", STOP, 409, stop("ended")),
+        ("POST", STOP, 409, stop("old")),
+        ("POST", STOP, 409, stop("twice")),
+        ("POST", STOP, 503, stop("mute")),
+        ("POST", STOP, 503, stop("full")),
+    ];
+    for receipt in [true, false] {
+        let answer = std::thread::scope(|scope| {
+            let stopping = scope.spawn(|| stop("stops"));
+            let (_, polled) = hub.poll_declaring(100, "stops", Duration::from_secs(20), CAPS);
+            if !receipt {
+                return stopping.join();
+            }
+            let taken = &polled["commands"][0]["stop"];
+            let word = serde_json::json!({"session": "stops", "seq": 2, "kind": "stop_receipt", "stop": taken, "state": "stopped"});
+            assert_eq!(hub.event(100, word.to_string().as_bytes()).0, 200);
+            let turn = serde_json::json!({"session": "stops", "seq": 3, "kind": "agent_turn", "agent_id": "stops", "state": "start", "turn": "t2"});
+            let answer = stopping.join();
+            assert_eq!(hub.event(100, turn.to_string().as_bytes()).0, 200);
+            // The follow-up prompt, taken so the next poll waits for the stop.
+            hub.poll_declaring(100, "stops", Duration::ZERO, CAPS);
+            answer
+        });
+        answers.push((
+            "POST",
+            STOP,
+            if receipt { 200 } else { 504 },
+            answer.expect("the stop thread"),
+        ));
+    }
+    answers
+}
+
+/// The agents routes' part of the document: both operations, each refusal code
+/// where it answers, what `unknown` and `can_stop` mean, and a row whose every
+/// field is required, the absent ones `null`.
+#[test]
+fn the_document_holds_both_agents_routes() {
+    let doc = openapi_document_bytes().expect("document serializes");
+    let value: serde_json::Value = serde_json::from_slice(&doc).expect("json");
+    let list = &value["paths"]["/api/v1/agents"]["get"];
+    let stop = &value["paths"]["/api/v1/agents/{id}/stop"]["post"];
+    assert_eq!(list["security"], serde_json::json!([{"bearer": ["view"]}]));
+    assert_eq!(
+        stop["security"],
+        serde_json::json!([{"bearer": ["control"]}])
+    );
+    for (status, code) in [
+        ("404", "agent_not_found"),
+        ("409", "agent_not_running"),
+        ("409", "agent_not_stoppable"),
+        ("409", "session_ambiguous"),
+        ("503", "stop_withdrawn"),
+        ("503", "session_busy"),
+        ("504", "stop_unconfirmed"),
+    ] {
+        let description = stop["responses"][status]["description"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            description.contains(&format!("`{code}`")),
+            "{status} {code}: {description:?}"
+        );
+    }
+    assert_eq!(
+        served_required("AgentRow"),
+        [
+            "account",
+            "agent_type",
+            "can_stop",
+            "ended",
+            "id",
+            "kind",
+            "model",
+            "session_id",
+            "session_title",
+            "started",
+            "state",
+            "title",
+            "transcript_id"
+        ]
+    );
+    let state = served_schema("AgentState");
+    assert_eq!(
+        state["enum"],
+        serde_json::json!(["running", "done", "failed", "stopped", "unknown"])
+    );
+    assert!(
+        state["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("`unknown` means clauth cannot tell")),
+        "{state}"
+    );
+    assert_eq!(
+        served_schema("AgentKind")["enum"],
+        serde_json::json!(["subagent", "delegate"])
+    );
+    let can_stop = &served_schema("AgentRow")["properties"]["can_stop"];
+    assert!(
+        can_stop["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("Whether the stop route can stop the run now")),
+        "{can_stop}"
+    );
 }
 
 /// Drive the real router through each documented success answer and every
@@ -1999,6 +2194,18 @@ fn every_reachable_answer_matches_the_schema_the_document_names() {
         );
     }
 
+    for (method, path, status, answer) in agent_answers(&config, &ctx.status_path) {
+        check_answer(
+            &doc,
+            method,
+            path,
+            status,
+            &answer,
+            &mut driven,
+            &mut produced,
+        );
+    }
+
     // The session-creation route, through a herdr table answering tab create,
     // agent start and pane get. The config key and the grant are staged per arm.
     {
@@ -2607,6 +2814,8 @@ fn every_reachable_answer_matches_the_schema_the_document_names() {
         ("POST", "/sessions/{id}/prompt"),
         ("POST", "/sessions/{id}/interrupt"),
         ("POST", "/sessions/{id}/asks/{ask}"),
+        ("GET", "/agents"),
+        ("POST", "/agents/{id}/stop"),
         ("GET", "/gateway"),
         ("GET", "/proxies"),
         ("GET", "/push/key"),
@@ -2644,6 +2853,7 @@ fn every_reachable_answer_matches_the_schema_the_document_names() {
         ("/sessions/{id}/prompt", r#"{"text":"fix the tests"}"#),
         ("/sessions/{id}/interrupt", "{}"),
         ("/sessions/{id}/asks/{ask}", r#"{"decision":"allow"}"#),
+        ("/agents/{id}/stop", ""),
         ("/sessions", r#"{"cwd":"/"}"#),
     ] {
         let resp = call(&ctx, &req("POST", &concrete(path), Some(OTHER_TOKEN), body));
@@ -2670,6 +2880,8 @@ fn every_reachable_answer_matches_the_schema_the_document_names() {
         ("POST", "/sessions/{id}/prompt"),
         ("POST", "/sessions/{id}/interrupt"),
         ("POST", "/sessions/{id}/asks/{ask}"),
+        ("GET", "/agents"),
+        ("POST", "/agents/{id}/stop"),
         ("GET", "/gateway"),
         ("GET", "/proxies"),
         ("GET", "/push/key"),
@@ -2938,6 +3150,7 @@ fn every_reachable_answer_matches_the_schema_the_document_names() {
         "/openapi.json",
         "/sessions",
         "/sessions/{id}",
+        "/agents",
     ] {
         let resp = call(&ctx, &req("HEAD", &concrete(path), Some(TOKEN), ""));
         assert_eq!(resp.status, 200, "HEAD {path}");
@@ -3251,6 +3464,8 @@ fn every_reachable_answer_matches_the_schema_the_document_names() {
         ("POST", "/sessions/{id}/prompt"),
         ("POST", "/sessions/{id}/interrupt"),
         ("POST", "/sessions/{id}/asks/{ask}"),
+        ("GET", "/agents"),
+        ("POST", "/agents/{id}/stop"),
         ("GET", "/gateway"),
         ("GET", "/proxies"),
         ("GET", "/push/key"),

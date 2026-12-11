@@ -1033,6 +1033,135 @@ fn the_delivery_ledger_names_who_delivered_and_when() {
     );
 }
 
+/// The one file `files` finds in the store, read.
+fn only_file() -> (String, StoredJob) {
+    let mut files = files();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let file = files.remove(0);
+    let job = file.read(crate::usage::now_ms()).expect("the file reads");
+    (file.job_id, job)
+}
+
+/// A collected run stays readable off its ledger with every fact but its
+/// result: whose it was, when it ran, and how it ended.
+#[test]
+fn a_collected_run_keeps_its_record_less_its_result_in_the_ledger() {
+    let _home = HomeSandbox::new();
+    for (envelope, failed, cancelled) in [
+        (
+            serde_json::json!({"result": "MARKER-RESULT", "session_id": "c-1"}),
+            false,
+            false,
+        ),
+        (
+            serde_json::json!({"is_error": true, "session_id": "c-1"}),
+            true,
+            false,
+        ),
+        (
+            serde_json::json!({"is_error": true, "cancelled": true, "session_id": "c-1"}),
+            true,
+            true,
+        ),
+    ] {
+        let id = new_job_id(1_000);
+        let spec = RunningSpec {
+            host_session: Some("s-host".to_string()),
+            host_pid: 42,
+            ..spec(&id, "work", 1_000)
+        };
+        write_done(&spec, envelope).unwrap();
+        let done_at = read(&id).expect("the done record").done_at;
+        assert!(matches!(claim(&id, Claimant::Monitor), Claim::Owned(_)));
+        let text = std::fs::read_to_string(ledger_path(&id).unwrap()).unwrap();
+        assert!(!text.contains("MARKER"), "{text}");
+
+        let (found, job) = only_file();
+        assert_eq!(found, id);
+        assert_eq!(job.phase(), JobPhase::Done);
+        assert_eq!(crate::mcp::done_job_failed(&job.record), failed);
+        assert_eq!(job.record.was_cancelled(), cancelled);
+        assert_eq!(
+            (
+                job.record.profile.as_str(),
+                job.record.started_at,
+                job.anchor,
+                job.record.host_session.as_deref(),
+                job.record.host_pid,
+                job.record.session_id.as_deref(),
+            ),
+            ("work", 1_000, done_at, Some("s-host"), 42, Some("c-1"))
+        );
+        std::fs::remove_file(ledger_path(&id).unwrap()).unwrap();
+    }
+}
+
+/// A ledger an older build wrote holds no record: its id still says when the
+/// run started, and its own fields how and when it was delivered.
+#[test]
+fn an_older_ledger_reads_as_the_run_its_fields_name() {
+    let _home = HomeSandbox::new();
+    mkdir_jobs();
+    // 1_000 is `rs` in base 36.
+    for (failed, stopped, phase) in [
+        (false, false, JobPhase::Done),
+        (true, false, JobPhase::Done),
+        (false, true, JobPhase::Stopped),
+    ] {
+        std::fs::write(
+            jobs_dir().unwrap().join("d-rs-7-0.json.delivered"),
+            serde_json::json!({"job_id": "d-rs-7-0", "by": "hook", "at": 5_000, "profile": "work", "failed": failed, "stopped": stopped}).to_string(),
+        )
+        .unwrap();
+        let (_, job) = only_file();
+        assert_eq!(job.phase(), phase);
+        assert_eq!(crate::mcp::done_job_failed(&job.record), failed);
+        assert_eq!((job.record.started_at, job.anchor), (1_000, 5_000));
+        assert_eq!(job.record.host_session, None);
+    }
+}
+
+fn mkdir_jobs() {
+    std::fs::create_dir_all(jobs_dir().unwrap()).unwrap();
+}
+
+/// A blocking run stopped through its call settles as cancelled, not failed
+/// alone: its envelope went back through the join.
+#[test]
+fn a_cancelled_blocking_run_settles_as_cancelled() {
+    let _home = HomeSandbox::new();
+    let id = new_job_id(1_000);
+    let spec = live_spec(&id, "work", 1_000);
+    write_done_liveness(
+        &spec,
+        &serde_json::json!({"is_error": true, "cancelled": true}),
+    )
+    .unwrap();
+    let (_, job) = only_file();
+    assert_eq!(job.kind, RecordKind::Liveness);
+    assert_eq!(job.phase(), JobPhase::Done);
+    assert!(job.record.was_cancelled());
+
+    write_done_liveness(&spec, &serde_json::json!({"is_error": true})).unwrap();
+    assert!(!only_file().1.record.was_cancelled());
+}
+
+/// One run is one file however many spellings stand: the collectable record,
+/// else the blocking one, else the ledger. A file of no record is none.
+#[test]
+fn files_names_each_run_once_by_the_spelling_that_says_most() {
+    let _home = HomeSandbox::new();
+    let id = new_job_id(1_000);
+    write_delivery_ledger_for_test(&id, Claimant::Hook, 9_000);
+    assert_eq!(only_file().1.anchor, 9_000);
+    write_running(&live_spec(&id, "work", 1_000)).unwrap();
+    assert_eq!(only_file().1.kind, RecordKind::Liveness);
+    write_running(&spec(&id, "work", 1_000)).unwrap();
+    assert_eq!(only_file().1.kind, RecordKind::Collectable);
+    std::fs::write(jobs_dir().unwrap().join("stray.json.claim"), "{}").unwrap();
+    assert_eq!(only_file().0, id);
+}
+
 /// The ledger is retained only as long as the unknown answer matters: the full
 /// startup sweep reaps one past the done TTL and keeps a fresh one — the
 /// foreign-file arm must not treat it as a stray.

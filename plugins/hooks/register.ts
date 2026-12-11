@@ -82,10 +82,12 @@ const CONTINUING_ENDS = new Set(['clear', 'resume'])
 // refuses a phone note to a session whose mod does not name `notes`, so a note
 // is refused rather than dropped by a mod that cannot apply it; it answers a
 // phone answer to a mod naming `answer_receipts` only once this mod's receipt
-// for it lands (`handleAnswer`).
-const CAPS = ['notes', 'answer_receipts'] as const
-// The posts a settled ask's event gets, this far apart: the daemon lists the
-// ask, and a phone answer to it waits, until its close or its receipt lands.
+// for it lands (`handleAnswer`), and sends a phone's stop of one subagent or
+// delegate only to a mod naming `agent_stop` (`stopFromPhone`).
+const CAPS = ['notes', 'answer_receipts', 'agent_stop'] as const
+// The posts a settled ask's event or a stop's receipt gets, this far apart: the
+// daemon lists the ask, and a phone answer or stop waits, until its close or
+// its receipt lands.
 const POST_TRIES = 3
 const POST_RETRY_MS = 1000
 
@@ -634,13 +636,14 @@ function closeUnheldAsk($: EngineInterface, ask: string, session: string): void 
   void postRetried($, 'ask_closed', { ask, by: 'desk' }, session)
 }
 
-// Posts a settled ask's event, settling once this first post has an answer: its
-// close, or the receipt a waiting phone answer needs. A post that drew no
-// answer or a 5xx goes out again in the background, POST_RETRY_MS apart, up to
-// POST_TRIES posts in all, so the caller never waits on a retry; a 4xx is the
-// daemon's last word on the event (the session moved on, or the event was
-// refused), so it is not retried. Both events are idempotent there: a second
-// close drops a kept payload and a second receipt reports what already settled.
+// Posts a settled ask's event or a stop's receipt, settling once this first
+// post has an answer: the ask's close, or the receipt a waiting phone answer or
+// stop needs. A post that drew no answer or a 5xx goes out again in the
+// background, POST_RETRY_MS apart, up to POST_TRIES posts in all, so the caller
+// never waits on a retry; a 4xx is the daemon's last word on the event (the
+// session moved on, or the event was refused), so it is not retried. Every
+// event posted here is idempotent there: a second close drops a kept payload
+// and a second receipt reports what already settled.
 function postRetried(
   $: EngineInterface,
   kind: string,
@@ -812,7 +815,60 @@ async function handleCommand($: EngineInterface, cmd: Record<string, unknown>, s
         await handleAnswer($, cmd.ask, cmd, session)
       }
       break
+    case 'stop_agent':
+      // Not awaited: the stop runs a tool or an MCP call, and the session's
+      // one poll must not wait on it.
+      if (typeof cmd.stop === 'string') void stopFromPhone($, cmd.stop, cmd, session)
+      break
   }
+}
+
+// What a phone's stop did: a subagent `stopped`, a delegate's server `asked`
+// to stop it, or a run already over, `not_found`. Null where this module
+// cannot tell, which posts no receipt: the daemon then says the stop is
+// unconfirmed rather than claim either.
+type StopState = 'stopped' | 'asked' | 'not_found'
+
+// Runs the stop the daemon queued as `stop` and reports what it did. The daemon
+// answers the phone, and tells the session of a stopped subagent, on this
+// receipt alone.
+async function stopFromPhone(
+  $: EngineInterface,
+  stop: string,
+  cmd: Record<string, unknown>,
+  session: string,
+): Promise<void> {
+  let state: StopState | null = null
+  try {
+    if (typeof cmd.agent === 'string') state = await stopSubagent($, cmd.agent)
+    else if (typeof cmd.job === 'string') state = await stopJob($, cmd.job)
+  } catch {
+    // A stop that failed part way may have landed: no receipt claims either.
+  }
+  if (state !== null) void postRetried($, 'stop_receipt', { stop, state }, session)
+}
+
+// TaskStop's refusals of a task that is over. The first was measured on Claude
+// Code 2.1.341 on 2026-12-10, the second read from its binary the same day.
+const TASK_OVER = /No task found with ID|is not running \(status/
+
+// Stops one running subagent, background or nested, with Claude Code's own
+// TaskStop. An id TaskStop does not know whose turn is still open here is no
+// task it can stop (a forked skill's run), not a run that ended.
+async function stopSubagent($: EngineInterface, agent: string): Promise<StopState | null> {
+  const settled = await $.tool.call({ tool: 'TaskStop', task_id: agent })
+  if (settled.deny !== undefined) return null
+  if (settled.isError !== true) return objectOf(settled.result)?.task_id === agent ? 'stopped' : null
+  return TASK_OVER.test(settled.text ?? '') && !agentTurns.has(agent) ? 'not_found' : null
+}
+
+// Stops one delegate through the pane's own cancel. A cancel that stopped
+// nothing reads as a run that is over once no record says it still runs.
+async function stopJob($: EngineInterface, id: string): Promise<StopState | null> {
+  const cancel = await cancelDelegate($, id)
+  if (cancel === 'asked') return 'asked'
+  if (cancel === 'finished') return 'not_found'
+  return (await isDelegateRunning($, id)) ? null : 'not_found'
 }
 
 // Submits the queue's prompts oldest first while the session is idle. One drain
@@ -1972,6 +2028,11 @@ async function noteCancelledDelegate($: EngineInterface, settled: ToolCallResult
 // was stopping, so the record keeps the last word.
 const CANCEL_ASKED = /^asked `([^`]+)` to stop/
 
+// How one cancel ended: the run's server took the ask, the run had finished
+// before it was made, the server answered without stopping anything, or no
+// server took the call.
+type DelegateCancel = 'asked' | 'finished' | 'untaken' | 'failed'
+
 // Asks clauth's `monitor` to cancel one run: first on the server its tool
 // name implies, then on the `/mcp` spellings. A run the reply names as asked
 // to stop is marked cancelled here, because its record can go before the next
@@ -1984,12 +2045,11 @@ const CANCEL_ASKED = /^asked `([^`]+)` to stop/
 // run Esc handed off to the background, whose `<id>.json` the row's last word
 // cannot tell; a blocking run still under its `.live.json` has no readable
 // record here, so the call goes ahead.
-async function stopDelegate($: EngineInterface, row: ClauthDelegateRow): Promise<void> {
-  const id = row.id
+async function cancelDelegate($: EngineInterface, id: string): Promise<DelegateCancel> {
   const dir = jobsDir
   if (dir !== null) {
     const record = await readJsonObject($, `${dir}/${id}.json`)
-    if (record !== null && textOf(record.state) !== 'running') return
+    if (record !== null && textOf(record.state) !== 'running') return 'finished'
   }
   const servers = new Set<string>([
     ...(monitorTool === null ? [] : [TOOL_SERVERS[monitorTool]]),
@@ -2005,15 +2065,31 @@ async function stopDelegate($: EngineInterface, row: ClauthDelegateRow): Promise
       const reply = result.content.map(block => (typeof block.text === 'string' ? block.text : '')).join('')
       if (CANCEL_ASKED.exec(reply)?.[1] === id) {
         cancelledJobs.add(id)
-        return
+        return 'asked'
       }
-      if (result.isError !== true) return
-      break
+      return result.isError === true ? 'failed' : 'untaken'
     } catch {
       // Not connected under this name: the next spelling is tried.
     }
   }
-  $.ui.toast(`could not stop ${id}`)
+  return 'failed'
+}
+
+// The pane's stop button: a cancel no server took reaches the person as a
+// toast, every other one as the row's own word.
+async function stopDelegate($: EngineInterface, row: ClauthDelegateRow): Promise<void> {
+  if ((await cancelDelegate($, row.id)) === 'failed') $.ui.toast(`could not stop ${row.id}`)
+}
+
+// Whether either spelling of a run's record still says it runs.
+async function isDelegateRunning($: EngineInterface, id: string): Promise<boolean> {
+  const dir = jobsDir
+  if (dir === null) return true
+  for (const suffix of ['.json', LIVE_SUFFIX]) {
+    const record = await readJsonObject($, `${dir}/${id}${suffix}`)
+    if (record !== null && textOf(record.state) === 'running') return true
+  }
+  return false
 }
 
 // Opens the pane on one delegate, the newest when none is named. The surface
@@ -2456,7 +2532,14 @@ export const register: Register = on => {
         await drainPrompts($)
       } else {
         agentTurns.delete(e.agentId)
-        void postEvent($, 'agent_turn', { agent_id: e.agentId, state: 'end', turn: e.turnId })
+        // The mark tells the daemon a stopped run from one that answered: no
+        // other event does, and the subagent's own meta file says nothing.
+        void postEvent($, 'agent_turn', {
+          agent_id: e.agentId,
+          state: 'end',
+          turn: e.turnId,
+          ...(e.isAborted ? { aborted: true } : {}),
+        })
       }
     }
     return next(e)

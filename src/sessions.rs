@@ -12,7 +12,9 @@
 //! [`build_index`] previews the whole walk; a page previews only its rows,
 //! through [`preview_labelled`], whose one tail walk also finds the [`Labels`].
 //! [`read_page`] serves one transcript's records backward from a byte cursor
-//! through the same backward line walker the tail preview uses.
+//! through the same backward line walker the tail preview uses. [`run_head`] is
+//! the agents API's read of a subagent's or delegate's transcript: its start,
+//! its first message and its model off the bounded head.
 //!
 //! The `tokens`/`cost` annotation ([`annotate`]) and the `last_ran_profile`
 //! stamp ([`annotate_owners`]) are separate passes over the rows a caller
@@ -334,7 +336,7 @@ fn user_text(line: &TranscriptLine) -> Option<String> {
 /// space before the cut, so a line boundary mid-text stays visible; the
 /// trailing `trim` drops such a space at either end, and neither an escape
 /// sequence nor a bidi override reaches the terminal.
-fn preview_of(raw: &str) -> Option<String> {
+pub(crate) fn preview_of(raw: &str) -> Option<String> {
     let redacted = redact_secrets(raw.trim());
     let sanitized = redacted
         .chars()
@@ -816,6 +818,111 @@ impl Walked {
             })
             .unwrap_or(false)
     }
+}
+
+/// Whose run a subagent's transcript records, off its path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Subagent<'a> {
+    /// The id Claude Code names the subagent by, `agent-<id>` being its stem.
+    pub(crate) agent_id: &'a str,
+    /// The session whose directory holds it, a nested subagent's included.
+    pub(crate) session_id: &'a str,
+}
+
+impl Walked {
+    /// The subagent this transcript records, `None` for any other transcript:
+    /// `projects/<slug>/<session>/subagents/…/agent-<id>.jsonl`.
+    pub(crate) fn subagent(&self) -> Option<Subagent<'_>> {
+        if !self.nested {
+            return None;
+        }
+        let agent_id = self.id.strip_prefix("agent-")?;
+        let session_id = self
+            .path
+            .ancestors()
+            .find(|dir| dir.file_name().is_some_and(|name| name == "subagents"))?
+            .parent()?
+            .file_name()?
+            .to_str()?;
+        Some(Subagent {
+            agent_id,
+            session_id,
+        })
+    }
+
+    /// The file Claude Code describes a subagent in, beside its transcript.
+    pub(crate) fn meta_path(&self) -> PathBuf {
+        self.path.with_file_name(format!("{}.meta.json", self.id))
+    }
+}
+
+/// What an agents row shows off the head of its run's transcript.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RunHead {
+    /// The first record's timestamp, epoch seconds.
+    pub(crate) started: Option<i64>,
+    /// The first user message, redacted and cut like every preview.
+    pub(crate) first_message: Option<String>,
+    /// The model of the first assistant message a model wrote, as recorded.
+    pub(crate) model: Option<String>,
+}
+
+/// The two fields [`run_head`] reads off a record beside its user text, apart
+/// from [`TranscriptLine`] so an odd one costs its own field, never a preview.
+#[derive(Deserialize)]
+struct RunLine {
+    timestamp: Option<String>,
+    message: Option<RunMessage>,
+}
+
+#[derive(Deserialize)]
+struct RunMessage {
+    role: Option<String>,
+    model: Option<String>,
+}
+
+/// Claude Code's model word for a message it wrote itself.
+const SYNTHETIC_MODEL: &str = "<synthetic>";
+
+/// Read a run's transcript from its start until `holds` is satisfied, within
+/// [`HEAD_MAX_BYTES`]. Best-effort: an unreadable file yields nothing.
+pub(crate) fn run_head(path: &Path, holds: impl Fn(&RunHead) -> bool) -> RunHead {
+    #[cfg(test)]
+    bump_transcript_open();
+    let mut head = RunHead::default();
+    let Ok(file) = File::open(path) else {
+        return head;
+    };
+    for line in BufReader::new(file.take(HEAD_MAX_BYTES)).lines() {
+        let Ok(line) = line else { break };
+        if let Ok(run) = serde_json::from_str::<RunLine>(&line) {
+            head.started = head.started.or_else(|| {
+                run.timestamp
+                    .as_deref()
+                    .and_then(crate::usage::iso_to_epoch_secs)
+            });
+            head.model = head.model.or_else(|| {
+                run.message
+                    .filter(|message| message.role.as_deref() == Some("assistant"))
+                    .and_then(|message| message.model)
+                    .filter(|model| model != SYNTHETIC_MODEL)
+            });
+        }
+        if head.first_message.is_none()
+            && let Ok(parsed) = serde_json::from_str::<TranscriptLine>(&line)
+        {
+            head.first_message = user_text(&parsed);
+        }
+        if holds(&head) {
+            break;
+        }
+    }
+    head
+}
+
+/// A transcript's Claude Code name alone, as [`Labels::title`] reads it.
+pub(crate) fn title_of(path: &Path) -> Option<String> {
+    read_tail(path, TailWant::WithLabels).labels.title
 }
 
 impl SessionInfo {
@@ -1625,6 +1732,18 @@ pub(crate) fn annotate_owners(groups: &mut [WorkspaceGroup]) {
             .iter_mut()
             .flat_map(|group| group.sessions.iter_mut()),
     );
+}
+
+/// The profile each of `ids` last ran under, as [`annotate_owners`] resolves
+/// it; an unknown one is left out.
+pub(crate) fn accounts_of(ids: impl IntoIterator<Item = String>) -> HashMap<String, String> {
+    owners_of(ids)
+        .into_iter()
+        .filter_map(|(id, stored)| {
+            let account = crate::hook_note::resolved_account(&id).or(stored)?;
+            Some((id, account))
+        })
+        .collect()
 }
 
 /// [`annotate_owners`] over any rows a caller holds — a page's, say.

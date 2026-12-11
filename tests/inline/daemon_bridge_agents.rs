@@ -830,6 +830,47 @@ fn a_mod_without_subagent_events_lists_no_agents() {
     );
 }
 
+/// Only `true` on an `end` marks a turn aborted; the daemon remembers every
+/// such subagent the listing can still show, and forgets it a day later.
+#[test]
+fn an_aborted_mark_counts_on_an_end_alone_and_is_forgotten_after_a_day() {
+    let _home = HomeSandbox::new();
+    let (_records, hub) = hub_over(&[(100, instance("s-one", "1"))]);
+    let mut seq = 0;
+    let mut turn = |agent_id: &str, state: &str, aborted: serde_json::Value| {
+        seq += 1;
+        event(
+            &hub,
+            100,
+            &json!({"session": "s-one", "seq": seq, "kind": "agent_turn", "agent_id": agent_id, "state": state, "turn": "t", "aborted": aborted}),
+        );
+    };
+    turn("a-start", "start", json!(true));
+    turn("a-text", "end", json!("true"));
+    turn("a-false", "end", json!(false));
+    for n in 0..=4_096 {
+        turn(&format!("a{n}"), "end", json!(true));
+    }
+    let hosts = hub.run_hosts();
+    for (agent_id, aborted) in [
+        ("a-start", false),
+        ("a-text", false),
+        ("a-false", false),
+        ("a0", true),
+        ("a4096", true),
+    ] {
+        assert_eq!(hosts.turn_aborted("s-one", agent_id), aborted, "{agent_id}");
+    }
+    assert!(!hosts.turn_aborted("s-two", "a1"), "another session's");
+
+    // A mark is read only for a row within the listing's day; a day after the
+    // last abort, none is left.
+    hub.advance_clock(Duration::from_secs(24 * 60 * 60 + 1));
+    let hosts = hub.run_hosts();
+    assert!(!hosts.turn_aborted("s-one", "a4096"), "a day later");
+    assert!(!hosts.turn_aborted("s-one", "a0"), "a day later");
+}
+
 /// A subagent turn event the daemon cannot read is refused before its
 /// sequence advances, so the next event under that seq still lands.
 #[test]

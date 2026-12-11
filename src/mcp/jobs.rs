@@ -40,12 +40,13 @@
 //! a racing beat recreated after a hand-off, and the sweep drops one beside a
 //! collectable record that already carries its envelope.
 
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(all(test, unix))]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -154,6 +155,9 @@ pub(crate) enum JobState {
 /// - [`list`] DOES return `Liveness` content — the pane draws that record's
 ///   tail. It is safe because it takes no id at all: it enumerates the directory
 ///   and returns what it finds, so nothing a caller spells selects a file.
+/// - [`files`] enumerates the same way for the agents API. Its stop route does
+///   match a caller's id against the names enumerated, and reads that run's
+///   state and host off the file: no body it answers carries either.
 ///
 /// So a new reader is safe iff it returns no `Liveness` content FOR AN ID. The
 /// shape to refuse is an id-keyed wrapper over `list` — `list(now).find(|j|
@@ -190,6 +194,10 @@ fn is_zero_u32(v: &u32) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a key of the stored record that older and newer servers share"
+)]
 pub(crate) struct JobRecord {
     pub(crate) job_id: String,
     pub(crate) profile: String,
@@ -318,14 +326,21 @@ pub(crate) struct JobRecord {
     /// [`StoredJob::phase`] reads the stop first.
     #[serde(default)]
     pub(crate) crashed: bool,
-    /// Whether a `done` record's run finished ok. The settled `Liveness`
-    /// record of an attached run is the one shape that writes it — its
-    /// envelope went back through the join, so the outcome is all the finish
-    /// left to read, and `done_job_failed` reads it exactly there. `false` on
+    /// Whether a `done` record's run finished ok. The two shapes whose envelope
+    /// is gone write it — the settled `Liveness` record of an attached run,
+    /// whose envelope went back through the join, and the record a
+    /// [`DeliveryLedger`] keeps — so the outcome is all the finish left to
+    /// read, and `done_job_failed` reads it exactly there. `false` on
     /// a record an older server wrote and on a collectable finish, whose
     /// envelope's `is_error` is the verdict.
     #[serde(default)]
     pub(crate) outcome: bool,
+    /// Whether a `done` record's run was cancelled, written beside
+    /// [`Self::outcome`] by the same two shapes: a cancel ends a run with a
+    /// failure envelope, so without it a stop reads as a failure. Read through
+    /// [`Self::was_cancelled`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) cancelled: bool,
     /// Whether this `done` record is a stop-at-`/exit` record: the in-process
     /// stop's finalize (its salvage envelope still rides the record, and an
     /// isolated run's transcript was rescued) or the sweep's tombstone for a
@@ -399,6 +414,12 @@ impl JobRecord {
                 .unwrap_or(false)
     }
 
+    /// Whether this finished run was cancelled: its envelope says so, or the
+    /// record does where the envelope is gone.
+    pub(crate) fn was_cancelled(&self) -> bool {
+        self.cancelled || self.envelope.as_ref().is_some_and(envelope_cancelled)
+    }
+
     /// Whether the child pid this record stamped at the spawn still names
     /// that child: the pid is non-zero and the process's start token still
     /// matches the recorded one, which is what tells the run's own process
@@ -411,6 +432,14 @@ impl JobRecord {
                 crate::daemon::gateway::process_start_time(self.child_pid).as_deref() == Some(token)
             })
     }
+}
+
+/// Whether a completion envelope is a cancelled run's.
+fn envelope_cancelled(envelope: &serde_json::Value) -> bool {
+    envelope
+        .get("cancelled")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// What one job's `running` record carries from its mint through every
@@ -502,6 +531,12 @@ pub(crate) fn new_job_id(started_at: u64) -> String {
     format!("d-{}-{}-{n}", base36(started_at), std::process::id())
 }
 
+/// The stamp [`new_job_id`] put in `job_id`, epoch ms.
+fn minted_at(job_id: &str) -> Option<u64> {
+    let (stamp, _) = job_id.strip_prefix("d-")?.split_once('-')?;
+    u64::from_str_radix(stamp, 36).ok()
+}
+
 /// True iff `id` is safe as a single path component (no separators, no
 /// traversal). Job ids reaching `monitor` come from
 /// tool input, so this guards the path join.
@@ -538,6 +573,10 @@ fn record_kind(path: &Path) -> RecordKind {
 /// rule as any other running record. A silent one is CONVERTED into a
 /// tombstone instead of reaped (see [`sweep`]).
 const LIVE_SUFFIX: &str = ".live.json";
+
+/// The filename tail of a [`DeliveryLedger`], whose extension keeps it out of
+/// the store's listing.
+const LEDGER_SUFFIX: &str = ".json.delivered";
 
 /// Persist a record atomically (tmp + rename, so a reader sees either the old
 /// file or the fully-written new one, never a torn write). Owner-only: a job
@@ -627,6 +666,7 @@ pub(crate) fn write_heartbeat_with_spawn_facts(
             done_at: 0,
             crashed: false,
             outcome: false,
+            cancelled: false,
             stopped: false,
             owner_pid: spec.owner_pid,
             owner_started_at: spec.owner_started_at,
@@ -705,6 +745,7 @@ pub(crate) fn write_done(spec: &RunningSpec, envelope: serde_json::Value) -> Res
             done_at: crate::usage::now_ms(),
             crashed: false,
             outcome: false,
+            cancelled: false,
             stopped,
             // A finished record is final: no owner liveness is read from it,
             // and its child is gone.
@@ -726,7 +767,8 @@ pub(crate) fn write_done(spec: &RunningSpec, envelope: serde_json::Value) -> Res
 /// Settle a blocking run's liveness record at its finish: the same spelling,
 /// `done` state, no envelope — the caller's join was the one delivery — and
 /// the run's outcome off the envelope's error flag, which the mascot's cue
-/// reads; `monitor`'s reason arm reads the done state alone. The `done_at`
+/// reads, with its cancel flag, which the agents API reads, beside it;
+/// `monitor`'s reason arm reads the done state alone. The `done_at`
 /// stamp is what the startup sweep reaps by [`DONE_TTL_MS`], exactly like
 /// every other done record, so no new sweep arm exists for it.
 /// The record stays under the `Liveness` spelling, so no caller-supplied id
@@ -762,6 +804,7 @@ pub(crate) fn write_done_liveness(spec: &RunningSpec, envelope: &serde_json::Val
             done_at: crate::usage::now_ms(),
             crashed: false,
             outcome: !crate::mcp::envelope_reports_failure(envelope),
+            cancelled: envelope_cancelled(envelope),
             stopped: false,
             owner_pid: 0,
             owner_started_at: 0,
@@ -876,7 +919,7 @@ impl Claimant {
 }
 
 /// The durable record a claim leaves behind: which path delivered the job and
-/// when. Lives at `<id>.json.delivered`, outside the store listing (its
+/// when, with the job's own record less its result. Lives at `<id>.json.delivered`, outside the store listing (its
 /// extension is not `json`) and reaped by the startup sweep once the unknown
 /// answer it feeds stops mattering ([`DONE_TTL_MS`]).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -899,13 +942,38 @@ pub(crate) struct DeliveryLedger {
     /// build wrote reads as no stop.
     #[serde(default)]
     pub(crate) stopped: bool,
+    /// The delivered record itself, less its result: the claim removes its
+    /// file, and the agents API still lists the run for a day. `None` on a
+    /// ledger an older build wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) record: Option<JobRecord>,
+}
+
+impl DeliveryLedger {
+    /// The finished record this ledger stands for: the one it keeps, or, for a
+    /// ledger an older build wrote, what its own fields and its id still tell.
+    fn into_record(self) -> Option<JobRecord> {
+        if self.record.is_some() {
+            return self.record;
+        }
+        serde_json::from_value(serde_json::json!({
+            "job_id": self.job_id,
+            "profile": self.profile,
+            "state": JobState::Done,
+            "started_at": minted_at(&self.job_id).unwrap_or_default(),
+            "done_at": self.at,
+            "outcome": !self.failed,
+            "stopped": self.stopped,
+        }))
+        .ok()
+    }
 }
 
 /// The ledger path for `job_id`. Guarded by [`is_safe_job_id`] at every caller
 /// that derives one from input; [`read_delivery_ledger`] is the one a caller
 /// reaches through.
 fn ledger_path(job_id: &str) -> Result<PathBuf> {
-    Ok(jobs_dir()?.join(format!("{job_id}.json.delivered")))
+    Ok(jobs_dir()?.join(format!("{job_id}{LEDGER_SUFFIX}")))
 }
 
 /// The ledger one claim left for `job_id`, or `None` when absent or
@@ -941,6 +1009,7 @@ pub(crate) fn write_delivery_ledger_for_test_with_by(job_id: &str, by: &str, at:
         profile: "work".to_string(),
         failed: false,
         stopped: false,
+        record: None,
     }) else {
         return;
     };
@@ -968,13 +1037,21 @@ fn write_delivery_ledger(record: &JobRecord, claimant: Claimant) {
         return;
     };
     let at = crate::usage::now_ms();
+    let failed = crate::mcp::done_job_failed(record);
     let Ok(bytes) = serde_json::to_vec(&DeliveryLedger {
         job_id: record.job_id.clone(),
         by: claimant.label().to_string(),
         at,
         profile: record.profile.clone(),
-        failed: crate::mcp::done_job_failed(record),
+        failed,
         stopped: phase_of(record, RecordKind::Collectable, at) == JobPhase::Stopped,
+        record: Some(JobRecord {
+            envelope: None,
+            tail: String::new(),
+            outcome: !failed,
+            cancelled: record.was_cancelled(),
+            ..record.clone()
+        }),
     }) else {
         return;
     };
@@ -2092,6 +2169,18 @@ pub(crate) struct StoredJob {
 }
 
 impl StoredJob {
+    /// `record`, read from `kind`'s spelling, as it reads at `now`.
+    fn classified(record: JobRecord, kind: RecordKind, now: u64) -> Self {
+        let liveness = liveness_of(&record, now);
+        let anchor = retention_anchor(&record);
+        Self {
+            record,
+            kind,
+            liveness,
+            anchor,
+        }
+    }
+
     /// How long since this record last mattered, in seconds: the same
     /// [`retention_anchor`] the store keeps it by, so a reader dates a row from
     /// the stamp that decides how long it survives.
@@ -2111,38 +2200,53 @@ impl StoredJob {
     /// read as `Done` above), so no second field is needed to say which
     /// situation a `running` record is in.
     pub(crate) fn phase(&self) -> JobPhase {
-        match self.liveness {
-            // A stop's `Done` record (the in-process finalize, or the sweep's
-            // tombstone) reads `stopped`, never `done` or the crash copy.
-            JobLiveness::Done if self.record.stopped => JobPhase::Stopped,
-            // A crashed blocking run's record is `Done` on disk but carries no
-            // envelope; it is the sweep's tombstone, not a result to collect.
-            // The settled liveness record is the same shape with `crashed`
-            // false and the run's `outcome` on it — a done row, not an orphan.
-            JobLiveness::Done if self.record.crashed => JobPhase::Orphaned,
-            JobLiveness::Done => JobPhase::Done,
-            // An owner-gone corpse that still carries its handle reads
-            // `stopped` at once: the hook and the resumed server's own sweep
-            // race, and the note must not need the sweep to have won. An
-            // ownerless silent record is not proven to be a `/exit` — silence
-            // alone is its corpse rule — so it stays `orphaned`. A corpse
-            // whose recorded child is STILL RUNNING stays `orphaned` too: its
-            // transcript is being written right now, so naming it `stopped`
-            // would offer a resume while the original run is live. It reads
-            // `stopped` once a sweep stops the child.
-            JobLiveness::Corpse
-                if self.record.session_id.is_some()
-                    && owner_is_gone(&self.record)
-                    && !self.record.recorded_child_alive() =>
-            {
-                JobPhase::Stopped
-            }
-            JobLiveness::Corpse => JobPhase::Orphaned,
-            JobLiveness::Running => match self.kind {
-                RecordKind::Collectable => JobPhase::Running,
-                RecordKind::Liveness => JobPhase::Blocking,
-            },
+        phase_with(&self.record, self.kind, self.liveness)
+    }
+}
+
+/// How a record reads to a reader, off its state and liveness stamp.
+fn liveness_of(record: &JobRecord, now: u64) -> JobLiveness {
+    match record.state {
+        JobState::Done => JobLiveness::Done,
+        JobState::Running if running_is_corpse(record, now) => JobLiveness::Corpse,
+        JobState::Running => JobLiveness::Running,
+    }
+}
+
+/// The five situations `record` is in, off the liveness verdict already
+/// reached.
+fn phase_with(record: &JobRecord, kind: RecordKind, liveness: JobLiveness) -> JobPhase {
+    match liveness {
+        // A stop's `Done` record (the in-process finalize, or the sweep's
+        // tombstone) reads `stopped`, never `done` or the crash copy.
+        JobLiveness::Done if record.stopped => JobPhase::Stopped,
+        // A crashed blocking run's record is `Done` on disk but carries no
+        // envelope; it is the sweep's tombstone, not a result to collect.
+        // The settled liveness record is the same shape with `crashed`
+        // false and the run's `outcome` on it — a done row, not an orphan.
+        JobLiveness::Done if record.crashed => JobPhase::Orphaned,
+        JobLiveness::Done => JobPhase::Done,
+        // An owner-gone corpse that still carries its handle reads
+        // `stopped` at once: the hook and the resumed server's own sweep
+        // race, and the note must not need the sweep to have won. An
+        // ownerless silent record is not proven to be a `/exit` — silence
+        // alone is its corpse rule — so it stays `orphaned`. A corpse
+        // whose recorded child is STILL RUNNING stays `orphaned` too: its
+        // transcript is being written right now, so naming it `stopped`
+        // would offer a resume while the original run is live. It reads
+        // `stopped` once a sweep stops the child.
+        JobLiveness::Corpse
+            if record.session_id.is_some()
+                && owner_is_gone(record)
+                && !record.recorded_child_alive() =>
+        {
+            JobPhase::Stopped
         }
+        JobLiveness::Corpse => JobPhase::Orphaned,
+        JobLiveness::Running => match kind {
+            RecordKind::Collectable => JobPhase::Running,
+            RecordKind::Liveness => JobPhase::Blocking,
+        },
     }
 }
 
@@ -2207,21 +2311,8 @@ pub(crate) fn list_readable(now: u64) -> Option<Vec<StoredJob>> {
         let Some(record) = record else {
             continue;
         };
-        let liveness = match record.state {
-            JobState::Done => JobLiveness::Done,
-            JobState::Running if running_is_corpse(&record, now) => JobLiveness::Corpse,
-            JobState::Running => JobLiveness::Running,
-        };
-        let anchor = retention_anchor(&record);
-        found.push((
-            anchor,
-            StoredJob {
-                record,
-                kind,
-                liveness,
-                anchor,
-            },
-        ));
+        let job = StoredJob::classified(record, kind, now);
+        found.push((job.anchor, job));
     }
     // Anchor descending, then id descending. `sort_by` rather than
     // `sort_by_key` so the id is compared in place instead of cloned into a key
@@ -2271,18 +2362,110 @@ pub(crate) fn list_ledgers_readable() -> Option<Vec<DeliveryLedger>> {
 /// file. [`read`] resolves the collectable spelling and [`read_liveness`] the
 /// liveness one, so each caller pins the kind it read.
 pub(crate) fn phase_of(record: &JobRecord, kind: RecordKind, now: u64) -> JobPhase {
-    let liveness = match record.state {
-        JobState::Done => JobLiveness::Done,
-        JobState::Running if running_is_corpse(record, now) => JobLiveness::Corpse,
-        JobState::Running => JobLiveness::Running,
-    };
-    StoredJob {
-        record: record.clone(),
-        kind,
-        liveness,
-        anchor: retention_anchor(record),
+    phase_with(record, kind, liveness_of(record, now))
+}
+
+/// One delegate's file in the store, off its name and mtime alone: nothing is
+/// opened until [`read`](Self::read).
+#[derive(Debug, Clone)]
+pub(crate) struct JobFile {
+    pub(crate) job_id: String,
+    path: PathBuf,
+    spelling: JobSpelling,
+    /// The file's mtime, epoch ms: when the record was last written.
+    pub(crate) written_at: u64,
+}
+
+/// Which file a delegate is listed from, the one that names most about it
+/// first: a hand-off and a finalize leave two spellings of one run for a moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum JobSpelling {
+    Collectable,
+    Liveness,
+    Ledger,
+}
+
+impl JobFile {
+    fn at(path: PathBuf, written_at: u64) -> Option<Self> {
+        let name = path.file_name()?.to_str()?;
+        let (job_id, spelling) = if let Some(id) = name.strip_suffix(LEDGER_SUFFIX) {
+            (id, JobSpelling::Ledger)
+        } else if let Some(id) = name.strip_suffix(LIVE_SUFFIX) {
+            (id, JobSpelling::Liveness)
+        } else {
+            (name.strip_suffix(".json")?, JobSpelling::Collectable)
+        };
+        Some(Self {
+            job_id: job_id.to_string(),
+            spelling,
+            written_at,
+            path,
+        })
     }
-    .phase()
+
+    /// When the id says the run started, epoch ms; `None` for an id of another
+    /// shape.
+    pub(crate) fn minted_at(&self) -> Option<u64> {
+        minted_at(&self.job_id)
+    }
+
+    /// The record this file holds, classified as [`list`] classifies it; a
+    /// ledger reads as the finished record it was left for. `None` for a file
+    /// that is gone, does not parse or names another job.
+    pub(crate) fn read(&self, now: u64) -> Option<StoredJob> {
+        let bytes = std::fs::read(&self.path).ok()?;
+        let (record, kind): (JobRecord, _) = match self.spelling {
+            JobSpelling::Collectable => (
+                serde_json::from_slice(&bytes).ok()?,
+                RecordKind::Collectable,
+            ),
+            JobSpelling::Liveness => (serde_json::from_slice(&bytes).ok()?, RecordKind::Liveness),
+            JobSpelling::Ledger => (
+                serde_json::from_slice::<DeliveryLedger>(&bytes)
+                    .ok()?
+                    .into_record()?,
+                RecordKind::Collectable,
+            ),
+        };
+        (record.job_id == self.job_id).then(|| StoredJob::classified(record, kind, now))
+    }
+}
+
+/// Every delegate the store still knows, one file each, in no order: its
+/// record, or the ledger a collected one left. Read-only, as [`list`] is, and
+/// empty where the store cannot be listed.
+pub(crate) fn files() -> Vec<JobFile> {
+    let Some(entries) = jobs_dir().ok().and_then(|dir| std::fs::read_dir(dir).ok()) else {
+        return Vec::new();
+    };
+    let mut by_id: HashMap<String, JobFile> = HashMap::new();
+    for entry in entries.flatten() {
+        let written_at = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .map(epoch_ms);
+        let Some(file) = written_at.ok().and_then(|at| JobFile::at(entry.path(), at)) else {
+            continue;
+        };
+        match by_id.entry(file.job_id.clone()) {
+            Entry::Occupied(mut held) if file.spelling < held.get().spelling => {
+                held.insert(file);
+            }
+            Entry::Occupied(_) => {}
+            Entry::Vacant(slot) => {
+                slot.insert(file);
+            }
+        }
+    }
+    by_id.into_values().collect()
+}
+
+/// A file time as epoch ms; one before the epoch clamps to 0.
+pub(crate) fn epoch_ms(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|since| u64::try_from(since.as_millis()).ok())
+        .unwrap_or_default()
 }
 
 /// [`list`] banded for a READER: live rows first, each band still in `list`'s
@@ -2356,7 +2539,7 @@ pub(crate) fn running_liveness(record: &JobRecord, now: u64) -> RunningLiveness 
 fn is_ledger_path(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.ends_with(".json.delivered"))
+        .is_some_and(|n| n.ends_with(LEDGER_SUFFIX))
 }
 
 /// Drop a delivery ledger past [`DONE_TTL_MS`] from its `at` stamp — the same

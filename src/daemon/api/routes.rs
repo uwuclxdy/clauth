@@ -29,6 +29,7 @@ use crate::oauth_login::{Malformed, percent_decode_bytes};
 use crate::profile::{ConfigHandle, origin_entry_fault};
 
 use super::agent;
+use super::agents;
 use super::chain;
 use super::create;
 use super::devices::{self, Device, Tier};
@@ -286,6 +287,24 @@ pub(crate) static ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/agents",
+        access: Access::View,
+        handler: agents::agents,
+    },
+    Route {
+        method: "HEAD",
+        path: "/agents",
+        access: Access::View,
+        handler: agents::agents,
+    },
+    Route {
+        method: "POST",
+        path: "/agents/{id}/stop",
+        access: Access::Control,
+        handler: agents::stop,
+    },
+    Route {
+        method: "GET",
         path: "/gateway",
         access: Access::View,
         handler: gateway::gateway,
@@ -360,8 +379,8 @@ pub(crate) struct Caller<'a> {
     /// The device the bearer authenticated as; `None` exactly on an
     /// [`Access::None`] route, which reads no bearer.
     pub(crate) device: Option<&'a Device>,
-    /// The request segment the row's [`ID_SEGMENT`] bound — the pane or
-    /// session the request names; `None` on a row without one.
+    /// The request segment the row's [`ID_SEGMENT`] bound — the pane, session
+    /// or agent the request names; `None` on a row without one.
     pub(crate) target: Option<&'a str>,
     /// The request segment the row's [`ASK_SEGMENT`] bound — the ask the
     /// request answers; `None` on a row without one.
@@ -1391,7 +1410,7 @@ fn pair(_: &ApiContext, req: &Request, caller: &Caller<'_>) -> Response {
 /// endpoint cannot ship undocumented.
 #[derive(utoipa::OpenApi)]
 #[openapi(
-    paths(health, status, events, switch, chain::order, chain::threshold, chain::wrap_off, pair, openapi_document, panes::panes, sessions::sessions, sessions::session_history, create::create, agent::prompt, agent::keys, ticket::mint, agent::session_prompt, agent::session_interrupt, agent::session_answer, gateway::gateway, proxies::proxies, push::key, push::subscribe, push::unsubscribe),
+    paths(health, status, events, switch, chain::order, chain::threshold, chain::wrap_off, pair, openapi_document, panes::panes, sessions::sessions, sessions::session_history, create::create, agent::prompt, agent::keys, ticket::mint, agent::session_prompt, agent::session_interrupt, agent::session_answer, agents::agents, agents::stop, gateway::gateway, proxies::proxies, push::key, push::subscribe, push::unsubscribe),
     components(schemas(create::BackgroundSessionCreated)),
     modifiers(&BearerScheme, &SessionsCreateOneOf)
 )]

@@ -2175,6 +2175,85 @@ test('M3a-Y8: a stop clauth answers already finished leaves the row done', async
   await pane.unmount()
 })
 
+// A phone's stop of a delegate, as the daemon's next poll answer hands it over,
+// and the receipts the mod posts back. Registered above the world, whose own
+// bridge answers everything else.
+function installPhoneStop(on: On) {
+  const commands: Record<string, unknown>[] = []
+  const receipts: Record<string, unknown>[] = []
+  on('http.fetch', { url: /^http:\/\/localhost\// }, ($, e, next) => {
+    if (e.url.includes('/poll')) {
+      const text = JSON.stringify({ remote: true, commands: commands.splice(0) })
+      return { value: { status: 200, ok: true, headers: {}, text } }
+    }
+    const body = e.init?.body === undefined ? null : (JSON.parse(e.init.body) as Record<string, unknown>)
+    if (body?.kind === 'stop_receipt') receipts.push({ session: body.session, stop: body.stop, state: body.state })
+    return next(e)
+  })
+  return {
+    receipts,
+    stop: (id: string, job: string) => commands.push({ kind: 'stop_agent', stop: id, job }),
+  }
+}
+
+test('M3a-ST1: a phone stop cancels a background and a blocking delegate through clauth\'s monitor and reports each asked', async ($, on) => {
+  const phone = installPhoneStop(on)
+  const world = installWorld(on)
+  await startSession($)
+  const t = world.clock.now()
+  const background = ownJob(t, 'd-mvzst001-0', 'D1', 120_000)
+  const blocking = ownJob(t, 'd-mvzst002-1', 'D2', 120_000)
+  world.job(background)
+  world.put(`${JOBS}/${blocking.id}.live.json`, jobFile(blocking))
+  world.blockingIds.add(background.id).add(blocking.id)
+
+  phone.stop('s1', background.id)
+  phone.stop('s2', blocking.id)
+  await world.clock.advance(POLL_MS)
+  expect(world.mcpCalls.filter(c => c.tool === 'monitor').map(c => c.args)).toEqual([
+    { job_ids: [background.id], cancel: true },
+    { job_ids: [blocking.id], cancel: true },
+  ])
+  expect(phone.receipts).toEqual([
+    { session: OWN, stop: 's1', state: 'asked' },
+    { session: OWN, stop: 's2', state: 'asked' },
+  ])
+})
+
+test('M3a-ST2: a phone stop of a finished delegate claims no result and reports it not found', async ($, on) => {
+  const phone = installPhoneStop(on)
+  const world = installWorld(on)
+  await startSession($)
+  const t = world.clock.now()
+  const finished = ownJob(t, 'd-mvzst003-0', 'D1', 120_000, { state: 'done', doneAt: t - 1_000 })
+  world.job(finished)
+  phone.stop('s1', finished.id)
+  await world.clock.advance(POLL_MS)
+  expect(world.mcpCalls.filter(c => c.tool === 'monitor'), 'the stop reached monitor, which claims a finished result').toEqual([])
+  expect(world.files.has(`${JOBS}/${finished.id}.json`), 'the finished record is gone').toBe(true)
+  expect(phone.receipts).toEqual([{ session: OWN, stop: 's1', state: 'not_found' }])
+  expect(noticesNaming(world, finished.id), 'a phone stop raised a failure toast at the desk').toBe(0)
+})
+
+test('M3a-ST3: a cancel that asked nothing reports not found for a run that is over, and nothing for one still running', async ($, on) => {
+  const phone = installPhoneStop(on)
+  const world = installWorld(on)
+  await startSession($)
+  const t = world.clock.now()
+  // The world's monitor answers `cancel requested` for a running record: no
+  // `asked` clause, as clauth answers for a run another server owns.
+  const foreign = ownJob(t, 'd-mvzst004-0', 'D1', 120_000)
+  world.job(foreign)
+  phone.stop('s1', foreign.id)
+  phone.stop('s2', 'd-mvzst005-1')
+  await world.clock.advance(POLL_MS)
+  expect(world.mcpCalls.filter(c => c.tool === 'monitor').map(c => c.args)).toEqual([
+    { job_ids: [foreign.id], cancel: true },
+    { job_ids: ['d-mvzst005-1'], cancel: true },
+  ])
+  expect(phone.receipts).toEqual([{ session: OWN, stop: 's2', state: 'not_found' }])
+})
+
 test('M3a-Y9: a pane open that fails does not drop the scan\'s finish notice', async ($, on) => {
   on('ui.open', { id: 'clauth-delegates' }, () => {
     throw new Error('open refused')
