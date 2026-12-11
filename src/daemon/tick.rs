@@ -92,22 +92,33 @@ impl super::Daemon {
         if !self.next_drain_skipped(deadline) {
             self.drain_pending_switch_off();
         }
-        self.reconcile_background_holds();
+        // One job-store walk feeds both background-hold reconciliation and
+        // `status.json`, so the tick never walks the job stores twice and both
+        // halves describe the same snapshot.
+        let jobs = crate::claude_jobs::job_trees();
+        self.reconcile_background_holds_in(&jobs);
         // The status build's codex read also feeds the name notices, so a tick
         // reads `codex-profiles.toml` once and cannot judge a codex roster its
         // body did not describe.
-        let codex = self.write_status();
+        let codex = self.write_status_in(&jobs);
         self.log_name_notices(codex.as_ref());
         // Honour a strip the switch-time strip deferred (its sync lock was held)
         // with no live `clauth start` wrapper to reconcile it. Try-once: never
         // parks this tick behind a held sync lock, and no ranked lock is held
         // here, so entering the JsonSync rank is legal.
         crate::claude_json::try_honor_pending_strip();
-        // Converge a broken plugin registration in the background. The gate is
-        // agentgear's spawn-free pre-check (file reads, no `claude` spawn), and a
-        // needed heal runs detached (throttled inside `heal_detached`), so this
-        // never blocks the run loop.
-        crate::plugin_host::heal_detached();
+        // Converge a broken plugin registration in the background on its
+        // cadence (tick 0, then every ~30 s): the gate is agentgear's
+        // spawn-free pre-check (file reads, no `claude` spawn), and a needed
+        // heal runs detached (throttled inside `heal_detached`), so this never
+        // blocks the run loop or re-reads `installed_plugins.json` every 1 s.
+        if self
+            .plugin_heal_ticks
+            .is_multiple_of(super::PLUGIN_HEAL_EVERY_TICKS)
+        {
+            crate::plugin_host::heal_detached();
+        }
+        self.plugin_heal_ticks = self.plugin_heal_ticks.wrapping_add(1);
         // Same shape for the herdr plugin: update a stale install in the
         // background, throttled inside its own `heal_detached`. Its saved
         // `[update]` toggle gates the network leg like the binary update,
@@ -162,7 +173,13 @@ impl super::Daemon {
     /// rotation lock, the state flock, the tree build — runs on the worker. A
     /// tick that waited for it here would spend the run loop's watchdog budget
     /// on another process's lock.
+    #[cfg(test)]
     pub(super) fn reconcile_background_holds(&mut self) {
+        let jobs = crate::claude_jobs::job_trees();
+        self.reconcile_background_holds_in(&jobs);
+    }
+
+    pub(super) fn reconcile_background_holds_in(&mut self, jobs: &crate::claude_jobs::JobTrees) {
         let Ok(cfg) = self.config.lock() else {
             return;
         };
@@ -190,7 +207,7 @@ impl super::Daemon {
             }
         };
         drop(cfg);
-        self.background.reconcile(names, stale_env_keys);
+        self.background.reconcile_in(names, stale_env_keys, jobs);
     }
 
     /// Log once, per day and per config change, what today's day lists are

@@ -10805,3 +10805,247 @@ fn a_rebuild_under_a_spent_ticket_writes_no_speed_ledger() {
         "control: a live rebuild writes the speed ledger"
     );
 }
+
+#[test]
+fn walk_jsonl_skips_tool_results_directories() {
+    let home = HomeSandbox::new();
+    let store = global_store(home.home());
+    let real = store.join("s1.jsonl");
+    let sub = store.join("s1/subagents/agent-1.jsonl");
+    let tool = store.join("s1/tool-results/toolu_123.jsonl");
+    write_lines(&real, &[user("2026-09-22T12:00:00.000Z", "s1")]);
+    write_lines(&sub, &[user("2026-09-22T12:00:00.000Z", "s1")]);
+    write_lines(&tool, &[user("2026-09-22T12:00:00.000Z", "s1")]);
+
+    let mut found = HashMap::new();
+    walk_jsonl(
+        &home.home().join(".claude/projects"),
+        WALK_DEPTH,
+        &mut found,
+    );
+    assert!(found.contains_key(&real));
+    assert!(found.contains_key(&sub));
+    assert!(
+        !found.contains_key(&tool),
+        "tool-results directories must be skipped by walk_jsonl"
+    );
+}
+
+#[test]
+fn apply_watch_paths_tracks_create_resume_and_delete_without_full_walk() {
+    let home = HomeSandbox::new();
+    reg(None);
+    let now = ms("2026-09-22T12:05:00.000Z");
+    let store = global_store(home.home());
+    let cold_path = store.join("cold.jsonl");
+    write_lines(
+        &cold_path,
+        &[
+            user("2026-09-10T12:00:00.000Z", "cold"),
+            assistant("2026-09-10T12:00:05.000Z", "cold", "msg_old", 100),
+        ],
+    );
+    // Backdate mtime so cold_path joins cold (offset = len).
+    let set_mtime_ms = |path: &Path, t_ms: u64| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_millis(t_ms))
+            .unwrap();
+    };
+    set_mtime_ms(&cold_path, ms("2026-09-10T12:00:05.000Z"));
+
+    let mut p = Producer::new();
+    p.tick(now);
+    assert_eq!(p.discover_count, 1);
+    assert!(p.files.contains_key(&cold_path));
+    assert!(p.files[&cold_path].offset > 0, "cold file joins at len");
+
+    // 1. Resume the cold file by appending a new turn and touching mtime to `now`.
+    append_lines(
+        &cold_path,
+        &[
+            user(&iso(now), "cold"),
+            assistant(&iso(now + 2_000), "cold", "msg_resumed", 400),
+        ],
+    );
+    set_mtime_ms(&cold_path, now + 2_000);
+
+    // 2. Create a brand new file in a new subdirectory.
+    let new_dir = store.join("fresh/subagents");
+    let new_file = new_dir.join("agent-new.jsonl");
+    write_lines(
+        &new_file,
+        &[
+            user(&iso(now), "fresh"),
+            assistant(&iso(now + 2_000), "fresh", "msg_new", 600),
+        ],
+    );
+    set_mtime_ms(&new_file, now + 2_000);
+
+    let mut dirty = HashSet::new();
+    p.apply_watch_paths(
+        &[cold_path.clone(), new_dir.clone()],
+        cutoff_ms(now + 2_000),
+        &mut dirty,
+    );
+    assert!(dirty.contains(&cold_path));
+    assert!(dirty.contains(&new_file));
+    assert!(p.files.contains_key(&new_file));
+    assert_eq!(p.discover_count, 1, "no full walk needed");
+
+    p.tail_all(now + 2_000, cutoff_ms(now + 2_000), &dirty, false);
+    assert!(p.responses.contains_key("msg_resumed"));
+    assert!(p.responses.contains_key("msg_new"));
+
+    // 3. Delete the new file and confirm prune_removed_path drops it.
+    std::fs::remove_file(&new_file).unwrap();
+    dirty.clear();
+    p.apply_watch_paths(
+        std::slice::from_ref(&new_file),
+        cutoff_ms(now + 3_000),
+        &mut dirty,
+    );
+    assert!(!p.files.contains_key(&new_file));
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[test]
+fn watched_producer_skips_5s_full_walks_and_receives_live_events() {
+    let home = HomeSandbox::new();
+    reg(None);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let store = global_store(home.home());
+    let seed = store.join("seed.jsonl");
+    write_lines(
+        &seed,
+        &[
+            user(&iso(now - 5_000), "seed"),
+            assistant(&iso(now - 3_000), "seed", "msg_seed", 300),
+        ],
+    );
+
+    let mut p = Producer::new_watched();
+    p.tick(now);
+    assert!(p.watch.is_active(), "watcher must arm on macOS/Windows");
+    assert_eq!(p.discover_count, 1, "initial tick runs baseline discover");
+
+    // Advance past multiple 5 s DISCOVER_INTERVAL_MS intervals: watched mode
+    // must NOT re-run full discover() until WATCHED_DISCOVER_INTERVAL_MS.
+    p.tick(now + DISCOVER_INTERVAL_MS);
+    p.tick(now + 2 * DISCOVER_INTERVAL_MS);
+    p.tick(now + 60_000);
+    assert_eq!(
+        p.discover_count, 1,
+        "watched mode must not run 5 s whole-tree walks"
+    );
+
+    // Writing a new transcript triggers discovery via watcher events without a
+    // full discover() walk.
+    let added = store.join("added.jsonl");
+    write_lines(
+        &added,
+        &[
+            user(&iso(now + 61_000), "added"),
+            assistant(&iso(now + 63_000), "added", "msg_added", 500),
+        ],
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut seen = false;
+    let mut t = now + 64_000;
+    while std::time::Instant::now() < deadline {
+        p.tick(t);
+        if p.responses.contains_key("msg_added") {
+            seen = true;
+            break;
+        }
+        t += 100;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(seen, "watcher must deliver the newly created transcript");
+    assert_eq!(
+        p.discover_count, 1,
+        "live file creation must be handled incrementally without a full walk"
+    );
+
+    // Safety-net full discover still runs after WATCHED_DISCOVER_INTERVAL_MS.
+    p.tick(now + WATCHED_DISCOVER_INTERVAL_MS + 1_000);
+    assert_eq!(
+        p.discover_count, 2,
+        "safety-net full walk must still fire after WATCHED_DISCOVER_INTERVAL_MS"
+    );
+    // Drop producer before HomeSandbox cleans up the watched directory.
+    drop(p);
+}
+
+#[test]
+fn conversations_cache_skips_absent_and_unchanged_settled_records() {
+    let home = HomeSandbox::new();
+    reg(None);
+    let now = ms("2026-09-22T12:05:00.000Z");
+    let store = global_store(home.home());
+    // Two sessions: `with-rec` has a settled conversation record, `no-rec` has none.
+    write_lines(
+        &store.join("with-rec.jsonl"),
+        &[
+            user(&iso(now - 5_000), "with-rec"),
+            assistant(&iso(now - 3_000), "with-rec", "msg_1", 300),
+        ],
+    );
+    write_lines(
+        &store.join("no-rec.jsonl"),
+        &[
+            user(&iso(now - 5_000), "no-rec"),
+            assistant(&iso(now - 3_000), "no-rec", "msg_2", 300),
+        ],
+    );
+    let conv_dir = home.home().join(".clauth/conversations");
+    std::fs::create_dir_all(&conv_dir).unwrap();
+    let rec_path = conv_dir.join("with-rec.json");
+    std::fs::write(&rec_path, br#"{"resolved":"alpha"}"#).unwrap();
+    // Backdate record mtime past the 1 s racy-write guard so the per-file cache arms.
+    let settled = SystemTime::now() - Duration::from_secs(60);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&rec_path)
+        .unwrap()
+        .set_modified(settled)
+        .unwrap();
+
+    let mut p = Producer::new();
+    p.tick(now);
+    assert_eq!(
+        p.current.get("with-rec").and_then(|o| o.as_deref()),
+        Some("alpha")
+    );
+    assert_eq!(p.current.get("no-rec").and_then(|o| o.as_deref()), None);
+    let reads_after_first = p.conv_cache.record_reads;
+    assert_eq!(
+        reads_after_first, 1,
+        "only the existing record must be read; absent sessions cost zero reads"
+    );
+
+    // Subsequent ticks with unchanged settled record do zero record reads.
+    p.tick(now + 1_000);
+    p.tick(now + 2_000);
+    assert_eq!(
+        p.conv_cache.record_reads, reads_after_first,
+        "unchanged settled conversation record must hit the cache"
+    );
+
+    // Updating the record invalidates the cache and updates attribution.
+    std::fs::write(&rec_path, br#"{"resolved":"beta"}"#).unwrap();
+    p.tick(now + 3_000);
+    assert_eq!(
+        p.current.get("with-rec").and_then(|o| o.as_deref()),
+        Some("beta")
+    );
+    assert!(
+        p.conv_cache.record_reads > reads_after_first,
+        "modified record must be re-read"
+    );
+}

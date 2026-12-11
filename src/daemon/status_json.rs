@@ -1147,6 +1147,20 @@ pub(crate) fn build_status_with_codex(
     build_status_impl(config, interval_ms, live, include_disabled, true)
 }
 
+/// [`build_status_with_codex`] against a job store the caller already read, so
+/// a daemon tick that reconciles background holds and then publishes
+/// `status.json` pays one `job_trees()` walk rather than two, and both halves
+/// describe the same snapshot.
+pub(crate) fn build_status_with_codex_in(
+    config: &AppConfig,
+    interval_ms: u64,
+    live: Option<&LiveSignals>,
+    include_disabled: bool,
+    jobs: &crate::claude_jobs::JobTrees,
+) -> (StatusBody, Option<crate::codex_profiles::CodexState>) {
+    build_status_impl_in(config, interval_ms, live, include_disabled, true, jobs)
+}
+
 /// [`build_status_with_codex`] for a body that carries its writer's own stamp
 /// (`own_stamp`) or a daemon's backdated one. The daemonless republish passes
 /// `false`: its stamp vouches for a daemon, not for this process, so it carries
@@ -1161,13 +1175,25 @@ pub(crate) fn build_status_impl(
     include_disabled: bool,
     own_stamp: bool,
 ) -> (StatusBody, Option<crate::codex_profiles::CodexState>) {
-    let mut profiles = build_profile_entries(
+    build_status_impl_in(
         config,
         interval_ms,
         live,
         include_disabled,
+        own_stamp,
         &crate::claude_jobs::job_trees(),
-    );
+    )
+}
+
+fn build_status_impl_in(
+    config: &AppConfig,
+    interval_ms: u64,
+    live: Option<&LiveSignals>,
+    include_disabled: bool,
+    own_stamp: bool,
+    jobs: &crate::claude_jobs::JobTrees,
+) -> (StatusBody, Option<crate::codex_profiles::CodexState>) {
+    let mut profiles = build_profile_entries(config, interval_ms, live, include_disabled, jobs);
     // One read feeds both the entries and the slots below, so a load error
     // publishes an empty roster AND empty slots rather than a body whose two
     // halves describe different files.
