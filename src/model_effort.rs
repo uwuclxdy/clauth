@@ -32,15 +32,21 @@
 //!   `~/.clauth/base-env.json`, which saves the user's levels and restores
 //!   them when the account stops covering them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
 
 use crate::claude::BaseEnvEntry;
-use crate::profile::{ModelSettings, Profile};
+use crate::logline::logline;
+use crate::profile::{AppState, ModelSettings, Profile};
 
 /// The values Claude Code's `modelSettings.<model>.effortLevel` schema takes.
 pub(crate) const LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+
+/// The levels profiles.toml's `start_effort` takes: the per-model [`LEVELS`]
+/// plus `max`, which `claude --effort` takes for one session and no settings
+/// key can hold.
+pub(crate) const START_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// The tier aliases a `[models]` row can pin to a model id.
 const TIERS: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
@@ -92,6 +98,52 @@ pub(crate) fn row_level(profile: &Profile) -> Option<String> {
         Some(selected) => selected.shown,
         None => profile.effort.clone(),
     }
+}
+
+/// The `--effort` level a launch of `profile` passes: profiles.toml's
+/// `start_effort`, which Claude Code applies when the session starts and
+/// `/effort` still changes, where the carrier would pin it. `None` while the
+/// key holds no level ([`start_level`] logs one that is none); while the
+/// account sets an effort of its own (a value the Setup `effort` row shows, a
+/// `[model_effort]` entry, or a non-empty `CLAUDE_CODE_EFFORT_LEVEL` in its
+/// `[env]`), so it launches as before the key existed; and while the caller's
+/// own options name `--effort`, which then applies.
+pub(crate) fn launch_effort(
+    state: &AppState,
+    profile: &Profile,
+    claude_args: &[String],
+) -> Option<&'static str> {
+    let level = start_level(state)?;
+    let own = row_level(profile).is_some_and(|shown| !shown.trim().is_empty())
+        || !profile.model_effort.is_empty()
+        || profile
+            .env
+            .get("CLAUDE_CODE_EFFORT_LEVEL")
+            .is_some_and(|value| !value.is_empty());
+    let caller = crate::start::claude_option_args(claude_args)
+        .iter()
+        .any(|word| word == "--effort" || word.starts_with("--effort="));
+    (!own && !caller).then_some(level)
+}
+
+/// profiles.toml's start effort ([`AppState::start_effort`]), logging (once
+/// per value and process) a hand edit that is no level and so reads as unset.
+fn start_level(state: &AppState) -> Option<&'static str> {
+    static WARNED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+    let level = state.start_effort();
+    if level.is_none()
+        && let Some(value) = state.start_effort.as_deref()
+        && WARNED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(value.to_string())
+    {
+        logline!(
+            "clauth: profiles.toml: start_effort {value:?} skipped: it takes only {}",
+            START_LEVELS.join(", "),
+        );
+    }
+    level
 }
 
 /// The selected model's effort as a fresh launch applies it, which the Setup

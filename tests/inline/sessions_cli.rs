@@ -3399,6 +3399,46 @@ fn a_degraded_resume_that_exits_nonzero_keeps_the_code() {
     );
 }
 
+/// A resume spawns through the same launch as a start, so profiles.toml's
+/// `start_effort` opens its argv ahead of `--resume` on an account that sets
+/// no effort, read for the account it resumes on; with the key unset the
+/// argv carries no `--effort`.
+#[cfg(unix)]
+#[test]
+fn a_resume_starts_at_the_start_effort() {
+    for start_effort in [Some("max"), None] {
+        let sb = HomeSandbox::new();
+        resume_with_fallback_rig(&sb, &["original"], &[]);
+        let mut state = crate::profile::load_app_state().expect("load app state");
+        state.start_effort = start_effort.map(str::to_string);
+        crate::profile::save_app_state(&state).expect("save app state");
+        let fake = crate::testutil::FakeClaude::new(&sb);
+
+        let code = run_resume_with("known-session", Some("original"), false)
+            .expect("a plain resume launches");
+        assert_eq!(code, 0, "clauth exits with the resumed claude's code");
+
+        let spawns = resume_spawns(&fake);
+        assert_eq!(spawns.len(), 1, "one resume launch: {spawns:?}");
+        let words: Vec<&str> = spawns[0].split(' ').collect();
+        let efforts: Vec<usize> = words
+            .iter()
+            .enumerate()
+            .filter(|(_, word)| **word == "--effort")
+            .map(|(i, _)| i)
+            .collect();
+        match start_effort {
+            Some(level) => {
+                assert_eq!(efforts.len(), 1, "one --effort: {words:?}");
+                assert_eq!(words[efforts[0] + 1], level, "{words:?}");
+                let resume = words.iter().position(|word| *word == "--resume");
+                assert!(resume.is_some_and(|r| efforts[0] < r), "{words:?}");
+            }
+            None => assert!(efforts.is_empty(), "{words:?}"),
+        }
+    }
+}
+
 /// A restore that beats the daemon up keeps the chain: the launch clears the
 /// soft daemon gate (a strict one would refuse the absent daemon before any
 /// spawn) and prints the wait once.
