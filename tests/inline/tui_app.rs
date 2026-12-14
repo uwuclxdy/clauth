@@ -24845,6 +24845,7 @@ fn mini_profile(name: &str, api_key: Option<&str>) -> Profile {
         last_resort: false,
         preferred: false,
         preferred_days: Vec::new(),
+        directories: Vec::new(),
         plan_ends: None,
         plan_renews: None,
         rolling_token: false,

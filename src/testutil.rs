@@ -2285,6 +2285,7 @@ pub(crate) fn blank_profile(name: &crate::profile::ProfileName) -> crate::profil
         last_resort: false,
         preferred: false,
         preferred_days: Vec::new(),
+        directories: Vec::new(),
         plan_ends: None,
         plan_renews: None,
         rolling_token: false,

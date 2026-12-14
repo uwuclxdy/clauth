@@ -126,6 +126,138 @@ fn preferred_days_round_trip_through_config_toml() {
     );
 }
 
+// `directories` must default to empty so every config.toml written before the
+// key existed loads with no tree claimed.
+#[test]
+fn profile_config_directories_defaults_empty() {
+    let cfg: ProfileConfig = toml::from_str("").expect("parse empty config");
+    assert!(cfg.directories.is_empty());
+}
+
+// The `~` spelling survives the rewrite, so a config the operator wrote by hand
+// keeps reading the way they typed it; blank and repeated entries drop.
+#[test]
+fn directories_round_trip_through_config_toml_as_written() {
+    assert_eq!(
+        parse_directories(&[
+            " ~/work ".to_string(),
+            String::new(),
+            "~/work".to_string(),
+            "/srv/client".to_string(),
+        ]),
+        ["~/work", "/srv/client"]
+    );
+    let mut profile = Profile::new("p".to_string(), None, None);
+    profile.directories = vec!["~/work".to_string(), "/srv/client".to_string()];
+    let rendered = render_config_toml(&profile);
+    assert!(
+        rendered.contains("directories = [\"~/work\", \"/srv/client\"]"),
+        "rendered config: {rendered}"
+    );
+    let parsed: ProfileConfig = toml::from_str(&rendered).expect("parse rendered toml");
+    assert_eq!(parse_directories(&parsed.directories), profile.directories);
+}
+
+// A save that rewrites another key keeps the list, and clearing it takes the
+// key off disk again.
+#[test]
+fn directories_survive_a_save_and_clear_on_an_empty_list() {
+    let _home = HomeSandbox::new();
+    let (mut profile, path) = hand_written_config("dirs", "# note\n");
+    profile.directories = vec!["~/work".to_string()];
+    save_profile_config(&profile).unwrap();
+    profile.disabled = true;
+    save_profile_config(&profile).unwrap();
+    let reloaded = load_profile(&ProfileName::from("dirs")).unwrap();
+    assert_eq!(reloaded.directories, ["~/work"]);
+    profile.directories.clear();
+    save_profile_config(&profile).unwrap();
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !after.lines().any(|l| l.starts_with("directories")),
+        "{after}"
+    );
+}
+
+fn claiming(name: &str, dirs: &[&str]) -> Profile {
+    let mut p = Profile::new(name.to_string(), None, None);
+    p.directories = dirs.iter().map(ToString::to_string).collect();
+    p
+}
+
+fn mkdirs(home: &Path, rel: &str) -> PathBuf {
+    let dir = home.join(rel);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+// The deepest claim wins, so a client folder inside a broader work tree names
+// its own account; outside every claim nothing is picked.
+#[test]
+fn the_deepest_directory_claim_wins() {
+    let home = HomeSandbox::new();
+    let repo = mkdirs(home.home(), "work/client/repo");
+    let other = mkdirs(home.home(), "work/other");
+    let elsewhere = mkdirs(home.home(), "personal");
+    let cfg = config_of(vec![
+        claiming("work", &["~/work"]),
+        claiming("client", &["~/work/client"]),
+    ]);
+    assert_eq!(
+        cfg.profile_for_dir(&repo).unwrap(),
+        Some(ProfileName::from("client"))
+    );
+    assert_eq!(
+        cfg.profile_for_dir(&other).unwrap(),
+        Some(ProfileName::from("work"))
+    );
+    assert_eq!(cfg.profile_for_dir(&elsewhere).unwrap(), None);
+}
+
+// Claims match by whole path components: `~/work` is not a prefix of
+// `~/workspace`, however the strings line up.
+#[test]
+fn a_directory_claim_matches_whole_components_only() {
+    let home = HomeSandbox::new();
+    mkdirs(home.home(), "work");
+    let workspace = mkdirs(home.home(), "workspace");
+    let cfg = config_of(vec![claiming("work", &["~/work"])]);
+    assert_eq!(cfg.profile_for_dir(&workspace).unwrap(), None);
+}
+
+// An absolute claim reached through a symlink still matches the resolved
+// working directory (macOS reports `/tmp` as `/private/tmp`).
+#[cfg(unix)]
+#[test]
+fn a_directory_claim_matches_through_a_symlink() {
+    let home = HomeSandbox::new();
+    let real = mkdirs(home.home(), "real/repo");
+    let link = home.home().join("link");
+    std::os::unix::fs::symlink(home.home().join("real"), &link).unwrap();
+    let cfg = config_of(vec![claiming("work", &[link.to_str().unwrap()])]);
+    assert_eq!(
+        cfg.profile_for_dir(&real).unwrap(),
+        Some(ProfileName::from("work"))
+    );
+}
+
+// Two accounts claiming the same deepest tree is refused by name rather than
+// decided by list order, and a disabled account or a relative entry claims
+// nothing at all.
+#[test]
+fn a_tied_claim_is_refused_and_inert_claims_are_skipped() {
+    let home = HomeSandbox::new();
+    let repo = mkdirs(home.home(), "work/repo");
+    let tied = config_of(vec![claiming("a", &["~/work"]), claiming("b", &["~/work"])]);
+    let err = tied.profile_for_dir(&repo).unwrap_err().to_string();
+    assert!(err.contains("'a'") && err.contains("'b'"), "{err}");
+
+    let mut off = claiming("off", &["~/work"]);
+    off.disabled = true;
+    let cfg = config_of(vec![off, claiming("rel", &["work"])]);
+    assert_eq!(cfg.profile_for_dir(&repo).unwrap(), None);
+}
+
 // Chain membership does not matter to `is_home_on` — it reads the profile
 // list — so the fixture only has to hold the profiles themselves. The
 // day-claim axes (disabled, off-chain, the flag) judge a member that holds a
@@ -2593,6 +2725,7 @@ fn credential_and_cache_files_have_restricted_permissions() {
         last_resort: false,
         preferred: false,
         preferred_days: Vec::new(),
+        directories: Vec::new(),
         plan_ends: None,
         plan_renews: None,
         rolling_token: false,
@@ -8820,6 +8953,7 @@ fn every_profile_config_scalar_is_modelled() {
         rolling_token: true,
         preferred: true,
         preferred_days: vec!["sat".to_string()],
+        directories: Vec::new(),
         plan_ends: Some("2026-12-31".to_string()),
         plan_renews: Some("2026-12-15".to_string()),
         max_auto_spend: Some(0.0),
@@ -8942,6 +9076,7 @@ fn every_profile_config_table_is_modelled() {
         rolling_token: true,
         preferred: true,
         preferred_days: vec!["sat".to_string()],
+        directories: Vec::new(),
         plan_ends: Some("2026-12-31".to_string()),
         plan_renews: Some("2026-12-15".to_string()),
         max_auto_spend: Some(0.0),
@@ -9238,6 +9373,10 @@ fn every_current_doc_block_matches_its_pinned_digest() {
         (
             "preferred_days",
             "fd83d4867fb64b1be1e65d7fb4b2f2e2de0a84cfe84abba1a2dc7b25b78a5cfc",
+        ),
+        (
+            "directories",
+            "2b95132f545c8a07281896c4dbe219655f83380a53645dae5aec1ef916e94cd5",
         ),
         (
             "plan_ends",
