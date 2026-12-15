@@ -743,9 +743,9 @@ impl StartArgs {
 
     /// Args for `claude`.
     ///
-    /// `--auto` (and `--dir`) leaves no profile to fill, but clap fills positionals in
-    /// declaration order and binds the first trailing value to that slot
-    /// anyway, so `clauth start --auto -- -p "hi"` parks `-p` in `profile` and
+    /// `--auto` and `--dir` leave no profile to fill, but clap fills
+    /// positionals in declaration order and binds the first trailing value to
+    /// that slot anyway, so `clauth start --auto -- -p "hi"` parks `-p` in `profile` and
     /// leaves `claude` a bare `hi`. Folding it back is what makes the `--`
     /// spelling come out whole on the other side.
     pub(crate) fn passthrough(&self) -> Vec<String> {

@@ -9353,8 +9353,9 @@ fn apply_config_edits(
             edit_preferred_days_load(doc, &od.preferred_days, &canonical.preferred_days);
         }
     }
-    // The list is kept as written, so a load only drifts on a blank or a
-    // duplicate entry, which nothing reads: both modes write it in place.
+    // Unlike `preferred_days`, a load has no typo to keep beside the fix: the
+    // list is stored as written, so it only differs by a blank or repeated
+    // entry, and both modes write it in place.
     if od.directories != canonical.directories {
         if canonical.directories.is_empty() {
             unset_scalar(doc, "directories");
