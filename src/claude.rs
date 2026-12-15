@@ -6419,6 +6419,57 @@ fn live_link_is_unreadable(link: &Path) -> bool {
         && read_json_file::<ClaudeCredentials>(link).is_err()
 }
 
+/// The refusal [`link_profile_credentials`] gives for a REGULAR live file
+/// before it touches anything: one whose login is not `target`'s is a Claude
+/// Code re-login the user has not resolved, and replacing it would drop it.
+///
+/// A matching LOGIN clears the file, whatever else differs: the non-login
+/// blocks are carried across (`carry_live_extra_into`), so a live file
+/// differing from the profile only in those is not an unresolved re-login.
+/// Non-empty and equal is the same test `classify_link_at` applies, blank
+/// clause included: two blanks are two logged-out shells, never a match.
+/// Anything the login test cannot clear falls back to the byte compare this
+/// replaced, so a file too torn to parse and one holding no login block at all
+/// keep refusing exactly as before. Without that fallback both sides read
+/// `None`, compare equal, and the live file is removed with nothing to relink.
+fn refuse_unresolved_live_file(link: &Path, target: &Path, name: &ProfileName) -> Result<()> {
+    let login_of = |p: &Path| {
+        read_json_file::<ClaudeCredentials>(p)
+            .ok()
+            .and_then(|c| c.access_token().map(str::to_string))
+            .filter(|t| !t.is_empty())
+    };
+    let logins_match = match (login_of(link), login_of(target)) {
+        (Some(live), Some(stored)) => live == stored,
+        _ => false,
+    };
+    if !logins_match && std::fs::read(link).ok() != std::fs::read(target).ok() {
+        anyhow::bail!(
+            "refusing to replace .credentials.json: live file differs from profile '{name}'; {} first",
+            crate::format::RESOLVE_IN_TUI
+        );
+    }
+    Ok(())
+}
+
+/// The read-only half of the relink a rename of the active profile ends with,
+/// for a dry run: the same refusal [`link_profile_credentials`] would give for
+/// `named`, judged against `source`'s install source: the old profile's before
+/// the move (the move keeps its bytes), or `named`'s own when an earlier attempt
+/// already moved the directory. No lock is taken and nothing is written.
+/// The macOS Keychain mirror's refusal is not read here: only the real relink
+/// can see it.
+pub(crate) fn relink_precheck(source: &ProfileName, named: &ProfileName) -> Result<()> {
+    let link = claude_credentials_path()?;
+    let Ok(meta) = link.symlink_metadata() else {
+        return Ok(());
+    };
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    refuse_unresolved_live_file(&link, &install_source_path(source)?, named)
+}
+
 /// Symlink `~/.claude/.credentials.json` → profile's `credentials.json` (copy on
 /// Windows). Refuses to overwrite a non-matching regular file — that would silently
 /// drop a CC re-login the user hasn't resolved yet.
@@ -6439,33 +6490,7 @@ pub(crate) fn link_profile_credentials(name: &ProfileName) -> Result<()> {
 
         if let Ok(meta) = link.symlink_metadata() {
             if !meta.file_type().is_symlink() {
-                // A matching LOGIN clears the file, whatever else differs: the
-                // non-login blocks are carried across below
-                // (`carry_live_extra_into`), so a live file differing from the
-                // profile only in those is not an unresolved re-login. Non-empty
-                // and equal is the same test `classify_link_at` applies, blank
-                // clause included: two blanks are two logged-out shells, never a
-                // match. Anything the login test cannot clear falls back to the
-                // byte compare this replaced, so a file too torn to parse and one
-                // holding no login block at all keep refusing exactly as before.
-                // Without that fallback both sides read `None`, compare equal, and
-                // the live file is removed with nothing to relink.
-                let login_of = |p: &Path| {
-                    read_json_file::<ClaudeCredentials>(p)
-                        .ok()
-                        .and_then(|c| c.access_token().map(str::to_string))
-                        .filter(|t| !t.is_empty())
-                };
-                let logins_match = match (login_of(&link), login_of(&target)) {
-                    (Some(live), Some(stored)) => live == stored,
-                    _ => false,
-                };
-                if !logins_match && std::fs::read(&link).ok() != std::fs::read(&target).ok() {
-                    anyhow::bail!(
-                        "refusing to replace .credentials.json: live file differs from profile '{name}'; {} first",
-                        crate::format::RESOLVE_IN_TUI
-                    );
-                }
+                refuse_unresolved_live_file(&link, &target, name)?;
             }
             // The live file is this account's when its login is the target's,
             // which is the daemon's and the TUI's boot reconcile: keep what
