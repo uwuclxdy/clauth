@@ -258,6 +258,27 @@ fn a_tied_claim_is_refused_and_inert_claims_are_skipped() {
     assert_eq!(cfg.profile_for_dir(&repo).unwrap(), None);
 }
 
+// A bare `~` claims the whole home directory, and any deeper claim inside it
+// still wins.
+#[test]
+fn a_bare_tilde_claims_the_home_tree_below_deeper_claims() {
+    let home = HomeSandbox::new();
+    let repo = mkdirs(home.home(), "work/repo");
+    let notes = mkdirs(home.home(), "notes");
+    let cfg = config_of(vec![
+        claiming("personal", &["~"]),
+        claiming("work", &["~/work"]),
+    ]);
+    assert_eq!(
+        cfg.profile_for_dir(&repo).unwrap(),
+        Some(ProfileName::from("work"))
+    );
+    assert_eq!(
+        cfg.profile_for_dir(&notes).unwrap(),
+        Some(ProfileName::from("personal"))
+    );
+}
+
 // Chain membership does not matter to `is_home_on` — it reads the profile
 // list — so the fixture only has to hold the profiles themselves. The
 // day-claim axes (disabled, off-chain, the flag) judge a member that holds a
@@ -9681,6 +9702,22 @@ fn a_load_keeps_a_typoed_weekday_line_commented_above_the_fixed_one() {
     let expected = "# preferred_days = [\"sat\", \"Saturdy\"]\npreferred_days = [\"sat\"]\nlast_resort = true\n";
     assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
     assert_next_load_writes_nothing("days", &path, expected);
+}
+
+/// A repeated or blank `directories` entry drops in place, and the `~`
+/// spelling of the rest stays as typed.
+#[test]
+fn a_load_drops_a_repeated_directory_in_place_and_settles() {
+    let _home = HomeSandbox::new();
+    let path = raw_config(
+        "dirsload",
+        "directories = [\"~/work\", \" \", \"~/work\"]\nlast_resort = true\n",
+    );
+    let profile = load_profile(&ProfileName::from("dirsload")).unwrap();
+    assert_eq!(profile.directories, ["~/work"]);
+    let expected = "directories = [\"~/work\"]\nlast_resort = true\n";
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    assert_next_load_writes_nothing("dirsload", &path, expected);
 }
 
 /// A `plan_ends` date reads into the profile, and the load leaves a canonical
