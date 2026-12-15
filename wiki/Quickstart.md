@@ -118,6 +118,7 @@ Without `--pid`, `clauth which --json` carries `tps`: `speed` (float or `null`) 
 - **`start --dir`** picks the account by where you run it: the profile whose `directories` list in its `config.toml` claims the deepest tree holding the working directory. One `directories = ["~/work"]` line keeps every repository under `~/work` on that account, and several sessions on different accounts run side by side.
   - Like `--auto`, it takes the profile name's place, so separate `claude`'s own args with `--`: `clauth start --dir -- -p "hi"`.
   - Refused when no profile claims the working directory, or when two claim the same deepest tree.
+  - The session stays on that account: `preferred`, `preferred_days` and a global switch move only the global account, so a repository can stay on its account on every day of the week. Add `--with-fallback` to let the session follow the chain instead.
 - **`start --explain`** prints the account a start would launch on and the walk behind it, then exits without launching. It runs the refusals a real launch runs and dates every usage reading it judged, so a stale cache shows as one.
 - **`start --isolated` keeps the session.** Its transcripts and session state are lifted into your global store before the throwaway runtime is discarded, so the run stays resumable and its tokens are counted.
   - A hard kill (SIGKILL) skips that teardown; the next stale-runtime sweep lifts the tree into the global store before deleting it, so a killed session is rescued too.
