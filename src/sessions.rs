@@ -1769,15 +1769,27 @@ pub(crate) fn annotate_owners_of<'a>(rows: impl IntoIterator<Item = &'a mut Sess
 // target), never a loss.
 
 /// Move `src` to `dst` without ever destroying `src` before the copy is proven
-/// intact. Copies into a temp sibling of `dst`, fsyncs it, renames it into place
-/// (atomic on the same filesystem), reads the landed file back to compare it
-/// byte-for-byte, and removes `src` only once that verify passes. A verify
+/// intact: [`copy_verified`] proves it, and only then is `src` removed. A verify
 /// mismatch returns an error with `src` left in place.
 pub(crate) fn rescue_move(src: &Path, dst: &Path) -> std::io::Result<()> {
     // Same path: nothing to move, and a rename-over-self would destroy the file.
     if src == dst {
         return Ok(());
     }
+    copy_verified(src, dst)?;
+    std::fs::remove_file(src)
+}
+
+/// Copy `src` onto `dst` without touching `src`: copies into a temp sibling of
+/// `dst`, fsyncs it, renames it into place (atomic on the same filesystem), then
+/// reads the landed file back to compare it byte-for-byte. A verify mismatch
+/// returns an error (which leaves `dst` as the torn copy it found, never a
+/// promoted one). Callers pass two distinct paths and decide what the verified
+/// copy means: [`rescue_move`] drops the source, and
+/// [`reconcile_rescued_transcript`] gives a tree the store's bytes while the
+/// store keeps its own.
+fn copy_verified(src: &Path, dst: &Path) -> std::io::Result<()> {
+    debug_assert_ne!(src, dst, "a copy onto itself would destroy the file");
 
     // A transcript is a bounded JSONL and rescue is rare, so a full read is cheap
     // and lets the post-rename verify compare the landed bytes against these.
@@ -1843,8 +1855,8 @@ pub(crate) fn rescue_move(src: &Path, dst: &Path) -> std::io::Result<()> {
         return Err(e);
     }
 
-    // Verify the copy landed intact before the source is removed. On any
-    // mismatch, return early — `src` is still on disk, so nothing is lost.
+    // Verify the copy landed intact before the caller trusts it as landed. On
+    // any mismatch, return early — `src` is still on disk, so nothing is lost.
     let landed = std::fs::read(dst)?;
     if landed != bytes {
         return Err(std::io::Error::other(format!(
@@ -1854,7 +1866,6 @@ pub(crate) fn rescue_move(src: &Path, dst: &Path) -> std::io::Result<()> {
         )));
     }
 
-    std::fs::remove_file(src)?;
     Ok(())
 }
 
@@ -2016,10 +2027,31 @@ impl Rescued {
 /// workspace still finds it. An occupied `<id>.jsonl` takes
 /// [`Occupied::Append`]'s rule, so a target holding lines the source lacks is
 /// never overwritten. Returns the final path.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only tests call the rescue without a landed sink")
+)]
 pub(crate) fn rescue_session_transcript(
     src: &Path,
     tree_projects_root: &Path,
     global_projects_root: &Path,
+) -> std::io::Result<PathBuf> {
+    rescue_session_transcript_into(
+        src,
+        tree_projects_root,
+        global_projects_root,
+        &mut Vec::new(),
+    )
+}
+
+/// [`rescue_session_transcript`], appending every target whose bytes it wrote
+/// to `landed`, so a caller holding a copy of the store taken before the rescue
+/// can bring it up to date.
+fn rescue_session_transcript_into(
+    src: &Path,
+    tree_projects_root: &Path,
+    global_projects_root: &Path,
+    landed: &mut Vec<PathBuf>,
 ) -> std::io::Result<PathBuf> {
     // A tree's store mirrors the global `<slug>/<id>.jsonl` layout, so the
     // existing subdir is authoritative — preserve it verbatim rather than
@@ -2035,7 +2067,7 @@ pub(crate) fn rescue_session_transcript(
         )
     })?;
     let target = global_projects_root.join(rel);
-    rescue_file(src, &target, Occupied::Append)
+    rescue_file(src, &target, Occupied::Append, landed)
 }
 
 /// Move `src` onto `target`; an occupied `target` takes `occupied`'s rule.
@@ -2043,11 +2075,20 @@ pub(crate) fn rescue_session_transcript(
 /// verified copy and an extended one through [`append_tail`]'s verified
 /// append, so a crash leaves at worst both copies. The whole decision and its
 /// landing run under [`RescueFileLock`], so a second rescue onto the same name
-/// compares against the target as the first one left it.
-fn rescue_file(src: &Path, target: &Path, occupied: Occupied) -> std::io::Result<PathBuf> {
+/// compares against the target as the first one left it. A landing that
+/// changed the target's bytes — a created target, an appended tail, a
+/// `.rescued-<n>` sibling — is appended to `landed`; a source dropped because
+/// an identical target already held it is not one.
+fn rescue_file(
+    src: &Path,
+    target: &Path,
+    occupied: Occupied,
+    landed: &mut Vec<PathBuf>,
+) -> std::io::Result<PathBuf> {
     let _lock = RescueFileLock::acquire()?;
     if !target.exists() {
         rescue_move(src, target)?;
+        landed.push(target.to_path_buf());
         return Ok(target.to_path_buf());
     }
     let keep = match occupied {
@@ -2080,14 +2121,57 @@ fn rescue_file(src: &Path, target: &Path, occupied: Occupied) -> std::io::Result
         }
         Keep::Tail(held) => {
             append_tail(src, target, held)?;
+            landed.push(target.to_path_buf());
             Ok(target.to_path_buf())
         }
         Keep::Both => {
             let sibling = free_rescued_sibling(target)?;
             rescue_move(src, &sibling)?;
+            landed.push(sibling.clone());
             Ok(sibling)
         }
     }
+}
+
+/// Bring the tree's copy of a transcript a rescue wrote up to date with the
+/// store's, by the rescue's own append rule ([`Occupied::Append`]). A tree copy
+/// the store extends takes the store's bytes; a tree copy that extends the store
+/// gives the store its bytes, so the longer copy wins at once; and copies that
+/// each hold lines the other lacks land the tree's copy as a store
+/// `<stem>.rescued-<n>` sibling before the store's bytes win the tree's name, so
+/// neither side's lines are dropped. A tree that holds no copy at all takes the
+/// store's.
+///
+/// Runs under [`RescueFileLock`], like the rescue whose landing it follows, so
+/// it decides against the store as a concurrent rescue left it. An mtime
+/// comparison is exactly what must not decide here: a sibling session's append
+/// to the tree copy and the rescue's extension of the store copy are both
+/// "newer", and either copy alone loses the other's lines.
+pub(crate) fn reconcile_rescued_transcript(store: &Path, tree: &Path) -> std::io::Result<()> {
+    let _lock = RescueFileLock::acquire()?;
+    if !tree.exists() {
+        return copy_verified(store, tree);
+    }
+    let store_len = std::fs::metadata(store)?.len();
+    let tree_len = std::fs::metadata(tree)?.len();
+    if tree_len <= store_len && same_prefix(store, tree, tree_len)? {
+        // The store's copy holds the tree's whole prefix and more: the rescue
+        // extended the conversation past what the tree was built with.
+        return copy_verified(store, tree);
+    }
+    if store_len <= tree_len && same_prefix(store, tree, store_len)? {
+        // The tree's copy holds the store's whole prefix and more: a sibling
+        // session appended past the rescue's landing, so the store takes the
+        // tree's bytes now. Leaving the store short until the next tick would
+        // hand that decision to the mtime rule, which reads the store's landing
+        // as newer whenever the append came first.
+        return copy_verified(tree, store);
+    }
+    // Each copy holds lines the other lacks. The store keeps the rescued bytes
+    // under the transcript's name; the tree's bytes survive beside them.
+    let sibling = free_rescued_sibling(store)?;
+    copy_verified(tree, &sibling)?;
+    copy_verified(store, tree)
 }
 
 /// Rescue every `*.jsonl` under a runtime tree's `tree_projects` into the global
@@ -2100,7 +2184,21 @@ fn rescue_file(src: &Path, target: &Path, occupied: Occupied) -> std::io::Result
 /// rescue would then "move" onto itself, deleting each file there as an
 /// already-rescued copy of itself. That is every linking host's shared tree,
 /// so the skip is silent.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only tests call the rescue without a landed sink")
+)]
 pub(crate) fn rescue_transcripts(tree_projects: &Path, global_projects: &Path) -> Rescued {
+    rescue_transcripts_into(tree_projects, global_projects, &mut Vec::new())
+}
+
+/// [`rescue_transcripts`], appending every target whose bytes it wrote to
+/// `landed`.
+pub(crate) fn rescue_transcripts_into(
+    tree_projects: &Path,
+    global_projects: &Path,
+    landed: &mut Vec<PathBuf>,
+) -> Rescued {
     let mut rescued = Rescued::default();
     if is_symlink(tree_projects) {
         return rescued;
@@ -2108,7 +2206,7 @@ pub(crate) fn rescue_transcripts(tree_projects: &Path, global_projects: &Path) -
     let mut paths = Vec::new();
     collect_jsonl(tree_projects, WALK_MAX_DEPTH, &mut paths);
     for src in paths {
-        let outcome = rescue_session_transcript(&src, tree_projects, global_projects);
+        let outcome = rescue_session_transcript_into(&src, tree_projects, global_projects, landed);
         rescued.record(&src, outcome);
     }
     rescued
@@ -2177,10 +2275,25 @@ fn rescuable_sidecar(name: &std::ffi::OsStr) -> bool {
 /// outside the store (a `plans` dir symlinked into dotfiles): a shared tree's
 /// rescue writes through a directory link the way its session did, an
 /// isolated tree's never does ([`SidecarSource::refuses`]).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only tests call the rescue without a landed sink")
+)]
 pub(crate) fn rescue_sidecars(
     tree_root: &Path,
     global_root: &Path,
     source: SidecarSource,
+) -> Rescued {
+    rescue_sidecars_into(tree_root, global_root, source, &mut Vec::new())
+}
+
+/// [`rescue_sidecars`], appending every target whose bytes it wrote to
+/// `landed`.
+pub(crate) fn rescue_sidecars_into(
+    tree_root: &Path,
+    global_root: &Path,
+    source: SidecarSource,
+    landed: &mut Vec<PathBuf>,
 ) -> Rescued {
     let mut rescued = Rescued::default();
     let Ok(entries) = std::fs::read_dir(tree_root) else {
@@ -2213,9 +2326,15 @@ pub(crate) fn rescue_sidecars(
             continue;
         }
         if file_type.is_dir() {
-            rescued.add(rescue_tree(&src, &dst, SIDECAR_MAX_DEPTH - 1, source));
+            rescued.add(rescue_tree(
+                &src,
+                &dst,
+                SIDECAR_MAX_DEPTH - 1,
+                source,
+                landed,
+            ));
         } else {
-            let outcome = rescue_file(&src, &dst, source.occupied());
+            let outcome = rescue_file(&src, &dst, source.occupied(), landed);
             rescued.record(&src, outcome);
         }
     }
@@ -2237,7 +2356,13 @@ pub(crate) fn rescue_sidecars(
 /// Source links are skipped rather than followed (so no link cycle is entered),
 /// and a global link only as `source` allows. Reaching the depth cap is logged,
 /// never silent: what it drops is state in a tree about to be discarded.
-fn rescue_tree(src: &Path, dst: &Path, depth: usize, source: SidecarSource) -> Rescued {
+fn rescue_tree(
+    src: &Path,
+    dst: &Path,
+    depth: usize,
+    source: SidecarSource,
+    landed: &mut Vec<PathBuf>,
+) -> Rescued {
     let mut rescued = Rescued::default();
     if depth == 0 {
         logline!(
@@ -2268,10 +2393,10 @@ fn rescue_tree(src: &Path, dst: &Path, depth: usize, source: SidecarSource) -> R
             continue;
         }
         if file_type.is_dir() {
-            rescued.add(rescue_tree(&path, &target, depth - 1, source));
+            rescued.add(rescue_tree(&path, &target, depth - 1, source, landed));
             continue;
         }
-        let outcome = rescue_file(&path, &target, source.occupied());
+        let outcome = rescue_file(&path, &target, source.occupied(), landed);
         rescued.record(&path, outcome);
     }
     rescued

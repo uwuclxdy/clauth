@@ -260,7 +260,11 @@ pub(crate) fn armed_budget_remaining() -> Option<Duration> {
 /// The point a scope's Keychain calls begin. A test build records here what
 /// the armed window leaves ([`take_keychain_leg_windows`]), so a test pins that
 /// no flock wait or token call before this point spent it; a no-op otherwise.
-fn note_keychain_legs() {
+/// [`with_keychain_budget`] and the two direct arms call it (the census's
+/// per-orphan delete, and the GC's per-item delete through
+/// `runtime::gc_one_pair_synced_with`), so the recorded window is the one the
+/// `security` call actually runs under.
+pub(crate) fn note_keychain_legs() {
     #[cfg(test)]
     KEYCHAIN_LEG_WINDOWS.with(|w| w.borrow_mut().push(armed_budget_remaining()));
 }
@@ -278,9 +282,9 @@ fn note_keychain_legs() {
 /// caller that takes one) panics wherever a debug test reaches it. The entry
 /// asserts the converse, no state-flock hold open on this thread, so the scope
 /// opened inside a hold (the `security` calls under the flock) panics too. The
-/// tick-shaped GC sweep and Keychain census arm [`SharedSubprocessBudget::arm`]
-/// directly, not through this helper, and take their per-item holds inside
-/// their window by design, so neither check covers them; a bare
+/// GC sweep's per-item delete and the Keychain census's per-orphan delete arm
+/// [`SharedSubprocessBudget::arm`] directly, past their own item's state-flock
+/// hold rather than through this helper, so neither check covers them; a bare
 /// [`SharedSubprocessBudget::arm`] added anywhere else reds the tree-wide site
 /// scan in this module's tests instead; one moved within its file keeps the
 /// count.
@@ -377,9 +381,12 @@ thread_local! {
 }
 
 /// The window the daemon's tick arms via
-/// [`SharedSubprocessBudget::arm_clamped`] in production: [`SUBPROCESS_BUDGET`],
-/// or a shorter value a test poses a spent window under. The one source, so
-/// the tick and its pins read the same number.
+/// [`SharedSubprocessBudget::arm_clamped`], as do the two macOS direct arms —
+/// the GC's per-item delete (`runtime::gc_one_pair_synced_with`) and the Keychain
+/// census's per-orphan delete (`keychain::census_namespaced_items`) — via
+/// [`SharedSubprocessBudget::arm`]: [`SUBPROCESS_BUDGET`], or a shorter value a
+/// test poses a spent window under. The one source, so the tick, the two direct
+/// arms and their pins read the same number.
 pub(crate) fn subprocess_budget() -> Duration {
     #[cfg(test)]
     if let Some(b) = SUBPROCESS_BUDGET_OVERRIDE.with(|c| c.get()) {
@@ -393,6 +400,88 @@ pub(crate) fn subprocess_budget() -> Duration {
 #[cfg(test)]
 pub(crate) fn set_subprocess_budget_override(budget: Option<Duration>) {
     SUBPROCESS_BUDGET_OVERRIDE.with(|c| c.set(budget));
+}
+
+// The unspent `security` time of the Keychain-collecting walk running on this
+// thread. Armed once at a walk's top, spent by the per-item windows that open
+// under it ([`SharedSubprocessBudget::arm`]), and cleared by the walk's guard.
+thread_local! {
+    static SWEEP_LEFT: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// One Keychain-collecting walk's sweep-wide cap on `security` time:
+/// `gc_runtime_trees`'s tree walk (the sweep `gc_stale_runtimes` runs),
+/// `rescue_profile_trees`'s delete walk and `census_namespaced_items` arm one
+/// at their top. Each item's own window
+/// ([`SharedSubprocessBudget::arm`]) opens at what the sweep leaves, and its
+/// drop charges only the wall time the window actually ran, capped at the
+/// window, so the walk's work between items — a tree's rescue, a gate hold —
+/// spends none of the cap and a fast item gives its unspent window back. N
+/// items that hang `security` therefore cost the walk one
+/// [`SUBPROCESS_BUDGET`] window in total, never N, while each item's window
+/// still opens past its own state-flock hold.
+///
+/// Arm-if-not-armed, like the budget it caps: a nested walk (none exists
+/// today) adopts the outer cap. Once the cap is spent,
+/// [`sweep_window_spent`] holds and each walk leaves its remaining items for a
+/// later census.
+#[must_use]
+pub(crate) struct KeychainSweepBudget {
+    // Whether THIS guard armed `SWEEP_LEFT`; a guard that adopted an outer
+    // cap clears nothing on drop.
+    armed: bool,
+}
+
+impl KeychainSweepBudget {
+    pub(crate) fn arm() -> Self {
+        let armed = SWEEP_LEFT.with(Cell::get).is_none();
+        if armed {
+            SWEEP_LEFT.with(|left| left.set(Some(subprocess_budget())));
+        }
+        Self { armed }
+    }
+
+    /// Charge the sweep `elapsed` of its `security` time for a call made
+    /// outside any item window: the census's one whole-Keychain dump, which
+    /// runs before the per-orphan windows open. Capped at one window, so a
+    /// walk's other work can never charge the cap into the negative.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(
+            dead_code,
+            reason = "only the macOS census charges its whole-census dump"
+        )
+    )]
+    pub(crate) fn charge(&self, elapsed: Duration) {
+        charge_sweep(elapsed);
+    }
+}
+
+impl Drop for KeychainSweepBudget {
+    fn drop(&mut self) {
+        if self.armed {
+            SWEEP_LEFT.with(|left| left.set(None));
+        }
+    }
+}
+
+/// Take `elapsed` (capped at one window) off the walk's sweep cap; a no-op
+/// with no sweep armed on this thread.
+fn charge_sweep(elapsed: Duration) {
+    let charged = elapsed.min(subprocess_budget());
+    SWEEP_LEFT.with(|left| {
+        if let Some(remaining) = left.get() {
+            left.set(Some(remaining.saturating_sub(charged)));
+        }
+    });
+}
+
+/// Whether the walk's sweep-wide window is spent: no `security` call may run
+/// under it, and the walk leaves its item for a later census. False with no
+/// sweep armed, so an item collected outside a walk gets the whole
+/// [`subprocess_budget`].
+pub(crate) fn sweep_window_spent() -> bool {
+    SWEEP_LEFT.with(|left| left.get().is_some_and(|remaining| remaining.is_zero()))
 }
 
 /// Zero-sized proof that the current thread holds the cross-process state
@@ -700,37 +789,58 @@ pub(crate) struct SharedSubprocessBudget {
     // Whether THIS guard armed the flock-wait clamp; false when a wider scope
     // already opted in, or when this scope armed via [`Self::arm`].
     _armed_clamp: bool,
+    // The walk's sweep cap this guard's window opened under, with the window
+    // and the instant it opened: drop charges the sweep what the window ran,
+    // capped at the window. None when no sweep was armed, or when a wider
+    // scope's budget was adopted instead.
+    sweep_charge: Option<(Duration, Instant)>,
 }
 
 impl SharedSubprocessBudget {
     /// Arm a shared budget of `budget`, or adopt the one already armed on
     /// this thread. Flock waits stay at the full [`STATE_LOCK_TIMEOUT`]: a
-    /// scope whose shell-outs the budget bounds (the macOS GC sweep, the
-    /// Keychain census, a landing's Keychain mirror, a swap's item write or
-    /// sign-out, the convergence's sign-out, the session seed's write or
-    /// sign-out and its retry) must not also shrink
+    /// scope whose shell-outs the budget bounds (the macOS GC's per-item
+    /// delete, the Keychain census's per-orphan delete, a landing's Keychain
+    /// mirror, a swap's item write or sign-out, the convergence's sign-out,
+    /// the session seed's write or sign-out and its retry) must not also shrink
     /// its own flock wait, which a legit slow switch's hold can outlast.
     ///
     /// The window is wall-clock from the arm. A per-item write scope (a
     /// landing's mirror, a swap's item write or sign-out, the convergence's
     /// sign-out, the seed's write or sign-out and its retry) therefore arms past
     /// its flock waits and token calls, never before them
-    /// ([`with_keychain_budget`]). The GC sweep
-    /// (`runtime::gc_stale_runtimes`), a profile delete's tree walk
-    /// (`runtime::rescue_profile_trees`) and the census
-    /// (`keychain::census_namespaced_items`) are tick-shaped scopes instead:
-    /// each arms once over a whole sweep, before the per-item state-flock
-    /// holds it takes, so those holds' waits spend its window. Production
-    /// passes [`SUBPROCESS_BUDGET`] or a `runtime` budget; tests pass a short
-    /// window so the span is assertable without real waits.
+    /// ([`with_keychain_budget`]); the GC delete
+    /// (`runtime::gc_one_pair_synced_with`) and the census's per-orphan delete
+    /// (`keychain::census_namespaced_items`) arm directly past their own
+    /// re-check/gate hold. The daemon tick is the one whole-tick scope: it arms
+    /// via [`arm_clamped`](Self::arm_clamped) so its drains spend one window on
+    /// flock waits and shell-outs alike. Production passes [`SUBPROCESS_BUDGET`]
+    /// or a `runtime` budget; the two direct arms, both macOS, pass
+    /// [`subprocess_budget`], so the test override reaches them; tests pass a
+    /// short window so the span is assertable without real waits.
+    ///
+    /// Inside a [`KeychainSweepBudget`] the window also opens at what the
+    /// walk's sweep cap leaves, so a sweep's items share one window between
+    /// them however many hang; a spent cap arms a zero window, which the
+    /// `security` runner refuses before any spawn.
     pub(crate) fn arm(budget: Duration) -> Self {
         let armed_budget = HOLD_DEADLINE.get().is_none();
+        let mut sweep_charge = None;
         if armed_budget {
-            HOLD_DEADLINE.set(Some(Instant::now() + budget));
+            let window = match SWEEP_LEFT.with(Cell::get) {
+                Some(remaining) => {
+                    let window = budget.min(remaining);
+                    sweep_charge = Some((window, Instant::now()));
+                    window
+                }
+                None => budget,
+            };
+            HOLD_DEADLINE.set(Some(Instant::now() + window));
         }
         Self {
             _armed_budget: armed_budget,
             _armed_clamp: false,
+            sweep_charge,
         }
     }
 
@@ -754,6 +864,7 @@ impl SharedSubprocessBudget {
         Self {
             _armed_budget: armed_budget,
             _armed_clamp: armed_clamp,
+            sweep_charge: None,
         }
     }
 }
@@ -765,6 +876,9 @@ impl Drop for SharedSubprocessBudget {
         }
         if self._armed_clamp {
             CLAMP_FLOCK_WAIT.set(false);
+        }
+        if let Some((window, opened)) = self.sweep_charge {
+            charge_sweep(opened.elapsed().min(window));
         }
     }
 }

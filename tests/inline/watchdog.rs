@@ -1122,3 +1122,59 @@ fn watch_specs_cover_each_reconciled_file_through_its_directory() {
         "the profile store directory holds caches a scheduler rewrites on its own cadence"
     );
 }
+
+/// A busy outside writer — `history.jsonl` appended per prompt — keeps the wake
+/// channel saturated, so the loop paces reconciles at `PRODUCTION`'s cooldown
+/// and nothing else. The cooldown holds the loop to 1 Hz, so 9 reconciles of
+/// that storm take at least 8 s (8 gaps × 1 s at the pacing itself); a 500 ms
+/// pacing would run them in ~4 s, and a 750 ms (1.33 Hz) pacing would
+/// run them in 6 s and red the bound. The bound is a literal, not derived from
+/// `PRODUCTION.cooldown`, so a cooldown that regresses reds here instead of
+/// moving the bound with it. The loop stamps `entered` before any leg work,
+/// and `work` here is zero, so scheduling delays only widen the spacing — they
+/// cannot flip the bound.
+#[test]
+fn a_busy_writer_reconciles_no_faster_than_one_hz() {
+    let t = timings(PRODUCTION.cooldown);
+    let (wake_tx, wake_rx) = crossbeam_channel::bounded::<()>(1);
+    let (shutdown_tx, shutdown_rx) = crossbeam_channel::bounded::<()>(1);
+    let (done_tx, done_rx) = unbounded();
+    let rec = Recorder::new(Duration::ZERO, done_tx);
+
+    // `stop` bounds the storm thread's join: a blocking `send` parks forever
+    // once the loop has taken the shutdown, and the receiver outlives the
+    // scope, so the thread would never observe the disconnect. `try_send`
+    // never parks, and the flag releases it after the last reconcile.
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| run_events(&wake_rx, &shutdown_rx, &t, &rec, None));
+        scope.spawn(|| {
+            // The storm: a wake stays queued while the loop holds it deferred
+            // in the cooldown, so the channel stays saturated whatever the
+            // pace.
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if wake_tx.try_send(()).is_err_and(|e| e.is_disconnected()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+
+        for pass in 1..=9 {
+            done_rx
+                .recv_timeout(BOUND)
+                .unwrap_or_else(|_| panic!("storm reconcile {pass} never returned"));
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        drop(shutdown_tx);
+    });
+
+    let first = rec.pass(0).entered;
+    let last = rec.pass(8).entered;
+    let elapsed = last - first;
+    assert!(
+        elapsed >= Duration::from_secs(8),
+        "a busy writer saw 9 reconciles in {elapsed:?}, faster than the \
+         1 Hz cooldown paces them"
+    );
+}

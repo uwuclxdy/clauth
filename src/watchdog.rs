@@ -77,7 +77,7 @@ pub(crate) struct Timings {
 /// What `clauth start` runs on.
 pub(crate) const PRODUCTION: Timings = Timings {
     debounce: Duration::from_millis(200),
-    cooldown: Duration::from_millis(500),
+    cooldown: Duration::from_secs(1),
     fallback: Duration::from_secs(30),
     config_poll: Duration::from_millis(100),
     credential_poll: Duration::from_secs(1),

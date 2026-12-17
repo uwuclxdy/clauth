@@ -2787,14 +2787,6 @@ pub(crate) fn live_bare_sessions() -> Option<usize> {
 /// marker, or a conversation record, and folding them in would have skipped
 /// every one of them on that return.
 pub(crate) fn gc_stale_runtimes() {
-    // macOS: one shared subprocess budget spans every Keychain item delete the
-    // tree sweep performs below — the daemon-tick shape, not a fresh budget per
-    // pair: a sweep collecting many stale trees must not multiply a stuck
-    // keychain's per-call ceiling across them on the `clauth start` / MCP-boot
-    // paths this runs on. Arm-if-not-armed, so a caller that already armed a
-    // wider one is adopted rather than replaced.
-    #[cfg(target_os = "macos")]
-    let _item_budget = crate::lock::SharedSubprocessBudget::arm(crate::lock::SUBPROCESS_BUDGET);
     // The Services tab's boot probe kills its `clauth mcp` child within 3 s, so
     // the tree sweep skips there WHOLE: on macOS it spends `security`
     // subprocesses collecting the removed trees' Keychain items, and on every
@@ -3118,6 +3110,11 @@ fn reset_plugin_dir_reads() {
 }
 
 fn gc_runtime_trees(foreign_stale: &ForeignStaleSample) {
+    // One Keychain window for the whole tree walk: each collected tree's item
+    // collection opens its own per-item budget past its re-check hold, and
+    // this sweep cap keeps N stuck items from spending N windows on the
+    // `clauth start` / MCP-boot / daemon-boot paths this runs on.
+    let _keychain_sweep = crate::lock::KeychainSweepBudget::arm();
     // One snapshot of Claude Code's job store per sweep, before the pair loop,
     // so the fast path never pays the walk per pair. A dead pair the snapshot
     // did not name pays one more store read, under the state flock (the
@@ -3259,12 +3256,10 @@ fn child_names(dir: &Path) -> Vec<String> {
 /// another sweep is finishing, or a tree the walk spared. An unreadable
 /// profile dir is returned itself, since nothing shows it holds nothing.
 pub(crate) fn rescue_profile_trees(profile: &Path) -> Option<PathBuf> {
-    // macOS: the walk collects one Keychain item per dead tree, so it arms
-    // one shared subprocess budget over all of them, as `gc_stale_runtimes`
-    // does over its sweep: a stuck keychain costs a delete one per-call
-    // ceiling, never one per tree.
-    #[cfg(target_os = "macos")]
-    let _item_budget = crate::lock::SharedSubprocessBudget::arm(crate::lock::SUBPROCESS_BUDGET);
+    // One Keychain window for the whole delete walk, as the daemon's tree
+    // sweep keeps: a profile with many dead trees must not spend one window
+    // per tree on a stuck keychain.
+    let _keychain_sweep = crate::lock::KeychainSweepBudget::arm();
     let _rescue_wait = crate::sessions::RescueLockBudget::arm();
     // The same before-hold foreign-stale sample the sweep takes: the decide
     // and re-check inside the pair holds compare it, never re-walk.
@@ -4239,7 +4234,10 @@ fn run_adopt_reread_hook() {
 /// Rescue a runtime root into the global store, one way: a shared tree's
 /// `stats-cache.json` result first ([`publish_stats_cache`]), then the
 /// transcripts under `projects/`, then the session sidecars under `sidecars`'
-/// rule. Returns `(transcripts, sidecars)`. Best-effort throughout: an error is
+/// rule. Returns `(transcripts, sidecars, landed)`, `landed` naming every
+/// global path whose bytes the rescue wrote — a target it created, extended in
+/// place, or landed beside an occupied name; a source it dropped as already
+/// present is not one. Best-effort throughout: an error is
 /// logged and counted as left, never fails the caller. Shared by
 /// [`crate::start::rescue_teardown`] and every tombstone ([`rescue_tombstone`]),
 /// so an unrescued tree is lifted at its deletion site rather than only on a
@@ -4249,7 +4247,11 @@ pub(crate) fn rescue_runtime(
     root: &Path,
     claude_home: &Path,
     sidecars: crate::sessions::SidecarSource,
-) -> (crate::sessions::Rescued, crate::sessions::Rescued) {
+) -> (
+    crate::sessions::Rescued,
+    crate::sessions::Rescued,
+    Vec<PathBuf>,
+) {
     // An isolated tree names the account its run served, and only until its
     // transcripts move into the global store, so its spend-cap 429 is settled
     // before the lift, and before the rescue lock's budget starts to run. A
@@ -4260,9 +4262,13 @@ pub(crate) fn rescue_runtime(
         publish_stats_cache(root, claude_home);
     }
     let _rescue_wait = crate::sessions::RescueLockBudget::arm();
-    let transcripts =
-        crate::sessions::rescue_transcripts(&root.join("projects"), &claude_home.join("projects"));
-    let sidecars = crate::sessions::rescue_sidecars(root, claude_home, sidecars);
+    let mut landed = Vec::new();
+    let transcripts = crate::sessions::rescue_transcripts_into(
+        &root.join("projects"),
+        &claude_home.join("projects"),
+        &mut landed,
+    );
+    let sidecars = crate::sessions::rescue_sidecars_into(root, claude_home, sidecars, &mut landed);
     if transcripts.moved > 0 || sidecars.moved > 0 {
         logline!(
             "clauth: rescued {} session transcript(s) + {} sidecar file(s) from {} \
@@ -4272,7 +4278,7 @@ pub(crate) fn rescue_runtime(
             root.display()
         );
     }
-    (transcripts, sidecars)
+    (transcripts, sidecars, landed)
 }
 
 /// Test seam for [`publish_stats_cache`]'s re-check under the state flock: a
@@ -4846,33 +4852,36 @@ fn is_copy_tree(tree: &Path) -> bool {
 /// ([`RescueClaim`]); one another sweep is finishing is skipped. A tombstone
 /// the rescue left anything in is kept for that sweep to retry: it may hold the
 /// only copy. A tombstone that is itself a link is unlinked and never walked:
-/// what it resolves to is no tree of clauth's.
-fn rescue_tombstone(tombstone: &Path) {
+/// what it resolves to is no tree of clauth's. Returns the global paths whose
+/// bytes the rescue wrote, so a caller that built a copy of the store before
+/// the rescue ran can bring that copy up to date.
+fn rescue_tombstone(tombstone: &Path) -> Vec<PathBuf> {
     let Some(claim) = RescueClaim::take(tombstone) else {
-        return;
+        return Vec::new();
     };
-    rescue_claimed_tombstone(tombstone);
+    let landed = rescue_claimed_tombstone(tombstone);
     claim.release(tombstone);
+    landed
 }
 
 /// [`rescue_tombstone`] under its claim.
-fn rescue_claimed_tombstone(tombstone: &Path) {
+fn rescue_claimed_tombstone(tombstone: &Path) -> Vec<PathBuf> {
     // The sweep that held the claim before this one finished it.
     if tombstone
         .symlink_metadata()
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     {
-        return;
+        return Vec::new();
     }
     if crate::sessions::is_symlink(tombstone) {
         unlink_link(tombstone, "linked runtime tombstone");
-        return;
+        return Vec::new();
     }
     let claude_home = match claude_dir() {
         Ok(claude_home) => claude_home,
         Err(e) => {
             logline!("clauth: cannot rescue runtime {}: {e}", tombstone.display());
-            return;
+            return Vec::new();
         }
     };
     // Only a copy took a copy of every global sidecar at its build; on any
@@ -4888,14 +4897,14 @@ fn rescue_claimed_tombstone(tombstone: &Path) {
     } else {
         crate::sessions::SidecarSource::Shared
     };
-    let (transcripts, sidecars) = rescue_runtime(tombstone, &claude_home, sidecars);
+    let (transcripts, sidecars, landed) = rescue_runtime(tombstone, &claude_home, sidecars);
     let left = transcripts.left + sidecars.left;
     if left > 0 {
         logline!(
             "clauth: kept {}: {left} file(s) could not be rescued; a later sweep retries",
             tombstone.display()
         );
-        return;
+        return landed;
     }
     #[cfg(test)]
     fire_claim_hook(&TOMBSTONE_REMOVAL_HOOK, tombstone);
@@ -4909,6 +4918,7 @@ fn rescue_claimed_tombstone(tombstone: &Path) {
             tombstone.display()
         ),
     }
+    landed
 }
 
 /// Collect one paired (`runtime<rest>`, `sessions<rest>`) tree when nothing holds
@@ -5053,8 +5063,8 @@ fn gc_one_pair_synced_with(
     // `security` subprocess is legal; `orphaned_keychain_item` documents why
     // its inputs are re-sampled — and the delete's in-flight record stamped,
     // in the same hold (`gc_keychain_recheck`) — under a second closure
-    // immediately before the delete.
-    #[cfg(target_os = "macos")]
+    // immediately before the delete. A non-macOS build derives `None` (no
+    // Keychain exists there), so the collection below is skipped whole.
     let item_service = tree_keychain_service(runtime);
 
     // Decide under the lock whether the tree is collectible and what its
@@ -5168,9 +5178,35 @@ fn gc_one_pair_synced_with(
     // stamped, lock dropped, THEN the collection — the subprocesses still
     // never span the flock, and a seed serialized after the hold is refused
     // by the record it finds.
-    #[cfg(target_os = "macos")]
-    if let Some(in_flight) = gc_keychain_recheck(item_service.as_deref(), sessions, runtime)? {
-        collect_orphaned_keychain_item(in_flight);
+    if let Some(service) = item_service.as_deref() {
+        // The walk's one Keychain window is spent: no `security` call may run
+        // under it, and the item stays for the census a later boot runs. The
+        // check precedes the re-check so a spent sweep pays no state-flock wait
+        // per remaining pair.
+        if crate::lock::sweep_window_spent() {
+            logline!(
+                "clauth: the Keychain sweep's window is spent; {service}'s item stays for a \
+                 later census"
+            );
+        } else if let Some(in_flight) = gc_keychain_recheck(Some(service), sessions, runtime)? {
+            // This item's salvage read and delete share one subprocess budget,
+            // armed AFTER the re-check's hold returns so a peer holding the
+            // state flock spends none of the delete's window (arm-if-not-armed,
+            // so a wider scope's budget is adopted, not replaced). The walk's
+            // sweep cap is what the arm opens under, so N stuck items cost the
+            // walk one window. The guard drops with this block, before the
+            // rescue and before the next pair's holds.
+            let _item_budget =
+                crate::lock::SharedSubprocessBudget::arm(crate::lock::subprocess_budget());
+            crate::lock::note_keychain_legs();
+            #[cfg(target_os = "macos")]
+            collect_orphaned_keychain_item(in_flight);
+            #[cfg(not(target_os = "macos"))]
+            // No Keychain exists on this build, so the delete cannot run: the
+            // witness is minted only because a test posed the service, and its
+            // record must not outlive this block.
+            in_flight.clear()?;
+        }
     }
 
     if let Some(tombstone) = renamed {
@@ -5295,6 +5331,38 @@ fn tree_keychain_service(runtime: &Path) -> Option<String> {
     crate::keychain::keychain_service_for_config_dir(runtime).ok()
 }
 
+/// Non-macOS: no Keychain exists, so no tree ever seeded an item and the
+/// collection is skipped whole. Under `cfg(test)` a test poses the service
+/// through `set_gc_item_service`, so the per-item budget sequence — otherwise
+/// macOS-only code — is drivable on the platforms CI runs.
+#[cfg(not(target_os = "macos"))]
+fn tree_keychain_service(_runtime: &Path) -> Option<String> {
+    #[cfg(test)]
+    {
+        GC_ITEM_SERVICE_SEAM.with_borrow(Clone::clone)
+    }
+    #[cfg(not(test))]
+    {
+        None
+    }
+}
+
+// The service a non-macOS GC test poses for the pair it collects, `None` in
+// production and in every test that has not posed one.
+#[cfg(all(test, not(target_os = "macos")))]
+thread_local! {
+    static GC_ITEM_SERVICE_SEAM: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Pose the namespaced Keychain service [`tree_keychain_service`] answers on a
+/// non-macOS test build, or clear it with `None`. Thread-local, so a test poses
+/// its own pair and no other.
+#[cfg(all(test, not(target_os = "macos")))]
+pub(crate) fn set_gc_item_service(service: Option<&str>) {
+    GC_ITEM_SERVICE_SEAM.with_borrow_mut(|posed| *posed = service.map(str::to_owned));
+}
+
 /// macOS: collect one orphaned namespaced Keychain item — the collector half of
 /// the m4 LEAVE ruling (2026-09-12: a session's item is
 /// never cleared at teardown, so this sweep is what clears it). Goes through
@@ -5304,12 +5372,12 @@ fn tree_keychain_service(runtime: &Path) -> Option<String> {
 /// and the ownership row is retired only after the delete lands so a failed
 /// collection stays collectible by a later census. Runs after the
 /// state-flock closure (a `security` subprocess must never span it), inside
-/// the shared subprocess budget [`gc_stale_runtimes`] arms, and is
-/// loud-not-fatal: the item is inert without its dir, so a failed collection
-/// leaves stale clutter rather than breaking anything. The delete sink takes
-/// the in-flight witness the re-check's hold minted, and the record it proves
-/// clears once the delete's outcome is known — landed or failed; only a crash
-/// leaves it standing, for the staleness sweep.
+/// the per-item subprocess budget [`gc_one_pair_synced_with`] arms past its
+/// re-check's hold, and is loud-not-fatal: the item is inert without its dir,
+/// so a failed collection leaves stale clutter rather than breaking anything.
+/// The delete sink takes the in-flight witness the re-check's hold minted, and
+/// the record it proves clears once the delete's outcome is known — landed or
+/// failed; only a crash leaves it standing, for the staleness sweep.
 #[cfg(target_os = "macos")]
 fn collect_orphaned_keychain_item(in_flight: namespaced_keychain_ledger::InFlightDelete) {
     let service = in_flight.service().to_string();
@@ -8519,6 +8587,41 @@ fn refuse_if_unconfigured(name: &ProfileName) -> Result<()> {
     Ok(())
 }
 
+/// Bring the runtime tree built before an acquire-time rescue up to date with
+/// every file the rescue wrote in `claude_home`, at the same
+/// `claude_home`-relative path. A transcript under `projects/` — the rescue's
+/// only leg that writes there — follows the rescue's own append rule
+/// ([`crate::sessions::reconcile_rescued_transcript`]): the copy that extends
+/// the other wins whole, and a diverged pair keeps both sides' lines. Every
+/// other landed file, a sidecar, takes the mirror's rule: byte-equal sides
+/// stay, the newer side wins.
+///
+/// A landed path outside the store breaks the rescue's own invariant, so it
+/// fails the acquire rather than being skipped. That error is never a
+/// user-facing one: every landed path is a lexical join onto `claude_home` —
+/// the transcript leg joins `claude_home.join("projects")` and the sidecar leg
+/// `claude_home` itself — so `strip_prefix` cannot fail unless that join is
+/// broken, which is why the message names the paths instead of an operator's
+/// next step.
+fn reconcile_rescued_into_tree(landed: &[PathBuf], claude_home: &Path, tree: &Path) -> Result<()> {
+    for global in landed {
+        let rel = global.strip_prefix(claude_home).with_context(|| {
+            format!(
+                "rescue landed {} outside {}",
+                global.display(),
+                claude_home.display()
+            )
+        })?;
+        let tree_path = tree.join(rel);
+        if rel.starts_with("projects") {
+            crate::sessions::reconcile_rescued_transcript(global, &tree_path)?;
+        } else {
+            merge_path(global, &tree_path, None, &mut AliasClasses::default())?;
+        }
+    }
+    Ok(())
+}
+
 impl ProfileRuntime {
     pub(crate) fn acquire(
         profile: &Profile,
@@ -9299,7 +9402,22 @@ impl ProfileRuntime {
         // to drop. A start that failed past the rename left its tombstone for
         // the stranded-tombstone sweep.
         if let Some(tombstone) = &dead {
-            rescue_tombstone(tombstone);
+            let landed = rescue_tombstone(tombstone);
+            // The build above read the store before this rescue ran. A Claude
+            // Code resuming an id here would append to the short pre-rescue
+            // copy, and the first mirror tick would publish that copy over the
+            // rescued tail. Only a copy host's shared tree is mirrored back —
+            // an isolated tree's mirror walk is skipped, and a linking tree
+            // reads the store itself — so only there must the rescued bytes
+            // reach the tree before this acquire returns.
+            if mode == LinkMode::Fake
+                && isolation == Isolation::Shared
+                && let Err(e) = reconcile_rescued_into_tree(&landed, &claude_home, &paths.runtime)
+            {
+                drop(crate::live_sessions::unregister(session.as_str()));
+                drop(std::fs::remove_file(&paths.pid_file));
+                return Err(e);
+            }
         }
         // Built from `paths` rather than from locals moved out of it, so the
         // runtime dir the swap repoints and the marker it must recognize as its

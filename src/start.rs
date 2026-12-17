@@ -59,7 +59,7 @@ pub(crate) fn rescue_teardown(
         logline!("clauth: skipping rescue, another isolated session is still live");
         return (0, 0);
     }
-    let (transcripts, sidecars) = crate::runtime::rescue_runtime(
+    let (transcripts, sidecars, _) = crate::runtime::rescue_runtime(
         iso_root,
         claude_home,
         crate::sessions::SidecarSource::Isolated,

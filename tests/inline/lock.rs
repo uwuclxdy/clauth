@@ -631,12 +631,13 @@ fn an_armed_budget_clamps_the_flock_wait() {
 
 /// The negative twin of the clamp: a scope armed via the plain
 /// [`SharedSubprocessBudget::arm`] keeps the full [`STATE_LOCK_TIMEOUT`] for
-/// its flock wait, never clamping it to its own shorter budget. The macOS GC
-/// sweep arms a budget for its own shell-outs while a legit slow switch can
-/// hold the flock ~20 s; its waiter must survive that hold, not
-/// false-time-out at its own budget. A 300 ms lock
-/// timeout against a 50 ms budget makes the wrong clamp observable in ~50 ms
-/// instead of the real 25 s/20 s.
+/// its flock wait, never clamping it to its own shorter budget. A plain scope
+/// bounds its shell-outs alone ([`SharedSubprocessBudget::arm`]'s doc), and a
+/// legit slow switch can hold the flock ~20 s, so a waiter that needs the
+/// flock while such a hold runs must survive it rather than false-time-out at
+/// its own budget; only [`SharedSubprocessBudget::arm_clamped`] spends the
+/// window on waits. A 300 ms lock timeout against a 50 ms budget makes the
+/// wrong clamp observable in ~50 ms instead of the real 25 s/20 s.
 #[test]
 fn a_plain_budget_does_not_clamp_the_flock_wait() {
     let _home = crate::testutil::HomeSandbox::new();
@@ -730,9 +731,11 @@ fn a_state_flock_taken_inside_a_keychain_budget_scope_refuses() {
 }
 
 /// Every place under `src/` that arms a Keychain budget, pinned to its file:
-/// the census (`keychain.rs`), [`with_keychain_budget`] itself (`lock.rs`) and
-/// the GC sweep and a profile delete's tree walk (`runtime.rs`) arm one
-/// directly, the daemon tick
+/// the census's per-orphan delete (`keychain.rs`), [`with_keychain_budget`]
+/// itself (`lock.rs`) and the GC's per-item delete (`runtime.rs`) arm one
+/// directly — each past its item's state-flock hold, pinned there by
+/// `every_direct_keychain_budget_arm_reads_the_seam_past_its_hold` — and the
+/// daemon tick
 /// (`daemon/tick.rs`) arms the clamped window, and the helper's three callers are
 /// the landing (`oauth.rs`), `owned_keychain_leg` (`runtime.rs`) and the
 /// bare-item read (`claude.rs`). The item
@@ -798,7 +801,7 @@ fn every_keychain_budget_arm_under_src_is_a_known_site() {
         std::collections::BTreeMap::from([
             (
                 "SharedSubprocessBudget::arm(",
-                known(&[("keychain.rs", 1), ("lock.rs", 1), ("runtime.rs", 2)]),
+                known(&[("keychain.rs", 1), ("lock.rs", 1), ("runtime.rs", 1)]),
             ),
             (
                 "SharedSubprocessBudget::arm_clamped(",
@@ -811,9 +814,71 @@ fn every_keychain_budget_arm_under_src_is_a_known_site() {
         ]),
         "a Keychain budget armed outside its known sites: a per-session item leg arms \
          only inside `owned_keychain_leg`, a landing only through `with_keychain_budget`; \
-         the census, GC sweep, delete walk and daemon tick arm above their holds by design, and no \
+         the GC sweep's per-item delete and the census's per-orphan delete arm past each \
+         item's state-flock hold, the daemon tick arms above its drains by design, and no \
          other site arms"
     );
+}
+
+/// The two direct budget arms — the GC's per-item delete (`runtime.rs`) and
+/// the census's per-orphan delete (`keychain.rs`) — read [`subprocess_budget`],
+/// the seam the test override drives, not the `SUBPROCESS_BUDGET` const, and
+/// each sits between its item's flock-held re-check/gate and the delete it
+/// guards. The count pin above is blind to a within-file move and to which
+/// budget an arm reads; a const-reading arm, or one moved above its hold,
+/// reds here on every platform. The behavioural windows the seam drives:
+/// `runtime::tests::the_gc_items_keychain_budget_opens_past_its_recheck_hold`
+/// (linux, through the GC's service seam) and the macOS-only census leg in
+/// `tests/inline/keychain.rs`, which no linux run reaches.
+#[test]
+fn every_direct_keychain_budget_arm_reads_the_seam_past_its_hold() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for (file, hold, delete) in [
+        (
+            "keychain.rs",
+            "census_delete_gate(&service)",
+            "salvage_delete_namespaced_item(&in_flight)",
+        ),
+        (
+            "runtime.rs",
+            "gc_keychain_recheck(",
+            "collect_orphaned_keychain_item(in_flight);",
+        ),
+    ] {
+        fn cut(line: &str) -> &str {
+            line.split("//").next().unwrap_or_default()
+        }
+        let text = std::fs::read_to_string(src.join(file)).expect("read a source file");
+        let arm_at = text
+            .lines()
+            .enumerate()
+            .find(|(_, line)| cut(line).contains("SharedSubprocessBudget::arm("))
+            .map(|(i, _)| i)
+            .expect("the file holds its direct budget arm");
+        let arm_line = cut(text.lines().nth(arm_at).expect("the arm line"));
+        assert!(
+            arm_line.contains("subprocess_budget()"),
+            "{file}'s direct arm reads {arm_line:?}, not the budget seam"
+        );
+        let hold_at = text
+            .lines()
+            .enumerate()
+            .find(|(_, line)| cut(line).contains(hold))
+            .map(|(i, _)| i);
+        assert!(
+            hold_at.is_some_and(|h| h < arm_at),
+            "{file}'s direct arm sits above its item's flock-held hold"
+        );
+        let delete_at = text
+            .lines()
+            .enumerate()
+            .find(|(_, line)| cut(line).contains(delete))
+            .map(|(i, _)| i);
+        assert!(
+            delete_at.is_some_and(|d| d > arm_at),
+            "{file}'s direct arm sits past the delete it guards"
+        );
+    }
 }
 
 /// A Keychain budget scope opened inside a state-flock hold refuses in debug

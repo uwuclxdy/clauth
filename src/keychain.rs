@@ -480,6 +480,7 @@ pub(crate) mod fake {
     use std::collections::HashMap;
     use std::os::unix::process::ExitStatusExt as _;
     use std::process::{ExitStatus, Output};
+    use std::time::Duration;
 
     type Items = HashMap<String, String>;
 
@@ -491,6 +492,8 @@ pub(crate) mod fake {
         static WRITES: Cell<u32> = const { Cell::new(0) };
         static ATTRIBUTES_FAIL: Cell<bool> = const { Cell::new(false) };
         static ATTRIBUTE_READS: Cell<usize> = const { Cell::new(0) };
+        static STALL: Cell<Option<Duration>> = const { Cell::new(None) };
+        static STALLED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     }
 
     /// Armed while alive. Restores what it displaced on drop, a panic unwind
@@ -503,6 +506,8 @@ pub(crate) mod fake {
         prior_writes: u32,
         prior_attributes_fail: bool,
         prior_attribute_reads: usize,
+        prior_stall: Option<Duration>,
+        prior_stalled: Duration,
     }
 
     impl FakeKeychain {
@@ -520,7 +525,22 @@ pub(crate) mod fake {
                 prior_writes: WRITES.replace(0),
                 prior_attributes_fail: ATTRIBUTES_FAIL.replace(false),
                 prior_attribute_reads: ATTRIBUTE_READS.replace(0),
+                prior_stall: STALL.replace(None),
+                prior_stalled: STALLED.replace(Duration::ZERO),
             }
+        }
+
+        /// Make every subsequent fake read and delete hang for `per_call`,
+        /// clamped to the deadline the real call would be killed at, so a test
+        /// can pose a stuck keychain without one; those are the legs a sweep
+        /// bounds.
+        pub(crate) fn stall_calls(&self, per_call: Duration) {
+            STALL.set(Some(per_call));
+        }
+
+        /// The wall time the stalled fake calls actually spent, summed.
+        pub(crate) fn stalled(&self) -> Duration {
+            STALLED.get()
         }
 
         /// From here on every read fails as a locked keychain's does: exit 36,
@@ -582,6 +602,8 @@ pub(crate) mod fake {
             WRITES.set(self.prior_writes);
             ATTRIBUTES_FAIL.set(self.prior_attributes_fail);
             ATTRIBUTE_READS.set(self.prior_attribute_reads);
+            STALL.set(self.prior_stall);
+            STALLED.set(self.prior_stalled);
         }
     }
 
@@ -595,10 +617,13 @@ pub(crate) mod fake {
     }
 
     /// The read's answer at `service` when armed: an inner `None` is an absent
-    /// item.
+    /// item. A stalled call fails where the real runner would time it out.
     pub(super) fn read(service: &str) -> Option<anyhow::Result<Option<String>>> {
         let item = ITEMS.with_borrow(|items| Some(items.as_ref()?.get(service).cloned()))?;
         READS.set(READS.get() + 1);
+        if let Err(e) = stand_in_stall() {
+            return Some(Err(e));
+        }
         let transient = || {
             let left = FAILING_READS.get();
             (left > 0).then(|| {
@@ -643,14 +668,42 @@ pub(crate) mod fake {
         })
     }
 
-    /// Drop the item at `service`; `false` when disarmed.
-    pub(super) fn delete(service: &str) -> bool {
+    /// Drop the item at `service`; `None` when disarmed. A stalled call that
+    /// the window cannot see through fails as the real runner's timeout does,
+    /// leaving the item in place.
+    pub(super) fn delete(service: &str) -> Option<anyhow::Result<()>> {
         ITEMS.with_borrow_mut(|items| {
-            items.as_mut().is_some_and(|items| {
+            let items = items.as_mut()?;
+            Some(stand_in_stall().map(|()| {
                 items.remove(service);
-                true
-            })
+            }))
         })
+    }
+
+    /// Stand in for a `security` call that hangs until its deadline kills it:
+    /// sleep the armed per-call stall, clamped to what the window the call
+    /// sits under allows, and fail where the real runner does — a spent window
+    /// refuses before any child exists, and a stall past the window times out.
+    /// The time slept is recorded ([`FakeKeychain::stalled`]), so a test can
+    /// bound a whole walk's Keychain spend.
+    fn stand_in_stall() -> anyhow::Result<()> {
+        let Some(per_call) = STALL.get() else {
+            return Ok(());
+        };
+        let window = super::security_deadline();
+        if window.is_zero() {
+            anyhow::bail!(
+                "{} not run: this lock hold's subprocess budget is already spent",
+                super::SECURITY_BIN
+            );
+        }
+        let slept = per_call.min(window);
+        std::thread::sleep(slept);
+        STALLED.set(STALLED.get() + slept);
+        if per_call > window {
+            anyhow::bail!("{} timed out after {window:?}", super::SECURITY_BIN);
+        }
+        Ok(())
     }
 }
 
@@ -1615,8 +1668,8 @@ fn delete_at_witnessing(
     on_spawn: impl FnOnce(u32) -> Result<()>,
 ) -> Result<()> {
     #[cfg(test)]
-    if fake::delete(service) {
-        return Ok(());
+    if let Some(deleted) = fake::delete(service) {
+        return deleted;
     }
     let mut cmd = Command::new(SECURITY_BIN);
     cmd.args(["delete-generic-password", "-s", service, "-a", account]);
@@ -1674,8 +1727,15 @@ pub(crate) fn salvage_delete_namespaced_item(
 /// under the Services tab's boot probe ([`crate::mcp::MCP_PROBE_ENV`]), whose 3 s
 /// kill budget pays no `security` subprocess — the same gate `gc_stale_runtimes`
 /// reads for the tree sweep. The delete subprocesses stay outside any state
-/// lock, under one [`crate::lock::SharedSubprocessBudget`] so a stuck keychain
-/// cannot multiply its per-call ceiling across the dump and the deletes.
+/// lock: the dump is bounded by its own per-call [`security_deadline`], and
+/// each orphan's salvage read and delete share one per-item
+/// [`crate::lock::SharedSubprocessBudget`] armed after its gate hold, so a
+/// peer holding the state flock spends none of the delete's window. One
+/// [`crate::lock::KeychainSweepBudget`] spans the whole census: the dump is
+/// charged to it and every per-orphan window opens at what it leaves, so one
+/// stuck keychain costs a census one window in total, however many orphans it
+/// has — the sweep bound the tree sweep keeps. Once that window is spent the
+/// remaining orphans stay for a later census.
 /// Loud-not-fatal throughout: a failed dump or delete logs and leaves the item
 /// for a later census. The dump's stdout — the whole keychain listing, item
 /// data included on some macOS versions — never reaches a log line: only the
@@ -1695,9 +1755,16 @@ pub(crate) fn census_namespaced_items() {
     if std::env::var_os(crate::mcp::MCP_PROBE_ENV).is_some() {
         return;
     }
-    let _budget = crate::lock::SharedSubprocessBudget::arm(crate::lock::SUBPROCESS_BUDGET);
+    // One sweep-wide window over the whole census: the dump and every
+    // per-orphan attempt spend it between them, so a stuck keychain costs one
+    // boot one window, never one window per orphan.
+    let sweep = crate::lock::KeychainSweepBudget::arm();
+    let dump_started = std::time::Instant::now();
     let dump = match dump_keychain() {
-        Ok(dump) => dump,
+        Ok(dump) => {
+            sweep.charge(dump_started.elapsed());
+            dump
+        }
         Err(e) => {
             census_log!(
                 "clauth: the Keychain census failed ({e:#}); orphaned per-session items stay in \
@@ -1730,6 +1797,15 @@ pub(crate) fn census_namespaced_items() {
     // before the delete loop's subprocesses.
     drop(dump);
     for service in orphans {
+        // The census's one window is spent: no `security` call may run under
+        // it, and every remaining item stays for a later census.
+        if crate::lock::sweep_window_spent() {
+            census_log!(
+                "clauth: the Keychain census's window is spent; the remaining orphaned items \
+                 stay in the Keychain until a later census"
+            );
+            return;
+        }
         // One state-lock hold re-derives the live set AND stamps the
         // in-flight record for a service still orphaned — a seed serialized
         // after this hold is refused by the record, and one serialized before
@@ -1746,6 +1822,14 @@ pub(crate) fn census_namespaced_items() {
                 return;
             }
         };
+        // macOS: this orphan's salvage read and delete share one subprocess
+        // budget, armed AFTER the gate's hold returns so a peer holding the
+        // state flock spends none of the delete's window (arm-if-not-armed, so
+        // a wider scope's budget is adopted, not replaced). The census's sweep
+        // cap is what the arm opens under, and the guard drops at the end of
+        // this iteration, before the next item's gate hold.
+        let _budget = crate::lock::SharedSubprocessBudget::arm(crate::lock::subprocess_budget());
+        crate::lock::note_keychain_legs();
         match salvage_delete_namespaced_item(&in_flight) {
             Ok(salvage) => {
                 let retirement = crate::runtime::namespaced_keychain_ledger::retire(&service);

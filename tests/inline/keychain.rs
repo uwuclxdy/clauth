@@ -1,8 +1,9 @@
 //! KC-1 — Keychain read/write/delete round-trip. Uses a **throwaway service name**
 //! unique to this process; it never touches the real `Claude Code-credentials`
-//! item. The thirteen `#[ignore]`d tests in this file (KC-1's round-trip and
+//! item. The fourteen `#[ignore]`d tests in this file (KC-1's round-trip and
 //! siblings legs, KC-3, KC-4, KC-5, KC-9, KC-10, KC-11, KC-12, KC-13 the census
-//! round-trip, and the three bare-item legs at the end) are the only ones
+//! round-trip, KC-14 the census budget window, and the three bare-item legs at
+//! the end) are the only ones
 //! that drive the real macOS Keychain (via the `/usr/bin/security` CLI the
 //! shipped write/delete path uses), so each is `#[ignore]`d: they still mutate
 //! the login Keychain (create + delete throwaway items) as a side effect. Run
@@ -1922,6 +1923,78 @@ fn the_census_collects_unexplained_items_and_spares_live_dirs() {
             .expect("read live")
             .is_some(),
         "the census never touches a live dir's item"
+    );
+}
+
+/// KC-14 — the census's per-orphan budget window, on a throwaway item: the
+/// orphan's gate waits out a peer holding the state flock past half the
+/// (overridden) budget, and the arm that follows must still leave the delete
+/// its WHOLE window — armed after the hold, it spends none of it. The arm
+/// reads [`crate::lock::subprocess_budget`], the seam both direct arms read,
+/// so the test override reaches it here. The production census loop is not
+/// called (KC-13's header: it would delete every genuinely orphaned service
+/// this test does not own); the arm's placement between the gate and the
+/// delete inside that loop is pinned on every platform by
+/// `lock::tests::every_direct_keychain_budget_arm_reads_the_seam_past_its_hold`.
+#[test]
+#[ignore = "touches the real login Keychain (throwaway service); macOS re-prompts each rebuild — run explicitly with --ignored"]
+fn a_flock_held_past_the_budget_still_leaves_the_delete_its_whole_window() {
+    let home = HomeSandbox::new();
+    std::fs::create_dir_all(
+        crate::profile::clauth_dir()
+            .expect("clauth dir")
+            .join("profiles"),
+    )
+    .expect("mkdir profiles root");
+    // The clean-teardown shape: the dir existed while the item was minted,
+    // then vanished, so no walked dir can explain the item.
+    let orphan_dir = home.home().join("census-budget-orphan");
+    std::fs::create_dir_all(&orphan_dir).expect("mkdir orphan dir");
+    let orphan_service =
+        keychain_service_for_config_dir(&orphan_dir).expect("derive orphan service");
+    std::fs::remove_dir(&orphan_dir).expect("teardown removes the dir");
+
+    let account = account().expect("macOS login name");
+    let _cleanup = CensusItems(vec![(orphan_service.clone(), account.clone())]);
+    let creds = serde_json::to_value(sample_creds(
+        "sk-ant-oat01-CENSUS-BUDGET",
+        "sk-ant-ort01-CENSUS-BUDGET",
+    ))
+    .expect("serialize");
+    put_blob_at(&orphan_service, &account, &creds).expect("mint orphan item");
+
+    let budget = std::time::Duration::from_secs(6);
+    let held = std::time::Duration::from_secs(4);
+    crate::lock::set_subprocess_budget_override(Some(budget));
+    let holder = crate::testutil::hold_state_flock();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(held);
+        drop(holder);
+    });
+
+    // The census's per-orphan sequence: the flock-held gate waits out the
+    // peer, and only then does the arm open the budget the delete runs under.
+    let started = std::time::Instant::now();
+    let gate = crate::runtime::census_delete_gate(&orphan_service)
+        .expect("census gate")
+        .expect("the orphan is not live");
+    let waited = started.elapsed();
+    let _budget = crate::lock::SharedSubprocessBudget::arm(crate::lock::subprocess_budget());
+    let remaining = crate::lock::armed_budget_remaining();
+    salvage_delete_namespaced_item(&gate).expect("collect the orphan");
+    releaser.join().expect("releaser");
+    crate::lock::set_subprocess_budget_override(None);
+
+    assert!(waited >= held, "the gate waited out the peer: {waited:?}");
+    assert!(
+        remaining.is_some_and(|left| left > budget - std::time::Duration::from_millis(500)),
+        "the flock hold spent the delete's budget: {remaining:?} left"
+    );
+    assert!(
+        read_blob_at(&orphan_service, &account)
+            .expect("read orphan")
+            .is_none(),
+        "the census collects the item no existing dir explains"
     );
 }
 

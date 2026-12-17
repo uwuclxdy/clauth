@@ -3433,6 +3433,120 @@ fn drop_recheck_rereads_the_job_store() {
     });
 }
 
+/// The GC's per-item Keychain budget opens only after the item's own re-check
+/// hold returns, so a peer holding the state flock through that hold spends
+/// none of the window. Drives the production per-item path
+/// (`gc_one_pair_synced`, the test wrapper over `gc_one_pair_synced_with`) with
+/// a service posed through the non-macOS seam: an arm moved above the re-check
+/// records a window short by the peer's whole hold, and a missing arm records
+/// none at all.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_gc_items_keychain_budget_opens_past_its_recheck_hold() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profile = tmp.path().join(".clauth").join("profiles").join("budgeted");
+        let runtime = profile.join("runtime-706-0");
+        let sessions = profile.join("sessions-706-0");
+        fs::create_dir_all(&runtime).expect("mkdir runtime");
+        fs::create_dir_all(&sessions).expect("mkdir sessions");
+        let service = crate::claude::namespaced_keychain_service(&sessions);
+        set_gc_item_service(Some(&service));
+
+        let budget = Duration::from_secs(6);
+        let held = Duration::from_secs(4);
+        crate::lock::set_subprocess_budget_override(Some(budget));
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        // Between the removal hold and the Keychain re-check: a peer takes the
+        // state flock there and holds it past half the budget, so the re-check
+        // is the hold that waits.
+        let interleave = move || {
+            std::thread::spawn(move || {
+                let peer_held = crate::testutil::hold_state_flock();
+                held_tx.send(()).expect("signal the peer's hold");
+                let _ = release_rx.recv();
+                drop(peer_held);
+            });
+            held_rx.recv().expect("the peer holds the flock");
+            std::thread::spawn(move || {
+                std::thread::sleep(held);
+                let _ = release_tx.send(());
+            });
+        };
+        drop(crate::lock::take_keychain_leg_windows());
+        let started = std::time::Instant::now();
+        gc_one_pair_synced(
+            &runtime,
+            &sessions,
+            &crate::runtime::ForeignStaleSample::take(),
+            interleave,
+        )
+        .expect("gc");
+        let waited = started.elapsed();
+        crate::lock::set_subprocess_budget_override(None);
+        set_gc_item_service(None);
+        let windows = crate::lock::take_keychain_leg_windows();
+
+        assert!(
+            waited >= held,
+            "the item's re-check waited out the peer: {waited:?}"
+        );
+        assert_eq!(windows.len(), 1, "one item, one Keychain leg scope");
+        let noted = windows[0].expect("the item's arm opens a budget before its legs");
+        assert!(
+            noted > budget.saturating_sub(Duration::from_millis(500)),
+            "the peer's hold spent the item's window: {noted:?} left of {budget:?}"
+        );
+    });
+}
+
+/// A Keychain-collecting walk spends one window on its `security` calls in
+/// total, however many items it collects: three dead trees whose stub calls
+/// each hang finish inside one [`crate::lock::SUBPROCESS_BUDGET`] window, where
+/// per-item windows alone would spend one apiece. The macOS walk that shells
+/// out per collected tree is `rescue_profile_trees`'s delete walk.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_keychain_walk_spends_one_window_across_three_hung_items() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profile = tmp
+            .path()
+            .join(".clauth")
+            .join("profiles")
+            .join("sweep-window");
+        for n in 1..=3 {
+            fs::create_dir_all(profile.join(format!("runtime-707-{n}"))).expect("mkdir runtime");
+            fs::create_dir_all(profile.join(format!("sessions-707-{n}"))).expect("mkdir sessions");
+        }
+        let keychain = crate::keychain::fake::FakeKeychain::arm(None);
+        let stall = Duration::from_millis(2500);
+        keychain.stall_calls(stall);
+        let budget = Duration::from_secs(6);
+        crate::lock::set_subprocess_budget_override(Some(budget));
+
+        let unrescued = crate::runtime::rescue_profile_trees(&profile);
+
+        crate::lock::set_subprocess_budget_override(None);
+        let stalled = keychain.stalled();
+        assert!(
+            unrescued.is_none(),
+            "the walk leaves no runtime tree standing: {unrescued:?}"
+        );
+        assert!(
+            stalled > stall,
+            "fixture: the stub calls must run, {stalled:?} slept"
+        );
+        assert!(
+            stalled <= budget + Duration::from_millis(750),
+            "three hung items spent {stalled:?} of Keychain time, past one {budget:?} window"
+        );
+    });
+}
+
 /// The last-teardown pass on the path where the supervisor outlives its
 /// SIGTERM: the stop spares the tree, and the pass after the teardown hold
 /// still runs.
@@ -32118,4 +32232,329 @@ fn a_marker_held_foreign_rows_pid_never_hides_a_plain_claude() {
         plain_claude_session_runs(),
         "a marker-held foreign row's recorded pid must not filter the local plain session out"
     );
+}
+
+/// An acquire over a dead copy-host tree retires it, builds the replacement from
+/// `~/.claude`, and only then rescues the tombstone — so the tree's copy of a
+/// transcript the rescue extended holds the pre-rescue bytes. The rescue must
+/// land those bytes in the tree before the first mirror tick: a session resumed
+/// onto the id appends to the short copy, and the tick would publish it over the
+/// rescued tail.
+#[test]
+fn a_resumed_id_keeps_the_tail_an_acquire_rescue_landed_through_the_first_tick() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        with_link_mode(LinkMode::Fake, || {
+            fake_claude_home(tmp.path());
+            let profile = configured_profile("resumed-tail");
+            let claude_home = claude_dir().expect("claude dir");
+            let slug = "-home-u-proj";
+            let id = "00000000-1111-4222-8333-444444444444";
+            let head = "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n";
+            let tail = "{\"type\":\"user\",\"tail\":true}\n";
+            let resumed = "{\"type\":\"user\",\"resumed\":true}\n";
+            let full = format!("{head}{tail}");
+            let kept = format!("{head}{tail}{resumed}");
+            let global_copy = claude_home
+                .join("projects")
+                .join(slug)
+                .join(format!("{id}.jsonl"));
+            let dead_tree = crate::profile::profile_dir(&profile.name)
+                .expect("profile dir")
+                .join("runtime");
+            let dead_copy = dead_tree
+                .join("projects")
+                .join(slug)
+                .join(format!("{id}.jsonl"));
+            fs::create_dir_all(global_copy.parent().expect("parent")).expect("mkdir global store");
+            fs::create_dir_all(dead_copy.parent().expect("parent")).expect("mkdir dead tree");
+            fs::write(&global_copy, head).expect("the last tick's global copy");
+            fs::write(&dead_copy, &full).expect("the killed session's copy past its last tick");
+
+            let rt =
+                ProfileRuntime::acquire(&profile, Isolation::Shared, &[], false, Launcher::Own)
+                    .expect("acquire over the dead tree");
+            let tree_copy = rt
+                .config_dir()
+                .join("projects")
+                .join(slug)
+                .join(format!("{id}.jsonl"));
+            assert_eq!(
+                fs::read_to_string(&global_copy).ok().as_deref(),
+                Some(full.as_str()),
+                "precondition: the rescue extended the global copy"
+            );
+
+            // The resumed Claude Code appends to the tree's copy before a tick.
+            {
+                // Local import: `Write` is not otherwise used in this file.
+                use std::io::Write as _;
+                let mut f = fs::OpenOptions::new()
+                    .append(true)
+                    .open(&tree_copy)
+                    .expect("open the tree copy");
+                f.write_all(resumed.as_bytes())
+                    .expect("the resume's append");
+            }
+            tick(&rt.claude_home, &rt.swap).expect("the first mirror tick");
+
+            assert_eq!(
+                fs::read_to_string(&global_copy).ok().as_deref(),
+                Some(kept.as_str()),
+                "the first tick must not publish the pre-rescue copy over the rescued tail"
+            );
+        });
+    });
+}
+
+/// A sibling session resuming the id while an acquire's rescue is still
+/// running appends to the shared tree's copy of a transcript the rescue just
+/// extended in `~/.claude`, so the two copies diverge: each holds lines the
+/// other lacks. The reconcile must keep both sets — the store keeps the
+/// rescued tail under the transcript's name, and the tree's appended lines
+/// land beside it as a `.rescued-<n>` sibling, the rescue's own rule for a
+/// diverged copy — never merge by mtime, which publishes one side's bytes
+/// over the other's.
+#[test]
+fn a_reconcile_never_discards_a_sibling_sessions_append() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        with_link_mode(LinkMode::Fake, || {
+            fake_claude_home(tmp.path());
+            let profile = configured_profile("diverged-append");
+            let claude_home = claude_dir().expect("claude dir");
+            let slug = "-home-u-proj";
+            let id = "00000000-1111-4222-8333-444444444444";
+            let head = "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n";
+            let tail = "{\"type\":\"user\",\"tail\":true}\n";
+            let resumed = "{\"type\":\"user\",\"resumed\":true}\n";
+            let full = format!("{head}{tail}");
+            let kept = format!("{head}{resumed}");
+            let global_copy = claude_home
+                .join("projects")
+                .join(slug)
+                .join(format!("{id}.jsonl"));
+            let sibling = global_copy.with_file_name(format!("{id}.rescued-0.jsonl"));
+            let dead_tree = crate::profile::profile_dir(&profile.name)
+                .expect("profile dir")
+                .join("runtime");
+            let tree = crate::profile::profile_dir(&profile.name)
+                .expect("profile dir")
+                .join("runtime-new");
+            let tree_copy = tree.join("projects").join(slug).join(format!("{id}.jsonl"));
+            fs::create_dir_all(global_copy.parent().expect("parent")).expect("mkdir global store");
+            fs::create_dir_all(dead_tree.join("projects").join(slug)).expect("mkdir dead tree");
+            fs::create_dir_all(tree_copy.parent().expect("parent")).expect("mkdir fresh tree");
+            fs::write(&global_copy, head).expect("the last tick's global copy");
+            fs::write(
+                dead_tree
+                    .join("projects")
+                    .join(slug)
+                    .join(format!("{id}.jsonl")),
+                &full,
+            )
+            .expect("the killed session's copy past its last tick");
+            fs::write(&tree_copy, head).expect("the freshly built tree's short copy");
+
+            // The rescue half of the acquire's post-lock window, driven without
+            // the acquire: the build above read the store before this ran.
+            let (_transcripts, _sidecars, landed) = rescue_runtime(
+                &dead_tree,
+                &claude_home,
+                crate::sessions::SidecarSource::SharedCopy,
+            );
+            assert_eq!(
+                fs::read_to_string(&global_copy).ok().as_deref(),
+                Some(full.as_str()),
+                "precondition: the rescue extended the global copy"
+            );
+
+            // The sibling session appends to the tree's copy while the acquire
+            // is still reconciling: head+resumed, diverged from the store's
+            // head+tail.
+            {
+                use std::io::Write as _;
+                let mut f = fs::OpenOptions::new()
+                    .append(true)
+                    .open(&tree_copy)
+                    .expect("open the tree copy");
+                f.write_all(resumed.as_bytes())
+                    .expect("the resume's append");
+            }
+
+            reconcile_rescued_into_tree(&landed, &claude_home, &tree).expect("reconcile");
+
+            assert_eq!(
+                fs::read_to_string(&tree_copy).ok().as_deref(),
+                Some(full.as_str()),
+                "the tree's copy is the store's copy, the one holding the rescued tail"
+            );
+            assert_eq!(
+                fs::read_to_string(&global_copy).ok().as_deref(),
+                Some(full.as_str()),
+                "the store keeps the rescued tail after a diverged reconcile"
+            );
+            assert_eq!(
+                fs::read_to_string(&sibling).ok().as_deref(),
+                Some(kept.as_str()),
+                "the sibling session's appended lines survive as the rescue's own sibling"
+            );
+        });
+    });
+}
+
+/// An acquire's rescue can land a transcript the new tree never had: one the
+/// global store never held (a created target), and one whose bytes diverged
+/// from the store's copy, so the rescue lands it as a `.rescued-<n>` sibling.
+/// Both are only in the dead tree, so unless the reconcile puts them in the new
+/// tree before the first tick, `--resume <id>` from the tree cannot find them
+/// and the first tick never republishes them — the tree's mirror only sends
+/// what the tree holds.
+#[test]
+fn a_transcript_only_the_dead_tree_held_reaches_the_new_tree_before_the_first_tick() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        with_link_mode(LinkMode::Fake, || {
+            fake_claude_home(tmp.path());
+            let profile = configured_profile("created-target");
+            let claude_home = claude_dir().expect("claude dir");
+            let slug = "-home-u-proj";
+            let created_id = "00000000-2222-4222-8333-444444444444";
+            let split_id = "00000000-3333-4222-8333-444444444444";
+            let held = "{\"type\":\"user\",\"held\":true}\n";
+            let store_side = "{\"type\":\"user\",\"store\":true}\n";
+            let tree_side = "{\"type\":\"user\",\"tree\":true}\n";
+            let store = claude_home.join("projects").join(slug);
+            let dead = crate::profile::profile_dir(&profile.name)
+                .expect("profile dir")
+                .join("runtime")
+                .join("projects")
+                .join(slug);
+            fs::create_dir_all(&store).expect("mkdir global store");
+            fs::create_dir_all(&dead).expect("mkdir dead tree");
+            fs::write(dead.join(format!("{created_id}.jsonl")), held)
+                .expect("the dead tree's created transcript");
+            fs::write(store.join(format!("{split_id}.jsonl")), store_side)
+                .expect("the store's diverged copy");
+            fs::write(dead.join(format!("{split_id}.jsonl")), tree_side)
+                .expect("the dead tree's diverged copy");
+
+            let rt =
+                ProfileRuntime::acquire(&profile, Isolation::Shared, &[], false, Launcher::Own)
+                    .expect("acquire over the dead tree");
+            let tree = rt.config_dir().join("projects").join(slug);
+            let rescued_sibling = store.join(format!("{split_id}.rescued-0.jsonl"));
+
+            assert_eq!(
+                fs::read_to_string(&rescued_sibling).ok().as_deref(),
+                Some(tree_side),
+                "precondition: the diverged dead copy landed beside the store's"
+            );
+            assert_eq!(
+                fs::read_to_string(tree.join(format!("{created_id}.jsonl")))
+                    .ok()
+                    .as_deref(),
+                Some(held),
+                "a transcript only the dead tree held must reach the new tree before a tick"
+            );
+            assert_eq!(
+                fs::read_to_string(tree.join(format!("{split_id}.rescued-0.jsonl")))
+                    .ok()
+                    .as_deref(),
+                Some(tree_side),
+                "the dead tree's diverged copy must reach the new tree under its store name"
+            );
+        });
+    });
+}
+
+/// The reconcile's append rule at each boundary of the prefix comparison: an
+/// empty side, a shorter side either way, byte-equal copies, and a divergence
+/// whose sides differ in length. The extended side wins whole; a diverged pair
+/// keeps the store's name for the rescued bytes and lands the tree's copy
+/// beside it. Driven through the acquire's own entry,
+/// `reconcile_rescued_into_tree`.
+#[test]
+fn a_reconcile_follows_the_append_rule_at_every_prefix_boundary() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let claude_home = tmp.path().join(".claude");
+        let tree = tmp.path().join("tree");
+        let slug = "-home-u-proj";
+        let store_dir = claude_home.join("projects").join(slug);
+        let tree_dir = tree.join("projects").join(slug);
+        fs::create_dir_all(&store_dir).expect("mkdir store");
+        fs::create_dir_all(&tree_dir).expect("mkdir tree");
+        let id = "00000000-4444-4222-8333-444444444444";
+        let store_copy = store_dir.join(format!("{id}.jsonl"));
+        let tree_copy = tree_dir.join(format!("{id}.jsonl"));
+        let reconcile = || {
+            reconcile_rescued_into_tree(std::slice::from_ref(&store_copy), &claude_home, &tree)
+                .expect("reconcile");
+        };
+
+        // An empty store copy is a prefix of any tree copy: the tree's extends
+        // it, so the store takes the tree's bytes and the tree keeps its own.
+        fs::write(&store_copy, "").expect("empty store copy");
+        fs::write(&tree_copy, "tree\n").expect("tree copy");
+        reconcile();
+        assert_eq!(
+            fs::read_to_string(&tree_copy).expect("tree copy"),
+            "tree\n",
+            "a tree copy over an empty store copy keeps its own bytes"
+        );
+        assert_eq!(
+            fs::read_to_string(&store_copy).expect("store copy"),
+            "tree\n",
+            "the store takes the tree's longer copy"
+        );
+
+        // A shorter tree copy is a prefix of the store's: the store's wins.
+        fs::write(&store_copy, "head\ntail\n").expect("store copy");
+        fs::write(&tree_copy, "head\n").expect("tree copy");
+        reconcile();
+        assert_eq!(
+            fs::read_to_string(&tree_copy).expect("tree copy"),
+            "head\ntail\n",
+            "a tree copy the store extends takes the store's bytes"
+        );
+
+        // An empty tree copy is a prefix too.
+        fs::write(&store_copy, "head\n").expect("store copy");
+        fs::write(&tree_copy, "").expect("empty tree copy");
+        reconcile();
+        assert_eq!(
+            fs::read_to_string(&tree_copy).expect("tree copy"),
+            "head\n",
+            "an empty tree copy takes the store's bytes"
+        );
+
+        // Byte-equal copies converge on the same bytes.
+        fs::write(&store_copy, "same\n").expect("store copy");
+        fs::write(&tree_copy, "same\n").expect("tree copy");
+        reconcile();
+        assert_eq!(fs::read_to_string(&tree_copy).expect("tree copy"), "same\n");
+        assert_eq!(
+            fs::read_to_string(&store_copy).expect("store copy"),
+            "same\n"
+        );
+
+        // Each side holds lines the other lacks, and the lengths differ: the
+        // tree's copy lands beside the store's, which wins the tree's name.
+        let tree_side = "head\ntree-tail\nextra\n";
+        fs::write(&store_copy, "head\nstore\n").expect("store copy");
+        fs::write(&tree_copy, tree_side).expect("tree copy");
+        reconcile();
+        assert_eq!(
+            fs::read_to_string(&tree_copy).expect("tree copy"),
+            "head\nstore\n",
+            "the store's copy wins the tree's name on a divergence"
+        );
+        assert_eq!(
+            fs::read_to_string(store_dir.join(format!("{id}.rescued-0.jsonl")))
+                .expect("rescued sibling"),
+            tree_side,
+            "the tree's diverged bytes survive beside the store's"
+        );
+    });
 }

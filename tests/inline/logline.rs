@@ -121,7 +121,7 @@ fn the_census_diagnostics_route_through_the_durable_logfile_sink() {
         .0;
     assert_eq!(
         census_body.matches("census_log!(").count(),
-        6,
+        7,
         "every census diagnostic goes through the durable-sink macro"
     );
     assert!(
