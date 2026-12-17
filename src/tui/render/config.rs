@@ -629,7 +629,7 @@ fn build_snap(app: &App, readings: &ReadingsSnapshot, with_text: bool) -> Snap {
                 has_live_session: crate::runtime::has_live_session_in(
                     &p.name,
                     &app.job_trees,
-                    &app.handed_off,
+                    app.handed_off.as_ref(),
                 ),
                 // OAuth accounts carry a token; API accounts carry an api key. Either
                 // one flips the Login row to "re-login".

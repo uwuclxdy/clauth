@@ -815,7 +815,11 @@ pub(crate) fn build_profile_entries(
                 base_url: p.base_url.clone(),
                 tier: tier_label(p),
                 harness: "claude".to_string(),
-                has_live_session: crate::runtime::has_live_session_in(name, jobs, &handed_off),
+                has_live_session: crate::runtime::has_live_session_in(
+                    name,
+                    jobs,
+                    handed_off.as_ref(),
+                ),
                 auth_status: auth_status_str(config, p, now as i64).to_string(),
                 fetch_status: fetch_status.map(str::to_string),
                 stale,

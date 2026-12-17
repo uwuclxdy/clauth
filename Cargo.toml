@@ -158,6 +158,11 @@ which = "8.0.6"
 # The store move's hard-link guard reads a file's link count on Windows; the
 # crate is already in the tree via same-file, so this floor adds no download.
 winapi-util = "0.1.11"
+# The recorded child's start time and liveness read off the process handle
+# itself (OpenProcess + WaitForSingleObject + GetProcessTimes), and the host
+# token off the registry's machine guid — both in-process, never a PowerShell
+# subprocess under the state flock.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Registry"] }
 
 [profile.release]
 opt-level = 3
@@ -173,7 +178,11 @@ strip = true
 # `macos_proc_args2`'s `sysctl` `KERN_PROCARGS2` read, and the zombie
 # fallback's `sysctl` `KERN_PROC_PID` read, all in `runtime.rs` (the macOS
 # supervisor start-time, argv/env and liveness checks; the `proc_pidinfo` read
-# is shared with the bridge's `parent_pid`); `stderr_file_mode`'s
+# is shared with the bridge's `parent_pid`); `windows_child_proc`'s
+# `OpenProcess`/`WaitForSingleObject`/`GetProcessTimes`/`CloseHandle` child
+# read, `host_token`'s macOS `gethostuuid` read and its
+# Windows `RegGetValueW` machine-guid read, all in
+# `runtime.rs`; `stderr_file_mode`'s
 # `fcntl`/`fstat` in `daemon/log_rotate.rs`;
 # the inherited signal disposition read and `reap_inherited_zombie`'s
 # inherited-child `waitpid` reap in `daemon/gateway.rs`, and

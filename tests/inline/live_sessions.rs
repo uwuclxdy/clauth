@@ -12,6 +12,8 @@ fn row(session_id: &str, profile: &str) -> LiveSession {
         harness: crate::harness::Harness::Claude,
         pid: 4242,
         claude_pid: None,
+        claude_proc_start: None,
+        host_token: None,
         launch_families: None,
         started_at: 1_700_000_000_000,
         cwd: Some(PathBuf::from("/w/proj")),
@@ -107,6 +109,83 @@ fn a_row_predating_the_credit_leave_keys_omits_them() {
     assert!(
         !obj.contains_key("credit_leave_aware"),
         "a false credit_leave_aware must serialize absent, not as false"
+    );
+}
+
+/// A row an older clauth wrote — `claude_pid` present, no start time —
+/// reads with the new field absent and writes back byte-identical, so the
+/// upgrade changes no stored row. The fixture is the pre-change writer's own
+/// output for that row, captured against the base code before the field
+/// existed.
+#[test]
+fn an_older_row_without_the_start_time_round_trips_byte_identical() {
+    let older = r#"{"session_id":"7300-1","start_profile":"orphan","harness":"claude","pid":7300,"claude_pid":7300,"launch_families":["opus"],"started_at":1,"cwd":"/w/proj","isolated":false,"follows_chain":true,"intended_member":null,"chain_cursor":null,"current_member":null,"visited_members":["orphan"],"last_swap_at":null,"launch_store":null,"boot_transport":null,"is_delegate":false,"background":false,"background_hold":false}"#;
+    let row: LiveSession = serde_json::from_str(older).expect("an older row reads");
+
+    assert_eq!(
+        row.claude_proc_start, None,
+        "the absent start time reads as absent, never as a default"
+    );
+    assert_eq!(
+        serde_json::to_string(&row).expect("serialize"),
+        older,
+        "an older row writes back byte-identical"
+    );
+}
+
+/// The host token serializes ABSENT when the row carries none, so a row
+/// written before the field round-trips byte-identical — the
+/// serialized-absence half of the serde pair.
+#[test]
+fn a_row_without_the_host_token_omits_it() {
+    let written = serde_json::to_value(row("7300-2", "orphan")).expect("serialize");
+    let obj = written.as_object().expect("object");
+    assert!(
+        !obj.contains_key("host_token"),
+        "a None host token must serialize absent, not as null"
+    );
+}
+
+/// A launcher killed without teardown leaves its marker released while
+/// the recorded child still runs — the tally still counts that session.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_tally_counts_a_dead_launchers_running_session() {
+    let home = HomeSandbox::new();
+    let name = crate::profile::ProfileName::from("work");
+    register(&row("7108-0", "work")).expect("register the row");
+    let child = crate::testutil::spawn_parked(home.home(), None, &["parked-claude"]);
+    update_as_session("7108-0", |fields| fields.set_claude_pid(child.0.id()))
+        .expect("record the child");
+
+    assert_eq!(
+        LiveTally::collect(&config_with(vec![], "work"))
+            .member(&name)
+            .sessions,
+        1,
+        "the recorded child keeps the dead launcher's session in the tally"
+    );
+}
+
+/// `clauth sessions --live` lists a dead launcher's still-running
+/// session — its marker is gone, and the row's recorded child is the session's
+/// only liveness signal.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn live_rows_list_a_dead_launchers_running_session() {
+    let home = HomeSandbox::new();
+    register(&row("7109-0", "work")).expect("register the row");
+    let child = crate::testutil::spawn_parked(home.home(), None, &["parked-claude"]);
+    update_as_session("7109-0", |fields| fields.set_claude_pid(child.0.id()))
+        .expect("record the child");
+
+    assert_eq!(
+        live_rows().map(|rows| rows
+            .iter()
+            .map(|r| r.session_id.clone())
+            .collect::<Vec<_>>()),
+        Some(vec!["7109-0".to_string()]),
+        "the dead launcher's running session stays listed"
     );
 }
 

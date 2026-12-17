@@ -67,6 +67,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
@@ -820,6 +822,765 @@ pub(crate) fn session_row_is_live(
     markers.iter().any(|marker| is_session_alive(marker))
 }
 
+/// `pid`'s start time as [`recorded_child_may_run`] compares it, read
+/// in-process (no subprocess, so legal inside the state flock): field 22 of
+/// `/proc/<pid>/stat` on linux, `format_proc_start(pbi_start_tvsec)` on macOS.
+/// `None` when the pid is gone, a zombie, or unreadable.
+#[cfg(target_os = "linux")]
+pub(crate) fn child_start_time(pid: u32) -> Option<String> {
+    match read_proc_stat(pid) {
+        ProcStat::Live(start) => Some(start),
+        ProcStat::Zombie | ProcStat::Unreadable => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn child_start_time(pid: u32) -> Option<String> {
+    proc_bsdinfo(pid)
+        .filter(|info| info.pbi_status != libc::SZOMB)
+        .map(|info| format_proc_start(info.pbi_start_tvsec))
+}
+
+/// Windows: `pid`'s creation time as [`recorded_child_may_run`] compares it,
+/// read in-process through `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION |
+/// PROCESS_SYNCHRONIZE)` + `WaitForSingleObject` + `GetProcessTimes` — one
+/// decimal string of the 64-bit FILETIME (no subprocess, so legal inside the
+/// state flock). `None` when the pid is gone, has exited, or cannot be read.
+#[cfg(windows)]
+pub(crate) fn child_start_time(pid: u32) -> Option<String> {
+    windows_child_proc(pid).ok().flatten()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+pub(crate) fn child_start_time(pid: u32) -> Option<String> {
+    let _ = pid; // no in-process reader on this target; a row without a start
+    // collects as an older row's.
+    None
+}
+
+/// The three-way Windows read both recorded-child readers share: the pid's
+/// creation FILETIME as one decimal string (`Ok(Some)`), a positively absent
+/// or exited process (`Ok(None)`), or an unreadable one (`Err` — access denied
+/// or any other failure, folded into the caller's spare direction).
+///
+/// Liveness is the handle's signal state, never the exit code: a child that
+/// exits with 259 (a legal exit code equal to `STILL_ACTIVE`) reads gone
+/// here, where an exit-code comparison would read it alive forever.
+#[cfg(windows)]
+fn windows_child_proc(pid: u32) -> Result<Option<String>, ()> {
+    #[allow(unsafe_code)]
+    // SAFETY: `pid` is a plain integer the OS interprets as a process id;
+    // `PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE` grants exactly
+    // the wait and the times read below and nothing else. A null handle marks
+    // the failure, checked before any use.
+    let handle = unsafe {
+        windows_sys::Win32::System::Threading::OpenProcess(
+            windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION
+                | windows_sys::Win32::System::Threading::PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if handle.is_null() {
+        return match std::io::Error::last_os_error().raw_os_error() {
+            // No process has this pid: positively gone.
+            Some(code)
+                if code == windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER as i32 =>
+            {
+                Ok(None)
+            }
+            // A protected process, or any other failure: unreadable.
+            _ => Err(()),
+        };
+    }
+    #[allow(unsafe_code)]
+    // SAFETY: `handle` is the valid process handle `OpenProcess` returned
+    // above; a zero timeout returns at once, so the call never blocks.
+    let wait = unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(handle, 0) };
+    if wait != windows_sys::Win32::Foundation::WAIT_TIMEOUT {
+        #[allow(unsafe_code)]
+        // SAFETY: `handle` came from `OpenProcess` and each Windows handle is
+        // closed exactly once; nothing below uses it after this point.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(handle)
+        };
+        // A signalled process handle is an exited process: gone.
+        return if wait == windows_sys::Win32::Foundation::WAIT_OBJECT_0 {
+            Ok(None)
+        } else {
+            // A failed wait (or the abandoned code, which a process handle
+            // never produces): unreadable, so the caller spares.
+            Err(())
+        };
+    }
+    let mut creation = windows_sys::Win32::Foundation::FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut exit = creation;
+    let mut kernel = creation;
+    let mut user = creation;
+    #[allow(unsafe_code)]
+    // SAFETY: `handle` is the valid process handle from above; each `&mut`
+    // points at an owned `FILETIME` the call fills.
+    let read_times = unsafe {
+        windows_sys::Win32::System::Threading::GetProcessTimes(
+            handle,
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    #[allow(unsafe_code)]
+    // SAFETY: `handle` came from `OpenProcess` and each Windows handle is
+    // closed exactly once; nothing below uses it after this point.
+    unsafe {
+        windows_sys::Win32::Foundation::CloseHandle(handle)
+    };
+    if read_times == 0 {
+        return Err(());
+    }
+    let created = (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime);
+    Ok(Some(created.to_string()))
+}
+
+/// Whether a row's recorded child may still run: only a positively gone pid
+/// or a different start reads false; an unreadable read spares, the module's
+/// every-unknown-reads-live direction.
+pub(crate) fn recorded_child_may_run(pid: u32, recorded: &str) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        !matches!(
+            supervisor_liveness_at_start(pid, recorded),
+            SupervisorLiveness::Gone
+        )
+    }
+    #[cfg(windows)]
+    {
+        !matches!(
+            child_liveness_at_start(pid, recorded),
+            SupervisorLiveness::Gone
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = (pid, recorded);
+        false
+    }
+}
+
+/// Windows' [`supervisor_liveness_at_start`] twin: the recorded child's pid
+/// and creation time, judged through the same three-way in-process read.
+#[cfg(windows)]
+fn child_liveness_at_start(pid: u32, recorded: &str) -> SupervisorLiveness {
+    match windows_child_proc(pid) {
+        Ok(Some(actual)) if actual == recorded => SupervisorLiveness::Alive,
+        Ok(Some(_)) => SupervisorLiveness::Gone,
+        Ok(None) => SupervisorLiveness::Gone,
+        Err(()) => SupervisorLiveness::Unreadable,
+    }
+}
+
+/// This host's identity token, read in-process (file reads, one libc call,
+/// one registry read), beside the child's start time so a row another host or
+/// pid namespace wrote can be told apart: linux reads the machine id plus the
+/// pid namespace's inode (the boot id standing in where the machine id reads
+/// absent, e.g. a minimal container without one), macOS the host uuid,
+/// Windows the machine guid. The machine id and the host uuid outlive a
+/// reboot, so a row this host wrote before one still reads as this host's,
+/// and its recorded start time then decides it at once — except where the
+/// token carries the boot id or a pid namespace a container restart replaces
+/// (those rows read foreign until the age bound), and two hosts sharing a
+/// cloned machine id read each other's rows as their own. Read once per
+/// process — it cannot change within one — and `None` when the read fails: the
+/// writing row then compares by start time alone, and a reading site that
+/// cannot read its own token treats every tokened row as foreign for
+/// collection (never a permanent phantom) while sparing it.
+pub(crate) fn host_token() -> Option<String> {
+    static OWN_TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
+    if let Some(forced) = testutil_host_token() {
+        return forced;
+    }
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(machine_id) = testutil_machine_id() {
+        // The machine-id seam: a forced answer reads the token outside the
+        // process cache, so the boot-id fallback runs however many earlier
+        // tests already cached the unforced token.
+        return read_host_token_with_machine_id(machine_id);
+    }
+    OWN_TOKEN.get_or_init(read_host_token_uncached).clone()
+}
+
+/// [`read_host_token`] behind the once-per-process cache's first call.
+fn read_host_token_uncached() -> Option<String> {
+    #[cfg(test)]
+    HOST_TOKEN_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    read_host_token()
+}
+
+/// The real reads [`host_token`] has made in this process: the once-per-process
+/// cache's observable. Test-only.
+#[cfg(test)]
+pub(crate) fn host_token_reads() -> usize {
+    HOST_TOKEN_READS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+static HOST_TOKEN_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(target_os = "linux")]
+fn read_host_token() -> Option<String> {
+    read_host_token_with_machine_id(read_machine_id())
+}
+
+/// The linux token: the machine id plus the pid namespace's inode, with the
+/// boot id standing in only where the machine id reads absent (e.g. a minimal
+/// container without one). The leading kind word names which id the token
+/// carries, so a machine-id token and a boot-id token never collide by
+/// accident even where the two ids' text would.
+#[cfg(target_os = "linux")]
+fn read_host_token_with_machine_id(machine_id: Option<String>) -> Option<String> {
+    let (kind, id) = match machine_id {
+        Some(id) => ("machine", id),
+        None => ("boot", read_boot_id()?),
+    };
+    let ns_ino = std::fs::metadata("/proc/self/ns/pid").ok()?.ino();
+    Some(format!("{kind}:{id}:{ns_ino}"))
+}
+
+/// `/etc/machine-id`: the boot-stable host id. `None` when the file is
+/// absent, unreadable or empty.
+#[cfg(target_os = "linux")]
+fn read_machine_id() -> Option<String> {
+    let id = std::fs::read_to_string("/etc/machine-id").ok()?;
+    let id = id.trim();
+    if id.is_empty() {
+        None
+    } else {
+        Some(id.to_string())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_boot_id() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|s| s.trim().to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn read_host_token() -> Option<String> {
+    // `gethostuuid`: the boot-stable host uuid, so a row written before a
+    // reboot still reads as this host's and its recorded start time decides it.
+    let mut uuid = [0u8; 16];
+    let timeout = libc::timespec {
+        tv_sec: 2,
+        tv_nsec: 0,
+    };
+    #[allow(unsafe_code)]
+    // SAFETY: `uuid` is an owned 16-byte array the call fills with this
+    // host's uuid; `timeout` bounds the wait at two seconds, so a wedged
+    // platform uuid cannot block the caller past it, and nothing else is
+    // written.
+    let rc = unsafe { libc::gethostuuid(uuid.as_mut_ptr(), &timeout) };
+    if rc != 0 {
+        return None;
+    }
+    let hex = hex::encode(uuid);
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
+}
+
+/// Windows: the machine guid, read in-process from the registry value
+/// `MachineGuid` under `HKLM\SOFTWARE\Microsoft\Cryptography` (`RegGetValueW`
+/// with `RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY`, the 64-bit view), prefixed
+/// `windows:` so it can never collide with a linux or macOS token's shape.
+/// `None` when the read fails — logged once per process — and the caller
+/// treats that as this host having no token.
+#[cfg(windows)]
+fn read_host_token() -> Option<String> {
+    let mut data = [0u16; 64];
+    let mut len = (std::mem::size_of_val(&data)) as u32;
+    let mut kind: u32 = 0;
+    #[allow(unsafe_code)]
+    // SAFETY: `data` is an owned buffer the call fills with the value string;
+    // `len` is its size in bytes and is updated to the bytes written;
+    // `HKEY_LOCAL_MACHINE` and the two wide-string names are constants, and
+    // `&mut kind` is a valid `u32` the call fills. Nothing the call writes
+    // outlives this function.
+    let rc = unsafe {
+        windows_sys::Win32::System::Registry::RegGetValueW(
+            windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+            windows_sys::w!("SOFTWARE\\Microsoft\\Cryptography"),
+            windows_sys::w!("MachineGuid"),
+            windows_sys::Win32::System::Registry::RRF_RT_REG_SZ
+                | windows_sys::Win32::System::Registry::RRF_SUBKEY_WOW6464KEY,
+            &mut kind,
+            data.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    if rc != 0
+        || kind != windows_sys::Win32::System::Registry::REG_SZ
+        || len < 2
+        || len > std::mem::size_of_val(&data) as u32
+    {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| {
+            logline!("clauth: could not read this host's machine guid: the row compares by start time alone");
+        });
+        return None;
+    }
+    // `len` counts the NUL terminator's bytes; drop it.
+    let units = (len as usize / 2) - 1;
+    let guid = String::from_utf16_lossy(&data[..units]);
+    Some(format!("windows:{guid}"))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn read_host_token() -> Option<String> {
+    None
+}
+
+/// The `#[cfg(test)]` seam [`host_token`] consults before its process cache:
+/// `Some(None)` reads the own token as unreadable — the state no fixture can
+/// produce genuinely (a real machine id or boot id, host uuid or registry
+/// value is always readable on its own box). Test-only.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
+#[expect(
+    clippy::option_option,
+    reason = "the seam's three answers: not forced, forced unreadable, forced token"
+)]
+fn testutil_host_token() -> Option<Option<String>> {
+    FORCED_HOST_TOKEN.with(|c| c.borrow().clone())
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
+thread_local! {
+    /// Forced `host_token` answer: `Some(None)` reads as an unreadable own
+    /// token, `Some(Some(t))` as that token. Test-only.
+    #[expect(
+        clippy::option_option,
+        reason = "the seam's three answers: not forced, forced unreadable, forced token"
+    )]
+    static FORCED_HOST_TOKEN: std::cell::RefCell<Option<Option<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// RAII guard making [`host_token`] read as unreadable — the one fault shape
+/// the token layer's spare direction needs posed. Its tests are
+/// linux/macOS-gated like every fixture that poses a session row.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[expect(
+    clippy::option_option,
+    reason = "the guard restores the seam's previous three-way answer"
+)]
+pub(crate) struct HostTokenUnreadableGuard(Option<Option<String>>);
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+impl HostTokenUnreadableGuard {
+    pub(crate) fn set() -> Self {
+        let prev = FORCED_HOST_TOKEN.with(|c| c.replace(Some(None)));
+        Self(prev)
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+impl Drop for HostTokenUnreadableGuard {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        FORCED_HOST_TOKEN.with(|c| *c.borrow_mut() = prev);
+    }
+}
+
+/// The `#[cfg(test)]` seam [`host_token`] consults before its process cache
+/// for the machine-id read: `Some(None)` reads the machine id as unreadable
+/// (the boot-id fallback runs), `Some(Some(id))` as that value. Test-only.
+#[cfg(all(test, target_os = "linux"))]
+#[expect(
+    clippy::option_option,
+    reason = "the seam's three answers: not forced, forced unreadable, forced id"
+)]
+fn testutil_machine_id() -> Option<Option<String>> {
+    FORCED_MACHINE_ID.with(|c| c.borrow().clone())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    /// Forced machine-id read answer. Test-only.
+    #[expect(
+        clippy::option_option,
+        reason = "the seam's three answers: not forced, forced unreadable, forced id"
+    )]
+    static FORCED_MACHINE_ID: std::cell::RefCell<Option<Option<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// RAII guard forcing the machine-id read to answer `forced` — `None` reads
+/// as an absent machine id, the boot-id fallback runs. Test-only.
+#[cfg(all(test, target_os = "linux"))]
+#[expect(
+    clippy::option_option,
+    reason = "the guard restores the seam's previous three-way answer"
+)]
+pub(crate) struct ForcedMachineId(Option<Option<String>>);
+
+#[cfg(all(test, target_os = "linux"))]
+impl ForcedMachineId {
+    pub(crate) fn set(forced: Option<String>) -> Self {
+        let prev = FORCED_MACHINE_ID.with(|c| c.replace(Some(forced)));
+        Self(prev)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl Drop for ForcedMachineId {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        FORCED_MACHINE_ID.with(|c| *c.borrow_mut() = prev);
+    }
+}
+
+/// Whether `token` names this host ([`host_token`]: machine id + pid
+/// namespace on linux, host uuid on macOS, machine guid on Windows). `None`
+/// when this host's own token cannot be read — a tokened row then reads as
+/// may-run everywhere (the spare direction) and as foreign for collection,
+/// since nothing proves the token this host's.
+pub(crate) fn host_token_matches(token: &str) -> Option<bool> {
+    Some(host_token()? == token)
+}
+
+/// Whether the Claude Code child a live-session row recorded still runs in
+/// `runtime`: the launcher died without teardown, so the tree, the sessions dir
+/// paired with it and the row are still in use by that exact process
+/// ([`crate::live_sessions::LiveSession::claude_child_may_run`]). This is how a
+/// sweep's PATH meets a row's record; a row an older clauth wrote, or one whose
+/// child is gone, matches nothing and its pair collects as before.
+///
+/// A background row's tree is the account's fixed pair (`--bg` is refused
+/// isolated, so its flavor is always shared); every other row names no
+/// transport, so BOTH per-session layouts are candidates — [`row_runtime_trees`]
+/// cannot be reused here because it picks its layout by the row's marker, and
+/// the marker is exactly what a dead launcher leaves behind. The looseness is
+/// the fail-safe direction [`session_marker_paths`] already takes: sparing a
+/// legacy bare tree one pass too long costs a sweep, while collecting a tree a
+/// running child still reads loses the session.
+///
+/// A registry that does not read whole
+/// ([`crate::live_sessions::registry_lists_whole`]) may hold the row that names
+/// this tree's child, so it owns the tree: the same fail-closed read the
+/// collecting sites take.
+fn child_running_row_owns(runtime: &Path) -> bool {
+    if !crate::live_sessions::registry_lists_whole() {
+        return true;
+    }
+    crate::live_sessions::list().into_iter().any(|row| {
+        // A held marker already spares the tree at every caller, so a healthy
+        // session never pays the start-time read, an in-process read on every
+        // platform.
+        !row.marker_is_held() && row.claude_child_may_run() && row_owns_tree(&row, runtime)
+    })
+}
+
+/// Whether `row`'s recorded session layout can name `runtime` — the same
+/// candidate walk [`child_running_row_owns`] and the GC's foreign-row age
+/// bound share, so the two can never disagree on which tree a row owns.
+fn row_owns_tree(row: &crate::live_sessions::LiveSession, runtime: &Path) -> bool {
+    if row.background {
+        return background_runtime_tree(&ProfileName::from(row.start_profile.as_str()))
+            .is_ok_and(|tree| tree == runtime);
+    }
+    session_runtime_trees(
+        &ProfileName::from(row.start_profile.as_str()),
+        row.isolated,
+        &row.session_id,
+    )
+    .is_ok_and(|trees| trees.iter().any(|tree| tree == runtime))
+}
+
+/// How long a foreign row's own writes must sit unwritten before the GC
+/// collects it: past a foreign host token the only liveness signal left is
+/// the session's own writes — its session record and the transcript that
+/// record's `sessionId` names ([`session_own_writes_recent`]).
+const FOREIGN_ROW_AGE_BOUND: Duration = Duration::from_hours(168);
+
+/// The most `projects/<slug>/` entries one transcript lookup reads when the
+/// record names no cwd to derive the one slug from. An exhausted scan reads
+/// as unreadable — the spare direction — never as proof of staleness.
+const FOREIGN_ROW_SLUG_BUDGET: usize = 100_000;
+
+/// The foreign-row staleness sample one GC pass takes BEFORE any state-flock
+/// hold: for each row whose token does not read as this host's — another
+/// host or pid namespace, or an own token this host could not read, which is
+/// treated the same for collection — whether its own writes date older than
+/// [`FOREIGN_ROW_AGE_BOUND`] (or, with none to date here, its row file does).
+/// The sweep's decide and re-check holds compare this sample instead of
+/// reading a store, so the cross-process state flock is never held across
+/// one. A row the sample does not hold (one that appeared, or turned foreign,
+/// after the sample, or whose verdict could not be read) reads as may-run —
+/// the spare direction.
+#[derive(Default)]
+pub(crate) struct ForeignStaleSample {
+    stale: HashMap<String, bool>,
+}
+
+impl ForeignStaleSample {
+    /// Sample every foreign row once, before any hold.
+    pub(crate) fn take() -> Self {
+        let stale = crate::live_sessions::list()
+            .into_iter()
+            .filter(|row| row.host_reads_local() != Some(true))
+            .filter_map(|row| {
+                foreign_row_pair_is_stale(&row).map(|stale| (row.session_id.clone(), stale))
+            })
+            .collect();
+        Self { stale }
+    }
+
+    /// Whether `row` was sampled stale: its token does not read as this
+    /// host's AND the sample recorded its own writes older than the bound.
+    /// The token is re-read (in-process file stats only, so legal inside a
+    /// hold); a row the sample does not hold reads as may-run.
+    fn sampled_stale(&self, row: &crate::live_sessions::LiveSession) -> bool {
+        row.host_reads_local() != Some(true) && self.stale.get(&row.session_id) == Some(&true)
+    }
+}
+
+/// The [`child_running_row_owns`] spare as the GC applies it: a row whose
+/// recorded child may run in `runtime` spares the tree — except a row the
+/// [`ForeignStaleSample`] recorded stale: its token does not read as this
+/// host's, whose child cannot be probed here, so that row spares only while
+/// its session record, the transcript that record's `sessionId` names, or —
+/// with neither to date here — its row file still shows within
+/// [`FOREIGN_ROW_AGE_BOUND`]. The sample is taken before the sweep's
+/// state-flock holds, and the decide and re-check compare it rather than
+/// reading a store. Every other reader keeps [`child_running_row_owns`],
+/// which spares a foreign row's tree until this sweep removes it.
+fn gc_spares_recorded_child_tree(runtime: &Path, sample: &ForeignStaleSample) -> bool {
+    if !crate::live_sessions::registry_lists_whole() {
+        // A registry that does not read whole may hold the row that spares
+        // this tree: never read "no rows" as a licence to collect.
+        return true;
+    }
+    crate::live_sessions::list().into_iter().any(|row| {
+        !row.marker_is_held()
+            && row.claude_child_may_run()
+            && row_owns_tree(&row, runtime)
+            && !sample.sampled_stale(&row)
+    })
+}
+
+/// Whether the row's recorded session has gone unwritten for
+/// [`FOREIGN_ROW_AGE_BOUND`]: the pair-by-pair form the sample takes, so the
+/// sweep's decide/re-check and the row reaper cannot disagree on which pair a
+/// row owns. `Some(true)` when an existing pair's own writes all date older
+/// than the bound, or when this host can date no own write at all and the row
+/// file itself is older than the bound (a registry shared without the profile
+/// tree); `Some(false)` on one fresh write, or a fresh row file in that
+/// no-signal case; `None` when a read failed (the spare direction).
+fn foreign_row_pair_is_stale(row: &crate::live_sessions::LiveSession) -> Option<bool> {
+    let cutoff = SystemTime::now().checked_sub(FOREIGN_ROW_AGE_BOUND)?;
+    let mut budget = FOREIGN_ROW_SLUG_BUDGET;
+    let mut aged = false;
+    let mut undated = false;
+    for (tree, sessions) in row_pair_candidates(row) {
+        let exists = match (tree.try_exists(), sessions.try_exists()) {
+            (Ok(t), Ok(s)) => t || s,
+            _ => return None,
+        };
+        if !exists {
+            continue;
+        }
+        match session_own_writes_recent(row, &tree, cutoff, &mut budget)? {
+            OwnWrite::Fresh => return Some(false),
+            OwnWrite::Aged => aged = true,
+            OwnWrite::Absent => undated = true,
+        }
+    }
+    if aged && !undated {
+        return Some(true);
+    }
+    // No own write to date on this host: the row file's own age decides, so a
+    // live session whose tree sits on another host is never collected the
+    // instant its row is seen here.
+    let path = crate::live_sessions::row_path(&row.session_id).ok()?;
+    Some(write_age(&path, cutoff)? != OwnWrite::Fresh)
+}
+
+/// Every (tree, sessions dir) pair a row's recorded session could occupy —
+/// the same candidates [`row_owns_tree`] walks, with each tree's paired
+/// sessions dir beside it so the age bound reads the pair the way the sweep
+/// collects it.
+fn row_pair_candidates(row: &crate::live_sessions::LiveSession) -> Vec<(PathBuf, PathBuf)> {
+    if row.background {
+        return background_runtime_tree(&ProfileName::from(row.start_profile.as_str()))
+            .ok()
+            .and_then(|tree| {
+                let sessions_name = paired_sessions_name(tree.file_name()?.to_str()?)?;
+                Some((tree.clone(), tree.with_file_name(sessions_name)))
+            })
+            .into_iter()
+            .collect();
+    }
+    let Ok(trees) = session_runtime_trees(
+        &ProfileName::from(row.start_profile.as_str()),
+        row.isolated,
+        &row.session_id,
+    ) else {
+        return Vec::new();
+    };
+    trees
+        .into_iter()
+        .filter_map(|tree| {
+            let sessions_name = paired_sessions_name(tree.file_name()?.to_str()?)?;
+            Some((tree.clone(), tree.with_file_name(sessions_name)))
+        })
+        .collect()
+}
+
+/// How one of a session's own write files dates against the bound.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnWrite {
+    /// Written at or after the cutoff.
+    Fresh,
+    /// Present, and its last write is older than the cutoff.
+    Aged,
+    /// Not present.
+    Absent,
+}
+
+/// The age of the session `row` names' own writes in `tree`: its session
+/// record `sessions/<claude_pid>.json` and the transcript that record's
+/// `sessionId` names ([`transcript_write_age`]). Only the session's OWN
+/// writes count: not a file another session writes through the shared store,
+/// and not a file clauth itself rewrites (`.claude.json`, `settings.json`),
+/// which would keep a dead foreign pair fresh forever. `Absent` when neither
+/// file exists; `None` when a read the verdict depends on fails — the caller
+/// spares.
+fn session_own_writes_recent(
+    row: &crate::live_sessions::LiveSession,
+    tree: &Path,
+    cutoff: SystemTime,
+    budget: &mut usize,
+) -> Option<OwnWrite> {
+    let Some(pid) = row.claude_pid else {
+        return Some(OwnWrite::Absent);
+    };
+    let sessions = tree.join("sessions");
+    let record_age = write_age(&sessions.join(format!("{pid}.json")), cutoff)?;
+    if record_age == OwnWrite::Fresh {
+        return Some(OwnWrite::Fresh);
+    }
+    // A record the bounded read cannot read at all — a FIFO, a directory, an
+    // over-cap file — spares: an unknown never dates the session. A record
+    // that reads but yields none leaves its own mtime as the signal: its
+    // `sessionId` is what names the transcript.
+    let record = match crate::session_record::session_record_capped(&sessions, pid) {
+        crate::session_record::RecordRead::Record(record) => record,
+        crate::session_record::RecordRead::Unusable => return Some(record_age),
+        crate::session_record::RecordRead::Unreadable => return None,
+    };
+    let transcript_age = transcript_write_age(&tree.join("projects"), &record, cutoff, budget)?;
+    Some(match (record_age, transcript_age) {
+        (OwnWrite::Fresh, _) | (_, OwnWrite::Fresh) => OwnWrite::Fresh,
+        (OwnWrite::Aged, _) | (_, OwnWrite::Aged) => OwnWrite::Aged,
+        (OwnWrite::Absent, OwnWrite::Absent) => OwnWrite::Absent,
+    })
+}
+
+/// The age of the write `record` names in `tree`'s `projects`: its
+/// `sessionId`'s transcript under the project key the record's `cwd` derives
+/// (Claude Code keys on the cwd's realpath, so a resolvable cwd is
+/// canonicalized first), else — with no cwd to derive the key from — a
+/// bounded scan of the slug dirs for that one filename. `read_dir` follows
+/// the `projects` link itself exactly once, and a slug that is a link — or not
+/// a directory — is never followed, in either leg.
+fn transcript_write_age(
+    projects: &Path,
+    record: &crate::session_record::SessionRecord,
+    cutoff: SystemTime,
+    budget: &mut usize,
+) -> Option<OwnWrite> {
+    let name = format!("{}.jsonl", record.session_id);
+    if !record.cwd.is_empty() {
+        let base = crate::canonical::identity(&record.cwd).map_or_else(
+            |_| record.cwd.clone(),
+            |path| crate::canonical::claude_code_spelling(&path.to_string_lossy()),
+        );
+        let dir = projects.join(crate::cc_exempt::project_key(&base));
+        // A slug that is a link is another tree's or another store's entry;
+        // never follow it. The scan below takes the same rule.
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Some(OwnWrite::Absent);
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+        return write_age(&dir.join(name), cutoff);
+    }
+    let mut aged = false;
+    match std::fs::read_dir(projects) {
+        Ok(entries) => {
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    return None;
+                };
+                if *budget == 0 {
+                    return None;
+                }
+                *budget -= 1;
+                let path = entry.path();
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    return None;
+                };
+                // A slug that is a link is another tree's or another store's
+                // entry; never follow it.
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    continue;
+                }
+                match write_age(&path.join(&name), cutoff)? {
+                    OwnWrite::Fresh => return Some(OwnWrite::Fresh),
+                    OwnWrite::Aged => aged = true,
+                    OwnWrite::Absent => {}
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    Some(if aged {
+        OwnWrite::Aged
+    } else {
+        OwnWrite::Absent
+    })
+}
+
+/// `path`'s write age against `cutoff`: `Absent` when it does not exist,
+/// `None` when its metadata cannot be read — the caller spares rather than
+/// collect on an unreadable signal.
+fn write_age(path: &Path, cutoff: SystemTime) -> Option<OwnWrite> {
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(OwnWrite::Absent),
+        Err(_) => return None,
+    };
+    if meta.modified().ok()? >= cutoff {
+        Some(OwnWrite::Fresh)
+    } else {
+        Some(OwnWrite::Aged)
+    }
+}
+
 /// Stamp and hold the marker [`session_row_is_live`] probes, so a test can give a
 /// registry row a live session without spawning one. In here rather than in the
 /// test module because the marker layout lives in this file and nothing else may
@@ -997,25 +1758,28 @@ pub(crate) fn has_live_marker(name: &ProfileName) -> bool {
 /// rotation gate reads a narrower job term — UNFINISHED jobs only — through
 /// [`rotation_blocked_for`], never this.
 ///
-/// Liveness has three sources. A `clauth start` session holds a flock on its
+/// Liveness has four sources. A `clauth start` session holds a flock on its
 /// marker ([`has_live_marker`]); a `clauth start <p> -- --bg` session releases
 /// its marker at once while Claude Code keeps reading its config dir, so a
 /// profile is also live while any job names a tree under its dir
-/// ([`crate::claude_jobs::JobTrees::spares_under`]); a handed-off chain row
-/// keeps every account in its visit history live, its current member and its
-/// start profile, even before a daemon holds it
-/// ([`handed_off_live_members`]). The job store is read only when the marker
-/// probe found nothing live, so a live session costs no store walk.
+/// ([`crate::claude_jobs::JobTrees::spares_under`]); a handed-off chain row, or
+/// a launcher killed without teardown whose recorded child still runs, keeps
+/// every account in its visit history live, its current member and its start
+/// profile, even before a daemon holds it ([`handed_off_live_members`]). The job
+/// store and the registry are read only when the marker probe found nothing
+/// live, so a live session costs neither walk.
 ///
 /// Every unknown reads as LIVE: a false negative pulls an account out from
 /// under a running session or signs it out, while a spurious true costs a
 /// refused delete the user can retry, so fail-closed is the right direction (a
 /// wrongly deleted account is unrecoverable). Only a dir that is genuinely
-/// absent counts as idle.
+/// absent counts as idle. A registry that does not read whole is such an
+/// unknown: it may hold a row naming this profile, so the profile reads live.
 pub(crate) fn has_live_session(name: &ProfileName) -> bool {
     has_live_marker(name) || {
         let jobs = crate::claude_jobs::job_trees();
-        job_names_tree_under(name, &jobs) || handed_off_live_members(&jobs).contains(name.as_str())
+        job_names_tree_under(name, &jobs)
+            || handed_off_live_members(&jobs).is_none_or(|members| members.contains(name.as_str()))
     }
 }
 
@@ -1023,15 +1787,18 @@ pub(crate) fn has_live_session(name: &ProfileName) -> bool {
 /// pass-level caller reads the store once and every profile it maps shares that
 /// snapshot (the [`gc_runtime_trees`] precedent). The handed-off live-member
 /// set is the same shape: computed once per pass and shared, never re-read per
-/// profile. The marker probe is always a fresh read — the snapshot covers only
-/// the job-store walk and the handed-off set, the expensive half, and the `||`
-/// keeps that walk lazy when a marker is already live.
+/// profile; `None` there — the registry did not read whole — reads live for
+/// every profile. The marker probe is always a fresh read — the snapshot covers
+/// only the job-store walk and the handed-off set, the expensive half, and the
+/// `||` keeps that walk lazy when a marker is already live.
 pub(crate) fn has_live_session_in(
     name: &ProfileName,
     jobs: &crate::claude_jobs::JobTrees,
-    handed_off: &HashSet<String>,
+    handed_off: Option<&HashSet<String>>,
 ) -> bool {
-    has_live_marker(name) || job_names_tree_under(name, jobs) || handed_off.contains(name.as_str())
+    has_live_marker(name)
+        || job_names_tree_under(name, jobs)
+        || handed_off.is_none_or(|members| members.contains(name.as_str()))
 }
 
 /// Every member a handed-off chain row keeps live: its visit history, the
@@ -1052,32 +1819,51 @@ fn row_live_members(row: &crate::live_sessions::LiveSession) -> Vec<String> {
     members
 }
 
-/// The members a handed-off chain row keeps live, computed once per pass over
-/// the registry so a caller mapping many profiles does not re-read the whole
-/// registry for each one. A handed-off row records every member the session has
-/// run on (see [`row_live_members`]), and its per-session tree sits under the
-/// START profile's dir, so [`job_names_tree_under`] over a swapped-onto
-/// member's dir never sees it. Fail closed — an unreadable store spares (reads
-/// as naming) like every other job reader, so a handed-off session's account
-/// can never be deleted, renamed or disabled under it.
-pub(crate) fn handed_off_live_members(jobs: &crate::claude_jobs::JobTrees) -> HashSet<String> {
-    crate::live_sessions::list()
+/// The members a live-session row keeps live after its launcher exited, computed
+/// once per pass over the registry so a caller mapping many profiles does not
+/// re-read the whole registry for each one. Two shapes: a handed-off chain row,
+/// and a launcher killed without teardown whose recorded Claude Code child still
+/// runs ([`crate::live_sessions::LiveSession::claude_child_may_run`]) — its markers
+/// are released, so the marker probes see nothing, while that child still spends
+/// the accounts the row names. A handed-off row records every member the session
+/// has run on (see [`row_live_members`]), and its per-session tree sits under the
+/// START profile's dir, so [`job_names_tree_under`] over a swapped-onto member's
+/// dir never sees it. Fail closed — an unreadable store spares (reads as naming)
+/// like every other job reader, so such a session's account can never be deleted,
+/// renamed or disabled under it.
+///
+/// `None` when the registry does not read whole
+/// ([`crate::live_sessions::registry_lists_whole`]): it may hold a row naming any
+/// member, so every caller must read the profile live.
+pub(crate) fn handed_off_live_members(
+    jobs: &crate::claude_jobs::JobTrees,
+) -> Option<HashSet<String>> {
+    if !crate::live_sessions::registry_lists_whole() {
+        return None;
+    }
+    let members = crate::live_sessions::list()
         .into_iter()
-        .filter(|row| row.follows_chain && !row.isolated)
         .flat_map(|row| {
-            let named = chain_session_tree(
-                &ProfileName::from(row.start_profile.as_str()),
-                &row.session_id,
-            )
-            .ok()
-            .is_some_and(|tree| jobs.spares(&tree));
+            // The marker probe comes first cheaply: a healthy session never pays
+            // the start-time read, an in-process read on every platform.
+            if !row.marker_is_held() && row.claude_child_may_run() {
+                return row_live_members(&row);
+            }
+            let named = row.follows_chain
+                && !row.isolated
+                && chain_session_tree(
+                    &ProfileName::from(row.start_profile.as_str()),
+                    &row.session_id,
+                )
+                .is_ok_and(|tree| jobs.spares(&tree));
             if named {
                 row_live_members(&row)
             } else {
                 Vec::new()
             }
         })
-        .collect()
+        .collect();
+    Some(members)
 }
 
 /// A Claude Code background job naming any tree under this profile's
@@ -1469,7 +2255,7 @@ fn sessions_holding_store(profile: &ProfileName, store: &Path, session: &Session
             member == profile.as_str()
                 && row.launch_store.as_deref() == Some(store)
                 && row.session_id != session.as_str()
-                && row.marker_is_held()
+                && row.session_is_live()
         })
         .count()
 }
@@ -1751,12 +2537,39 @@ pub(crate) fn rotation_block_on(name: &ProfileName, is_macos: bool) -> Option<Ro
         return Some(RotationBlock::UnreadableJobStore(store));
     }
     if rotation_blocked_by_live_session(
-        has_live_marker(name) && live_session_holds_rotatable(name),
+        (has_live_marker(name) && live_session_holds_rotatable(name))
+            || orphan_session_holds_rotatable(name),
         true,
     ) {
         return Some(RotationBlock::LiveSession);
     }
     job_block(name)
+}
+
+/// A launcher killed without teardown leaves no held marker for
+/// [`live_session_holds_rotatable`] to enumerate while its recorded child still
+/// reads the store: the row is that session's only trace. It keeps EVERY member
+/// the session ran on live ([`row_live_members`], the marker rule's own set — a
+/// live session's markers never release, so that rule refuses a rotation of any
+/// member it visited), never only the one it runs on now. A registry that does
+/// not read whole ([`crate::live_sessions::registry_lists_whole`]) may hold such
+/// a row, so it refuses too.
+fn orphan_session_holds_rotatable(name: &ProfileName) -> bool {
+    if !crate::live_sessions::registry_lists_whole() {
+        return true;
+    }
+    crate::live_sessions::list().into_iter().any(|row| {
+        row_live_members(&row)
+            .iter()
+            .any(|member| member == name.as_str())
+            && !row.background_hold
+            && !row.marker_is_held()
+            && row.claude_child_may_run()
+            && row
+                .launch_store
+                .as_deref()
+                .is_none_or(credential_holds_refresh_token)
+    })
 }
 
 /// `Some(profile dir)` when it exists but cannot be enumerated: the one case
@@ -1994,10 +2807,22 @@ pub(crate) fn gc_stale_runtimes() {
     // The row/marker/record siblings still run: the split exists precisely so
     // one sweep's skip is nobody else's. The next real sweep — any start,
     // resume, TUI launch, mcp serve or daemon startup — collects both halves.
-    if std::env::var_os(crate::mcp::MCP_PROBE_ENV).is_none() {
-        gc_runtime_trees();
+    let probe = std::env::var_os(crate::mcp::MCP_PROBE_ENV).is_some();
+    // The foreign-row staleness sample is a store-sized walk, taken AFTER the
+    // probe gate (the probe pays nothing for it) and before the sweeps'
+    // holds: their decide and re-check compare this sample instead of reading
+    // a store, so the state flock is never held across one. The row sweep
+    // under the probe gets the empty sample, so every foreign row reads
+    // may-run there and the next real sweep decides.
+    let foreign_stale = if probe {
+        ForeignStaleSample::default()
+    } else {
+        ForeignStaleSample::take()
+    };
+    if !probe {
+        gc_runtime_trees(&foreign_stale);
     }
-    gc_live_session_rows();
+    gc_live_session_rows(&foreign_stale);
     gc_bare_markers();
     gc_spawn_settings_files();
     crate::hook_note::gc_conversation_records();
@@ -2292,7 +3117,7 @@ fn reset_plugin_dir_reads() {
     PLUGIN_DIR_READS.with(|count| count.set(0));
 }
 
-fn gc_runtime_trees() {
+fn gc_runtime_trees(foreign_stale: &ForeignStaleSample) {
     // One snapshot of Claude Code's job store per sweep, before the pair loop,
     // so the fast path never pays the walk per pair. A dead pair the snapshot
     // did not name pays one more store read, under the state flock (the
@@ -2350,7 +3175,7 @@ fn gc_runtime_trees() {
         );
     }
     for profile in entries.flatten() {
-        gc_profile_trees(&profile.path(), &job_trees, &plugin_dirs);
+        gc_profile_trees(&profile.path(), &job_trees, &plugin_dirs, foreign_stale);
     }
 }
 
@@ -2358,7 +3183,12 @@ fn gc_runtime_trees() {
 /// first, then every dead runtime tree, retired and rescued. Tombstones go
 /// first because a kept `runtime.rescuing` blocks the rename that would retire
 /// a dead `runtime` beside it.
-fn gc_profile_trees(profile: &Path, job_trees: &JobTrees, plugin_dirs: &LivePluginDirs) {
+fn gc_profile_trees(
+    profile: &Path,
+    job_trees: &JobTrees,
+    plugin_dirs: &LivePluginDirs,
+    foreign_stale: &ForeignStaleSample,
+) {
     // Strict predicates, not the loose pairing split: these walks hand
     // `remove_dir_all` whatever they match, so a future `runtime_state` or
     // `sessions.json` under a profile must fall through untouched.
@@ -2386,6 +3216,7 @@ fn gc_profile_trees(profile: &Path, job_trees: &JobTrees, plugin_dirs: &LivePlug
                 &profile.join(sessions),
                 job_trees,
                 plugin_dirs,
+                foreign_stale,
             ));
         } else if is_sessions_dir_name(&child_name)
             && let Some(runtime) = paired_runtime_name(&child_name)
@@ -2401,6 +3232,7 @@ fn gc_profile_trees(profile: &Path, job_trees: &JobTrees, plugin_dirs: &LivePlug
                     &profile.join(&child_name),
                     job_trees,
                     plugin_dirs,
+                    foreign_stale,
                 ));
             }
         }
@@ -2434,6 +3266,9 @@ pub(crate) fn rescue_profile_trees(profile: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let _item_budget = crate::lock::SharedSubprocessBudget::arm(crate::lock::SUBPROCESS_BUDGET);
     let _rescue_wait = crate::sessions::RescueLockBudget::arm();
+    // The same before-hold foreign-stale sample the sweep takes: the decide
+    // and re-check inside the pair holds compare it, never re-walk.
+    let foreign_stale = ForeignStaleSample::take();
     gc_profile_trees(
         profile,
         &crate::claude_jobs::job_trees(),
@@ -2441,6 +3276,7 @@ pub(crate) fn rescue_profile_trees(profile: &Path) -> Option<PathBuf> {
         // unrescued, so `delete` would refuse and `delete --force` would drop
         // its transcripts unrescued.
         &LivePluginDirs::Off,
+        &foreign_stale,
     );
     let children = match std::fs::read_dir(profile) {
         Ok(children) => children,
@@ -3150,8 +3986,9 @@ pub(crate) mod namespaced_keychain_ledger {
 /// gone or while the job store could not be read. The name carries the
 /// flavor, so liveness is the registry's own [`session_row_is_live`] over
 /// every marker layout (per-session and fake mode's bare `sessions/`): a held
-/// marker spares the file, an undecidable one reads as live, and a file with
-/// no marker at all is a crash leftover. The job term is
+/// marker spares the file, so does the Claude Code child a launcher-dead row
+/// recorded, an undecidable one reads as live, and a file with no marker and
+/// no such child is a crash leftover. The job term is
 /// [`crate::claude_jobs::JobTrees::spares_settings`] over both layouts' trees;
 /// nothing else is spared (the file can hold a folded user `env` token).
 fn gc_spawn_settings_files() {
@@ -3193,18 +4030,28 @@ fn gc_spawn_settings_files_synced(in_hold: impl FnOnce()) {
             ));
         }
     }
+    // A registry that does not read whole may hold the row that spares one of
+    // these files: never read "no rows" as a licence to collect.
+    if !crate::live_sessions::registry_lists_whole() {
+        return;
+    }
     // Peek before locking, like `gc_bare_markers`: nothing to collect must not
     // pay the state flock's wait.
     if candidates.is_empty() {
         return;
     }
-    let _ = with_state_lock(|_held| {
+    drop(with_state_lock(|_held| {
         in_hold();
         // Read the store only once a file is actually dead, so a sweep of all
         // live sessions holds the flock for no job-store walk.
         let mut jobs_read: Option<crate::claude_jobs::JobTrees> = None;
         for (file, profile, isolated, sid) in candidates {
-            if session_row_is_live(&profile, isolated, &sid) {
+            // The file belongs to the session that wrote it: a held marker
+            // spares it, and so does the child a launcher-dead row recorded —
+            // Claude Code reads the `--settings` file that row launched with.
+            if session_row_is_live(&profile, isolated, &sid)
+                || crate::live_sessions::get(&sid).is_some_and(|row| row.claude_child_may_run())
+            {
                 continue;
             }
             let jobs = jobs_read.get_or_insert_with(crate::claude_jobs::job_trees);
@@ -3227,7 +4074,7 @@ fn gc_spawn_settings_files_synced(in_hold: impl FnOnce()) {
             let _ = std::fs::remove_file(&file);
         }
         Ok::<_, anyhow::Error>(())
-    });
+    }));
 }
 
 /// `spawn-settings-<sid>.json` (shared) or `spawn-settings-isolated-<sid>.json`
@@ -3270,16 +4117,25 @@ fn gc_bare_markers() {
     });
 }
 
-/// Drop registry rows whose owning session is gone. A row is dead iff no marker
-/// the session could still hold is flock-held — the attributed member first (a
-/// swapped session runs there), then the launch member — and, for a chain row,
-/// no Claude Code job names its per-session tree: that tree is the hand-off
-/// record a later daemon adopts. This keeps GC aligned with
+/// Drop registry rows whose owning session is gone. A row is dead iff its
+/// session is no longer live ([`crate::live_sessions::LiveSession::session_is_live`]:
+/// no marker the session could still hold is flock-held AND the Claude Code
+/// child it recorded is gone — the attributed member first (a swapped session
+/// runs there), then the launch member) and, for a chain row, no Claude Code job
+/// names its per-session tree: that tree is the hand-off record a later daemon
+/// adopts. This keeps GC aligned with
 /// [`crate::live_sessions::LiveTally::collect`] — a row can never be alive in
 /// the tally and dead to GC, which is what would silently reap a live swapped row
 /// after a force-delete of its launch profile. Folded in here rather than given
 /// its own entry point so every existing `gc_stale_runtimes` caller gets it.
-fn gc_live_session_rows() {
+fn gc_live_session_rows(foreign_stale_sample: &ForeignStaleSample) {
+    // A registry that does not read whole may hide a row this pass would
+    // spare: reap nothing. An unlistable registry already yields no rows, but
+    // a row FILE that cannot be read is skipped by `list` alone, and the row
+    // it hides is exactly the one the tree sweep spares under the same guard.
+    if !crate::live_sessions::registry_lists_whole() {
+        return;
+    }
     let jobs = crate::claude_jobs::job_trees();
     // Test seam: a job record landing after the pass-start snapshot but before
     // the loop reaches its row must be seen by the re-read below, not reaped
@@ -3287,7 +4143,17 @@ fn gc_live_session_rows() {
     #[cfg(test)]
     run_gc_rows_reread_hook();
     for row in crate::live_sessions::list() {
-        if row.marker_is_held() {
+        // The marker is released by a launcher killed without teardown, while
+        // the child it recorded keeps running: the row is that child's record.
+        // A row whose host token names another host or pid namespace reads as
+        // live at every site — its child cannot be probed here — and this
+        // sweep is the one place that retires it: once its record and the
+        // transcript that record's `sessionId` names have gone past the age
+        // bound, the session that wrote them is gone. The verdict is the
+        // before-hold sample, never a read beside this pass's per-row
+        // unregister holds.
+        let foreign_stale = !row.marker_is_held() && foreign_stale_sample.sampled_stale(&row);
+        if row.session_is_live() && !foreign_stale {
             continue;
         }
         // A handed-off chain row is the record a daemon later adopts: spare it
@@ -4057,6 +4923,7 @@ fn gc_one_pair(
     sessions: &Path,
     job_trees: &JobTrees,
     plugin_dirs: &LivePluginDirs,
+    foreign_stale: &ForeignStaleSample,
 ) -> Result<()> {
     // The job check sits here as a FAST PATH, before the state flock
     // `gc_one_pair_synced_with` takes: the store was read once above and the check
@@ -4088,7 +4955,7 @@ fn gc_one_pair(
         plugin_dirs.announce_spare(runtime);
         return Ok(());
     }
-    gc_one_pair_synced_with(runtime, sessions, plugin_dirs, || {})
+    gc_one_pair_synced_with(runtime, sessions, plugin_dirs, foreign_stale, || {})
 }
 
 #[cfg(test)]
@@ -4141,9 +5008,16 @@ fn gc_held_marker_set(file: File) {
 fn gc_one_pair_synced(
     runtime: &Path,
     sessions: &Path,
+    foreign_stale: &ForeignStaleSample,
     remint_interleave: impl FnOnce(),
 ) -> Result<()> {
-    gc_one_pair_synced_with(runtime, sessions, &LivePluginDirs::Off, remint_interleave)
+    gc_one_pair_synced_with(
+        runtime,
+        sessions,
+        &LivePluginDirs::Off,
+        foreign_stale,
+        remint_interleave,
+    )
 }
 
 /// [`gc_one_pair_synced`] with the plugin-dir mode: [`LivePluginDirs::Off`]
@@ -4154,6 +5028,7 @@ fn gc_one_pair_synced_with(
     runtime: &Path,
     sessions: &Path,
     plugin_dirs: &LivePluginDirs,
+    foreign_stale: &ForeignStaleSample,
     remint_interleave: impl FnOnce(),
 ) -> Result<()> {
     // Re-read the live `--plugin-dir`s BEFORE the decide hold: a `claude`
@@ -4200,6 +5075,13 @@ fn gc_one_pair_synced_with(
     }
     let collect = with_state_lock(|_held| {
         if prune_stale_sessions(sessions).unwrap_or(1) != 0 {
+            return Ok(None);
+        }
+        // A launcher killed without teardown releases its marker while the
+        // Claude Code it spawned keeps running in the tree: the row's recorded
+        // child is the only liveness signal left. The foreign-row age verdict
+        // is the before-hold sample, never a walk under this flock.
+        if gc_spares_recorded_child_tree(runtime, foreign_stale) {
             return Ok(None);
         }
         if crate::claude_jobs::job_trees().spares(runtime) {
@@ -4256,6 +5138,7 @@ fn gc_one_pair_synced_with(
     let renamed = with_state_lock(|_held| {
         let spares = prune_stale_sessions(sessions).unwrap_or(1) != 0
             || plugin_spare
+            || gc_spares_recorded_child_tree(runtime, foreign_stale)
             || crate::claude_jobs::job_trees().spares(runtime)
             || !matches!(
                 supervisor_state(runtime),
@@ -4544,6 +5427,12 @@ impl TreeLivenessReader {
             // The supervisor reading is the one the live-session count uses, so
             // a tree it reads as holding no session reads dead too.
             Some(false) => {
+                // A launcher killed without teardown releases its marker while
+                // its recorded child still runs in the tree: that child is the
+                // only liveness signal left (in-process, fine at ~10 Hz).
+                if child_running_row_owns(tree) {
+                    return TreeLiveness::Live;
+                }
                 let jobs = self.jobs.get_or_insert_with(crate::claude_jobs::job_trees);
                 let not_running = |jobs: &JobTrees| {
                     if jobs.unfinished_names(tree) {
@@ -4678,6 +5567,10 @@ pub(crate) fn live_isolated_stores() -> Vec<(String, PathBuf)> {
         .into_iter()
         .map(|n| n.to_string())
         .collect();
+    // A registry that does not read whole may hold the row that keeps an
+    // isolated store in this index: never read "no rows" as a licence to drop
+    // one.
+    let registry_listed = crate::live_sessions::registry_lists_whole();
     let mut out = Vec::new();
     for profile in entries.flatten() {
         let profile_name = profile.file_name();
@@ -4703,7 +5596,15 @@ pub(crate) fn live_isolated_stores() -> Vec<(String, PathBuf)> {
             let Some(sessions) = paired_sessions_name(child_name) else {
                 continue;
             };
-            if live_sessions_at(&profile_path.join(sessions)).is_some_and(|n| n == 0) {
+            // A launcher killed without teardown leaves no held marker while
+            // its recorded child still runs in the throwaway store: the row is
+            // that session's only trace.
+            if live_sessions_at(&profile_path.join(sessions)).is_some_and(|n| n == 0)
+                && !sid_of_runtime_dir_name(child_name)
+                    .and_then(|sid| crate::live_sessions::get(&sid))
+                    .is_some_and(|row| row.claude_child_may_run())
+                && registry_listed
+            {
                 continue;
             }
             let projects = child.path().join("projects");
@@ -8236,14 +9137,16 @@ impl ProfileRuntime {
             // is itself a link is unlinked; a link the checks above spare, or
             // one that would not unlink, refuses the start, since the build
             // would write through it.
-            let mut tombstone = None;
-            if active == 0
+            let tombstone = if active == 0
                 && runtime.symlink_metadata().is_ok()
+                && !child_running_row_owns(runtime)
                 && !crate::claude_jobs::job_trees().spares(runtime)
                 && !supervisor_may_be_alive(runtime)
             {
-                tombstone = retire_tree(runtime);
-            }
+                retire_tree(runtime)
+            } else {
+                None
+            };
             if crate::sessions::is_symlink(runtime) {
                 anyhow::bail!(
                     "{} is a link, not a runtime tree clauth made; remove it and start again",
@@ -8639,6 +9542,18 @@ impl Drop for ProfileRuntime {
         };
         flush_written_copies();
 
+        // The session's own row names the child this teardown's marker held:
+        // read ONCE, before the settings removal below and before any marker
+        // release, whether that recorded child may still run — a
+        // `--with-fallback` row a daemon adopted names a child the launcher
+        // recorded, and the launcher may be dead (killed without teardown)
+        // while the child runs on. While it may, this teardown keeps the row,
+        // the spawn-settings file and the tree, the rule every collecting site
+        // follows. A launcher's own clean teardown reads its reaped child as
+        // gone, so nothing changes there.
+        let own_child_runs = crate::live_sessions::get(self.swap.session.as_str())
+            .is_some_and(|row| row.claude_child_may_run());
+
         // One hold decides the collection AND, when the tree has no supervisor
         // to stop, removes it there too — the single-hold shape the flock-count
         // pin relies on. Only a tree whose supervisor reads `Ours` splits the
@@ -8652,11 +9567,12 @@ impl Drop for ProfileRuntime {
         // The settings file is per-session (its own sid in the profile dir), so
         // it shares no state with the teardown lock below: remove it even when
         // the flock cannot be taken, so a wedged peer cannot strand it. Skip
-        // while a job's `respawnFlags` name it, its tree's flags are
-        // unreadable, or the store is unreadable; read the store only when the
-        // file exists.
+        // while the recorded child may still run, a job's `respawnFlags` name
+        // it, its tree's flags are unreadable, or the store is unreadable; read
+        // the store only when the file exists.
         let settings = spawn_settings_file(&self.swap.runtime, self.swap.session.as_str());
-        if settings.symlink_metadata().is_ok()
+        if !own_child_runs
+            && settings.symlink_metadata().is_ok()
             && !crate::claude_jobs::job_trees()
                 .spares_settings(&settings, std::slice::from_ref(&self.swap.runtime))
         {
@@ -8674,13 +9590,15 @@ impl Drop for ProfileRuntime {
                 // daemon adopts. The launcher's teardown and a daemon hold's
                 // release both reach here, so the same rule hands the row on
                 // again while a job still names the tree, and ends it (row
-                // gone, tree collected) once the job does not.
+                // gone, tree collected) once the job does not and the recorded
+                // child is gone.
                 let hand_off = !self.swap.tree.is_background()
                     && self.swap.isolation == Isolation::Shared
                     && crate::live_sessions::get(self.swap.session.as_str())
                         .is_some_and(|row| row.follows_chain)
                     && crate::claude_jobs::job_trees().spares(&self.swap.runtime);
                 if !hand_off
+                    && !own_child_runs
                     && let Err(e) = crate::live_sessions::unregister(self.swap.session.as_str())
                 {
                     logline!("clauth: unregistering the live session failed: {e}");
@@ -8694,10 +9612,14 @@ impl Drop for ProfileRuntime {
                 // its own. A dead session that keeps one blocks rotation on an
                 // account nothing is using.
                 self.swap.release_swapped_markers();
-                let still_active = prune_stale_sessions(&self.sessions).unwrap_or(1);
-                if still_active == 0
-                    && let Some(e) = &unpublished
-                {
+                // A launcher killed without teardown keeps a shared tree in use
+                // through the child it recorded: its marker is gone, and the
+                // row names it — the own row's child first, then a SIBLING
+                // session's, whose only record is the registry.
+                let live = prune_stale_sessions(&self.sessions).unwrap_or(1) != 0
+                    || own_child_runs
+                    || child_running_row_owns(&self.swap.runtime);
+                if !live && let Some(e) = &unpublished {
                     // Spared before the supervisor match, so neither removal
                     // site runs: the direct arm below, and the post-stop
                     // re-check, which only a `stop` set inside it reaches.
@@ -8705,7 +9627,7 @@ impl Drop for ProfileRuntime {
                         "clauth: spared runtime tree {}: its final sync failed: {e:#}",
                         self.swap.runtime.display()
                     );
-                } else if still_active == 0 {
+                } else if !live {
                     // `claude --bg` handed this session to Claude Code's
                     // background service before this teardown runs, so the
                     // marker alone cannot say the tree is unused: re-read the
@@ -8770,7 +9692,14 @@ impl Drop for ProfileRuntime {
         let mut spared = false;
         match acquire_state_lock_for_teardown() {
             Ok(_guard) => {
+                // Re-read the own row's child after the stop: it may have
+                // exited while the flock was dropped, which collects, and an
+                // unreadable read spares, like every other site.
+                let own_child_runs = crate::live_sessions::get(self.swap.session.as_str())
+                    .is_some_and(|row| row.claude_child_may_run());
                 let spares = prune_stale_sessions(&self.sessions).unwrap_or(1) != 0
+                    || own_child_runs
+                    || child_running_row_owns(&self.swap.runtime)
                     || crate::claude_jobs::job_trees().spares(&self.swap.runtime)
                     || !matches!(
                         supervisor_state(&self.swap.runtime),
@@ -10297,10 +11226,11 @@ pub(crate) fn set_signal_send_hook(hook: Option<SignalSendHook>) {
 
 /// Whether the recorded `(pid, start)` still names the supervisor, or is gone
 /// or unreadable. Linux reads field 22 of `/proc/<pid>/stat`; macOS reads the
-/// live `proc_bsdinfo` and renders `format_proc_start` — both in-process, no
-/// subprocess per poll. Only a positively-gone pid (or a different start — the
-/// pid was reused) reads `Gone`; a failed read reads `Unreadable`, never gone.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// live `proc_bsdinfo` and renders `format_proc_start`; Windows reads the
+/// process handle's creation time — all in-process, no subprocess per poll.
+/// Only a positively-gone pid (or a different start — the pid was reused)
+/// reads `Gone`; a failed read reads `Unreadable`, never gone.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 enum SupervisorLiveness {
     /// The recorded supervisor is gone: the pid no longer exists (or is a
     /// zombie) or its start time differs.
@@ -11780,7 +12710,10 @@ pub(crate) fn live_session_runtime_dirs() -> Vec<LiveRuntime> {
         }
         let member = row.current_member.as_deref().unwrap_or(&row.start_profile);
         let probe = ProfileName::from(member);
-        if !session_row_is_live(&probe, row.isolated, &row.session_id) {
+        // The row's own liveness: a held marker, or the recorded child of a
+        // launcher killed without teardown, whose per-session item the macOS
+        // writers must still not touch.
+        if !row.session_is_live() {
             continue;
         }
         let start = ProfileName::from(row.start_profile.as_str());
@@ -12606,11 +13539,11 @@ fn mcp_sync_live_files(live: &[LiveRuntime], job_trees: &[PathBuf]) -> Vec<PathB
 ///
 /// `None` when the job store cannot be read, or a job is caught mid-create:
 /// a job whose tree is unknown can link any store, so the caller writes none.
-/// `None` too when the live-session registry does not list whole (it cannot
-/// be opened, or an entry fails to yield), for the same reason. A row file
-/// that does not parse is skipped, as every registry reader skips it: nothing
-/// removes such a file, so reading it as unknown would stop every write for
-/// good.
+/// `None` too when the live-session registry does not read whole (it cannot
+/// be opened, an entry fails to yield, or a row file cannot be read), for the
+/// same reason. A row file that does not parse is skipped, as every registry
+/// reader skips it: nothing removes such a file, so reading it as unknown
+/// would stop every write for good.
 pub(crate) fn stores_running_sessions_link(plain_runs: bool) -> Option<BTreeSet<PathBuf>> {
     if !crate::live_sessions::registry_lists_whole() {
         return None;
@@ -12683,7 +13616,9 @@ fn link_target(file: &Path) -> Option<PathBuf> {
 /// running session's registry row names (a `clauth start` session's record
 /// lands there too where the runtime tree links `sessions/` to it). A record that does not
 /// parse counts while its pid runs, and a sessions dir that cannot be listed
-/// counts as one, so an unknown never lets a linked store be written.
+/// counts as one, so an unknown never lets a linked store be written. A row
+/// whose host token names another host never claims its recorded pid: that
+/// child cannot be probed here, so the pid may be a local plain `claude`'s.
 pub(crate) fn plain_claude_session_runs() -> bool {
     let Ok(dir) = crate::profile::claude_dir().map(|dir| dir.join("sessions")) else {
         return false;
@@ -12695,12 +13630,14 @@ pub(crate) fn plain_claude_session_runs() -> bool {
     };
     // Only rows whose session still runs: a crashed session's row the GC has not
     // pruned names a pid a later plain `claude` may hold, and that session must
-    // not read as clauth's.
+    // not read as clauth's. The pids each row owns are its marker-held
+    // launcher and its own-child terms (see `LiveSession::owned_pids`), so a
+    // dead launcher's recycled pid and a foreign row's pid never hide a local
+    // plain `claude`.
     let started: HashSet<u32> = crate::live_sessions::list()
         .iter()
-        .filter(|row| row.marker_is_held())
-        .flat_map(|row| [Some(row.pid), row.claude_pid])
-        .flatten()
+        .filter(|row| row.session_is_live())
+        .flat_map(crate::live_sessions::LiveSession::owned_pids)
         .collect();
     entries.flatten().any(|entry| {
         let Some(pid) = entry

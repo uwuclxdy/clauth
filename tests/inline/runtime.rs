@@ -3,6 +3,8 @@
 use super::*;
 use crate::claude::build_claude_settings_json;
 use std::fs;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, SystemTime};
 
 use crate::live_sessions::Launcher;
@@ -3320,7 +3322,13 @@ fn gc_recheck_rereads_the_job_store() {
             let home = crate::profile::home_dir().expect("home");
             crate::testutil::write_claude_job(&home, "interposed", runtime);
         })));
-        gc_one_pair_synced(&runtime, &sessions, || {}).expect("gc");
+        gc_one_pair_synced(
+            &runtime,
+            &sessions,
+            &crate::runtime::ForeignStaleSample::take(),
+            || {},
+        )
+        .expect("gc");
         set_gc_recheck_hook(None);
 
         assert!(runtime.exists(), "a job landing mid-sweep spares the tree");
@@ -3346,7 +3354,13 @@ fn gc_recheck_rereads_the_marker() {
             file.lock().expect("flock the marker");
             gc_held_marker_set(file);
         })));
-        gc_one_pair_synced(&runtime, &sessions, || {}).expect("gc");
+        gc_one_pair_synced(
+            &runtime,
+            &sessions,
+            &crate::runtime::ForeignStaleSample::take(),
+            || {},
+        )
+        .expect("gc");
         set_gc_recheck_hook(None);
         let _held = gc_held_marker_take();
 
@@ -3377,7 +3391,13 @@ fn gc_recheck_rereads_the_lock_file() {
         set_gc_recheck_hook(Some(Box::new(move |runtime, _sessions| {
             crate::testutil::write_daemon_lock(runtime, sup.pid, &sup.proc_start);
         })));
-        gc_one_pair_synced(&runtime, &sessions, || {}).expect("gc");
+        gc_one_pair_synced(
+            &runtime,
+            &sessions,
+            &crate::runtime::ForeignStaleSample::take(),
+            || {},
+        )
+        .expect("gc");
         set_gc_recheck_hook(None);
 
         assert!(
@@ -8463,6 +8483,2476 @@ fn dead_pair(profiles: &Path, profile: &str, runtime_name: &str, sid: &str) -> (
     (runtime, sessions)
 }
 
+/// A launcher killed outright (`kill -9`, `taskkill /F`) frees its
+/// marker while the Claude Code it spawned keeps running in the tree. GC keeps
+/// that tree, its sessions dir and its row while the child recorded on the row
+/// (`set_claude_pid`, the call `clauth start` makes once it has the child)
+/// still runs, and collects all three once the child is gone.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn gc_spares_a_dead_launchers_tree_while_its_claude_still_runs() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7001-0", "7001-0");
+        let child = crate::testutil::spawn_parked(&tree, None, &["parked-claude"]);
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7001-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 7001,
+            claude_pid: None,
+            claude_proc_start: None,
+            host_token: None,
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+        crate::live_sessions::update_as_session("7001-0", |fields| {
+            fields.set_claude_pid(child.0.id());
+        })
+        .expect("record the child");
+
+        gc_stale_runtimes();
+
+        assert!(
+            tree.join(".claude.json").is_file(),
+            "a tree whose Claude Code still runs must survive its launcher's death"
+        );
+        assert!(sessions.is_dir(), "its sessions dir stays beside it");
+        let rows: Vec<String> = crate::live_sessions::list()
+            .into_iter()
+            .map(|r| r.session_id)
+            .collect();
+        assert_eq!(
+            rows,
+            vec!["7001-0".to_string()],
+            "the session stays visible while its Claude Code runs"
+        );
+
+        drop(child);
+        gc_stale_runtimes();
+
+        assert!(
+            !tree.exists() && !sessions.exists(),
+            "once the child is gone the dead pair is collected"
+        );
+        assert!(crate::live_sessions::list().is_empty(), "and so is its row");
+    });
+}
+
+/// Pid reuse must never keep a dead tree. The recorded pid names a LIVE
+/// process (the parked child), but its start time is not the one recorded, so it
+/// is another process: the pair and its row collect exactly as before the start
+/// time was recorded.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn gc_collects_a_dead_launchers_pair_when_its_recorded_pid_is_recycled() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7002-0", "7002-0");
+        let child = crate::testutil::spawn_parked(&tree, None, &["parked-claude"]);
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7002-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 7002,
+            claude_pid: Some(child.0.id()),
+            claude_proc_start: Some("not-the-live-start".to_string()),
+            host_token: None,
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+
+        gc_stale_runtimes();
+
+        assert!(
+            !tree.exists() && !sessions.exists(),
+            "a recycled pid must not keep a dead tree"
+        );
+        assert!(crate::live_sessions::list().is_empty(), "nor its row");
+    });
+}
+
+/// A row an older clauth wrote records `claude_pid` and no start time. It
+/// never matches the recorded-child predicate, so its dead pair and row collect
+/// exactly as they did before the field existed — even though the recorded pid
+/// names THIS live process, which a pid-existence reading would wrongly spare.
+#[test]
+fn gc_collects_an_older_rows_dead_pair_that_records_only_a_pid() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7003-0", "7003-0");
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7003-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: std::process::id(),
+            claude_pid: Some(std::process::id()),
+            claude_proc_start: None,
+            host_token: None,
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+
+        gc_stale_runtimes();
+
+        assert!(
+            !tree.exists() && !sessions.exists(),
+            "a row with no recorded start time keeps nothing alive"
+        );
+        assert!(
+            crate::live_sessions::list().is_empty(),
+            "and its row is reaped"
+        );
+    });
+}
+
+/// `clauth start`'s one row update records the child's pid AND the start
+/// time that identifies it. The expected start time comes from the test tier's
+/// own reader of the same process, never from the product's reader.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn recording_the_child_start_time_lands_beside_the_pid_in_one_update() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let child = crate::testutil::spawn_parked(tmp.path(), None, &["parked-claude"]);
+        let pid = child.0.id();
+        crate::live_sessions::register(&crate::testutil::live_row("7100-0", "orphan"))
+            .expect("register row");
+
+        crate::live_sessions::update_as_session("7100-0", |fields| {
+            fields.set_claude_pid(pid);
+        })
+        .expect("record the child");
+
+        let recorded = crate::live_sessions::get("7100-0").expect("the row");
+        assert_eq!(recorded.claude_pid, Some(pid), "the pid lands");
+        assert_eq!(
+            recorded.claude_proc_start,
+            crate::testutil::proc_start_of(pid),
+            "the start time lands beside it, in the same update"
+        );
+    });
+}
+
+/// `clauth start`'s one row update records the host token beside the
+/// start time, so a crash can never split the pair; a failed start-time read
+/// still writes the token alone, and only the token then decides the row's
+/// host. The expected token comes from the test tier's own read of the same
+/// machine id and pid namespace, never from the product's reader (linux is
+/// the oracle; the macOS arm reads the same host uuid the product does).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_host_token_lands_beside_the_start_time_in_one_update() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let child = crate::testutil::spawn_parked(tmp.path(), None, &["parked-claude"]);
+        let pid = child.0.id();
+        crate::live_sessions::register(&crate::testutil::live_row("7110-0", "orphan"))
+            .expect("register row");
+
+        crate::live_sessions::update_as_session("7110-0", |fields| {
+            fields.set_claude_pid(pid);
+        })
+        .expect("record the child");
+
+        let recorded = crate::live_sessions::get("7110-0").expect("the row");
+        assert_eq!(recorded.claude_pid, Some(pid), "the pid lands");
+        assert_eq!(
+            recorded.claude_proc_start,
+            crate::testutil::proc_start_of(pid),
+            "the start time lands beside it"
+        );
+        #[cfg(target_os = "linux")]
+        let expected = {
+            let machine = std::fs::read_to_string("/etc/machine-id").expect("read the machine id");
+            let ns_ino = std::fs::metadata("/proc/self/ns/pid")
+                .expect("stat the pid namespace")
+                .ino();
+            Some(format!("machine:{}:{}", machine.trim(), ns_ino))
+        };
+        #[cfg(target_os = "macos")]
+        let expected = {
+            let token = crate::runtime::host_token();
+            assert!(
+                token.is_some(),
+                "the macOS host uuid token must read: without it this pin is vacuous"
+            );
+            token
+        };
+        assert_eq!(
+            recorded.host_token, expected,
+            "the host token lands in the same update"
+        );
+    });
+}
+
+/// This host's own token is read once per process — every row
+/// compare at the ~10 Hz reconcile must not re-read the machine id and the
+/// pid namespace inode, nor the macOS host uuid or the Windows registry
+/// value.
+#[test]
+fn the_own_host_token_is_read_once_per_process() {
+    let first = crate::runtime::host_token();
+    let reads = crate::runtime::host_token_reads();
+    assert_eq!(
+        crate::runtime::host_token(),
+        first,
+        "the second call answers the same token"
+    );
+    assert_eq!(
+        crate::runtime::host_token_reads(),
+        reads,
+        "a later call must answer from the process cache, not read again"
+    );
+}
+
+/// The per-spawn `--settings` file the child read at launch survives while
+/// the launcher-dead child runs, and collects with the pair once it exits.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn gc_spares_the_spawn_settings_file_of_a_dead_launchers_running_child() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, _sessions) = dead_pair(&profiles, "orphan", "runtime-7200-0", "7200-0");
+        let settings = profiles.join("orphan").join("spawn-settings-7200-0.json");
+        fs::write(&settings, br#"{"x":1}"#).expect("write spawn settings");
+        let child = crate::testutil::spawn_parked(&tree, None, &["parked-claude"]);
+        crate::live_sessions::register(&crate::testutil::live_row("7200-0", "orphan"))
+            .expect("register row");
+        crate::live_sessions::update_as_session("7200-0", |fields| {
+            fields.set_claude_pid(child.0.id());
+        })
+        .expect("record the child");
+
+        gc_stale_runtimes();
+
+        assert!(
+            settings.is_file(),
+            "the settings file a still-running child launched with stays"
+        );
+
+        drop(child);
+        gc_stale_runtimes();
+
+        assert!(
+            !settings.exists(),
+            "once the child is gone the settings file collects with the pair"
+        );
+    });
+}
+
+/// An orphan row: the marker dead (none held), the recorded child `pid`
+/// still running with its real start time beside it — the exact shape every
+/// launcher-dead guard poses. `pid` is the parked child's; the row's own `pid`
+/// is a dead launcher's.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn orphan_row(
+    session_id: &str,
+    profile: &str,
+    isolated: bool,
+    claude_pid: u32,
+) -> crate::live_sessions::LiveSession {
+    crate::live_sessions::LiveSession {
+        session_id: session_id.into(),
+        start_profile: profile.into(),
+        harness: crate::harness::Harness::Claude,
+        pid: 9_999_999,
+        claude_pid: Some(claude_pid),
+        claude_proc_start: crate::testutil::proc_start_of(claude_pid),
+        host_token: None,
+        launch_families: None,
+        started_at: 1,
+        cwd: None,
+        isolated,
+        follows_chain: false,
+        intended_member: None,
+        chain_cursor: None,
+        credit_leave: false,
+        credit_leave_aware: false,
+        current_member: None,
+        last_swap_at: None,
+        launch_store: None,
+        boot_transport: None,
+        is_delegate: false,
+        background: false,
+        background_hold: false,
+        visited_members: vec![],
+    }
+}
+
+/// The `cwd` the foreign-row fixtures' session records carry: no path on any
+/// host, so the transcript leg reads the recorded spelling (canonicalize
+/// fails) and the project key is the literal below, derived by hand from
+/// Claude Code's key rule (every non-alphanumeric unit becomes `-`).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const FOREIGN_CWD: &str = "/clauth-foreign-row-nonexistent-cwd";
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const FOREIGN_SLUG: &str = "-clauth-foreign-row-nonexistent-cwd";
+
+/// The session record Claude Code writes for a live-session row's child:
+/// `sessions/<pid>.json`, carrying the uuid `sessionId` that names the
+/// transcript and the `cwd` its project key derives from.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn write_session_record(tree: &Path, pid: u32, session_id: &str) -> PathBuf {
+    let dir = tree.join("sessions");
+    fs::create_dir_all(&dir).expect("mkdir the tree's sessions dir");
+    let path = dir.join(format!("{pid}.json"));
+    fs::write(
+        &path,
+        format!(r#"{{"pid":{pid},"sessionId":"{session_id}","cwd":"{FOREIGN_CWD}"}}"#),
+    )
+    .expect("write the session record");
+    path
+}
+
+/// The transcript a session's record names: `<sessionId>.jsonl` in the
+/// project-slug dir of the store `tree`'s `projects` link reaches.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn write_transcript(store: &Path, session_id: &str) -> PathBuf {
+    fs::create_dir_all(store.join(FOREIGN_SLUG)).expect("mkdir the project slug");
+    let path = store.join(FOREIGN_SLUG).join(format!("{session_id}.jsonl"));
+    fs::write(&path, b"one line").expect("write the transcript");
+    path
+}
+
+/// The session record a session that moved its cwd (or an older one) writes:
+/// the uuid `sessionId` alone, no `cwd`, so the transcript leg falls back to
+/// the bounded one-filename scan.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn write_session_record_without_cwd(tree: &Path, pid: u32, session_id: &str) -> PathBuf {
+    let dir = tree.join("sessions");
+    fs::create_dir_all(&dir).expect("mkdir the tree's sessions dir");
+    let path = dir.join(format!("{pid}.json"));
+    fs::write(
+        &path,
+        format!(r#"{{"pid":{pid},"sessionId":"{session_id}"}}"#),
+    )
+    .expect("write the session record");
+    path
+}
+
+/// The sweep's re-check hold re-reads the registry — a row registering
+/// its recorded child between the decide and removal holds spares the pair.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn gc_recheck_spares_a_pair_whose_recorded_claude_appears_between_the_holds() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let runtime = profiles.join("crashed").join("runtime-777-1");
+        let sessions = profiles.join("crashed").join("sessions-777-1");
+        fs::create_dir_all(&runtime).expect("mkdir runtime");
+        fs::create_dir_all(&sessions).expect("mkdir sessions");
+        fs::write(sessions.join("777-1"), b"").expect("dead marker");
+
+        let child = crate::testutil::spawn_parked(&runtime, None, &["parked-claude"]);
+        set_gc_recheck_hook(Some(Box::new(move |_runtime, _sessions| {
+            crate::live_sessions::register(&orphan_row("777-1", "crashed", false, child.0.id()))
+                .expect("register the row");
+        })));
+        gc_one_pair_synced(
+            &runtime,
+            &sessions,
+            &crate::runtime::ForeignStaleSample::take(),
+            || {},
+        )
+        .expect("gc");
+        set_gc_recheck_hook(None);
+
+        assert!(runtime.exists(), "a row landing mid-sweep spares the tree");
+    });
+}
+
+/// A child whose start time cannot be re-read is neither gone nor proven
+/// alive — the sweep spares the pair (every unknown reads live) rather than
+/// collect it out from under the child.
+#[cfg(target_os = "linux")]
+#[test]
+fn gc_spares_a_dead_launchers_tree_while_its_childs_start_cannot_be_read() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7004-0", "7004-0");
+        let child = crate::testutil::spawn_parked(&tree, None, &["parked-claude"]);
+        let row = orphan_row("7004-0", "orphan", false, child.0.id());
+        crate::live_sessions::register(&row).expect("register row");
+        // Taken AFTER the record: the row holds a start time the sweep's
+        // liveness probe can no longer read.
+        let _unreadable = UnreadableProcStatGuard::set(child.0.id());
+
+        gc_stale_runtimes();
+
+        assert!(
+            tree.join(".claude.json").is_file() && sessions.is_dir(),
+            "a child whose start cannot be read must spare the tree, never collect it"
+        );
+        let rows: Vec<String> = crate::live_sessions::list()
+            .into_iter()
+            .map(|r| r.session_id)
+            .collect();
+        assert_eq!(
+            rows,
+            vec!["7004-0".to_string()],
+            "and its row stays while the read fails"
+        );
+    });
+}
+
+/// One sweep meets two marker-dead rows with live recorded pids — the row
+/// whose recorded start matches its pid spares its pair, the row whose start
+/// does not (a recycled pid) collects, both judged in the same pass.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn gc_spares_only_a_row_whose_recorded_start_time_matches_the_pids() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree_kept, sessions_kept) = dead_pair(&profiles, "orphan", "runtime-8001-0", "8001-0");
+        let (tree_recycled, sessions_recycled) =
+            dead_pair(&profiles, "orphan", "runtime-8002-0", "8002-0");
+        let child_kept = crate::testutil::spawn_parked(&tree_kept, None, &["parked-claude"]);
+        let child_recycled =
+            crate::testutil::spawn_parked(&tree_recycled, None, &["parked-claude"]);
+        let matched_start = crate::testutil::proc_start_of(child_kept.0.id())
+            .expect("the parked child's start time reads");
+        let row_json = |sid: &str, pid: u32, start: Option<&str>| -> String {
+            let start_key =
+                start.map_or_default(|value| format!(r#""claude_proc_start":"{value}","#));
+            format!(
+                r#"{{"session_id":"{sid}","start_profile":"orphan","pid":8001,"claude_pid":{pid},{start_key}"started_at":1,"cwd":null,"isolated":false}}"#
+            )
+        };
+        let registry = crate::live_sessions::registry_dir().expect("registry dir");
+        std::fs::create_dir_all(&registry).expect("mkdir registry");
+        std::fs::write(
+            registry.join("8001-0.json"),
+            row_json("8001-0", child_kept.0.id(), Some(&matched_start)),
+        )
+        .expect("plant the matching row");
+        std::fs::write(
+            registry.join("8002-0.json"),
+            row_json(
+                "8002-0",
+                child_recycled.0.id(),
+                Some("Thu Jan  1 00:00:00 2026"),
+            ),
+        )
+        .expect("plant the recycled-pid row");
+
+        gc_stale_runtimes();
+
+        assert!(
+            tree_kept.join(".claude.json").is_file(),
+            "the row whose recorded start time matches its pid must spare the tree"
+        );
+        assert!(
+            sessions_kept.is_dir(),
+            "the matching row's sessions dir stays beside it"
+        );
+        assert!(
+            !tree_recycled.exists() && !sessions_recycled.exists(),
+            "a live pid with another start time is a recycled pid: the pair collects"
+        );
+        let rows: Vec<String> = crate::live_sessions::list()
+            .into_iter()
+            .map(|r| r.session_id)
+            .collect();
+        assert_eq!(
+            rows,
+            vec!["8001-0".to_string()],
+            "only the matching row stays"
+        );
+
+        drop(child_recycled);
+        drop(child_kept);
+    });
+}
+
+/// A row another host or pid namespace wrote names a child this host
+/// cannot probe — the pair and the row are spared whatever the recorded pid
+/// says here. The recorded pid is THIS live process with a start time that
+/// matches nothing, so a local read would collect the pair: the session's own
+/// write alone must keep it. The record sits past the bound and the uuid
+/// transcript it names is fresh, so only the transcript leg keeps the pair.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn gc_spares_a_foreign_rows_pair_whatever_the_pid_says() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7111-0", "7111-0");
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7111-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 9_999_999,
+            claude_pid: Some(std::process::id()),
+            claude_proc_start: Some("a-start-no-process-carries".to_string()),
+            host_token: Some("another-host".to_string()),
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+        // The Real-mode shape: the tree's `projects` is a dir link into the
+        // shared store, the record's uuid `sessionId` names a fresh transcript
+        // there, and the record itself aged out. A filename keyed on the row's
+        // clauth sid would find nothing.
+        let store = tmp.path().join("shared-store");
+        let transcript = write_transcript(&store, "3f7c9a2e-7d4b-4c3a-9b2a-1f0c2d3e4f5a");
+        std::os::unix::fs::symlink(&store, tree.join("projects")).expect("link projects");
+        let record = write_session_record(
+            &tree,
+            std::process::id(),
+            "3f7c9a2e-7d4b-4c3a-9b2a-1f0c2d3e4f5a",
+        );
+        set_mtime(
+            &record,
+            SystemTime::now() - crate::runtime::FOREIGN_ROW_AGE_BOUND - Duration::from_hours(24),
+        );
+        assert!(
+            transcript.is_file(),
+            "the fixture wrote the transcript the record names"
+        );
+
+        gc_stale_runtimes();
+
+        assert!(
+            tree.join(".claude.json").is_file() && sessions.is_dir(),
+            "a row another host wrote must spare the pair, never collect it"
+        );
+        let rows: Vec<String> = crate::live_sessions::list()
+            .into_iter()
+            .map(|r| r.session_id)
+            .collect();
+        assert_eq!(
+            rows,
+            vec!["7111-0".to_string()],
+            "and its row stays while the token reads foreign"
+        );
+    });
+}
+
+/// The one path that collects a foreign row's pair is the GC's age
+/// bound: once the session's record and the transcript that record's
+/// `sessionId` names are past the bound, the pair and the row collect — the
+/// session's own writes are its liveness signal past the token.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn gc_collects_a_foreign_rows_pair_once_it_goes_unwritten() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7112-0", "7112-0");
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7112-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 9_999_999,
+            claude_pid: Some(std::process::id()),
+            claude_proc_start: Some("a-start-no-process-carries".to_string()),
+            host_token: Some("another-host".to_string()),
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+        // The Real-mode shape, all aged: the record and the transcript it
+        // names both sat past the bound, so the pair and the row collect.
+        let store = tmp.path().join("shared-store");
+        let transcript = write_transcript(&store, "5c1d8b44-2e6f-4a71-8d09-7b3e5a6c9f10");
+        std::os::unix::fs::symlink(&store, tree.join("projects")).expect("link projects");
+        let record = write_session_record(
+            &tree,
+            std::process::id(),
+            "5c1d8b44-2e6f-4a71-8d09-7b3e5a6c9f10",
+        );
+        let stale =
+            SystemTime::now() - crate::runtime::FOREIGN_ROW_AGE_BOUND - Duration::from_hours(24);
+        set_mtime(&transcript, stale);
+        set_mtime(&record, stale);
+
+        gc_stale_runtimes();
+
+        assert!(
+            !tree.exists() && !sessions.exists(),
+            "a pair with no write for the age bound collects"
+        );
+        assert!(
+            crate::live_sessions::list().is_empty(),
+            "and its row is reaped"
+        );
+    });
+}
+
+/// The age bound reads the session's OWN writes only — another
+/// session's fresh transcript in the same shared store keeps nothing. This
+/// session's own record and the transcript its uuid `sessionId` names both
+/// sat past the bound, so the pair and the row collect however fresh the
+/// store's other files are.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_fresh_write_by_another_session_in_the_shared_store_does_not_keep_a_foreign_pair() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7113-0", "7113-0");
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7113-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 9_999_999,
+            claude_pid: Some(std::process::id()),
+            claude_proc_start: Some("a-start-no-process-carries".to_string()),
+            host_token: Some("another-host".to_string()),
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+        // The shared store holds this session's aged transcript AND another
+        // session's fresh one: the fresh one is a uuid this record does not
+        // name, so the pair still collects.
+        let store = tmp.path().join("shared-store");
+        let transcript = write_transcript(&store, "9a1b5c6d-3e2f-4a8b-9c0d-1e2f3a4b5c6d");
+        fs::write(
+            store
+                .join(FOREIGN_SLUG)
+                .join("f0e1d2c3-b4a5-4968-8778-695a4b3c2d1e.jsonl"),
+            b"someone else",
+        )
+        .expect("write another session's transcript");
+        std::os::unix::fs::symlink(&store, tree.join("projects")).expect("link projects");
+        let record = write_session_record(
+            &tree,
+            std::process::id(),
+            "9a1b5c6d-3e2f-4a8b-9c0d-1e2f3a4b5c6d",
+        );
+        let stale =
+            SystemTime::now() - crate::runtime::FOREIGN_ROW_AGE_BOUND - Duration::from_hours(24);
+        set_mtime(&transcript, stale);
+        set_mtime(&record, stale);
+
+        gc_stale_runtimes();
+
+        assert!(
+            !tree.exists() && !sessions.exists(),
+            "another session's fresh write must not keep a foreign pair"
+        );
+        assert!(crate::live_sessions::list().is_empty(), "nor its row");
+    });
+}
+
+/// A file clauth itself rewrites never counts as the session's write —
+/// a fresh `settings.json` touch keeps nothing, so a dead foreign pair the
+/// reconcilers keep republishing still ages out.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_clauth_settings_json_touch_does_not_keep_a_foreign_pair() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7114-0", "7114-0");
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7114-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 9_999_999,
+            claude_pid: Some(std::process::id()),
+            claude_proc_start: Some("a-start-no-process-carries".to_string()),
+            host_token: Some("another-host".to_string()),
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+        let store = tmp.path().join("shared-store");
+        let transcript = write_transcript(&store, "2b3c4d5e-6f70-4819-8a2b-3c4d5e6f7081");
+        std::os::unix::fs::symlink(&store, tree.join("projects")).expect("link projects");
+        let record = write_session_record(
+            &tree,
+            std::process::id(),
+            "2b3c4d5e-6f70-4819-8a2b-3c4d5e6f7081",
+        );
+        let stale =
+            SystemTime::now() - crate::runtime::FOREIGN_ROW_AGE_BOUND - Duration::from_hours(24);
+        set_mtime(&transcript, stale);
+        set_mtime(&record, stale);
+        fs::write(tree.join("settings.json"), b"{}").expect("touch settings.json");
+
+        gc_stale_runtimes();
+
+        assert!(
+            !tree.exists() && !sessions.exists(),
+            "clauth's own settings.json write must not keep a dead foreign pair"
+        );
+        assert!(crate::live_sessions::list().is_empty(), "nor its row");
+    });
+}
+
+/// The session's own session record is the second write signal — a
+/// fresh `sessions/<claude_pid>.json` keeps the pair past the token even when
+/// the transcript aged out.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_fresh_session_record_keeps_a_foreign_pair_whose_transcript_aged() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7115-0", "7115-0");
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7115-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 9_999_999,
+            claude_pid: Some(std::process::id()),
+            claude_proc_start: Some("a-start-no-process-carries".to_string()),
+            host_token: Some("another-host".to_string()),
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+        let store = tmp.path().join("shared-store");
+        let transcript = write_transcript(&store, "4d5e6f70-8192-4a3b-8c4d-5e6f708192a3");
+        std::os::unix::fs::symlink(&store, tree.join("projects")).expect("link projects");
+        let stale =
+            SystemTime::now() - crate::runtime::FOREIGN_ROW_AGE_BOUND - Duration::from_hours(24);
+        set_mtime(&transcript, stale);
+        write_session_record(
+            &tree,
+            std::process::id(),
+            "4d5e6f70-8192-4a3b-8c4d-5e6f708192a3",
+        );
+
+        gc_stale_runtimes();
+
+        assert!(
+            tree.join(".claude.json").is_file() && sessions.is_dir(),
+            "a fresh session record must keep the pair past the aged transcript"
+        );
+        let rows: Vec<String> = crate::live_sessions::list()
+            .into_iter()
+            .map(|r| r.session_id)
+            .collect();
+        assert_eq!(rows, vec!["7115-0".to_string()], "and its row stays");
+    });
+}
+
+/// A session record with no `cwd` names no project slug, so the
+/// transcript leg falls back to its bounded one-filename scan: a fresh
+/// `<sessionId>.jsonl` anywhere in the shared store's project dirs keeps the
+/// pair past the aged record.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_record_without_a_cwd_keeps_a_foreign_pair_through_the_transcript_scan() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7125-0", "7125-0");
+        let mut row = orphan_row("7125-0", "orphan", false, std::process::id());
+        row.host_token = Some("another-host".to_string());
+        row.claude_proc_start = Some("a-start-no-process-carries".to_string());
+        crate::live_sessions::register(&row).expect("register row");
+        let store = tmp.path().join("shared-store");
+        let transcript = write_transcript(&store, "8a9b0c1d-2e3f-4a5b-8c6d-7e8f90a1b2c3");
+        std::os::unix::fs::symlink(&store, tree.join("projects")).expect("link projects");
+        let record = write_session_record_without_cwd(
+            &tree,
+            std::process::id(),
+            "8a9b0c1d-2e3f-4a5b-8c6d-7e8f90a1b2c3",
+        );
+        set_mtime(
+            &record,
+            SystemTime::now() - crate::runtime::FOREIGN_ROW_AGE_BOUND - Duration::from_hours(24),
+        );
+        assert!(
+            transcript.is_file(),
+            "the fixture wrote the transcript the scan looks for"
+        );
+
+        gc_stale_runtimes();
+
+        assert!(
+            tree.join(".claude.json").is_file() && sessions.is_dir(),
+            "the scan's fresh transcript keeps a foreign pair whose record names no cwd"
+        );
+        assert_eq!(
+            crate::live_sessions::list()
+                .into_iter()
+                .map(|r| r.session_id)
+                .collect::<Vec<_>>(),
+            vec!["7125-0".to_string()],
+            "and its row stays"
+        );
+    });
+}
+
+/// The no-cwd transcript scan never follows a symlinked slug — a fresh
+/// transcript reached only through that link keeps nothing, so the dead
+/// foreign pair collects.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_transcript_scan_skips_a_symlinked_slug() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7126-0", "7126-0");
+        let mut row = orphan_row("7126-0", "orphan", false, std::process::id());
+        row.host_token = Some("another-host".to_string());
+        row.claude_proc_start = Some("a-start-no-process-carries".to_string());
+        crate::live_sessions::register(&row).expect("register row");
+        let store = tmp.path().join("shared-store");
+        fs::create_dir_all(&store).expect("mkdir the store");
+        let elsewhere = tmp.path().join("another-store");
+        fs::create_dir_all(&elsewhere).expect("mkdir the link's target");
+        fs::write(
+            elsewhere.join("9b0c1d2e-3f40-4b5c-8d6e-7f8091a2b3c4.jsonl"),
+            b"one line",
+        )
+        .expect("write the transcript behind the link");
+        std::os::unix::fs::symlink(&elsewhere, store.join("linked-slug"))
+            .expect("link a slug at the store");
+        std::os::unix::fs::symlink(&store, tree.join("projects")).expect("link projects");
+        let record = write_session_record_without_cwd(
+            &tree,
+            std::process::id(),
+            "9b0c1d2e-3f40-4b5c-8d6e-7f8091a2b3c4",
+        );
+        set_mtime(
+            &record,
+            SystemTime::now() - crate::runtime::FOREIGN_ROW_AGE_BOUND - Duration::from_hours(24),
+        );
+
+        gc_stale_runtimes();
+
+        assert!(
+            !tree.exists() && !sessions.exists(),
+            "a transcript behind a symlinked slug must not keep a dead foreign pair"
+        );
+        assert!(crate::live_sessions::list().is_empty(), "nor its row");
+    });
+}
+
+/// The no-cwd scan's budget bounds the work a slug walk may do — a
+/// budget spent before the first entry reads unreadable (the spare direction),
+/// never "no transcript found".
+#[test]
+fn the_transcript_scan_spares_when_its_budget_is_spent() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let projects = tmp.path().join("projects");
+    fs::create_dir_all(projects.join("-one-slug")).expect("mkdir a slug");
+    let record = crate::session_record::SessionRecord {
+        session_id: "0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9".to_string(),
+        pid: std::process::id(),
+        cwd: String::new(),
+        name: String::new(),
+        status: String::new(),
+        proc_start: String::new(),
+        started_at: None,
+    };
+    let cutoff = SystemTime::now() - Duration::from_secs(60);
+    let mut budget = 0usize;
+
+    assert!(
+        transcript_write_age(&projects, &record, cutoff, &mut budget).is_none(),
+        "an exhausted scan budget reads unreadable, which spares"
+    );
+}
+
+/// The derived-cwd transcript leg never follows a symlinked slug either
+/// — a fresh transcript behind the derived slug's link keeps nothing, so the
+/// dead foreign pair collects.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_derived_transcript_leg_skips_a_symlinked_slug() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7127-0", "7127-0");
+        let mut row = orphan_row("7127-0", "orphan", false, std::process::id());
+        row.host_token = Some("another-host".to_string());
+        row.claude_proc_start = Some("a-start-no-process-carries".to_string());
+        crate::live_sessions::register(&row).expect("register row");
+        let store = tmp.path().join("shared-store");
+        fs::create_dir_all(&store).expect("mkdir the store");
+        let elsewhere = tmp.path().join("another-store");
+        fs::create_dir_all(&elsewhere).expect("mkdir the link's target");
+        fs::write(
+            elsewhere.join("1c2d3e4f-5061-4728-9a3b-4c5d6e7f8091.jsonl"),
+            b"one line",
+        )
+        .expect("write the transcript behind the link");
+        std::os::unix::fs::symlink(&elsewhere, store.join(FOREIGN_SLUG))
+            .expect("link the derived slug at the store");
+        std::os::unix::fs::symlink(&store, tree.join("projects")).expect("link projects");
+        let record = write_session_record(
+            &tree,
+            std::process::id(),
+            "1c2d3e4f-5061-4728-9a3b-4c5d6e7f8091",
+        );
+        set_mtime(
+            &record,
+            SystemTime::now() - crate::runtime::FOREIGN_ROW_AGE_BOUND - Duration::from_hours(24),
+        );
+
+        gc_stale_runtimes();
+
+        assert!(
+            !tree.exists() && !sessions.exists(),
+            "a transcript behind the derived slug's link must not keep a dead foreign pair"
+        );
+        assert!(crate::live_sessions::list().is_empty(), "nor its row");
+    });
+}
+
+/// A tokened row read while this host's own token cannot be read is
+/// spared whatever the recorded pid says here — the unreadable-read spares
+/// rule at the token layer.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_tokened_row_whose_host_token_cannot_be_read_is_spared_whatever_the_pid_says() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7116-0", "7116-0");
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7116-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 9_999_999,
+            claude_pid: Some(std::process::id()),
+            claude_proc_start: Some("a-start-no-process-carries".to_string()),
+            host_token: Some("another-host".to_string()),
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+        let store = tmp.path().join("shared-store");
+        write_transcript(&store, "6f708192-a3b4-4c5d-8e6f-708192a3b4c5");
+        std::os::unix::fs::symlink(&store, tree.join("projects")).expect("link projects");
+        write_session_record(
+            &tree,
+            std::process::id(),
+            "6f708192-a3b4-4c5d-8e6f-708192a3b4c5",
+        );
+
+        let _unreadable = crate::runtime::HostTokenUnreadableGuard::set();
+        gc_stale_runtimes();
+
+        assert!(
+            tree.join(".claude.json").is_file() && sessions.is_dir(),
+            "an unreadable own token must spare the pair, never collect it"
+        );
+        let rows: Vec<String> = crate::live_sessions::list()
+            .into_iter()
+            .map(|r| r.session_id)
+            .collect();
+        assert_eq!(
+            rows,
+            vec!["7116-0".to_string()],
+            "and its row stays while the token cannot be read"
+        );
+    });
+}
+
+/// A tokened row whose own token cannot be read still reaches the age
+/// bound — treated as foreign for collection, it ages out once its record and
+/// the transcript that record names sit past the bound, so it never stays a
+/// permanent phantom.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_tokened_row_with_an_unreadable_own_token_still_ages_out() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7117-0", "7117-0");
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7117-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 9_999_999,
+            claude_pid: Some(std::process::id()),
+            claude_proc_start: Some("a-start-no-process-carries".to_string()),
+            host_token: Some("another-host".to_string()),
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+        let store = tmp.path().join("shared-store");
+        let transcript = write_transcript(&store, "708192a3-b4c5-4d6e-8f70-8192a3b4c5d6");
+        std::os::unix::fs::symlink(&store, tree.join("projects")).expect("link projects");
+        let record = write_session_record(
+            &tree,
+            std::process::id(),
+            "708192a3-b4c5-4d6e-8f70-8192a3b4c5d6",
+        );
+
+        let _unreadable = crate::runtime::HostTokenUnreadableGuard::set();
+        gc_stale_runtimes();
+        assert!(
+            tree.join(".claude.json").is_file() && sessions.is_dir(),
+            "the fresh record and transcript still keep the pair"
+        );
+
+        let stale =
+            SystemTime::now() - crate::runtime::FOREIGN_ROW_AGE_BOUND - Duration::from_hours(24);
+        set_mtime(&transcript, stale);
+        set_mtime(&record, stale);
+        gc_stale_runtimes();
+
+        assert!(
+            !tree.exists() && !sessions.exists(),
+            "once its own writes age out, the pair collects despite the unreadable token"
+        );
+        assert!(
+            crate::live_sessions::list().is_empty(),
+            "and its row is reaped — no permanent phantom"
+        );
+    });
+}
+
+/// With a machine id to read, the token names the machine and the pid
+/// namespace, never the boot — a row this host wrote before a reboot still
+/// reads local here, and its recorded start time (the child pid is gone after
+/// a reboot) then collects the pair at once instead of the foreign row's
+/// 7-day own-writes bound keeping it. The row's token is built from the test
+/// tier's own read of the machine id and the pid namespace, never the
+/// product's reader.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_row_with_this_hosts_token_and_a_gone_child_collects_at_once() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7125-0", "7125-0");
+        let machine = std::fs::read_to_string("/etc/machine-id")
+            .expect("read the machine id")
+            .trim()
+            .to_string();
+        let ns_ino = std::fs::metadata("/proc/self/ns/pid")
+            .expect("stat the pid namespace")
+            .ino();
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7125-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 9_999_999,
+            claude_pid: Some(9_999_999),
+            claude_proc_start: Some("a-start-no-process-carries".to_string()),
+            host_token: Some(format!("machine:{machine}:{ns_ino}")),
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+
+        gc_stale_runtimes();
+
+        assert!(
+            !tree.exists() && !sessions.exists(),
+            "a row this host wrote whose recorded child is gone collects at once"
+        );
+        assert!(
+            crate::live_sessions::list().is_empty(),
+            "and its row is reaped — no 7-day foreign wait"
+        );
+    });
+}
+
+/// A container on this host shares the machine id but runs in its
+/// own pid namespace, so its rows read foreign here and are spared until the
+/// session's own writes age — the pid namespace's inode is the discriminator.
+/// The recorded pid is THIS live process with a start time that matches
+/// nothing, so a local read would collect the pair: the token alone must
+/// spare it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_row_with_this_machine_id_in_another_pid_namespace_spares() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7123-0", "7123-0");
+        let machine = std::fs::read_to_string("/etc/machine-id")
+            .expect("read the machine id")
+            .trim()
+            .to_string();
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7123-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 9_999_999,
+            claude_pid: Some(std::process::id()),
+            claude_proc_start: Some("a-start-no-process-carries".to_string()),
+            host_token: Some(format!("machine:{machine}:9_999_999")),
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+        let store = tmp.path().join("shared-store");
+        let transcript = write_transcript(&store, "8123a3b4-c5d6-4e7f-8123-a3b4c5d6e7f8");
+        std::os::unix::fs::symlink(&store, tree.join("projects")).expect("link projects");
+        let record = write_session_record(
+            &tree,
+            std::process::id(),
+            "8123a3b4-c5d6-4e7f-8123-a3b4c5d6e7f8",
+        );
+        set_mtime(
+            &record,
+            SystemTime::now() - crate::runtime::FOREIGN_ROW_AGE_BOUND - Duration::from_hours(24),
+        );
+        assert!(
+            transcript.is_file(),
+            "the fixture wrote the transcript the record names"
+        );
+
+        gc_stale_runtimes();
+
+        assert!(
+            tree.join(".claude.json").is_file() && sessions.is_dir(),
+            "a row from another pid namespace on this machine must spare the pair"
+        );
+        let rows: Vec<String> = crate::live_sessions::list()
+            .into_iter()
+            .map(|r| r.session_id)
+            .collect();
+        assert_eq!(
+            rows,
+            vec!["7123-0".to_string()],
+            "and its row stays while the namespace reads foreign"
+        );
+    });
+}
+
+/// A row another machine wrote — whatever pid namespace's inode it
+/// carries, the machine id differs — reads foreign and is spared until its
+/// own writes age. The recorded pid is THIS live process with a start time
+/// that matches nothing, so a local read would collect the pair: the token
+/// alone must spare it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_row_with_another_machine_id_spares() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7124-0", "7124-0");
+        let ns_ino = std::fs::metadata("/proc/self/ns/pid")
+            .expect("stat the pid namespace")
+            .ino();
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7124-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 9_999_999,
+            claude_pid: Some(std::process::id()),
+            claude_proc_start: Some("a-start-no-process-carries".to_string()),
+            host_token: Some(format!("machine:0123456789abcdef0123456789abcdef:{ns_ino}")),
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+        let store = tmp.path().join("shared-store");
+        let transcript = write_transcript(&store, "9124b4c5-d6e7-4f81-9124-b4c5d6e7f8a9");
+        std::os::unix::fs::symlink(&store, tree.join("projects")).expect("link projects");
+        let record = write_session_record(
+            &tree,
+            std::process::id(),
+            "9124b4c5-d6e7-4f81-9124-b4c5d6e7f8a9",
+        );
+        set_mtime(
+            &record,
+            SystemTime::now() - crate::runtime::FOREIGN_ROW_AGE_BOUND - Duration::from_hours(24),
+        );
+        assert!(
+            transcript.is_file(),
+            "the fixture wrote the transcript the record names"
+        );
+
+        gc_stale_runtimes();
+
+        assert!(
+            tree.join(".claude.json").is_file() && sessions.is_dir(),
+            "a row another machine wrote must spare the pair"
+        );
+        let rows: Vec<String> = crate::live_sessions::list()
+            .into_iter()
+            .map(|r| r.session_id)
+            .collect();
+        assert_eq!(
+            rows,
+            vec!["7124-0".to_string()],
+            "and its row stays while the machine id reads foreign"
+        );
+    });
+}
+
+/// A row another machine wrote whose start-time read failed still spares its
+/// pair: the token alone places the row on another host, where the recorded
+/// pid names no process this host may probe, so only the GC's own-writes age
+/// bound may collect it. The control: the same row under THIS host's token
+/// and the same missing start time collects at once, as an older row's does.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_foreign_tokened_row_with_no_recorded_start_spares_its_pair() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7126-0", "7126-0");
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7126-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 9_999_999,
+            claude_pid: Some(std::process::id()),
+            claude_proc_start: None,
+            host_token: Some("machine:0123456789abcdef0123456789abcdef:9_999_999".to_string()),
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+
+        gc_stale_runtimes();
+
+        assert!(
+            tree.join(".claude.json").is_file() && sessions.is_dir(),
+            "a foreign row whose start time never landed still spares its pair"
+        );
+        assert_eq!(
+            crate::live_sessions::list()
+                .into_iter()
+                .map(|r| r.session_id)
+                .collect::<Vec<_>>(),
+            vec!["7126-0".to_string()],
+            "and its row stays while the token reads foreign"
+        );
+
+        let machine = std::fs::read_to_string("/etc/machine-id")
+            .expect("read the machine id")
+            .trim()
+            .to_string();
+        let ns_ino = std::fs::metadata("/proc/self/ns/pid")
+            .expect("stat the pid namespace")
+            .ino();
+        let mut local = row;
+        local.host_token = Some(format!("machine:{machine}:{ns_ino}"));
+        crate::live_sessions::register(&local).expect("re-register the local row");
+        gc_stale_runtimes();
+
+        assert!(
+            !tree.exists() && !sessions.exists(),
+            "a LOCAL row with no start time still collects at once"
+        );
+        assert!(
+            crate::live_sessions::list().is_empty(),
+            "and its row is reaped — a local row with no start time still reads dead"
+        );
+    });
+}
+
+/// Where the machine id reads absent or unreadable (e.g. a
+/// minimal container without `/etc/machine-id`) the token falls back to the
+/// boot id — and the kind word in front (`boot:`) names which id the token
+/// carries, so the fallback form can never collide with a machine-id token by
+/// accident. The expected token is built from the test tier's own reads,
+/// never the product's.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_token_falls_back_to_the_boot_id_when_the_machine_id_is_unreadable() {
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .expect("read the boot id")
+        .trim()
+        .to_string();
+    let ns_ino = std::fs::metadata("/proc/self/ns/pid")
+        .expect("stat the pid namespace")
+        .ino();
+    let _forced = crate::runtime::ForcedMachineId::set(None);
+    assert_eq!(
+        crate::runtime::host_token(),
+        Some(format!("boot:{boot}:{ns_ino}")),
+        "an unreadable machine id falls back to the boot id, and the kind word names it"
+    );
+}
+
+/// The record's `sessionId` is what names the transcript; a record that
+/// cannot be parsed leaves only the record's own mtime, so a fresh transcript
+/// beside an aged unreadable record does not keep the pair.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn an_unreadable_record_leaves_its_own_mtime_as_the_signal() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7122-0", "7122-0");
+        let mut row = orphan_row("7122-0", "orphan", false, std::process::id());
+        row.host_token = Some("another-host".to_string());
+        row.claude_proc_start = Some("a-start-no-process-carries".to_string());
+        crate::live_sessions::register(&row).expect("register row");
+        let store = tmp.path().join("shared-store");
+        write_transcript(&store, "8192a3b4-c5d6-4e7f-9081-92a3b4c5d6e7");
+        std::os::unix::fs::symlink(&store, tree.join("projects")).expect("link projects");
+        let dir = tree.join("sessions");
+        fs::create_dir_all(&dir).expect("mkdir the tree's sessions dir");
+        let record = dir.join(format!("{}.json", std::process::id()));
+        fs::write(&record, b"{ not a record").expect("write an unparseable record");
+        set_mtime(
+            &record,
+            SystemTime::now() - crate::runtime::FOREIGN_ROW_AGE_BOUND - Duration::from_hours(24),
+        );
+
+        gc_stale_runtimes();
+
+        assert!(
+            !tree.exists() && !sessions.exists(),
+            "an unreadable record dates the session by its own mtime alone"
+        );
+        assert!(crate::live_sessions::list().is_empty(), "nor its row");
+    });
+}
+
+/// A foreign row whose pair this host cannot see (a registry shared
+/// without the profile tree) spares until the ROW FILE is older than the
+/// bound, never collects the instant the row is read here.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_foreign_row_with_no_visible_pair_spares_until_its_row_file_ages() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let mut row = orphan_row("7119-0", "orphan", false, std::process::id());
+        row.host_token = Some("another-host".to_string());
+        row.claude_proc_start = Some("a-start-no-process-carries".to_string());
+        crate::live_sessions::register(&row).expect("register row");
+        // Neither candidate tree nor its paired sessions dir exists here.
+        let row_file = crate::live_sessions::registry_dir()
+            .expect("registry dir")
+            .join("7119-0.json");
+
+        gc_stale_runtimes();
+        assert_eq!(
+            crate::live_sessions::list()
+                .iter()
+                .map(|r| r.session_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["7119-0"],
+            "a fresh row file spares a row whose pair this host cannot see"
+        );
+
+        set_mtime(
+            &row_file,
+            SystemTime::now() - crate::runtime::FOREIGN_ROW_AGE_BOUND - Duration::from_hours(24),
+        );
+        gc_stale_runtimes();
+        assert!(
+            crate::live_sessions::list().is_empty(),
+            "once the row file itself is past the bound, the row ages out"
+        );
+    });
+}
+
+/// A row FILE that cannot be read (here a directory under the row's
+/// name, which every row reader skips) may be the row that spares a dead
+/// pair — a registry that does not read whole is unknown, never "no rows".
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn an_unreadable_row_file_spares_a_dead_pair() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7121-0", "7121-0");
+        let registry = crate::live_sessions::registry_dir().expect("registry dir");
+        fs::create_dir_all(registry.join("7000-0.json"))
+            .expect("plant a row entry that cannot be read");
+
+        gc_stale_runtimes();
+
+        assert!(
+            tree.join(".claude.json").is_file() && sessions.is_dir(),
+            "a registry that does not read whole must spare the pair, never collect it"
+        );
+    });
+}
+
+/// The row reaper spares every row while the registry does not read
+/// whole — the unreadable row file may be a live session the next pass must
+/// still see, and the dead row this fixture plants would otherwise be reaped.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn an_unreadable_row_file_spares_every_row_from_the_reaper() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        // A dead row: no marker and no recorded child that could run.
+        let mut row = orphan_row("7124-0", "orphan", false, 9_999_999);
+        row.claude_proc_start = None;
+        crate::live_sessions::register(&row).expect("register row");
+        let registry = crate::live_sessions::registry_dir().expect("registry dir");
+        fs::create_dir_all(registry.join("7000-0.json"))
+            .expect("plant a row entry that cannot be read");
+
+        gc_stale_runtimes();
+
+        assert_eq!(
+            crate::live_sessions::list()
+                .iter()
+                .map(|r| r.session_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["7124-0"],
+            "an unreadable row file spares every row from the reaper"
+        );
+    });
+}
+
+/// An entry the registry writer never produces is no row — a stray
+/// directory or an editor backup beside the rows must never make the registry
+/// read "not whole", or every dead pair on the box would be kept forever.
+#[test]
+fn a_stray_registry_entry_is_no_row_and_spares_nothing() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7125-0", "7125-0");
+        let registry = crate::live_sessions::registry_dir().expect("registry dir");
+        fs::create_dir_all(registry.join("stray.json")).expect("plant a stray directory");
+        fs::write(registry.join("7000-0.json.backup"), b"{}").expect("plant an editor backup");
+
+        gc_stale_runtimes();
+
+        assert!(
+            !tree.exists() && !sessions.exists(),
+            "a name the registry writer never makes is no row: the dead pair still collects"
+        );
+        assert!(
+            crate::live_sessions::list().is_empty(),
+            "and no row is invented from it"
+        );
+    });
+}
+
+/// A row-NAMED entry that cannot be read still spares every
+/// collection, and says so once per path per process — naming the file that
+/// keeps the pair — never once per registry read.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn an_unreadable_row_file_logs_once_across_two_sweeps() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7132-0", "7132-0");
+        let registry = crate::live_sessions::registry_dir().expect("registry dir");
+        let path = registry.join("7000-0.json");
+        fs::create_dir_all(&path).expect("plant a row entry that cannot be read");
+        let lines = crate::logline::LogLines::new();
+        let capture = lines.capture_here();
+
+        gc_stale_runtimes();
+        gc_stale_runtimes();
+        drop(capture);
+
+        assert!(
+            tree.join(".claude.json").is_file() && sessions.is_dir(),
+            "a registry that does not read whole must spare the pair, never collect it"
+        );
+        assert_eq!(
+            lines.snapshot(),
+            [format!(
+                "clauth: live-sessions row {} cannot be read: collections spare until it goes",
+                path.display()
+            )],
+            "the unreadable row entry names its path once across two sweeps"
+        );
+    });
+}
+
+/// Back-date a FIFO without opening it for write (what [`set_mtime`] does,
+/// which blocks on a writer-less FIFO): a non-blocking read handle lets
+/// `set_modified` land.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn backdate_fifo(path: &Path, when: SystemTime) {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .expect("open the fifo non-blocking");
+    file.set_modified(when).expect("set the fifo's mtime");
+}
+
+/// The age leg's session-record read is capped, non-blocking and
+/// regular-file only — a FIFO where the record should be spares the pair (an
+/// unreadable read is an unknown) and the sweep returns at all, where
+/// `std::fs::read` on a writer-less FIFO blocks forever.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_fifo_at_the_session_record_path_spares_and_returns() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7133-0", "7133-0");
+        let mut row = orphan_row("7133-0", "orphan", false, std::process::id());
+        row.claude_proc_start = Some("a-start-no-process-carries".to_string());
+        row.host_token = Some("another-host".to_string());
+        crate::live_sessions::register(&row).expect("register row");
+        let dir = tree.join("sessions");
+        fs::create_dir_all(&dir).expect("mkdir the tree's sessions dir");
+        let record = dir.join(format!("{}.json", std::process::id()));
+        crate::testutil::mkfifo(&record);
+        backdate_fifo(
+            &record,
+            SystemTime::now() - crate::runtime::FOREIGN_ROW_AGE_BOUND - Duration::from_hours(24),
+        );
+
+        gc_stale_runtimes();
+
+        assert!(
+            tree.join(".claude.json").is_file() && sessions.is_dir(),
+            "an unreadable record path spares the pair"
+        );
+        assert_eq!(
+            crate::live_sessions::list()
+                .iter()
+                .map(|r| r.session_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["7133-0"],
+            "and its row stays"
+        );
+    });
+}
+
+/// The Services tab's boot probe pays nothing for the foreign-row
+/// sample. A foreign row whose own writes aged out is reaped by a real sweep;
+/// under the probe the row sweep runs with no sample, so the row and its pair
+/// wait for the next real sweep.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_probe_takes_no_foreign_row_sample() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        struct ClearProbeEnv;
+        impl Drop for ClearProbeEnv {
+            fn drop(&mut self) {
+                // SAFETY: test-only, serialized by HOME_TEST_LOCK, restored here.
+                unsafe { std::env::remove_var(crate::mcp::MCP_PROBE_ENV) };
+            }
+        }
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7123-0", "7123-0");
+        let mut row = orphan_row("7123-0", "orphan", false, std::process::id());
+        row.host_token = Some("another-host".to_string());
+        row.claude_proc_start = Some("a-start-no-process-carries".to_string());
+        crate::live_sessions::register(&row).expect("register row");
+        let store = tmp.path().join("shared-store");
+        let transcript = write_transcript(&store, "92a3b4c5-d6e7-4f80-8192-a3b4c5d6e7f8");
+        std::os::unix::fs::symlink(&store, tree.join("projects")).expect("link projects");
+        let record = write_session_record(
+            &tree,
+            std::process::id(),
+            "92a3b4c5-d6e7-4f80-8192-a3b4c5d6e7f8",
+        );
+        let stale =
+            SystemTime::now() - crate::runtime::FOREIGN_ROW_AGE_BOUND - Duration::from_hours(24);
+        set_mtime(&transcript, stale);
+        set_mtime(&record, stale);
+
+        // The probe child's env. Set under `with_fake_home`'s HOME_TEST_LOCK
+        // so the process-global mutation is serialized against every other
+        // env-touching test, and restored on drop so a panicking assertion
+        // cannot leak it into a sibling.
+        // SAFETY: test-only, serialized by HOME_TEST_LOCK, restored on drop.
+        unsafe { std::env::set_var(crate::mcp::MCP_PROBE_ENV, "1") };
+        let clear = ClearProbeEnv;
+
+        gc_stale_runtimes();
+        assert!(
+            tree.join(".claude.json").is_file() && sessions.is_dir(),
+            "the probe's tree sweep is skipped"
+        );
+        assert_eq!(
+            crate::live_sessions::list()
+                .iter()
+                .map(|r| r.session_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["7123-0"],
+            "and its row is not reaped off a sample the probe never takes"
+        );
+
+        drop(clear);
+        gc_stale_runtimes();
+        assert!(
+            !tree.exists() && !sessions.exists(),
+            "the next real sweep collects the pair"
+        );
+        assert!(crate::live_sessions::list().is_empty(), "and reaps the row");
+    });
+}
+
+/// An unlistable `live_sessions/` registry may hold the row that spares
+/// a dead pair — the sweep reads "no rows" never as a licence to collect, so
+/// the pair stays. The row planted here spares nothing itself (its recorded
+/// child is gone), which is what makes the spare the registry's.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn an_unlistable_registry_spares_a_dead_pair() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7118-0", "7118-0");
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7118-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 9_999_999,
+            claude_pid: Some(std::process::id()),
+            claude_proc_start: Some("a-start-no-process-carries".to_string()),
+            host_token: None,
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+
+        let _unlistable = crate::live_sessions::UnlistableRegistryGuard::set();
+        gc_stale_runtimes();
+
+        assert!(
+            tree.join(".claude.json").is_file() && sessions.is_dir(),
+            "an unlistable registry must spare the pair, never collect it"
+        );
+    });
+}
+
+/// The spawn-settings sweep reads "no rows" never as a licence to
+/// collect — an unlistable registry spares every file. The row planted here
+/// spares nothing itself (its recorded child is gone), so only the
+/// unlistable registry keeps the file.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn an_unlistable_registry_spares_every_spawn_settings_file() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (_tree, _sessions) = dead_pair(&profiles, "orphan", "runtime-7120-0", "7120-0");
+        let settings = profiles.join("orphan").join("spawn-settings-7120-0.json");
+        fs::write(&settings, br#"{"x":1}"#).expect("write spawn settings");
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7120-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 9_999_999,
+            claude_pid: Some(std::process::id()),
+            claude_proc_start: Some("a-start-no-process-carries".to_string()),
+            host_token: None,
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+
+        let _unlistable = crate::live_sessions::UnlistableRegistryGuard::set();
+        gc_stale_runtimes();
+
+        assert!(
+            settings.is_file(),
+            "an unlistable registry must spare the spawn-settings file, never collect it"
+        );
+    });
+}
+
+/// The isolated-store index reads "no rows" never as a licence to drop
+/// a store — an unlistable registry keeps it. The row planted here spares
+/// nothing itself (its recorded child is gone), so only the unlistable
+/// registry keeps the store in the index.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn an_unlistable_registry_keeps_an_isolated_store_in_the_index() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let tree = profiles.join("orphan-iso").join("runtime-isolated-7121-0");
+        let projects = tree.join("projects");
+        fs::create_dir_all(&projects).expect("mkdir projects");
+        let sessions = profiles.join("orphan-iso").join("sessions-isolated-7121-0");
+        fs::create_dir_all(&sessions).expect("mkdir sessions");
+        fs::write(sessions.join("7121-0"), b"").expect("dead marker");
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7121-0".into(),
+            start_profile: "orphan-iso".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 9_999_999,
+            claude_pid: Some(std::process::id()),
+            claude_proc_start: Some("a-start-no-process-carries".to_string()),
+            host_token: None,
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: true,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+
+        let _unlistable = crate::live_sessions::UnlistableRegistryGuard::set();
+        let stores = live_isolated_stores();
+
+        assert!(
+            stores
+                .iter()
+                .any(|(p, path)| p == "orphan-iso" && path == &projects),
+            "an unlistable registry must keep the store in the index, never drop it"
+        );
+    });
+}
+
+/// On Windows: a launcher killed with `taskkill /F` frees its marker
+/// while the child it spawned keeps running. The child is a
+/// `cmd /D /C pause` (a named program Windows ships; `/D` keeps a registry
+/// AutoRun out of the child) with a piped, never-written stdin, which parks
+/// the child until it is killed — the in-process reader (`OpenProcess` +
+/// `GetProcessTimes`) records the child's creation time beside the row, so
+/// the pair and its row survive the launcher's death and collect once the
+/// child is gone.
+#[cfg(windows)]
+#[test]
+fn gc_spares_a_dead_launchers_tree_while_its_cmd_child_still_runs() {
+    struct ParkedChild {
+        child: std::process::Child,
+        _stdin: std::process::ChildStdin,
+    }
+    impl Drop for ParkedChild {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let (tree, sessions) = dead_pair(&profiles, "orphan", "runtime-7001-0", "7001-0");
+        let mut spawned = std::process::Command::new("cmd")
+            .args(["/D", "/C", "pause"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .current_dir(&tree)
+            .spawn()
+            .expect("spawn the parked cmd child");
+        let stdin = spawned.stdin.take().expect("piped stdin");
+        let child = ParkedChild {
+            child: spawned,
+            // The piped stdin stays open for the whole test, so `pause` never
+            // reads an EOF and the child stays parked until the kill below.
+            _stdin: stdin,
+        };
+
+        let row = crate::live_sessions::LiveSession {
+            session_id: "7001-0".into(),
+            start_profile: "orphan".into(),
+            harness: crate::harness::Harness::Claude,
+            pid: 7001,
+            claude_pid: None,
+            claude_proc_start: None,
+            host_token: None,
+            launch_families: None,
+            started_at: 1,
+            cwd: None,
+            isolated: false,
+            follows_chain: false,
+            intended_member: None,
+            chain_cursor: None,
+            credit_leave: false,
+            credit_leave_aware: false,
+            current_member: None,
+            last_swap_at: None,
+            launch_store: None,
+            boot_transport: None,
+            is_delegate: false,
+            background: false,
+            background_hold: false,
+            visited_members: vec![],
+        };
+        crate::live_sessions::register(&row).expect("register row");
+        crate::live_sessions::update_as_session("7001-0", |fields| {
+            fields.set_claude_pid(child.child.id());
+        })
+        .expect("record the child");
+
+        gc_stale_runtimes();
+
+        assert!(
+            tree.join(".claude.json").is_file(),
+            "a tree whose child still runs must survive its launcher's death"
+        );
+        assert!(sessions.is_dir(), "its sessions dir stays beside it");
+        assert_eq!(
+            crate::live_sessions::list()
+                .into_iter()
+                .map(|r| r.session_id)
+                .collect::<Vec<_>>(),
+            vec!["7001-0".to_string()],
+            "the session stays visible while its child runs"
+        );
+
+        drop(child);
+        gc_stale_runtimes();
+
+        assert!(
+            !tree.exists() && !sessions.exists(),
+            "once the child is gone the dead pair is collected"
+        );
+        assert!(crate::live_sessions::list().is_empty(), "and so is its row");
+    });
+}
+
+/// `acquire` over a Fake shared tree whose only claim is a dead
+/// launcher's row with a running child builds over the tree instead of
+/// retiring it — the child is still reading the tree it launched in.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn acquire_over_a_fake_shared_tree_keeps_a_dead_launchers_running_claude() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let _fake = ForcedFakeLinkMode::new();
+        let profile = configured_profile("fake-acquire");
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let tree = profiles.join("fake-acquire").join("runtime");
+        let sessions = profiles.join("fake-acquire").join("sessions");
+        fs::create_dir_all(&tree).expect("mkdir tree");
+        fs::create_dir_all(&sessions).expect("mkdir sessions");
+        fs::write(tree.join("dead-sessions-leftover"), b"keep me").expect("sentinel");
+        fs::write(sessions.join("7005-0"), b"").expect("dead marker");
+        let child = crate::testutil::spawn_parked(&tree, None, &["parked-claude"]);
+        crate::live_sessions::register(&orphan_row("7005-0", "fake-acquire", false, child.0.id()))
+            .expect("register row");
+
+        let rt = ProfileRuntime::acquire(&profile, Isolation::Shared, &[], false, Launcher::Own)
+            .expect("acquire over the dead launcher's tree");
+
+        assert!(
+            tree.join("dead-sessions-leftover").is_file(),
+            "a dead launcher's running child keeps the shared tree in place"
+        );
+        drop(rt);
+    });
+}
+
+/// A sibling's clean teardown prunes the shared sessions dir and would
+/// collect the Fake shared tree out from under the killed launcher's running
+/// child — the row's recorded child is the only thing keeping the tree.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_sibling_teardown_keeps_a_fake_shared_tree_a_dead_launchers_claude_runs_in() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let _fake = ForcedFakeLinkMode::new();
+        let profile = configured_profile("fake-sibling");
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let tree = profiles.join("fake-sibling").join("runtime");
+        let sessions = profiles.join("fake-sibling").join("sessions");
+        fs::create_dir_all(&tree).expect("mkdir tree");
+        fs::create_dir_all(&sessions).expect("mkdir sessions");
+        fs::write(tree.join("dead-sessions-leftover"), b"keep me").expect("sentinel");
+        // The killed launcher: a marker released by its death, its row
+        // recording a child still running in the shared tree.
+        fs::write(sessions.join("7006-0"), b"").expect("dead marker");
+        let child = crate::testutil::spawn_parked(&tree, None, &["parked-claude"]);
+        crate::live_sessions::register(&orphan_row("7006-0", "fake-sibling", false, child.0.id()))
+            .expect("register row");
+
+        // The sibling: acquire, then exit — its teardown prunes the shared
+        // sessions dir and would collect the bare tree under the running child.
+        let rt = ProfileRuntime::acquire(&profile, Isolation::Shared, &[], false, Launcher::Own)
+            .expect("acquire the sibling");
+        drop(rt);
+
+        assert!(
+            tree.join("dead-sessions-leftover").is_file(),
+            "the sibling's teardown must spare the tree the dead launcher's claude runs in"
+        );
+    });
+}
+
+/// The teardown re-check re-reads the registry — a row registering its
+/// recorded child between the supervisor stop and the removal hold spares the
+/// tree.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn drop_recheck_spares_a_tree_whose_recorded_claude_appears_after_the_stop() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let _claude_home = fake_claude_home(tmp.path());
+        let profile = configured_profile("drop-child");
+        let rt = ProfileRuntime::acquire(&profile, Isolation::Shared, &[], false, Launcher::Own)
+            .expect("acquire");
+        let tree = rt.config_dir().to_path_buf();
+        let sid = rt.session_id().to_string();
+        let sup = crate::testutil::FakeSupervisor::spawn(&tree, false);
+        crate::testutil::write_daemon_lock(&tree, sup.pid, &sup.proc_start);
+
+        let child = crate::testutil::spawn_parked(&tree, None, &["parked-claude"]);
+        let row = orphan_row(&sid, "drop-child", false, child.0.id());
+        set_drop_recheck_hook(Some(Box::new(move |_runtime| {
+            crate::live_sessions::register(&row).expect("register the row");
+        })));
+        drop(rt);
+        set_drop_recheck_hook(None);
+
+        assert!(tree.exists(), "a row landing mid-teardown spares the tree");
+    });
+}
+
+/// A dead launcher's running session still counts as a holder of the
+/// rotating store the fan-out warning counts — the row's marker is gone, and
+/// the recorded child is the only thing tying the session to the store.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_dead_launchers_running_session_counts_in_the_store_fan_out() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let name = crate::profile::ProfileName::from("fanout-orphan");
+        let store = crate::profile::profile_dir(&name)
+            .expect("profile_dir")
+            .join("credentials.json");
+        write_creds(&store, Some("rt-live"));
+        let session = SessionId::mint();
+        let child =
+            crate::testutil::spawn_parked(&tmp.path().join(".clauth"), None, &["parked-claude"]);
+        let mut row = orphan_row("7105-0", "fanout-orphan", false, child.0.id());
+        row.launch_store = Some(store.clone());
+        crate::live_sessions::register(&row).expect("register row");
+
+        assert_eq!(
+            fanout_warning(true, &name, &store, &session),
+            Some(
+                "clauth: warning: 'fanout-orphan' has 2 live sessions sharing one rotating login; run `clauth rolling-token fanout-orphan` before one refresh signs the others out"
+                    .to_string()
+            ),
+            "a dead launcher's running session still counts as a holder of the store"
+        );
+    });
+}
+
+/// A plain `claude` that recycled the pid of a marker-dead row's
+/// LAUNCHER still reads as plain — the row's `pid` is the dead launcher's, so
+/// it must not filter the plain session's record out of the probe.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_plain_claude_on_a_dead_launchers_recycled_pid_still_reads_plain() {
+    let home = HomeSandbox::new();
+    // The plain `claude`: a live process holding the pid the dead launcher
+    // once held.
+    let plain = crate::testutil::spawn_parked(home.home(), None, &["parked-claude"]);
+    // The orphan's own claude: a DIFFERENT live process the row recorded.
+    let orphan_child = crate::testutil::spawn_parked(home.home(), None, &["parked-claude"]);
+    let mut row = orphan_row("7110-0", "ops", false, orphan_child.0.id());
+    row.pid = plain.0.id();
+    crate::live_sessions::register(&row).expect("register row");
+    write_plain_session_record(&home, plain.0.id());
+
+    assert!(
+        plain_claude_session_runs(),
+        "a plain claude on the recycled launcher pid must not read as the row's session"
+    );
+}
+
+/// A foreign row's recorded child cannot be probed here, so its
+/// `claude_pid` must never hide a LOCAL plain `claude` that holds that pid —
+/// the MCP-sync guard's fail-open direction.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_foreign_rows_recorded_pid_never_hides_a_plain_claude() {
+    let home = HomeSandbox::new();
+    let plain = crate::testutil::spawn_parked(home.home(), None, &["parked-claude"]);
+    let mut row = orphan_row("7134-0", "ops", false, plain.0.id());
+    row.host_token = Some("another-host".to_string());
+    crate::live_sessions::register(&row).expect("register row");
+    write_plain_session_record(&home, plain.0.id());
+
+    assert!(
+        plain_claude_session_runs(),
+        "a foreign row's recorded pid must not filter the local plain session out"
+    );
+}
+
+/// A launcher killed without teardown leaves no held marker while
+/// its recorded child still reads the store holding the refresh token — the
+/// macOS rotation gate refuses exactly like a marker-held session would.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn rotation_refuses_while_a_dead_launchers_claude_holds_the_rotatable_store() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let name = crate::profile::ProfileName::from("orphan-rot");
+        let store = crate::profile::profile_dir(&name)
+            .expect("profile_dir")
+            .join("credentials.json");
+        write_creds(&store, Some("rt-live"));
+        let child =
+            crate::testutil::spawn_parked(&tmp.path().join(".clauth"), None, &["parked-claude"]);
+        let mut row = orphan_row("7101-0", "orphan-rot", false, child.0.id());
+        row.launch_store = Some(store);
+        crate::live_sessions::register(&row).expect("register row");
+
+        assert!(
+            rotation_blocked_on(&name, true),
+            "a rotation must refuse while the orphan holds the rotatable store"
+        );
+        assert!(
+            !rotation_blocked_on(&name, false),
+            "off macOS the session shares the rotated file"
+        );
+
+        drop(child);
+        assert!(
+            !rotation_blocked_on(&name, true),
+            "once the child is gone the rotation proceeds"
+        );
+    });
+}
+
+/// A launcher-dead session that swapped A -> B keeps every member it ran
+/// on live, like the marker rule's own set: a rotation of A refuses exactly as
+/// a held marker session's would, not only the member it runs on now.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn rotation_refuses_a_swapped_orphans_launch_member() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let a = crate::profile::ProfileName::from("orphan-a");
+        let b = crate::profile::ProfileName::from("orphan-b");
+        let store_b = crate::profile::profile_dir(&b)
+            .expect("profile_dir")
+            .join("credentials.json");
+        write_creds(&store_b, Some("rt-live"));
+        let child =
+            crate::testutil::spawn_parked(&tmp.path().join(".clauth"), None, &["parked-claude"]);
+        let mut row = orphan_row("7129-0", a.as_str(), false, child.0.id());
+        row.current_member = Some(b.to_string());
+        row.visited_members = vec![a.to_string(), b.to_string()];
+        row.launch_store = Some(store_b);
+        crate::live_sessions::register(&row).expect("register row");
+
+        assert!(
+            rotation_blocked_on(&a, true),
+            "the member the session launched on still holds its share of the store"
+        );
+        assert!(
+            rotation_blocked_on(&b, true),
+            "and so does the member it runs on now"
+        );
+        drop(child);
+        assert!(
+            !rotation_blocked_on(&a, true),
+            "once the child is gone neither member blocks"
+        );
+    });
+}
+
+/// A row FILE that cannot be read may hold the row of a launcher-dead
+/// session holding the rotatable store, so the rotation gate refuses rather
+/// than reading a registry that only looks empty.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn rotation_refuses_while_the_registry_is_partly_unreadable() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let name = crate::profile::ProfileName::from("orphan-rot-u");
+        fs::create_dir_all(crate::profile::profile_dir(&name).expect("profile_dir"))
+            .expect("mkdir the profile");
+        let registry = crate::live_sessions::registry_dir().expect("registry dir");
+        fs::create_dir_all(registry.join("7130-0.json")).expect("plant an unreadable row entry");
+
+        assert!(
+            rotation_blocked_on(&name, true),
+            "a registry that may hide the holding row must refuse the rotation"
+        );
+    });
+}
+
+/// An isolated store whose sessions dir holds no live flock stays in
+/// the session index while the launcher-dead child the row recorded still runs
+/// in it — and drops out once the child is gone.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn an_orphaned_isolated_store_stays_in_the_session_index() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let tree = profiles.join("orphan-iso").join("runtime-isolated-7102-0");
+        let projects = tree.join("projects");
+        fs::create_dir_all(&projects).expect("mkdir projects");
+        let sessions = profiles.join("orphan-iso").join("sessions-isolated-7102-0");
+        fs::create_dir_all(&sessions).expect("mkdir sessions");
+        fs::write(sessions.join("7102-0"), b"").expect("dead marker");
+        let child = crate::testutil::spawn_parked(&tree, None, &["parked-claude"]);
+        crate::live_sessions::register(&orphan_row("7102-0", "orphan-iso", true, child.0.id()))
+            .expect("register row");
+
+        let stores = live_isolated_stores();
+        assert!(
+            stores
+                .iter()
+                .any(|(p, path)| p == "orphan-iso" && path == &projects),
+            "the orphaned isolated store stays in the index while its child runs"
+        );
+
+        drop(child);
+        assert!(
+            !live_isolated_stores()
+                .iter()
+                .any(|(p, path)| p == "orphan-iso" && path == &projects),
+            "once the child is gone the dead store drops out"
+        );
+    });
+}
+
+/// The per-session Keychain item writers' live dirs keep a dead
+/// launcher's running tree — the row's recorded child is the session's only
+/// liveness signal left.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn live_runtime_dirs_keep_a_dead_launchers_running_tree() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let profiles = tmp.path().join(".clauth").join("profiles");
+        let tree = profiles.join("orphan-dirs").join("runtime-7103-0");
+        fs::create_dir_all(&tree).expect("mkdir tree");
+        let child = crate::testutil::spawn_parked(&tree, None, &["parked-claude"]);
+        crate::live_sessions::register(&orphan_row("7103-0", "orphan-dirs", false, child.0.id()))
+            .expect("register row");
+
+        let dirs = live_session_runtime_dirs();
+        assert!(
+            dirs.iter().any(|live| live.runtime == tree),
+            "the runtime dirs keep a dead launcher's running tree"
+        );
+    });
+}
+
+/// The settings reconcile's tree liveness reads a dead launcher's
+/// running tree as live — the tree joins the members while its recorded child
+/// still reads it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn reconcile_reads_a_dead_launchers_running_tree_live() {
+    let home = HomeSandbox::new();
+    let tree = home
+        .home()
+        .join(".clauth")
+        .join("profiles")
+        .join("p1")
+        .join("runtime-7104-0");
+    fs::create_dir_all(&tree).expect("mkdir tree");
+    let child = crate::testutil::spawn_parked(&tree, None, &["parked-claude"]);
+    crate::live_sessions::register(&orphan_row("7104-0", "p1", false, child.0.id()))
+        .expect("register row");
+
+    assert!(
+        live_shared_runtime_dirs().contains(&tree),
+        "the reconcile members keep a dead launcher's running tree"
+    );
+}
+
+/// A row FILE that cannot be read may hold the row of a launcher-dead
+/// running child, so the reconcile keeps that tree live instead of dropping it
+/// on a registry that only looks empty.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn reconcile_keeps_a_dead_launchers_tree_live_when_the_registry_is_partly_unreadable() {
+    let home = HomeSandbox::new();
+    let tree = home
+        .home()
+        .join(".clauth")
+        .join("profiles")
+        .join("p1")
+        .join("runtime-7128-0");
+    fs::create_dir_all(&tree).expect("mkdir tree");
+    let child = crate::testutil::spawn_parked(&tree, None, &["parked-claude"]);
+    crate::live_sessions::register(&orphan_row("7128-0", "p1", false, child.0.id()))
+        .expect("register row");
+    // The row file replaced by a directory: every row reader skips it, and only
+    // the whole-registry guard knows a row may be missing.
+    let registry = crate::live_sessions::registry_dir().expect("registry dir");
+    fs::remove_file(registry.join("7128-0.json")).expect("remove the row file");
+    fs::create_dir_all(registry.join("7128-0.json")).expect("plant an unreadable row entry");
+
+    assert!(
+        live_shared_runtime_dirs().contains(&tree),
+        "a registry that may hide the row keeps the tree the dead launcher's child runs in"
+    );
+}
+
 /// A `claude --bg` session keeps reading its `CLAUDE_CONFIG_DIR` long after the
 /// `clauth start` that built the tree has exited and released its marker, so
 /// the marker alone cannot say the tree is unused: GC spares a dead pair while
@@ -9338,6 +11828,7 @@ fn gc_spares_a_pair_when_the_job_is_written_after_the_sweep_snapshot() {
             &sessions,
             &snapshot,
             &LivePluginDirs::Named(Vec::new()),
+            &crate::runtime::ForeignStaleSample::take(),
         ));
         assert!(
             runtime.join(".claude.json").is_file(),
@@ -9373,6 +11864,7 @@ fn gc_spares_a_dead_isolated_pair_a_job_written_after_the_sweep_snapshot() {
             &sessions,
             &snapshot,
             &LivePluginDirs::Named(Vec::new()),
+            &crate::runtime::ForeignStaleSample::take(),
         ));
         assert!(
             runtime.join(".claude.json").is_file(),
@@ -10927,12 +13419,17 @@ fn gc_spares_the_keychain_item_a_reminted_acquire_claims_mid_sweep() {
         // at this corner, no runtime dir. The fd is held past the sweep, the
         // way a live session's acquire holds it.
         let mut reminted: Option<std::fs::File> = None;
-        gc_one_pair_synced(&runtime, &sessions, || {
-            fs::create_dir_all(&sessions).expect("re-mint the sessions dir");
-            let held = open_pid_file(&sessions.join("4242-0")).expect("open re-minted marker");
-            held.lock().expect("flock-hold the re-minted marker");
-            reminted = Some(held);
-        })
+        gc_one_pair_synced(
+            &runtime,
+            &sessions,
+            &crate::runtime::ForeignStaleSample::take(),
+            || {
+                fs::create_dir_all(&sessions).expect("re-mint the sessions dir");
+                let held = open_pid_file(&sessions.join("4242-0")).expect("open re-minted marker");
+                held.lock().expect("flock-hold the re-minted marker");
+                reminted = Some(held);
+            },
+        )
         .expect("gc one pair");
 
         // The collection half ran before the interleave posed the re-mint.
@@ -11106,6 +13603,8 @@ fn gc_drops_a_registry_row_whose_marker_is_unlocked_and_keeps_a_held_one() {
             harness: crate::harness::Harness::Claude,
             pid: 6001,
             claude_pid: None,
+            claude_proc_start: None,
+            host_token: None,
             launch_families: None,
             started_at: 1,
             cwd: None,
@@ -15870,6 +18369,8 @@ fn register_row(profile: &str, sid: &str, launch_store: Option<std::path::PathBu
         harness: crate::harness::Harness::Claude,
         pid: std::process::id(),
         claude_pid: None,
+        claude_proc_start: None,
+        host_token: None,
         launch_families: None,
         started_at: 1_700_000_000_000,
         cwd: None,
@@ -18464,7 +20965,7 @@ fn a_fake_mode_isolated_codex_row_stays_live_and_survives_row_gc() {
             session_row_is_live(&ProfileName::from("cx"), true, &sid),
             "the held marker must read live"
         );
-        gc_live_session_rows();
+        gc_live_session_rows(&crate::runtime::ForeignStaleSample::take());
         let rows: Vec<String> = crate::live_sessions::list()
             .into_iter()
             .map(|row| row.session_id)
@@ -24722,7 +27223,7 @@ fn a_gc_pass_spares_a_chain_row_whose_job_lands_after_its_snapshot() {
         crate::testutil::write_claude_job_in(&home, "b6a1c0d6", &tree_for_job, "working", None);
     })));
 
-    crate::runtime::gc_live_session_rows();
+    crate::runtime::gc_live_session_rows(&crate::runtime::ForeignStaleSample::take());
     crate::runtime::set_gc_rows_reread_hook(None);
 
     assert!(
@@ -25346,6 +27847,8 @@ fn copy_row(start: &str, launch_store: Option<&str>) -> crate::live_sessions::Li
         harness: crate::harness::Harness::Claude,
         pid: 4242,
         claude_pid: None,
+        claude_proc_start: None,
+        host_token: None,
         launch_families: None,
         started_at: 1_700_000_000_000,
         cwd: None,
@@ -29104,7 +31607,13 @@ fn gc_spares_a_runtime_a_live_plugin_dir_still_points_into() {
         fs::write(runtime.join(".claude.json"), b"{}").expect("seed");
         let snapshot = crate::claude_jobs::job_trees();
         let live = LivePluginDirs::named(vec![runtime.join("moshi-plugin")]);
-        drop(gc_one_pair(&runtime, &sessions, &snapshot, &live));
+        drop(gc_one_pair(
+            &runtime,
+            &sessions,
+            &snapshot,
+            &live,
+            &crate::runtime::ForeignStaleSample::take(),
+        ));
         assert!(
             runtime.join(".claude.json").is_file(),
             "a live --plugin-dir into the runtime must spare it"
@@ -29125,7 +31634,13 @@ fn gc_collects_a_dead_runtime_no_plugin_dir_points_into() {
         fs::write(runtime.join(".claude.json"), b"{}").expect("seed");
         let snapshot = crate::claude_jobs::job_trees();
         let live = LivePluginDirs::named(vec![sibling.join("moshi-plugin")]);
-        drop(gc_one_pair(&runtime, &sessions, &snapshot, &live));
+        drop(gc_one_pair(
+            &runtime,
+            &sessions,
+            &snapshot,
+            &live,
+            &crate::runtime::ForeignStaleSample::take(),
+        ));
         assert!(
             !runtime.join(".claude.json").exists(),
             "a plugin dir in a sibling runtime must not spare this one"
@@ -29207,6 +31722,7 @@ fn gc_rereads_plugin_dirs_before_retiring_a_tree() {
                 &sessions,
                 &snapshot,
                 &LivePluginDirs::Named(Vec::new()),
+                &crate::runtime::ForeignStaleSample::take(),
             ));
         }
         set_gc_recheck_hook(None);
@@ -29247,6 +31763,7 @@ fn gc_skips_the_early_plugin_dir_read_for_a_marked_tree() {
             &sessions,
             &snapshot,
             &LivePluginDirs::named(Vec::new()),
+            &crate::runtime::ForeignStaleSample::take(),
         ));
         assert_eq!(
             plugin_dir_reads(),
@@ -29331,6 +31848,7 @@ fn gc_spares_a_late_plugin_dir_before_stopping_the_supervisor() {
                 &sessions,
                 &snapshot,
                 &LivePluginDirs::Named(Vec::new()),
+                &crate::runtime::ForeignStaleSample::take(),
             )
             .expect("gc");
         }
@@ -29373,7 +31891,14 @@ fn gc_spares_silently_under_an_unreadable_process_table() {
         let lines = crate::logline::LogLines::new();
         {
             let _capture = lines.capture_here();
-            gc_one_pair(&runtime, &sessions, &snapshot, &LivePluginDirs::Unreadable).expect("gc");
+            gc_one_pair(
+                &runtime,
+                &sessions,
+                &snapshot,
+                &LivePluginDirs::Unreadable,
+                &crate::runtime::ForeignStaleSample::take(),
+            )
+            .expect("gc");
         }
         assert!(
             runtime.join(".claude.json").is_file(),
@@ -29413,6 +31938,7 @@ fn gc_spares_silently_when_the_retire_read_is_unreadable() {
                 &sessions,
                 &snapshot,
                 &LivePluginDirs::named(Vec::new()),
+                &crate::runtime::ForeignStaleSample::take(),
             ));
         }
         set_gc_recheck_hook(None);
@@ -29461,6 +31987,7 @@ fn gc_reads_the_plugin_dirs_when_the_marker_count_is_unreadable() {
                 &sessions,
                 &snapshot,
                 &LivePluginDirs::named(Vec::new()),
+                &crate::runtime::ForeignStaleSample::take(),
             ));
         }
         PLUGIN_DIRS_OVERRIDE.with(|slot| *slot.borrow_mut() = None);
@@ -29560,5 +32087,35 @@ fn the_macos_uid_compare_keeps_our_pid_and_drops_launchd() {
     assert!(
         !process_is_ours(1),
         "launchd's pid must not keep a tree on disk"
+    );
+}
+
+/// A foreign-token row whose marker reads held here (a container or another
+/// machine sharing `~/.clauth`, whose flock this host sees) owns no local pid,
+/// so its recorded pid never hides a plain `claude` running under that number.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_marker_held_foreign_rows_pid_never_hides_a_plain_claude() {
+    let home = HomeSandbox::new();
+    let plain = crate::testutil::spawn_parked(home.home(), None, &["parked-claude"]);
+    let mut row = orphan_row("7934-0", "ops", false, plain.0.id());
+    row.host_token = Some("another-host".to_string());
+    crate::live_sessions::register(&row).expect("register row");
+    let _marker = crate::runtime::hold_session_row_marker(
+        &crate::profile::ProfileName::from("ops"),
+        false,
+        "7934-0",
+    )
+    .expect("hold the foreign session's marker");
+    write_plain_session_record(&home, plain.0.id());
+    let owned: Vec<u32> = row.owned_pids().collect();
+    assert_eq!(
+        owned,
+        Vec::<u32>::new(),
+        "a foreign row owns no local pid, marker held or not"
+    );
+    assert!(
+        plain_claude_session_runs(),
+        "a marker-held foreign row's recorded pid must not filter the local plain session out"
     );
 }

@@ -207,14 +207,59 @@ impl<'de> serde::de::Visitor<'de> for LenientU64Visitor {
     }
 }
 
+/// One record read's outcome from the bounded reader: a caller spares on
+/// [`RecordRead::Unreadable`] and falls back to the file's own mtime on
+/// [`RecordRead::Unusable`].
+pub(crate) enum RecordRead {
+    /// A record naming the requested pid with a non-empty session id.
+    Record(SessionRecord),
+    /// A readable regular file that yields no such record: torn or
+    /// unparseable bytes, another pid, or an empty session id.
+    Unusable,
+    /// The entry cannot be read as a bounded regular file: a FIFO, a device, a
+    /// directory, a read failure, or a file at or past the cap.
+    Unreadable,
+}
+
 /// The record for `pid`, `None` when it does not name `pid` itself with a
 /// non-empty session id. The torn-read retry lives here: a first read that lands
 /// mid-write fails to parse, so a second read decides and the stamp is never
 /// re-taken.
 pub(crate) fn session_record(dir: &Path, pid: u32) -> Option<SessionRecord> {
     let path = dir.join(format!("{pid}.json"));
-    let record = (0..2)
-        .find_map(|_| serde_json::from_slice::<SessionRecord>(&std::fs::read(&path).ok()?).ok())?;
+    record_from(pid, || std::fs::read(&path).ok())
+}
+
+/// [`session_record`] through the capped, non-blocking, regular-file read
+/// ([`crate::runtime::read_regular_capped`]): the record path can sit in a
+/// directory linked into a shared store, so a FIFO or an unbounded file there
+/// must never block or balloon the caller.
+pub(crate) fn session_record_capped(dir: &Path, pid: u32) -> RecordRead {
+    let path = dir.join(format!("{pid}.json"));
+    let mut unreadable = false;
+    let record = record_from(pid, || {
+        match crate::runtime::read_regular_capped(&path, crate::runtime::RECORD_READ_CAP) {
+            Ok(Some(bytes)) if (bytes.len() as u64) < crate::runtime::RECORD_READ_CAP => {
+                Some(bytes)
+            }
+            Ok(None) => None,
+            _ => {
+                unreadable = true;
+                None
+            }
+        }
+    });
+    match (record, unreadable) {
+        (Some(record), _) => RecordRead::Record(record),
+        (None, true) => RecordRead::Unreadable,
+        (None, false) => RecordRead::Unusable,
+    }
+}
+
+/// The one parse both readers share: the torn-read retry, then the record kept
+/// only when it names `pid` itself with a non-empty session id.
+fn record_from(pid: u32, mut read: impl FnMut() -> Option<Vec<u8>>) -> Option<SessionRecord> {
+    let record = (0..2).find_map(|_| serde_json::from_slice::<SessionRecord>(&read()?).ok())?;
     (record.pid == pid && !record.session_id.is_empty()).then_some(record)
 }
 

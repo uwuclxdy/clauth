@@ -24768,6 +24768,8 @@ fn a_tick_re_tallies_live_sessions_that_appeared_after_startup() {
         harness: crate::harness::Harness::Claude,
         pid: 4242,
         claude_pid: None,
+        claude_proc_start: None,
+        host_token: None,
         launch_families: None,
         started_at: 1_700_000_000_000,
         cwd: None,

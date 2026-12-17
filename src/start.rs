@@ -1555,11 +1555,21 @@ pub(crate) fn run_for_code(
     // credit-billed leave off the recorded families — it has no process env or
     // passthrough args, so re-deriving the demand there would read today's
     // config instead of what this launch actually ran.
-    let _ = crate::live_sessions::update_as_session(runtime.session_id(), |fields| {
+    if let Err(e) = crate::live_sessions::update_as_session(runtime.session_id(), |fields| {
         fields.set_claude_pid(child.id());
         fields.set_launch_families(launch_families);
         fields.set_credit_leave_aware();
-    });
+    }) {
+        // The row cannot be missing here (the held marker spares it from GC),
+        // so a failure is the flock wait or the row write: without this
+        // record the session's tree is not kept once the launcher dies.
+        // Say so, once; nothing can retry it.
+        logline!(
+            "clauth: could not record claude pid {} on session {}: {e}; the session's tree collects if the launcher dies first",
+            child.id(),
+            runtime.session_id()
+        );
+    }
 
     #[cfg(unix)]
     let outcome = wait_for_child(&mut child, signal_watcher.receiver())?;

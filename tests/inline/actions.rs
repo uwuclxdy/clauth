@@ -5542,6 +5542,146 @@ fn delete_refuses_live_session_unless_forced() {
     );
 }
 
+/// Deleting an account (no `--force`) refuses while a launcher killed
+/// without teardown left its Claude Code child running on that account — the
+/// row's marker is gone, and the recorded child is the session's only trace.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn deleting_an_account_a_dead_launchers_claude_still_runs_on_is_refused() {
+    let home = HomeSandbox::new();
+
+    let mut config = AppConfig {
+        state: AppState::default(),
+        profiles: Vec::new(),
+    };
+    create_blank_profile(
+        &mut config,
+        "busy".to_string(),
+        None,
+        None,
+        ModelSettings::default(),
+        None,
+    )
+    .expect("create profile");
+
+    let child = crate::testutil::spawn_parked(home.home(), None, &["parked-claude"]);
+    let row = crate::live_sessions::LiveSession {
+        session_id: "7112-0".to_string(),
+        start_profile: "busy".to_string(),
+        harness: crate::harness::Harness::Claude,
+        pid: 9_999_999,
+        claude_pid: Some(child.0.id()),
+        claude_proc_start: crate::testutil::proc_start_of(child.0.id()),
+        host_token: None,
+        launch_families: None,
+        started_at: 1,
+        cwd: None,
+        isolated: false,
+        follows_chain: false,
+        intended_member: None,
+        chain_cursor: None,
+        credit_leave: false,
+        credit_leave_aware: false,
+        current_member: None,
+        last_swap_at: None,
+        launch_store: None,
+        boot_transport: None,
+        is_delegate: false,
+        background: false,
+        background_hold: false,
+        visited_members: vec![],
+    };
+    crate::live_sessions::register(&row).expect("register the row");
+
+    let err = delete_profile(
+        &mut config,
+        &crate::profile::ProfileName::from("busy"),
+        false,
+        &rotation_guard("busy"),
+        UnsavedLoginAnswer::Unasked,
+    )
+    .expect_err("an unforced delete of a live orphan session's account must be refused");
+    assert_eq!(
+        err.to_string(),
+        "'busy' has a live session, pass --force to delete it anyway"
+    );
+    assert!(
+        config
+            .find(&crate::profile::ProfileName::from("busy"))
+            .is_some(),
+        "the refused delete must leave the profile record intact"
+    );
+}
+
+/// A row FILE that cannot be read may hold the row of a launcher-dead
+/// session running on this account, so the delete gate refuses rather than
+/// reading a registry that only looks empty.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn deleting_an_account_is_refused_while_the_registry_is_partly_unreadable() {
+    let _home = HomeSandbox::new();
+    let mut config = AppConfig {
+        state: AppState::default(),
+        profiles: Vec::new(),
+    };
+    create_blank_profile(
+        &mut config,
+        "busy".to_string(),
+        None,
+        None,
+        ModelSettings::default(),
+        None,
+    )
+    .expect("create profile");
+    let registry = crate::live_sessions::registry_dir().expect("registry dir");
+    std::fs::create_dir_all(registry.join("7131-0.json")).expect("plant an unreadable row entry");
+
+    let err = delete_profile(
+        &mut config,
+        &crate::profile::ProfileName::from("busy"),
+        false,
+        &rotation_guard("busy"),
+        UnsavedLoginAnswer::Unasked,
+    )
+    .expect_err("a registry that may hide a live row must refuse the delete");
+    assert_eq!(
+        err.to_string(),
+        "'busy' has a live session, pass --force to delete it anyway",
+        "the refusal is the live-session gate, not another error"
+    );
+}
+
+/// An entry the registry writer never produces is no row, so it
+/// cannot make the delete gate read a live session — the delete proceeds.
+#[test]
+fn a_stray_registry_entry_does_not_block_a_delete() {
+    let _home = HomeSandbox::new();
+    let mut config = AppConfig {
+        state: AppState::default(),
+        profiles: Vec::new(),
+    };
+    create_blank_profile(
+        &mut config,
+        "idle".to_string(),
+        None,
+        None,
+        ModelSettings::default(),
+        None,
+    )
+    .expect("create profile");
+    let registry = crate::live_sessions::registry_dir().expect("registry dir");
+    std::fs::create_dir_all(registry.join("stray.json")).expect("plant a stray directory");
+
+    delete_profile(
+        &mut config,
+        &crate::profile::ProfileName::from("idle"),
+        false,
+        &rotation_guard("idle"),
+        UnsavedLoginAnswer::Unasked,
+    )
+    .expect("a stray registry entry must not read as a live session");
+}
+
 /// A delete whose caller has no `--force` (the TUI's) refuses a live session
 /// without naming the flag.
 #[test]

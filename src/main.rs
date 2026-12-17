@@ -166,6 +166,11 @@ fn main() {
     // parse error to stderr and exits 2 — which is already the usage-error half
     // of the exit contract [`exit_code`] owns for the rest.
     let cli = Cli::try_parse_from(std::env::args_os()).unwrap_or_else(|e| e.exit());
+    // Warm the once-per-process host-token cache before any command runs: a
+    // command may read it inside a state-flock hold (`clauth delete`, a
+    // runtime rename, the macOS orphan check), and the macOS first read is a
+    // bounded wait on `gethostuuid` that must not land in one.
+    drop(runtime::host_token());
     std::process::exit(exit_code(dispatch(cli)));
 }
 

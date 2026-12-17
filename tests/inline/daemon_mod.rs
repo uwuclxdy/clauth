@@ -11221,6 +11221,98 @@ fn the_daemon_releases_an_adopted_with_fallback_session_once_its_job_is_removed(
     assert_eq!(watchdog_threads("wfs"), 0, "no watchdog is still running");
 }
 
+/// A `--with-fallback` session a daemon adopted keeps its tree, sessions dir,
+/// row and spawn-settings file when the job ends while the launcher-dead
+/// session's recorded Claude Code child still runs: the release decides the
+/// row's own child first, before it removes anything. Once that child exits,
+/// the next sweep collects all four.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_daemon_release_keeps_an_adopted_dead_launchers_session_while_its_claude_runs() {
+    let sb = HomeSandbox::new();
+    let _claude = with_fallback_claude_home(&sb);
+    let fake = crate::testutil::FakeClaude::new(&sb);
+    let config = with_fallback_chain();
+    let (tree, sid) = launch_with_fallback(&fake, &config, "--bg");
+    let mut child = std::process::Command::new("sleep")
+        .arg("600")
+        .spawn()
+        .expect("spawn the stand-in claude");
+    crate::live_sessions::update_as_session(&sid, |fields| fields.set_claude_pid(child.id()))
+        .expect("record the running child");
+    let before = crate::live_sessions::get(&sid).expect("the row");
+    assert!(
+        before.claude_proc_start.is_some()
+            && !before.marker_is_held()
+            && before.claude_child_may_run()
+            && before.session_is_live(),
+        "the orphan shape: the launcher is dead and the recorded child runs"
+    );
+    let settings = crate::runtime::spawn_settings_file(&tree, &sid);
+    std::fs::write(&settings, br#"{"x":1}"#).expect("write the spawn settings file");
+    let sessions = with_fallback_marker("wfl", &sid)
+        .parent()
+        .expect("marker dir")
+        .to_path_buf();
+    let mut daemon = daemon_for(config);
+    tick_until(&mut daemon, "held the handed-off session", |d| {
+        daemon_holds_session(d, &sid, "wfl")
+    });
+    std::fs::remove_dir_all(job_naming(&sb, &tree)).expect("claude rm");
+    let key = super::BackgroundKey::Session(sid.clone());
+    tick_until(&mut daemon, "released the session", |d| {
+        // The released key alone flips before the worker's `drop` runs, so
+        // the kept asserts would read the pre-release state. The drop holds
+        // the session's marker fd for its whole body: once this process can
+        // take it, the release's keep decision has run.
+        !d.background.held.contains_key(&key)
+            && crate::live_sessions::get(&sid).is_none_or(|row| !row.marker_is_held())
+    });
+    assert!(
+        crate::live_sessions::get(&sid).is_some(),
+        "the release kept the running child's row"
+    );
+    assert!(
+        settings.is_file(),
+        "the release kept the spawn settings file"
+    );
+    assert!(tree.is_dir(), "the release kept the running child's tree");
+    assert!(
+        sessions.is_dir(),
+        "the release kept the running child's sessions dir"
+    );
+    crate::runtime::gc_stale_runtimes();
+    assert!(
+        crate::live_sessions::get(&sid).is_some(),
+        "the sweep kept the running child's row"
+    );
+    assert!(settings.is_file(), "the sweep kept the spawn settings file");
+    assert!(tree.is_dir(), "the sweep kept the running child's tree");
+    assert!(
+        sessions.is_dir(),
+        "the sweep kept the running child's sessions dir"
+    );
+
+    drop(child.kill());
+    drop(child.wait());
+    crate::runtime::gc_stale_runtimes();
+    assert!(
+        crate::live_sessions::get(&sid).is_none(),
+        "once the child exits the row collects"
+    );
+    assert!(
+        !settings.exists(),
+        "once the child exits the settings file collects"
+    );
+    assert!(!tree.exists(), "once the child exits the tree collects");
+    assert!(
+        !sessions.exists(),
+        "once the child exits the sessions dir collects"
+    );
+    assert_eq!(watchdog_threads("wfl"), 0, "no watchdog is still running");
+    assert_eq!(watchdog_threads("wfs"), 0, "no watchdog is still running");
+}
+
 /// A daemon that stops while a job still names the tree hands
 /// the session on again, and the next daemon (its boot GC first) holds it.
 #[cfg(target_os = "linux")]

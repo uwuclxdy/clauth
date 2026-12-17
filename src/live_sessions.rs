@@ -21,10 +21,16 @@
 //!   still stores the whole freshly-loaded row, so writing one side preserves
 //!   the other's.
 //!
-//! Liveness is the session's flock, exactly as for its runtime tree: a row is
-//! dead once the marker named by its own `start_profile` + `isolated` +
-//! `session_id` is no longer held, and `runtime::gc_stale_runtimes` reaps it
-//! there (that module owns the marker layout; this one never rebuilds it).
+//! Liveness is the session's marker flock OR the Claude Code child its row
+//! recorded ([`LiveSession::claude_child_may_run`]): a launcher killed without
+//! teardown releases the marker while its child keeps running, so a row is
+//! dead only once the marker named by its own `start_profile` + `isolated` +
+//! `session_id` is no longer held AND the recorded child is gone. A row whose
+//! host token names another host or pid namespace reads as may-run everywhere
+//! (its child cannot be probed here); `runtime::gc_stale_runtimes` reaps it
+//! once its session record and the transcript that record's `sessionId` names
+//! are past the age bound (that module owns the marker layout and the
+//! collection rules; this one never rebuilds them).
 
 use std::path::{Path, PathBuf};
 
@@ -32,6 +38,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::lock::with_state_lock;
+use crate::logline::logline;
 use crate::profile::{AppConfig, atomic_write_600, clauth_dir, mkdir_700};
 use crate::runtime::{LaunchTransport, SessionId, is_session_id};
 
@@ -49,6 +56,10 @@ pub(crate) enum Launcher {
 /// One live session's row. Every field is written by exactly one of the two
 /// writers; which one is enforced by the mutator views, not by this listing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag records an independent fact a reader tests alone"
+)]
 pub(crate) struct LiveSession {
     pub(crate) session_id: String,
     pub(crate) start_profile: String,
@@ -76,6 +87,34 @@ pub(crate) struct LiveSession {
     /// row the older clauth wrote round-trips byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) claude_pid: Option<u32>,
+    /// The spawned child's process start time, written by `clauth start` in the
+    /// same update as `claude_pid`. The pair is what tells THAT child from a
+    /// later process holding a recycled pid: a launcher killed without teardown
+    /// frees its marker at once, and every probe reading markers alone would
+    /// collect the tree, its sessions dir and this row out from under a child
+    /// still running in it. `serde` omits the key when absent, so a row the
+    /// older clauth wrote round-trips byte-identical. Such a row (or one whose
+    /// read failed) reads dead in [`LiveSession::claude_child_may_run`], as
+    /// before the field existed, when its host token is absent or names this
+    /// host; a row another host wrote, or one this host cannot place because
+    /// its own token is unreadable, reads may-run whatever it recorded. macOS
+    /// resolves this to one second,
+    /// so a pid recycled within the same second reads as the same child — an
+    /// accepted window (reuse inside one second needs a full pid wrap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) claude_proc_start: Option<String>,
+    /// This host's identity token, written by `clauth start` in the same
+    /// update as `claude_proc_start` (linux: the machine id plus the pid
+    /// namespace's inode, the boot id standing in where the machine id reads
+    /// absent; macOS: the host uuid; Windows: the machine guid). A row
+    /// another host or pid namespace wrote names a child this host cannot
+    /// probe, so it reads as may-run at every site and only the stale-runtime
+    /// GC collects it, once its session record and the transcript that
+    /// record's `sessionId` names have gone past the age bound. `serde` omits
+    /// the key when absent, so a row an older clauth wrote round-trips
+    /// byte-identical; such a row compares by start time alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) host_token: Option<String>,
     /// The launch demand's resolved model families, written by `clauth start`
     /// in the same update as `claude_pid`. `None` exactly when `claude_pid` is
     /// (see there). `serde` omits the key when absent, so an older row
@@ -233,6 +272,8 @@ impl LiveSession {
             harness,
             pid: std::process::id(),
             claude_pid: None,
+            claude_proc_start: None,
+            host_token: None,
             launch_families: None,
             started_at: crate::usage::now_ms(),
             cwd: std::env::current_dir().ok(),
@@ -253,10 +294,12 @@ impl LiveSession {
         }
     }
 
-    /// Whether the session this row names still runs: `current_member` first
-    /// (where a swapped session holds its marker) then `start_profile` (where a
-    /// session that never moved lives). One predicate, so a row can never be
-    /// live for one consumer and dead for another.
+    /// Whether the session this row names still holds its marker flock:
+    /// `current_member` first (where a swapped session holds its marker) then
+    /// `start_profile` (where a session that never moved lives). This answers
+    /// the MARKER question alone — a launcher killed without teardown frees it
+    /// while its child runs — so a caller asking whether the session still runs
+    /// takes [`LiveSession::session_is_live`].
     pub(crate) fn marker_is_held(&self) -> bool {
         let probe = crate::profile::ProfileName::from(
             self.current_member
@@ -264,6 +307,77 @@ impl LiveSession {
                 .unwrap_or(&self.start_profile),
         );
         crate::runtime::session_row_is_live(&probe, self.isolated, &self.session_id)
+    }
+
+    /// Whether the Claude Code child this row recorded may still run: its pid
+    /// AND the start time read when the child was recorded, compared with the
+    /// live process's start through the in-process supervisor reader. Only a
+    /// positively gone pid or a different start (a recycled pid) reads false;
+    /// an unreadable read spares, the module's every-unknown-reads-live
+    /// direction. A row another host or pid namespace wrote reads may-run
+    /// whatever it recorded — the token alone places it elsewhere, and the
+    /// GC's age bound alone collects it — while a LOCAL row with no recorded
+    /// start time (one an older clauth wrote, or one whose read failed) never
+    /// matches and collects exactly as before the field existed.
+    pub(crate) fn claude_child_may_run(&self) -> bool {
+        let Some(pid) = self.claude_pid else {
+            return false;
+        };
+        if !self.host_reads_local().unwrap_or(false) {
+            // A row another host or pid namespace wrote — or one this host
+            // cannot judge: its recorded child cannot be probed here, so the
+            // row reads as may-run at every site and only the GC's age bound
+            // collects it.
+            return true;
+        }
+        let Some(recorded) = self.claude_proc_start.as_deref() else {
+            return false;
+        };
+        crate::runtime::recorded_child_may_run(pid, recorded)
+    }
+
+    /// The pids this row owns on this host, filtered so a recycled or foreign
+    /// pid never claims a local process: the recorded `claude` child's, then
+    /// the launcher's. Only a row whose host token reads LOCAL owns a pid: a
+    /// row another host or pid namespace wrote, or one this host's unreadable
+    /// token cannot place, owns none, marker held or not, since a peer sharing
+    /// `~/.clauth` holds its marker flock where this host sees it while its
+    /// pids number processes elsewhere. A local row owns its child while its
+    /// marker is held (the launcher still runs, so the recorded pid is the
+    /// child's here) or while its recorded child may still run; it owns the
+    /// launcher's pid only while its marker is held, since an orphan row's
+    /// `pid` is its DEAD launcher's and a plain `claude` may have recycled it.
+    pub(crate) fn owned_pids(&self) -> impl Iterator<Item = u32> + '_ {
+        let local = self.host_reads_local() == Some(true);
+        let marker = local && self.marker_is_held();
+        self.claude_pid
+            .filter(|_| marker || (local && self.claude_child_may_run()))
+            .into_iter()
+            .chain(marker.then_some(self.pid))
+    }
+
+    /// `Some(true)` when this row's recorded child can be probed here: no host
+    /// token (a row a clauth before the field wrote), or the token names this
+    /// host. `Some(false)` when the token names another — the child cannot be
+    /// probed, so the row reads as may-run and only the GC's age bound
+    /// collects it. `None` when this host's own token cannot be read — the
+    /// row reads as may-run then too, and as foreign for collection, so it
+    /// never stays a permanent phantom.
+    pub(crate) fn host_reads_local(&self) -> Option<bool> {
+        match self.host_token.as_deref() {
+            None => Some(true),
+            Some(token) => crate::runtime::host_token_matches(token),
+        }
+    }
+
+    /// Whether this row's session still runs: its marker flock is held, OR the
+    /// Claude Code child it recorded may still run — the launcher died without
+    /// teardown, so the tree, its sessions dir and the row must wait for that
+    /// child. Every consumer answering "is this session running" reads this,
+    /// never `marker_is_held` alone, or one surface would reap what another
+    /// still counts.
+    pub(crate) fn session_is_live(&self) -> bool {
+        self.marker_is_held() || self.claude_child_may_run()
     }
 
     /// Whether this row is the daemon's hold of the account's FIXED background
@@ -356,12 +470,28 @@ impl SessionFields<'_> {
         self.0.cwd = Some(cwd.into());
     }
 
-    /// Record the spawned `claude` child's pid, once `clauth start` has it. The
-    /// daemon's join of the session's own spend-cap 429 keys off this: it reads
-    /// the child's session record and matches its `sessionId` to a transcript
-    /// conversation id.
+    /// Record the spawned `claude` child's pid, once `clauth start` has it, and
+    /// the start time that keeps a later process on the same pid from reading
+    /// as this child: both land in ONE row update, so a crash can never leave
+    /// the pid without the start time that makes it safe. The daemon's join of
+    /// the session's own spend-cap 429 keys off the pid: it reads the child's
+    /// session record and matches its `sessionId` to a transcript conversation
+    /// id.
     pub(crate) fn set_claude_pid(&mut self, pid: u32) {
         self.0.claude_pid = Some(pid);
+        self.0.claude_proc_start = crate::runtime::child_start_time(pid);
+        self.0.host_token = crate::runtime::host_token();
+        if self.0.claude_proc_start.is_none() {
+            logline!(
+                "clauth: could not read claude pid {pid}'s start time: its tree is collected if the launcher dies first"
+            );
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if self.0.host_token.is_none() {
+            logline!(
+                "clauth: could not read this host's machine token: the row compares by start time alone"
+            );
+        }
     }
 
     /// Record the launch demand's resolved families, written by `clauth start`
@@ -455,7 +585,7 @@ impl LiveTally {
         let rows = rows.unwrap_or_default();
         let live: Vec<LiveSession> = rows
             .iter()
-            .filter(|row| !row.is_fixed_background_hold() && row.marker_is_held())
+            .filter(|row| !row.is_fixed_background_hold() && row.session_is_live())
             .cloned()
             .collect();
         let mut tally = Self::from_live_rows(live.clone());
@@ -652,7 +782,7 @@ pub(crate) fn registry_dir() -> Result<PathBuf> {
 /// Path of one session's row. The id shape is validated first: `list` reads ids
 /// back off disk and the daemon's decision leg passes them around, so this join
 /// must never take a `..` or a separator from a file someone else wrote.
-fn row_path(session_id: &str) -> Result<PathBuf> {
+pub(crate) fn row_path(session_id: &str) -> Result<PathBuf> {
     anyhow::ensure!(
         is_session_id(session_id),
         "not a session id: {session_id:?}"
@@ -705,10 +835,11 @@ fn list_in(registry: Option<crate::runtime::DirListing>) -> Vec<LiveSession> {
 
 /// The running sessions' rows: drop the daemon's hold of the account's fixed
 /// background pair, which stands for no launch session, and every row whose
-/// marker is no longer held, so a stale row awaiting GC never reads as live
-/// here. An adopted per-launch `--with-fallback` hold is a real session and
-/// stays. `None` when the registry cannot be listed or located, an empty vec
-/// when no row is live.
+/// session is no longer live ([`LiveSession::session_is_live`]: its marker is
+/// released AND the child it recorded is gone), so a stale row awaiting GC
+/// never reads as live here. An adopted per-launch `--with-fallback` hold is a
+/// real session and stays. `None` when the registry cannot be listed or
+/// located, an empty vec when no row is live.
 pub(crate) fn live_rows() -> Option<Vec<LiveSession>> {
     live_rows_in(registry_listing())
 }
@@ -718,7 +849,7 @@ pub(crate) fn live_rows() -> Option<Vec<LiveSession>> {
 fn live_rows_in(registry: Option<crate::runtime::DirListing>) -> Option<Vec<LiveSession>> {
     registry.and_then(read_registry).map(|rows| {
         rows.into_iter()
-            .filter(|row| !row.is_fixed_background_hold() && row.marker_is_held())
+            .filter(|row| !row.is_fixed_background_hold() && row.session_is_live())
             .collect()
     })
 }
@@ -741,19 +872,69 @@ fn read_row_entry(entry: &std::fs::DirEntry) -> Option<LiveSession> {
     read_row(&entry.path())
 }
 
-/// Whether the registry lists whole: it can be located and opened, and every
-/// entry the OS yields. An absent registry lists whole (empty). Unparseable
-/// row files are not looked at here; [`read_registry`] skips them.
+/// Whether the registry READS whole: it can be located and opened, every entry
+/// the OS yields, and every ROW file can be read. A row file that cannot be
+/// read (a fault, a directory or a FIFO under a row's name) could hold the row
+/// a collecting site is about to miss, so such a site spares. An absent
+/// registry reads whole (empty). A row file that does not PARSE is not looked
+/// at here; [`read_registry`] skips it, because nothing removes such a file,
+/// so reading it as unknown would stop every write for good. An entry whose
+/// name the writer never gives a row — a stray directory, an editor backup —
+/// is no row either, so it never stops collection.
 pub(crate) fn registry_lists_whole() -> bool {
     registry_listing()
         .and_then(|entries| {
             crate::runtime::fold_entries(
                 entries,
-                |_| Some(()),
+                |entry| Some(row_readable(entry)),
                 crate::runtime::EntryFailure::Unknown,
             )
         })
-        .is_some()
+        .is_some_and(|rows| rows.into_iter().all(|readable| readable))
+}
+
+/// Whether a row entry can be read at all: a staging sibling and any name the
+/// writer never gives a row ([`is_row_file_name`]) are no row, so every reader
+/// skips them alike, and a row file is fine when it reads or is absent. The
+/// bytes are not parsed — a parse failure stays every reader's skip.
+fn row_readable(entry: &std::fs::DirEntry) -> bool {
+    let name = entry.file_name();
+    if crate::watchdog::is_staging(&name) || !is_row_file_name(&name) {
+        return true;
+    }
+    if crate::runtime::read_regular_capped(&entry.path(), crate::runtime::RECORD_READ_CAP).is_ok() {
+        return true;
+    }
+    let path = entry.path();
+    if unreadable_row_should_announce(&path) {
+        logline!(
+            "clauth: live-sessions row {} cannot be read: collections spare until it goes",
+            path.display()
+        );
+    }
+    false
+}
+
+/// Whether `name` is a row file's name: `<session id>.json`, the one shape
+/// [`row_path`] builds (its stem validated by `is_session_id`). Any other
+/// entry the registry dir may hold is not a row.
+fn is_row_file_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .and_then(|name| name.strip_suffix(".json"))
+        .is_some_and(is_session_id)
+}
+
+/// One line per unreadable row path per process: such an entry makes every
+/// collection spare until it goes, and a line per registry read would be a
+/// heartbeat.
+fn unreadable_row_should_announce(path: &Path) -> bool {
+    static ANNOUNCED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    ANNOUNCED
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(path.to_path_buf())
 }
 
 /// Whether every row the registry holds reads: it lists whole
@@ -795,7 +976,40 @@ fn read_registry_tally(entries: crate::runtime::DirListing) -> Option<Vec<LiveSe
 /// across the two dirs the total counts from. `None` when the dir cannot be
 /// located or opened; an absent registry is an empty listing, not an unknown.
 fn registry_listing() -> Option<crate::runtime::DirListing> {
+    #[cfg(test)]
+    if FORCE_UNLISTABLE_REGISTRY.with(std::cell::Cell::get) {
+        return None;
+    }
     crate::runtime::entries_in(&registry_dir().ok()?)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Forced registry-listing answer: `true` reads the registry as
+    /// unlistable, posing the permission fault a fixture cannot produce on
+    /// every platform. Test-only.
+    static FORCE_UNLISTABLE_REGISTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// RAII guard making the live-session registry read as unlistable — the one
+/// fault shape the collecting sites' spare direction needs posed. Its tests
+/// are linux/macOS-gated like every fixture that poses a session row.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) struct UnlistableRegistryGuard(bool);
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+impl UnlistableRegistryGuard {
+    pub(crate) fn set() -> Self {
+        let prev = FORCE_UNLISTABLE_REGISTRY.with(|c| c.replace(true));
+        Self(prev)
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+impl Drop for UnlistableRegistryGuard {
+    fn drop(&mut self) {
+        FORCE_UNLISTABLE_REGISTRY.with(|c| c.set(self.0));
+    }
 }
 
 fn read_row(path: &Path) -> Option<LiveSession> {
@@ -841,6 +1055,10 @@ pub(crate) fn get(session_id: &str) -> Option<LiveSession> {
 /// missing row is an error naming the id, never a silent no-op.
 fn update(session_id: &str, edit: impl FnOnce(&mut LiveSession)) -> Result<()> {
     let path = row_path(session_id)?;
+    // Warm the once-per-process host-token cache BEFORE the state-flock hold:
+    // an edit closure may read it (`set_claude_pid` does), and the macOS first
+    // read (`gethostuuid`, a bounded wait) must never land inside the flock.
+    drop(crate::runtime::host_token());
     with_state_lock(|_held| {
         let bytes = std::fs::read(&path)
             .with_context(|| format!("no live-session row for {session_id}"))?;

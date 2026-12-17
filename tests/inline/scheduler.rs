@@ -5554,6 +5554,8 @@ fn session_row(session_id: &str, start_profile: &str) -> crate::live_sessions::L
         harness: crate::harness::Harness::Claude,
         pid: launcher_pid,
         claude_pid: None,
+        claude_proc_start: None,
+        host_token: None,
         launch_families: None,
         started_at: 1_700_000_000_000,
         cwd: None,
@@ -9663,6 +9665,209 @@ fn an_unclaimed_bg_jobs_429_beside_an_unreadable_job_store_joins_no_row() {
     assert_eq!(
         refusals_after_an_unclaimed_bg_jobs_429(true),
         (false, false)
+    );
+}
+
+/// A 429 on a conversation whose claimant record a launcher-dead row's
+/// still-running claude holds places on that row's member — the row's marker is
+/// gone, and the recorded child is what keeps the session a claimant.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dead_launchers_running_claudes_429_places_on_its_session() {
+    let home = crate::testutil::HomeSandbox::new();
+    let config = session_config_models(&["a", "b"], &[], &[]);
+    let child = crate::testutil::spawn_parked(home.home(), None, &["parked-claude"]);
+    let pid = child.0.id();
+    let conv = "conv-orphan-429";
+    let mut row = row_on("a", "opus");
+    row.session_id = "7111-0".to_string();
+    row.pid = 7111;
+    row.follows_chain = false;
+    row.claude_pid = Some(pid);
+    row.claude_proc_start = crate::testutil::proc_start_of(pid);
+    crate::live_sessions::register(&row).expect("register the row");
+    // The conversation's claimant: a record in the global sessions dir naming
+    // the row's claude pid, the record a live claude session writes.
+    let sessions = home.home().join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join(format!("{pid}.json")),
+        serde_json::json!({
+            "sessionId": conv,
+            "pid": pid,
+            "procStart": crate::testutil::proc_start_of(pid).expect("the live child's start"),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    append_and_tail(&home, conv, &[spend_cap_row(2_000)]);
+    scan_sessions(
+        &config,
+        &session_store(&[("a", 10.0), ("b", 10.0)]),
+        &all_fresh(&["a", "b"]),
+    );
+
+    assert!(
+        refusal_on("a").is_some(),
+        "the 429 places on the orphan row's member"
+    );
+    assert!(refusal_on("b").is_none(), "and on no other");
+}
+
+/// A foreign row's recorded pid equal to a live local claimant never places a
+/// credit-refusal 429 on the foreign row's member: that child cannot be
+/// probed here, so the row owns no local pid and the 429 goes unattributed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_foreign_rows_recorded_pid_never_places_a_429_on_its_member() {
+    let home = crate::testutil::HomeSandbox::new();
+    let config = session_config_models(&["a", "b"], &[], &[]);
+    let child = crate::testutil::spawn_parked(home.home(), None, &["parked-claude"]);
+    let pid = child.0.id();
+    let conv = "conv-foreign-429";
+    let mut row = row_on("a", "opus");
+    row.session_id = "7112-0".to_string();
+    row.pid = 7112;
+    row.follows_chain = false;
+    row.claude_pid = Some(pid);
+    row.claude_proc_start = crate::testutil::proc_start_of(pid);
+    row.host_token = Some("another-host".to_string());
+    crate::live_sessions::register(&row).expect("register the row");
+    // The conversation's claimant: a record in the global sessions dir naming
+    // the foreign row's recorded pid, the record a live claude session writes.
+    let sessions = home.home().join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join(format!("{pid}.json")),
+        serde_json::json!({
+            "sessionId": conv,
+            "pid": pid,
+            "procStart": crate::testutil::proc_start_of(pid).expect("the live child's start"),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    append_and_tail(&home, conv, &[spend_cap_row(2_000)]);
+    scan_sessions(
+        &config,
+        &session_store(&[("a", 10.0), ("b", 10.0)]),
+        &all_fresh(&["a", "b"]),
+    );
+
+    assert!(
+        refusal_on("a").is_none(),
+        "the 429 must not place on the foreign row's member"
+    );
+    assert!(refusal_on("b").is_none(), "and on no other");
+}
+
+/// A foreign row's recorded pid equal to a live local process Claude Code's
+/// background service runs never refuses the row join: the row owns no pid on
+/// this host, so its recorded number names no ancestry here, as the env leg
+/// already reads nothing through `owned_pids`. The conversation no live
+/// process claims then places on the row's member. The control: the same
+/// foreign row with a live local pid no service runs places its 429, so only
+/// the local ancestry tells the two apart.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_foreign_rows_recorded_pid_under_the_service_never_refuses_the_row_join() {
+    let home = crate::testutil::HomeSandbox::new();
+    let config = session_config_models(&["a", "b"], &[], &[]);
+    let store = session_store(&[("a", 10.0), ("b", 10.0)]);
+    let status = all_fresh(&["a", "b"]);
+    let sessions = home.home().join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let record = |pid: u32| {
+        std::fs::write(
+            sessions.join(format!("{pid}.json")),
+            serde_json::json!({ "sessionId": "conv-foreign", "pid": pid, "procStart": "1" })
+                .to_string(),
+        )
+        .unwrap();
+    };
+    let mut row = session_row("7113-0", "a");
+    row.follows_chain = false;
+    row.host_token = Some("another-host".to_string());
+    let parked = crate::testutil::spawn_parked(home.home(), None, &["parked-claude"]);
+    let parked_pid = parked.0.id();
+    row.claude_pid = Some(parked_pid);
+    row.claude_proc_start = crate::testutil::proc_start_of(parked_pid);
+    crate::live_sessions::register(&row).expect("register the foreign row");
+    record(parked_pid);
+    let control = crate::usage::now_ms() - 2_000;
+    append_and_tail(&home, "conv-foreign", &[spend_cap_row_at(control)]);
+    scan_sessions(&config, &store, &status);
+    assert_eq!(
+        refusal_on("a").map(|r| r.at_ms),
+        Some(control),
+        "control: a foreign row whose pid no service runs places"
+    );
+
+    let (mut service, claude) = stand_in_service();
+    row.claude_pid = Some(claude);
+    row.claude_proc_start = crate::testutil::proc_start_of(claude);
+    crate::live_sessions::register(&row).expect("re-register the foreign row");
+    record(claude);
+    let under_the_service = crate::usage::now_ms() - 1_000;
+    append_and_tail(
+        &home,
+        "conv-foreign",
+        &[spend_cap_row_at(under_the_service)],
+    );
+    scan_sessions(&config, &store, &status);
+    drop(service.kill());
+    drop(service.wait());
+    assert_eq!(
+        refusal_on("a").map(|r| r.at_ms),
+        Some(under_the_service),
+        "a local process's service ancestry is not the foreign row's to read"
+    );
+}
+
+/// The same guard under an unreadable own token: the row cannot judge the
+/// recorded pid's host, so `owned_pids` yields nothing and its pid's local
+/// ancestry is never read either. The 429 places on the row's member.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unreadable_own_token_never_reads_a_local_pids_ancestry() {
+    let home = crate::testutil::HomeSandbox::new();
+    let config = session_config_models(&["a", "b"], &[], &[]);
+    let store = session_store(&[("a", 10.0), ("b", 10.0)]);
+    let status = all_fresh(&["a", "b"]);
+    let sessions = home.home().join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let (mut service, claude) = stand_in_service();
+    let mut row = session_row("7114-0", "a");
+    row.follows_chain = false;
+    row.host_token = Some("a-token-this-host-cannot-read".to_string());
+    row.claude_pid = Some(claude);
+    row.claude_proc_start = crate::testutil::proc_start_of(claude);
+    crate::live_sessions::register(&row).expect("register the row");
+    std::fs::write(
+        sessions.join(format!("{claude}.json")),
+        serde_json::json!({
+            "sessionId": "conv-unreadable-token",
+            "pid": claude,
+            "procStart": "1",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let under_the_service = crate::usage::now_ms() - 1_000;
+    append_and_tail(
+        &home,
+        "conv-unreadable-token",
+        &[spend_cap_row_at(under_the_service)],
+    );
+    let unreadable = crate::runtime::HostTokenUnreadableGuard::set();
+    scan_sessions(&config, &store, &status);
+    drop(unreadable);
+    drop(service.kill());
+    drop(service.wait());
+    assert_eq!(
+        refusal_on("a").map(|r| r.at_ms),
+        Some(under_the_service),
+        "an unreadable own token reads no local pid's ancestry"
     );
 }
 
@@ -43867,5 +44072,94 @@ fn a_provider_members_dead_set_judgment_ignores_the_oauth_legs_landing() {
         names,
         vec![crate::profile::ProfileName::from("zai")],
         "an OAuth body's landing mark must not lift a provider member's dead-set judgment"
+    );
+}
+
+/// A foreign-token row whose marker reads held here never reads a local
+/// process's service ancestry through its recorded pid: the 429 places on the
+/// row's member even when a local process under Claude Code's service holds
+/// that pid number.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_marker_held_foreign_rows_pid_under_the_service_never_refuses_the_row_join() {
+    let home = crate::testutil::HomeSandbox::new();
+    let config = session_config_models(&["a", "b"], &[], &[]);
+    let store = session_store(&[("a", 10.0), ("b", 10.0)]);
+    let status = all_fresh(&["a", "b"]);
+    let sessions = home.home().join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let mut row = session_row("7913-0", "a");
+    row.follows_chain = false;
+    row.host_token = Some("another-host".to_string());
+    let (mut service, claude) = stand_in_service();
+    row.claude_pid = Some(claude);
+    row.claude_proc_start = crate::testutil::proc_start_of(claude);
+    crate::live_sessions::register(&row).expect("register the foreign row");
+    let _marker = crate::runtime::hold_session_row_marker(
+        &crate::profile::ProfileName::from("a"),
+        false,
+        "7913-0",
+    )
+    .expect("hold the foreign session's marker");
+    std::fs::write(
+        sessions.join(format!("{claude}.json")),
+        serde_json::json!({ "sessionId": "conv-foreign-held", "pid": claude, "procStart": "1" })
+            .to_string(),
+    )
+    .unwrap();
+    let under_the_service = crate::usage::now_ms() - 1_000;
+    append_and_tail(
+        &home,
+        "conv-foreign-held",
+        &[spend_cap_row_at(under_the_service)],
+    );
+    scan_sessions(&config, &store, &status);
+    drop(service.kill());
+    drop(service.wait());
+    assert_eq!(
+        refusal_on("a").map(|r| r.at_ms),
+        Some(under_the_service),
+        "a local process's service ancestry is not a marker-held foreign row's to read"
+    );
+}
+
+/// The control for the test above: the same marker-held foreign row whose pid
+/// no service runs places its 429, so only the ancestry tells the two apart.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_marker_held_foreign_rows_plain_pid_places_its_refusal() {
+    let home = crate::testutil::HomeSandbox::new();
+    let config = session_config_models(&["a", "b"], &[], &[]);
+    let store = session_store(&[("a", 10.0), ("b", 10.0)]);
+    let status = all_fresh(&["a", "b"]);
+    let sessions = home.home().join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let mut row = session_row("7914-0", "a");
+    row.follows_chain = false;
+    row.host_token = Some("another-host".to_string());
+    let parked = crate::testutil::spawn_parked(home.home(), None, &["parked-claude"]);
+    let parked_pid = parked.0.id();
+    row.claude_pid = Some(parked_pid);
+    row.claude_proc_start = crate::testutil::proc_start_of(parked_pid);
+    crate::live_sessions::register(&row).expect("register the foreign row");
+    let _marker = crate::runtime::hold_session_row_marker(
+        &crate::profile::ProfileName::from("a"),
+        false,
+        "7914-0",
+    )
+    .expect("hold the foreign session's marker");
+    std::fs::write(
+        sessions.join(format!("{parked_pid}.json")),
+        serde_json::json!({ "sessionId": "conv-foreign-ctl", "pid": parked_pid, "procStart": "1" })
+            .to_string(),
+    )
+    .unwrap();
+    let control = crate::usage::now_ms() - 2_000;
+    append_and_tail(&home, "conv-foreign-ctl", &[spend_cap_row_at(control)]);
+    scan_sessions(&config, &store, &status);
+    assert_eq!(
+        refusal_on("a").map(|r| r.at_ms),
+        Some(control),
+        "a marker-held foreign row whose pid no service runs places"
     );
 }

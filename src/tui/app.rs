@@ -6885,7 +6885,8 @@ pub(crate) struct App {
     /// The members a handed-off chain row keeps live, derived from the same
     /// per-tick `job_trees` snapshot (one registry read, never one per frame),
     /// so a Setup-detail frame pays a set lookup instead of a registry walk.
-    pub(crate) handed_off: HashSet<String>,
+    /// `None` when the registry did not read whole, which reads live.
+    pub(crate) handed_off: Option<HashSet<String>>,
     /// The last tps snapshot read off the producer's cache, `None` when the
     /// cache is absent. Seeded in [`App::new`] beside `live_sessions`, so the
     /// header's `[ — tok/s ]` and the other no-reading forms render from the
@@ -27383,7 +27384,7 @@ fn disarm_armed_action(app: &mut App) {
 /// [`run_config_row`] re-checks the live store before it acts.
 pub(crate) fn disable_row_gated(app: &App, name: &ProfileName) -> bool {
     let active = app.config().is_active(name);
-    active || crate::runtime::has_live_session_in(name, &app.job_trees, &app.handed_off)
+    active || crate::runtime::has_live_session_in(name, &app.job_trees, app.handed_off.as_ref())
 }
 
 /// Whether the Setup `Login` row on `name` refuses its `↵`: a proxy account,

@@ -2599,9 +2599,10 @@ fn auto_start_should_kick(
 /// refuses to move it (or the reverse).
 fn row_follows_chain_live(row: &crate::live_sessions::LiveSession) -> bool {
     row.follows_chain && !row.isolated && {
-        // `gc_stale_runtimes` reaps rows at daemon STARTUP, not per tick,
-        // so a SIGKILLed session's row outlives the whole daemon run.
-        row.marker_is_held()
+        // `gc_stale_runtimes` reaps rows at daemon STARTUP, not per tick, so a
+        // SIGKILLed session's row outlives the whole daemon run — and while the
+        // child it recorded still runs, the session does too.
+        row.session_is_live()
     }
 }
 
@@ -6911,12 +6912,7 @@ fn row_placement(
     claimant: u32,
     ts: u64,
 ) -> Option<ProfileName> {
-    if runs_on_own_login(
-        [claimant]
-            .into_iter()
-            .chain(row.claude_pid)
-            .chain([row.pid]),
-    ) {
+    if runs_on_own_login([claimant].into_iter().chain(row.owned_pids())) {
         return None;
     }
     row_member_at(row, ts)
@@ -6926,10 +6922,14 @@ fn row_placement(
 /// before it read off a live claimant, asked of the row's own processes. Its
 /// `claude`, else the launcher it inherited from, must run on no login of its
 /// own ([`runs_on_own_login`]), and its `claude` must not run under Claude
-/// Code's background service.
+/// Code's background service. Only a pid the row owns here has its ancestry
+/// read: a foreign row's recorded pid number may name any local process.
 fn row_join_admits(row: &crate::live_sessions::LiveSession) -> bool {
-    !runs_on_own_login(row.claude_pid.into_iter().chain([row.pid]))
-        && !row.claude_pid.is_some_and(descends_from_claude_service)
+    let owned: Vec<u32> = row.owned_pids().collect();
+    !runs_on_own_login(owned.iter().copied())
+        && !row
+            .claude_pid
+            .is_some_and(|pid| owned.contains(&pid) && descends_from_claude_service(pid))
 }
 
 /// Whether the claimant process `pid` runs on a login of its own: a bare
@@ -7086,16 +7086,17 @@ impl<'a> CreditAttribution<'a> {
         }
     }
 
-    /// The rows whose session still runs, each probed by its marker as GC
-    /// probes it, a background row's in the account's `sessions-bg/`: a
-    /// SIGKILLed session or a daemon gone without teardown leaves its row
-    /// behind until the next GC, and its pids may come back as other processes,
-    /// so a dead row places nothing.
+    /// The rows whose session still runs, each probed as GC probes it — its
+    /// marker, or the Claude Code child a launcher killed without teardown left
+    /// running, a background row's in the account's `sessions-bg/`: a SIGKILLed
+    /// session or a daemon gone without teardown leaves its row behind until
+    /// the next GC, and its pids may come back as other processes, so a dead
+    /// row places nothing.
     fn rows(&mut self) -> &[crate::live_sessions::LiveSession] {
         self.rows.get_or_insert_with(|| {
             crate::live_sessions::list()
                 .into_iter()
-                .filter(|row| row.marker_is_held())
+                .filter(crate::live_sessions::LiveSession::session_is_live)
                 .collect()
         })
     }
@@ -7104,7 +7105,7 @@ impl<'a> CreditAttribution<'a> {
         let mut holding = self
             .rows()
             .iter()
-            .filter(|row| row.pid == pid || row.claude_pid == Some(pid));
+            .filter(|row| row.owned_pids().any(|owned| owned == pid));
         match (holding.next(), holding.next()) {
             (None, _) => Holding::None,
             (Some(row), None) => Holding::One(Box::new(row.clone())),

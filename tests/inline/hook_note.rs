@@ -2506,6 +2506,8 @@ fn an_armed_session_silences_the_reader_before_any_read() {
         harness: crate::harness::Harness::Claude,
         pid: std::process::id(),
         claude_pid: None,
+        claude_proc_start: None,
+        host_token: None,
         launch_families: None,
         started_at: 0,
         cwd: None,

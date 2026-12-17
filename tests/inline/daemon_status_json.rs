@@ -1916,6 +1916,66 @@ fn the_codex_surface_is_additive_and_appended() {
     );
 }
 
+/// The status feed marks an account a dead launcher's running child
+/// still spends live — the row's marker is gone, and the recorded child is the
+/// session's only trace.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn status_marks_an_orphaned_sessions_account_live() {
+    let home = HomeSandbox::new();
+    let config = AppConfig {
+        state: AppState {
+            profiles: vec!["work".into()],
+            active_profile: Some("work".into()),
+            ..Default::default()
+        },
+        profiles: vec![crate::testutil::blank_profile(
+            &crate::profile::ProfileName::from("work"),
+        )],
+    };
+    let child = crate::testutil::spawn_parked(home.home(), None, &["parked-claude"]);
+    let row = crate::live_sessions::LiveSession {
+        session_id: "7113-0".to_string(),
+        start_profile: "work".to_string(),
+        harness: crate::harness::Harness::Claude,
+        pid: 9_999_999,
+        claude_pid: Some(child.0.id()),
+        claude_proc_start: crate::testutil::proc_start_of(child.0.id()),
+        host_token: None,
+        launch_families: None,
+        started_at: 1,
+        cwd: None,
+        isolated: false,
+        follows_chain: false,
+        intended_member: None,
+        chain_cursor: None,
+        credit_leave: false,
+        credit_leave_aware: false,
+        current_member: None,
+        last_swap_at: None,
+        launch_store: None,
+        boot_transport: None,
+        is_delegate: false,
+        background: false,
+        background_hold: false,
+        visited_members: vec![],
+    };
+    crate::live_sessions::register(&row).expect("register the row");
+
+    let entries = build_profile_entries(
+        &config,
+        config.state.refresh_interval_ms,
+        None,
+        false,
+        &crate::claude_jobs::job_trees(),
+    );
+    assert_eq!(entries.len(), 1, "one configured account");
+    assert!(
+        entries[0].has_live_session,
+        "the orphaned account reads live"
+    );
+}
+
 /// The codex `tier`: the plan a poll cached is authoritative, the id_token's
 /// `chatgpt_plan_type` claim stands in while no poll has answered (settled
 /// question 5), and no claim plus no cache stays `null`. `auth_status` reads

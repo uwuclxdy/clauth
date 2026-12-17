@@ -2889,6 +2889,8 @@ pub(crate) fn live_row(session_id: &str, profile: &str) -> crate::live_sessions:
         harness: crate::harness::Harness::Claude,
         pid: 4242,
         claude_pid: None,
+        claude_proc_start: None,
+        host_token: None,
         launch_families: None,
         started_at: 1_700_000_000_000,
         cwd: None,

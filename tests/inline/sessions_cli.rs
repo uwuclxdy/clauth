@@ -1257,6 +1257,8 @@ fn registry_row(sid: &str, profile: &str, harness: crate::harness::Harness) {
         harness,
         pid: 4242,
         claude_pid: None,
+        claude_proc_start: None,
+        host_token: None,
         launch_families: None,
         started_at: 0,
         cwd: None,
@@ -1387,6 +1389,8 @@ fn switch_refuses_a_background_session_row() {
             harness: crate::harness::Harness::Claude,
             pid: 4242,
             claude_pid: None,
+            claude_proc_start: None,
+            host_token: None,
             launch_families: None,
             started_at: 0,
             cwd: None,
@@ -1452,6 +1456,114 @@ fn switch_refuses_a_codex_session_row() {
     // so a written intent would stand as a silent no-op forever.
     assert!(
         crate::live_sessions::get("4242-0")
+            .expect("row")
+            .intended_member
+            .is_none(),
+        "a refused swap writes nothing"
+    );
+}
+
+/// A chain row whose tree a job still names is an orphan first —
+/// the switch refusal must name the missing launcher, never the daemon hold a
+/// running session cannot follow. The job keeps the hand-off bail a live
+/// alternative, so the copy's order is what decides.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn switching_a_dead_launchers_running_session_names_the_missing_launcher() {
+    let sb = HomeSandbox::new();
+    let tree =
+        crate::runtime::chain_session_tree(&crate::profile::ProfileName::from("work"), "4242-0")
+            .expect("the chain tree");
+    std::fs::create_dir_all(&tree).expect("mkdir the chain tree");
+    crate::testutil::write_claude_job(sb.home(), "orphan-job", &tree);
+    let row = crate::live_sessions::LiveSession {
+        session_id: "4242-0".to_string(),
+        start_profile: "work".to_string(),
+        harness: crate::harness::Harness::Claude,
+        pid: 4242,
+        claude_pid: None,
+        claude_proc_start: None,
+        host_token: None,
+        launch_families: None,
+        started_at: 0,
+        cwd: None,
+        isolated: false,
+        follows_chain: true,
+        intended_member: None,
+        chain_cursor: None,
+        credit_leave: false,
+        credit_leave_aware: false,
+        current_member: None,
+        last_swap_at: None,
+        launch_store: None,
+        boot_transport: None,
+        is_delegate: false,
+        background: false,
+        background_hold: false,
+        visited_members: vec![],
+    };
+    crate::live_sessions::register(&row).expect("register row");
+    let child = crate::testutil::spawn_parked(sb.home(), None, &["parked-claude"]);
+    crate::live_sessions::update_as_session("4242-0", |fields| {
+        fields.set_claude_pid(child.0.id());
+    })
+    .expect("record the child");
+
+    let err = run_switch("4242-0", "spare").expect_err("an orphan row must be refused");
+    assert_eq!(
+        err.to_string(),
+        "session '4242-0' is still running but no clauth launcher is left to move it\nits launcher exited, so the switch executor went with it; the session and its files stay until its Claude Code child exits"
+    );
+    assert!(
+        crate::live_sessions::get("4242-0")
+            .expect("row")
+            .intended_member
+            .is_none(),
+        "a refused swap writes nothing"
+    );
+}
+
+/// A row another host or pid namespace wrote cannot be moved from this
+/// host — its launcher, live or not, sits there. The refusal names the other
+/// machine, never the missing-launcher copy a local orphan gets.
+#[test]
+fn switching_a_foreign_rows_session_names_the_other_machine() {
+    let _sb = HomeSandbox::new();
+    let row = crate::live_sessions::LiveSession {
+        session_id: "4243-0".to_string(),
+        start_profile: "work".to_string(),
+        harness: crate::harness::Harness::Claude,
+        pid: 4243,
+        claude_pid: None,
+        claude_proc_start: None,
+        host_token: Some("another-host".to_string()),
+        launch_families: None,
+        started_at: 0,
+        cwd: None,
+        isolated: false,
+        follows_chain: false,
+        intended_member: None,
+        chain_cursor: None,
+        credit_leave: false,
+        credit_leave_aware: false,
+        current_member: None,
+        last_swap_at: None,
+        launch_store: None,
+        boot_transport: None,
+        is_delegate: false,
+        background: false,
+        background_hold: false,
+        visited_members: vec![],
+    };
+    crate::live_sessions::register(&row).expect("register row");
+
+    let err = run_switch("4243-0", "spare").expect_err("a foreign row must be refused");
+    assert_eq!(
+        err.to_string(),
+        "session '4243-0' was started on another machine or container; switch it from there"
+    );
+    assert!(
+        crate::live_sessions::get("4243-0")
             .expect("row")
             .intended_member
             .is_none(),
@@ -1774,6 +1886,8 @@ fn live_fixture_row(sid: &str, profile: &str, ago_secs: u64) -> crate::live_sess
         harness: crate::harness::Harness::Claude,
         pid: 4242,
         claude_pid: None,
+        claude_proc_start: None,
+        host_token: None,
         launch_families: None,
         started_at: (LIVE_NOW_SECS - ago_secs) * 1000,
         cwd: None,
@@ -2628,6 +2742,22 @@ fn a_running_claude_no_row_names_counts_as_plain() {
     row.claude_pid = Some(me);
     let _held = register_live(&row, "cld1");
     assert_eq!(plain_claude_count(), 0);
+}
+
+/// A foreign row's recorded pid equal to a local running `claude` never names
+/// its record: that child cannot be probed here, so the plain session stays
+/// plain.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_foreign_rows_recorded_pid_never_hides_a_local_plain_claude() {
+    let sb = HomeSandbox::new();
+    seed_own_running_record(&sb, "eeeeeeee-5555-4555-8555-eeeeeeeeeeee");
+    let mut row = live_fixture_row("931-0", "cld1", 30);
+    row.claude_pid = Some(std::process::id());
+    row.claude_proc_start = crate::testutil::proc_start_of(std::process::id());
+    row.host_token = Some("another-host".to_string());
+    crate::live_sessions::register(&row).expect("register row");
+    assert_eq!(plain_claude_count(), 1);
 }
 
 /// Writes a record for this running process under the global

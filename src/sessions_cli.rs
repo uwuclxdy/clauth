@@ -454,8 +454,30 @@ fn switch_row_checks(row: &crate::live_sessions::LiveSession) -> Result<()> {
         anyhow::bail!("session '{sid}' is a codex session; switch is claude-only");
     }
     // The shared liveness probe: a row whose flock is gone is a stale row
-    // awaiting GC, not a session to move.
+    // awaiting GC, not a session to move. A row whose recorded child still runs
+    // is not stale — but its launcher is, so nothing would execute a switch.
     if !row.marker_is_held() {
+        // A row another host or pid namespace wrote cannot be moved from
+        // here: its launcher, live or not, sits on that host. This bail comes
+        // BEFORE the orphan bail, whose copy names a missing launcher this
+        // row cannot prove missing.
+        if row.host_reads_local() == Some(false) {
+            anyhow::bail!(
+                "session '{sid}' was started on another machine or container; switch it from there"
+            );
+        }
+        // A row whose recorded child still runs is not stale — but its launcher
+        // is, so nothing would execute a switch. This bail comes BEFORE the
+        // hand-off bail: an orphan chain row whose tree a job still names is an
+        // orphan first, so the copy must name the missing launcher, never the
+        // daemon hold a running session cannot follow.
+        if row.claude_child_may_run() {
+            anyhow::bail!(
+                "session '{sid}' is still running but no clauth launcher is left to move it\n\
+                 its launcher exited, so the switch executor went with it; the session and \
+                 its files stay until its Claude Code child exits"
+            );
+        }
         // A handed-off chain session has no live marker (its launcher or a
         // previous daemon released it): it waits for the next daemon, not a
         // report that it stopped. The job still naming its tree is what says
@@ -807,7 +829,7 @@ fn plain_claude_count_of(live: &[crate::live_sessions::LiveSession]) -> usize {
     let holds = |pid: u32| {
         live.iter().any(|row| {
             row.harness == crate::harness::Harness::Claude
-                && (row.pid == pid || row.claude_pid == Some(pid))
+                && row.owned_pids().any(|owned| owned == pid)
         })
     };
     // A session of clauth's is held by a row through the record's own pid or

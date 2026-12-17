@@ -334,6 +334,8 @@ fn session_id_completion_offers_only_the_sids_switch_takes() {
             harness,
             pid: 4242,
             claude_pid: None,
+            claude_proc_start: None,
+            host_token: None,
             launch_families: None,
             // Newest first is what the listing yields, so only the completion's
             // own sort puts 4242-0 ahead of 7777-1.
