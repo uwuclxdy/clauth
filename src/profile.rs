@@ -1184,6 +1184,115 @@ pub(crate) struct ServeSettings {
     /// publishes in `status.json`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) public_address: Option<String>,
+    /// The upload store's limits. Read and never written: a save edits the
+    /// file in place, so a table the serializer omits stays as the user wrote
+    /// it, a value that did not count included.
+    #[serde(deserialize_with = "tolerant_uploads", skip_serializing)]
+    pub(crate) files: UploadSettings,
+}
+
+/// `[serve.files]` as it counts: each limit inside its range, whatever the file
+/// holds. Like [`AppOrigins`], a hand edit that does not count as written must
+/// not stop any clauth command, so it lands in `faults` for the API to log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UploadSettings {
+    /// The largest single upload, in MB of 1,048,576 bytes (1 to 200).
+    pub(crate) max_mb: u32,
+    /// How many uploaded files one prompt may name (1 to 50).
+    pub(crate) per_prompt: u32,
+    /// What the store holds at most, in MB, running uploads included (100 to
+    /// 10240).
+    pub(crate) store_mb: u32,
+    /// How long one upload may run (1 to 60).
+    pub(crate) upload_minutes: u32,
+    /// How long a stored file is kept (1 to 168).
+    pub(crate) keep_hours: u32,
+    /// Each value that did not count as written.
+    pub(crate) faults: Vec<UploadFault>,
+}
+
+/// One `[serve.files]` value that did not count as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UploadFault {
+    /// The key as the file spells it, its table included.
+    pub(crate) key: String,
+    /// The value as TOML text.
+    pub(crate) written: String,
+    /// Why it did not count, and what counts in its place.
+    pub(crate) reason: String,
+}
+
+impl Default for UploadSettings {
+    fn default() -> Self {
+        Self {
+            max_mb: 30,
+            per_prompt: 20,
+            store_mb: 1024,
+            upload_minutes: 10,
+            keep_hours: 24,
+            faults: Vec::new(),
+        }
+    }
+}
+
+/// One value under `[serve.files]`, `None` for a number past what TOML holds,
+/// which no [`toml::Value`] can carry. Reading one never fails.
+struct Written(Option<toml::Value>);
+
+impl<'de> Deserialize<'de> for Written {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self(toml::Value::deserialize(deserializer).ok()))
+    }
+}
+
+/// A whole number out of its range counts as the nearest allowed one; any other
+/// value counts as the default.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "serde's `deserialize_with` calls for a `Result`, and no value may be an error"
+)]
+fn tolerant_uploads<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<UploadSettings, D::Error> {
+    let mut settings = UploadSettings::default();
+    let Ok(mut table) = BTreeMap::<String, Written>::deserialize(deserializer) else {
+        settings.faults.push(UploadFault {
+            key: "[serve] files".to_string(),
+            written: "a value that is no table".to_string(),
+            reason: "every upload limit is at its default".to_string(),
+        });
+        return Ok(settings);
+    };
+    for (key, low, high, limit) in [
+        ("max_mb", 1, 200, &mut settings.max_mb),
+        ("per_prompt", 1, 50, &mut settings.per_prompt),
+        ("store_mb", 100, 10_240, &mut settings.store_mb),
+        ("upload_minutes", 1, 60, &mut settings.upload_minutes),
+        ("keep_hours", 1, 168, &mut settings.keep_hours),
+    ] {
+        let Some(Written(value)) = table.remove(key) else {
+            continue;
+        };
+        let reason = if let Some(toml::Value::Integer(number)) = value {
+            let nearest = number.clamp(i64::from(low), i64::from(high));
+            *limit = u32::try_from(nearest).unwrap_or(high);
+            if nearest == number {
+                continue;
+            }
+            format!("it is outside {low} to {high}, so {nearest} counts")
+        } else {
+            format!("it is not a whole number, so the default {limit} counts")
+        };
+        settings.faults.push(UploadFault {
+            key: format!("[serve.files] {key}"),
+            written: value.map_or_else(
+                || "a number too large for TOML".to_string(),
+                |value| value.to_string(),
+            ),
+            reason,
+        });
+    }
+    Ok(settings)
 }
 
 /// `[serve] app_origins` as the file holds it. A hand edit of the wrong type
@@ -3156,6 +3265,20 @@ pub(crate) fn prune_usage_history(name: &ProfileName) {
 pub(crate) fn open_append_600(path: &Path) -> std::io::Result<std::fs::File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+/// Create the file `path` for writing at mode 0o600 from its first byte on
+/// Unix, an error when anything is there already: for a file under `~/.clauth`
+/// too large to hold in memory for [`atomic_write_600`].
+pub(crate) fn create_new_600(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

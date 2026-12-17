@@ -129,6 +129,13 @@ ring = "0.17.14"
 # unicode half-block renderer used here is unconditional. No dependencies of
 # its own with those off.
 qrcode = { version = "0.14.1", default-features = false }
+# What is free on the disk under the upload store, which std cannot say. Already
+# in the lock graph via agentgear; its default features are file locks.
+fs4 = { version = "1.1.0", default-features = false }
+# An uploaded file's name is composed (NFC) before it is bounded and stored, so
+# one name typed on two systems is one name. Nothing else in the tree composes;
+# its one dependency, `tinyvec`, is new too.
+unicode-normalization = "0.1.25"
 
 [build-dependencies]
 # The version guard `build.rs` runs: fails the build when `plugins/.claude-plugin/

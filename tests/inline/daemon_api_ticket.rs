@@ -166,6 +166,7 @@ fn request(method: &str, path: &str, bearer: Option<&str>, origin: SoloHeader) -
         authorization_seen: bearer.is_some(),
         if_none_match: None,
         body: Vec::new(),
+        unread: None,
         keep_alive: true,
         ws: WsHeaders::default(),
         cross_origin: CrossOrigin {

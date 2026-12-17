@@ -12235,6 +12235,49 @@ fn the_daemon_start_runs_the_update_spawn() {
     drop(stub.finish());
 }
 
+/// A daemon with no listener still deletes uploaded files past their time, so
+/// turning `--listen` off leaves none behind for good.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_daemon_without_a_listener_sweeps_the_uploaded_files() {
+    let _home = HomeSandbox::new();
+    let child_home = tempfile::tempdir().expect("child home");
+    let scratch = tempfile::tempdir().expect("test scratch");
+    let upload = |id: &str, age: std::time::Duration| {
+        let dir = child_home.path().join(".clauth").join("files").join(id);
+        crate::profile::mkdir_700(&dir).expect("the upload's directory");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "x").expect("the uploaded file");
+        crate::testutil::set_mtime(&file, std::time::SystemTime::now() - age);
+        dir
+    };
+    let hour = std::time::Duration::from_secs(3_600);
+    let expired = upload("0123456789abcdef0123456789abcdef", 25 * hour);
+    let kept = upload("fedcba9876543210fedcba9876543210", 23 * hour);
+    let stub = crate::testutil::TokenStub::new(scratch.path().join("answered"));
+    let log_path = scratch.path().join("daemon.log");
+    let stderr = crate::profile::open_append_600(&log_path).expect("daemon log");
+    let child = crate::testutil::Owned(
+        crate::testutil::serve_stop_child_command(child_home.path(), &stub.base, stderr)
+            .spawn()
+            .expect("spawn the serve child"),
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while expired.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the daemon never swept the store; its log: {}",
+            std::fs::read_to_string(&log_path).unwrap_or_default()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(kept.join("a.txt").exists(), "a file inside its time stays");
+    drop(child);
+    stub.release();
+    drop(stub.finish());
+}
+
 /// The real [`serve`] waits out the scheduler's token spend before dying of the
 /// SIGTERM a stop sent: a child holding an in-flight refresh gets SIGTERM, the
 /// drain refuses new spends and waits (bounded by `SPEND_DRAIN_BOUND`) for the

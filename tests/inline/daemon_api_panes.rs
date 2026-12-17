@@ -61,6 +61,7 @@ fn call(ctx: &ApiContext, method: &str, path: &str) -> Response {
             authorization_seen: true,
             if_none_match: None,
             body: Vec::new(),
+            unread: None,
             keep_alive: true,
             ws: Default::default(),
             cross_origin: Default::default(),

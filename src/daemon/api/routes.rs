@@ -36,6 +36,7 @@ use super::devices::{self, Device, Tier};
 use super::events::__path_events;
 use super::events::HerdrSeam;
 use super::events::events as events_handler;
+use super::files;
 use super::gateway;
 pub(crate) use super::http::ErrorBody;
 use super::http::{Request, Response, SoloHeader, flatten_control_chars, sanitize_for_log};
@@ -304,6 +305,12 @@ pub(crate) static ROUTES: &[Route] = &[
         handler: agents::stop,
     },
     Route {
+        method: "POST",
+        path: files::FILES_PATH,
+        access: Access::Control,
+        handler: files::upload,
+    },
+    Route {
         method: "GET",
         path: "/gateway",
         access: Access::View,
@@ -461,6 +468,8 @@ pub(crate) struct ApiContext {
     pub(crate) origins_failed_noted: AtomicBool,
     /// The live terminal tickets. Memory only, so a restart empties the table.
     pub(crate) tickets: super::ticket::Tickets,
+    /// The uploaded files, shared with the daemon's sweep of them.
+    pub(crate) uploads: Arc<files::Store>,
 }
 
 impl ApiContext {
@@ -497,6 +506,7 @@ impl ApiContext {
             last_origins: RankedMutex::new(None),
             origins_failed_noted: AtomicBool::new(false),
             tickets: super::ticket::Tickets::new(Box::new(super::ticket::Stamp::now)),
+            uploads: Arc::new(files::Store::default()),
         })
     }
 
@@ -1410,7 +1420,7 @@ fn pair(_: &ApiContext, req: &Request, caller: &Caller<'_>) -> Response {
 /// endpoint cannot ship undocumented.
 #[derive(utoipa::OpenApi)]
 #[openapi(
-    paths(health, status, events, switch, chain::order, chain::threshold, chain::wrap_off, pair, openapi_document, panes::panes, sessions::sessions, sessions::session_history, create::create, agent::prompt, agent::keys, ticket::mint, agent::session_prompt, agent::session_interrupt, agent::session_answer, agents::agents, agents::stop, gateway::gateway, proxies::proxies, push::key, push::subscribe, push::unsubscribe),
+    paths(health, status, events, switch, chain::order, chain::threshold, chain::wrap_off, pair, openapi_document, panes::panes, sessions::sessions, sessions::session_history, create::create, agent::prompt, agent::keys, ticket::mint, agent::session_prompt, agent::session_interrupt, agent::session_answer, agents::agents, agents::stop, files::upload, gateway::gateway, proxies::proxies, push::key, push::subscribe, push::unsubscribe),
     components(schemas(create::BackgroundSessionCreated)),
     modifiers(&BearerScheme, &SessionsCreateOneOf)
 )]

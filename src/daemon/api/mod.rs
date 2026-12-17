@@ -35,6 +35,7 @@ pub(crate) mod chain;
 pub(crate) mod create;
 pub(crate) mod devices;
 mod events;
+pub(crate) mod files;
 pub(crate) mod gateway;
 pub(crate) mod http;
 pub(crate) mod pairing;
@@ -155,6 +156,9 @@ pub(crate) struct Limits {
     /// How long a connection may live in total, idle time included. Must be
     /// well above a client's polling interval or the connection is never
     /// actually reused; must stay finite so no client holds a slot forever.
+    /// A paired device's file upload alone runs past it: for at most
+    /// `[serve.files] upload_minutes`, and one `io_timeout` more to take in
+    /// what an upload that ran out of time still sends.
     pub(crate) lifetime: Duration,
     /// Requests served on one connection before it is closed. Bounds how long
     /// one client can hold a slot no matter how politely it behaves.
@@ -404,6 +408,9 @@ pub(crate) fn serve_prepared(
         }
     };
 
+    // Before the first request, so an upload is weighed against what a daemon
+    // before this one left on disk.
+    ctx.uploads.sweep(std::time::SystemTime::now());
     let accept_ctx = Arc::clone(&ctx);
     let spawned = std::thread::Builder::new()
         .name("clauth-api-accept".into())
@@ -466,6 +473,60 @@ fn is_client_stream_close(is_stream: bool, e: &std::io::Error) -> bool {
                 | std::io::ErrorKind::ConnectionReset
                 | std::io::ErrorKind::ConnectionAborted
         )
+}
+
+/// The socket under a TLS session for as long as an upload's body is read. A
+/// TLS read asks the socket until a whole record is in, so a peer trickling one
+/// record could hold a single read for hours: the deadline has to hold here,
+/// below the session.
+struct BoundedSocket<'a> {
+    socket: &'a TcpStream,
+    io_timeout: Duration,
+    deadline: std::time::Instant,
+}
+
+impl std::io::Read for BoundedSocket<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self
+            .deadline
+            .saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        if left < self.io_timeout {
+            // Best effort: on a failure the longer timeout set before stands.
+            drop(self.socket.set_read_timeout(Some(left)));
+        }
+        self.socket.read(buf)
+    }
+}
+
+impl std::io::Write for BoundedSocket<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.socket.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.socket.flush()
+    }
+}
+
+/// Run `read` over the connection's plaintext, each read of the socket bounded
+/// by `limits.io_timeout` and all of them by `deadline`.
+fn with_body_stream<T>(
+    tls: &mut rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
+    limits: Limits,
+    deadline: std::time::Instant,
+    read: impl FnOnce(&mut dyn std::io::Read) -> T,
+) -> T {
+    let mut socket = BoundedSocket {
+        socket: &tls.sock,
+        io_timeout: limits.io_timeout,
+        deadline,
+    };
+    let done = read(&mut rustls::Stream::new(&mut tls.conn, &mut socket));
+    drop(tls.sock.set_read_timeout(Some(limits.io_timeout)));
+    done
 }
 
 /// One connection: handshake, then requests until the client stops asking, the
@@ -536,6 +597,7 @@ fn serve_connection(
             }
         };
 
+        let arrived = std::time::Instant::now();
         served = served.saturating_add(1);
         let summary = http::request_summary(&request.method, &request.path);
         // Judged here, ahead of authentication and of any route lookup: a
@@ -592,6 +654,28 @@ fn serve_connection(
         } else {
             handled.response
         };
+        // An upload from a paired device gets its own time, counted from its
+        // head, for its body and for what is read past a refusal alike. From
+        // anyone else not one more byte is read.
+        let mut upload = request
+            .unread
+            .take()
+            .filter(|_| handled.device.is_some())
+            .map(|body| (body, arrived + ctx.uploads.upload_time()));
+        let mut upload_field = String::new();
+        if let Some((body, deadline)) = &mut upload {
+            let size = body.declared();
+            upload_field =
+                size.map_or_else(|| " size=-".to_string(), |size| format!(" size={size}"));
+            if let Some(intake) = response.intake.take() {
+                let note;
+                (response, note) =
+                    with_body_stream(reader.stream_mut(), limits, *deadline, |stream| {
+                        intake.receive(body, stream)
+                    });
+                upload_field.push_str(&note);
+            }
+        }
         response.cors = cors;
 
         // Both sides have to agree, and the budget is ours alone to enforce.
@@ -614,20 +698,27 @@ fn serve_connection(
         // capped the hold; now the budget would. A real client presents its
         // token, and a pairing that succeeds may carry on, so this costs
         // nothing legitimate.
+        //
+        // An upload answered before its body was in closes too: what is left
+        // of the body stands where the next request would.
         let earned = !response.cors.is_preflight()
             && ((handled.device.is_some() && response.status != 401)
                 || (200..300).contains(&response.status));
+        let at_next_request = upload.as_ref().is_none_or(|(body, _)| body.is_spent());
         let remaining = expires.saturating_duration_since(std::time::Instant::now());
-        let disposition =
-            if request.keep_alive && earned && served < limits.max_requests && !remaining.is_zero()
-            {
-                http::Disposition::KeepAlive {
-                    timeout_secs: remaining.as_secs(),
-                    max_requests: limits.max_requests - served,
-                }
-            } else {
-                http::Disposition::Close
-            };
+        let disposition = if request.keep_alive
+            && earned
+            && at_next_request
+            && served < limits.max_requests
+            && !remaining.is_zero()
+        {
+            http::Disposition::KeepAlive {
+                timeout_secs: remaining.as_secs(),
+                max_requests: limits.max_requests - served,
+            }
+        } else {
+            http::Disposition::Close
+        };
         // A stream is the rest of the connection by definition, so it always
         // closes once the writer returns, whatever the request asked for.
         let is_stream = response.stream.is_some();
@@ -642,18 +733,27 @@ fn serve_connection(
             .as_deref()
             .map_or_else(|| "-".to_string(), http::sanitize_for_log);
         logline!(
-            "clauth api: {peer} {device} {summary} -> {}{origin_field}",
+            "clauth api: {peer} {device} {summary} -> {}{origin_field}{upload_field}",
             response.status
         );
         if let Err(e) = http::write_response(reader.stream_mut(), response, &disposition, expires) {
             if is_client_stream_close(is_stream, &e) {
                 logline!("clauth api: {peer}: stream closed by the client");
-            } else {
+            } else if at_next_request {
+                // A client that left mid-upload is in that upload's own line.
                 logline!("clauth api: {peer}: failed to write the response: {e}");
             }
             break;
         }
         if matches!(disposition, http::Disposition::Close) {
+            // A socket closed with bytes unread resets the connection, and a
+            // client still sending would lose the answer just written.
+            if let Some((body, deadline)) = &mut upload {
+                let until = (*deadline).max(std::time::Instant::now() + limits.io_timeout);
+                with_body_stream(reader.stream_mut(), limits, until, |stream| {
+                    body.discard(stream);
+                });
+            }
             break;
         }
         // Established: the idle wait for the next request runs to the

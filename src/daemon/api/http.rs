@@ -18,6 +18,12 @@
 //! Together those remove the ambiguity request smuggling is built on: there is
 //! never a second reading of where one message ends and the next begins.
 //!
+//! A body is buffered whole, capped, before its request is handed on. The file
+//! upload's is the exception: it leaves here unread ([`UnreadBody`]), so the
+//! head alone decides whether a byte of it is kept, and a chunked one is refused
+//! by its route. A connection whose upload was not read to its end is never
+//! reused.
+//!
 //! Pipelined requests are served strictly in order, one at a time, so responses
 //! cannot be reordered relative to the requests that produced them.
 
@@ -26,8 +32,8 @@ use std::time::Instant;
 
 /// Cap on the request line plus headers. A real request here is ~200 bytes.
 const MAX_HEAD_BYTES: usize = 8 * 1024;
-/// Cap on the body. The API's bodies are one short field each:
-/// `{"profile":"<name>"}` and `{"code":"<code>"}`.
+/// Cap on a buffered body, checked before authentication. These bodies are a
+/// few short JSON fields each; the file upload's is never buffered.
 const MAX_BODY_BYTES: usize = 64 * 1024;
 /// Headers we are willing to parse before calling the request malformed.
 const MAX_HEADERS: usize = 32;
@@ -48,7 +54,10 @@ pub(crate) struct Request {
     /// done identically on both sides to be worth doing; the status routes —
     /// plain and `?all` — answer conditionally off it.
     pub(crate) if_none_match: Option<String>,
+    /// The whole body; empty on a request whose body is [`unread`](Self::unread).
     pub(crate) body: Vec<u8>,
+    /// `Some` exactly on a file upload, whose body is still on the wire.
+    pub(crate) unread: Option<UnreadBody>,
     /// Whether the client is willing to reuse this connection: HTTP/1.1 unless
     /// it said `Connection: close`, HTTP/1.0 only if it asked for keep-alive.
     /// The server may still decide to close anyway.
@@ -61,6 +70,73 @@ pub(crate) struct Request {
     pub(crate) cross_origin: CrossOrigin,
     /// The `Content-Type` header. Only the pairing redemption reads it.
     pub(crate) content_type: SoloHeader,
+}
+
+/// A body the reader left on the wire: its declared length, and the part of it
+/// that arrived with the head.
+pub(crate) struct UnreadBody {
+    ahead: std::io::Cursor<Vec<u8>>,
+    /// What the client declared, `None` when it declared no length.
+    declared: Option<u64>,
+    /// How much of the body [`read`](Self::read) has handed out.
+    taken: u64,
+}
+
+impl UnreadBody {
+    pub(crate) fn new(ahead: Vec<u8>, declared: Option<u64>) -> Self {
+        Self {
+            ahead: std::io::Cursor::new(ahead),
+            declared,
+            taken: 0,
+        }
+    }
+
+    pub(crate) fn declared(&self) -> Option<u64> {
+        self.declared
+    }
+
+    pub(crate) fn taken(&self) -> u64 {
+        self.taken
+    }
+
+    /// Whether the connection stands at the start of the next request. Never
+    /// true of a body with no declared length: where it ends is unknown.
+    pub(crate) fn is_spent(&self) -> bool {
+        self.declared == Some(self.taken)
+    }
+
+    /// The next piece, off what arrived with the head first and `stream` after
+    /// it. Never reads past the declared length, so the next pipelined request
+    /// stays on the wire. `Ok(0)` is the end of the body, or a client that left
+    /// before it when [`is_spent`](Self::is_spent) is false.
+    pub(crate) fn read(&mut self, stream: &mut dyn Read, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self
+            .declared
+            .map_or(u64::MAX, |declared| declared.saturating_sub(self.taken));
+        let most = usize::try_from(left).map_or(buf.len(), |left| left.min(buf.len()));
+        let buf = &mut buf[..most];
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let n = match self.ahead.read(buf)? {
+            0 => loop {
+                match stream.read(buf) {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    read => break read?,
+                }
+            },
+            n => n,
+        };
+        self.taken = self.taken.saturating_add(n as u64);
+        Ok(n)
+    }
+
+    /// Read what is left and keep none of it, until the body ends or `stream`
+    /// does, a timeout included.
+    pub(crate) fn discard(&mut self, stream: &mut dyn Read) {
+        let mut piece = vec![0u8; 64 * 1024];
+        while self.read(stream, &mut piece).is_ok_and(|n| n > 0) {}
+    }
 }
 
 /// The WebSocket half of a [`Request`]. Defaults to "no upgrade asked for", so
@@ -121,8 +197,8 @@ pub(crate) enum Cors {
     Off,
     /// The list is non-empty and the request's `Origin` is absent or unlisted.
     VaryOnly,
-    Allow(String),
-    Preflight(String),
+    Allow(Box<str>),
+    Preflight(Box<str>),
 }
 
 impl Cors {
@@ -138,7 +214,7 @@ impl Cors {
         listed
             .iter()
             .find(|entry| entry.as_str() == origin.as_str())
-            .map_or(Self::VaryOnly, |entry| Self::Allow(entry.clone()))
+            .map_or(Self::VaryOnly, |entry| Self::Allow(entry.as_str().into()))
     }
 
     /// The `Allow` of an `OPTIONS` asking a method is a preflight. Anything
@@ -377,6 +453,9 @@ impl<S: Read> RequestReader<S> {
     /// read that completed it: reads only happen while something is still
     /// missing, so a pipelining client cannot make the server buffer without
     /// limit by sending faster than it is served.
+    ///
+    /// A file upload's body is left unread, whatever length it declares: the
+    /// caller takes it off [`Request::unread`], or closes the connection.
     pub(crate) fn next_request(&mut self) -> Result<Option<Request>, RequestError> {
         // Phase 1: a complete head. Whatever a pipelining client sent ahead is
         // already in `buf`, so this often needs no read at all.
@@ -425,7 +504,9 @@ impl<S: Read> RequestReader<S> {
             Some(0) => false,
             _ => return Err(RequestError::Malformed),
         };
+        let is_upload = super::files::takes_body(&method, &path);
 
+        let mut chunked = false;
         let mut bearer = None;
         let mut authorization_seen = false;
         let mut if_none_match = None;
@@ -440,8 +521,13 @@ impl<S: Read> RequestReader<S> {
                 // Refused rather than implemented. With persistent connections
                 // this is the load-bearing half of the framing rule: allowing
                 // both chunked and Content-Length is what lets two parties
-                // disagree about where a message ends.
-                return Err(RequestError::Unsupported);
+                // disagree about where a message ends. An upload counts as one
+                // that declared no length instead, a Content-Length beside it
+                // ignored: its route refuses it, and the connection ends there.
+                if !is_upload {
+                    return Err(RequestError::Unsupported);
+                }
+                chunked = true;
             }
             if header.name.eq_ignore_ascii_case("content-length") {
                 let value = parse_content_length(header.value).ok_or(RequestError::Malformed)?;
@@ -520,17 +606,30 @@ impl<S: Read> RequestReader<S> {
         }
 
         // Phase 3: the body, exactly Content-Length bytes. Anything past it is
-        // the next pipelined request and stays buffered.
-        let want = content_length.unwrap_or(0);
-        if want > MAX_BODY_BYTES {
-            return Err(RequestError::BodyTooLarge);
-        }
-        let end = head_len.saturating_add(want);
-        while self.buf.len() < end {
-            self.fill(true)?;
-        }
-        let body = self.buf[head_len..end].to_vec();
-        self.buf.drain(..end);
+        // the next pipelined request and stays buffered. An upload takes what
+        // arrived with its head, and no read happens for the rest here.
+        let (body, unread) = if is_upload {
+            let declared = content_length.filter(|_| !chunked);
+            let end = declared
+                .map_or(usize::MAX, |length| head_len.saturating_add(length))
+                .min(self.buf.len());
+            let ahead = self.buf[head_len..end].to_vec();
+            self.buf.drain(..end);
+            let declared = declared.map(|length| length as u64);
+            (Vec::new(), Some(UnreadBody::new(ahead, declared)))
+        } else {
+            let want = content_length.unwrap_or(0);
+            if want > MAX_BODY_BYTES {
+                return Err(RequestError::BodyTooLarge);
+            }
+            let end = head_len.saturating_add(want);
+            while self.buf.len() < end {
+                self.fill(true)?;
+            }
+            let body = self.buf[head_len..end].to_vec();
+            self.buf.drain(..end);
+            (body, None)
+        };
 
         Ok(Some(Request {
             method,
@@ -540,6 +639,7 @@ impl<S: Read> RequestReader<S> {
             authorization_seen,
             if_none_match,
             body,
+            unread,
             // HTTP/1.1 persists by default; HTTP/1.0 does not unless asked.
             keep_alive: !close_requested && (http_11 || keep_alive_requested),
             ws,
@@ -613,6 +713,10 @@ pub(crate) struct Response {
     /// `Some` exactly for a server-sent-events answer. The head is written with
     /// `content_type` and no `Content-Length`, then the closure runs.
     pub(crate) stream: Option<StreamWriter>,
+    /// `Some` exactly for an admitted file upload. The connection loop feeds it
+    /// the body and sends the answer it returns in place of this one. Boxed: the
+    /// many handlers returning a `Result<_, Response>` pay for its size.
+    pub(crate) intake: Option<Box<super::files::Intake>>,
     /// The `Content-Type` head this answer carries: `application/json` for every
     /// plain body, `text/event-stream` for a stream. `into_head` keeps it, so a
     /// `HEAD /events` still names the stream's type.
@@ -656,6 +760,7 @@ impl Response {
             status,
             body,
             stream: None,
+            intake: None,
             content_type: "application/json",
             challenge: false,
             etag: None,
@@ -674,14 +779,15 @@ impl Response {
     /// `304 Not Modified`: no body, and the tag repeated so a client that
     /// dropped its copy can re-arm from the response.
     pub(crate) fn not_modified(etag: String) -> Self {
+        Self::raw_json_tagged(304, Vec::new(), etag)
+    }
+
+    /// An admitted upload: no answer yet, since the connection loop has the
+    /// body to hand over first.
+    pub(crate) fn receiving(intake: super::files::Intake) -> Self {
         Self {
-            status: 304,
-            body: Vec::new(),
-            stream: None,
-            content_type: "application/json",
-            challenge: false,
-            etag: Some(etag),
-            cors: Cors::Off,
+            intake: Some(Box::new(intake)),
+            ..Self::raw_json(200, Vec::new())
         }
     }
 
@@ -689,13 +795,9 @@ impl Response {
     /// `Content-Length`: the body is the rest of the connection, close-delimited.
     pub(crate) fn stream(status: u16, content_type: &'static str, write: StreamWriter) -> Self {
         Self {
-            status,
-            body: Vec::new(),
             stream: Some(write),
             content_type,
-            challenge: false,
-            etag: None,
-            cors: Cors::Off,
+            ..Self::raw_json(status, Vec::new())
         }
     }
 
@@ -941,6 +1043,7 @@ fn reason_phrase(status: u16) -> &'static str {
         408 => "Request Timeout",
         405 => "Method Not Allowed",
         409 => "Conflict",
+        411 => "Length Required",
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",
         431 => "Request Header Fields Too Large",
@@ -948,6 +1051,7 @@ fn reason_phrase(status: u16) -> &'static str {
         502 => "Bad Gateway",
         503 => "Service Unavailable",
         504 => "Gateway Timeout",
+        507 => "Insufficient Storage",
         _ => "Unknown",
     }
 }

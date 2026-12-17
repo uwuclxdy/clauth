@@ -1981,7 +1981,7 @@ pub(crate) fn serve(
         // did nothing.
         logline!("clauth daemon: {NO_API_ENV}=1 is set; not serving the REST API on {addr}");
     }
-    if let Some(prepared) = prepared {
+    let uploads = if let Some(prepared) = prepared {
         let ctx = match api::serve_prepared(
             prepared,
             Arc::clone(&daemon.config),
@@ -2003,6 +2003,15 @@ pub(crate) fn serve(
             }
         };
         daemon.push = api::start_push(&ctx);
+        Arc::clone(&ctx.uploads)
+    } else {
+        // Swept without a listener too: one that ran before may have left files.
+        Arc::default()
+    };
+    // Detached: it lives as long as the process, and a delete cut short by the
+    // exit is finished by the next daemon's first sweep.
+    if let Err(e) = api::files::spawn_sweeper(uploads) {
+        logline!("clauth daemon: {e}; uploaded files are not deleted until the next start");
     }
 
     // After the listener, the last start step that can fail, so a start that

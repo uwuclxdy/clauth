@@ -1655,6 +1655,7 @@ fn health_status(ctx: &ApiContext, bearer: &str) -> u16 {
             authorization_seen: true,
             if_none_match: None,
             body: Vec::new(),
+            unread: None,
             keep_alive: false,
             ws: Default::default(),
             cross_origin: Default::default(),

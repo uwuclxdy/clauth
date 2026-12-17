@@ -5318,6 +5318,163 @@ fn a_default_serve_table_keeps_a_stray_key_in_place() {
     );
 }
 
+/// `[serve.files]` as it counts: each range's two ends as written, one past
+/// either end as that end, any other type as the default, every one of those
+/// with its fault. A key that does not count leaves the others alone.
+#[test]
+fn upload_limits_count_inside_their_ranges() {
+    let read = |files: &str| {
+        toml::from_str::<AppState>(&format!("profiles = []\n{files}\n"))
+            .expect("no value stops the file reading")
+            .serve
+            .files
+    };
+    let limits = |settings: &crate::profile::UploadSettings| {
+        [
+            settings.max_mb,
+            settings.per_prompt,
+            settings.store_mb,
+            settings.upload_minutes,
+            settings.keep_hours,
+        ]
+    };
+    let defaults = [30, 20, 1024, 10, 24];
+    for absent in ["", "[serve]", "[serve.files]", "[serve.files]\nfuture = 1"] {
+        assert_eq!(read(absent).faults, [], "{absent}");
+        assert_eq!(limits(&read(absent)), defaults, "{absent}");
+    }
+
+    let keys = [
+        "max_mb",
+        "per_prompt",
+        "store_mb",
+        "upload_minutes",
+        "keep_hours",
+    ];
+    for (at, (low, high)) in [(1, 200), (1, 50), (100, 10_240), (1, 60), (1, 168)]
+        .into_iter()
+        .enumerate()
+    {
+        let key = keys[at];
+        let with = |counts: u32| {
+            let mut want = defaults;
+            want[at] = counts;
+            want
+        };
+        for counts in [low, low + 1, high] {
+            let settings = read(&format!("[serve.files]\n{key} = {counts}"));
+            assert_eq!(limits(&settings), with(counts), "{key} = {counts}");
+            assert_eq!(settings.faults, [], "{key} = {counts}");
+        }
+        for (written, counts) in [
+            (i64::from(low) - 1, low),
+            (i64::MIN, low),
+            (i64::from(high) + 1, high),
+            (i64::MAX, high),
+        ] {
+            let settings = read(&format!("[serve.files]\n{key} = {written}"));
+            assert_eq!(limits(&settings), with(counts), "{key} = {written}");
+            assert_eq!(
+                settings.faults,
+                [crate::profile::UploadFault {
+                    key: format!("[serve.files] {key}"),
+                    written: written.to_string(),
+                    reason: format!("it is outside {low} to {high}, so {counts} counts"),
+                }]
+            );
+        }
+        for (written, shown) in [
+            ("30.0", "30.0"),
+            ("nan", "nan"),
+            ("true", "true"),
+            ("\"30\"", "\"30\""),
+            ("1979-05-27", "1979-05-27"),
+            ("[30]", "[30]"),
+            ("{ a = 1 }", "{ a = 1 }"),
+            // Past what TOML holds: the parser hands no value on.
+            ("99999999999999999999", "a number too large for TOML"),
+            ("[18446744073709551615]", "a number too large for TOML"),
+        ] {
+            let settings = read(&format!("[serve.files]\n{key} = {written}"));
+            assert_eq!(limits(&settings), defaults, "{key} = {written}");
+            assert_eq!(
+                settings.faults,
+                [crate::profile::UploadFault {
+                    key: format!("[serve.files] {key}"),
+                    written: shown.to_string(),
+                    reason: format!(
+                        "it is not a whole number, so the default {} counts",
+                        defaults[at]
+                    ),
+                }]
+            );
+        }
+    }
+
+    let mixed = read("[serve.files]\nmax_mb = \"big\"\nkeep_hours = 48\nstore_mb = 5");
+    assert_eq!(limits(&mixed), [30, 20, 100, 10, 48]);
+    assert_eq!(mixed.faults.len(), 2);
+
+    for no_table in [
+        "[serve]\nfiles = 5",
+        "[serve]\nfiles = \"x\"",
+        "[[serve.files]]\nmax_mb = 5",
+    ] {
+        let settings = read(no_table);
+        assert_eq!(limits(&settings), defaults, "{no_table}");
+        assert_eq!(settings.faults.len(), 1, "{no_table}");
+        assert_eq!(settings.faults[0].key, "[serve] files", "{no_table}");
+    }
+}
+
+/// A save changes the key it is about and nothing under `[serve.files]`, in
+/// each form the table can take, the values that did not count included, and
+/// with another `[serve]` key moving beside it.
+#[test]
+fn a_save_keeps_every_upload_limit_as_written() {
+    let _home = HomeSandbox::new();
+    for written in [
+        "# mine\n[serve.files]\nmax_mb = 500 # big\nstore_mb = 0x1F4\nkeep_hours = nan\n\
+         upload_minutes = \"ten\"\nfuture = 1\n",
+        "[serve]\nfiles = \"all of them\"\n",
+        "[serve]\nfiles = { max_mb = 500, keep_hours = 2 }\n",
+        "[[serve.files]]\nmax_mb = 5\n",
+    ] {
+        let path = write_state_file(&format!("profiles = []\n\n{written}"));
+        let before: toml::Table = toml::from_str(written).expect("the fixture parses");
+        let kept = |raw: &str| {
+            let after: toml::Table = toml::from_str(raw).expect("the file parses");
+            // `nan` equals nothing, itself included, so text stands in.
+            (
+                after["serve"]["files"].to_string(),
+                before["serve"]["files"].to_string(),
+            )
+        };
+
+        let mut state = load_app_state().expect("load");
+        state.switch_off_when_spent = true;
+        save_app_state(&state).expect("save");
+        let after = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            after.contains(written.trim_end()),
+            "the table is byte for byte as written:\n{after}"
+        );
+
+        for creation in [true, false] {
+            let mut state = load_app_state().expect("load");
+            state.serve.session_creation = creation;
+            save_app_state(&state).expect("save");
+            assert_eq!(
+                load_app_state().expect("load").serve.session_creation,
+                creation
+            );
+            let after = std::fs::read_to_string(&path).expect("read");
+            let (after, before) = kept(&after);
+            assert_eq!(after, before);
+        }
+    }
+}
+
 /// A config.toml an older clauth wrote spells `auto_start` as its pre-rename
 /// alias `kick_timer`. Serde counts an alias and its field as one field, so a
 /// save that writes `auto_start` beside the alias would fail the next load with

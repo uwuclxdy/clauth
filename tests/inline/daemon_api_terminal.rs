@@ -134,6 +134,7 @@ fn ws_request(method: &str, path: &str, bearer: &str) -> Request {
         authorization_seen: true,
         if_none_match: None,
         body: Vec::new(),
+        unread: None,
         keep_alive: true,
         ws: WsHeaders {
             requested: true,

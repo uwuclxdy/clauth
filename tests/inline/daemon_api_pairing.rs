@@ -46,6 +46,7 @@ fn post_pair(ctx: &ApiContext, body: &str) -> Response {
             authorization_seen: false,
             if_none_match: None,
             body: body.as_bytes().to_vec(),
+            unread: None,
             keep_alive: true,
             ws: Default::default(),
             cross_origin: Default::default(),

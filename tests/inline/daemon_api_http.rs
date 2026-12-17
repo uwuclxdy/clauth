@@ -161,6 +161,88 @@ fn a_body_over_the_cap_is_refused_without_reading_it() {
     assert!(matches!(parse(&raw), Err(RequestError::BodyTooLarge)));
 }
 
+/// An upload's body stays on the wire whatever it declares: the reader hands
+/// the head on with what arrived beside it, and the request behind the body is
+/// still whole. Every path and method beside it is buffered and capped.
+#[test]
+fn an_upload_is_handed_on_with_its_body_unread() {
+    let mut raw = b"POST /api/v1/files?name=a HTTP/1.1\r\nContent-Length: 70000\r\n\r\n".to_vec();
+    raw.extend(std::iter::repeat_n(b'x', 70_000));
+    raw.extend_from_slice(b"GET /api/v1/health HTTP/1.1\r\n\r\n");
+    let mut reader = reader(raw);
+    let Ok(Some(mut upload)) = reader.next_request() else {
+        panic!("the head parses");
+    };
+    assert_eq!(upload.body, b"", "nothing is buffered");
+    let mut body = upload.unread.take().expect("the body is unread");
+    assert_eq!((body.declared(), body.is_spent()), (Some(70_000), false));
+    let mut taken = 0;
+    let mut piece = [0u8; 4096];
+    loop {
+        let n = body
+            .read(reader.stream_mut(), &mut piece)
+            .expect("an in-memory read");
+        if n == 0 {
+            break;
+        }
+        assert!(piece[..n].iter().all(|b| *b == b'x'));
+        taken += n;
+    }
+    assert_eq!((taken, body.is_spent()), (70_000, true));
+    let Ok(Some(next)) = reader.next_request() else {
+        panic!("the request behind the body parses");
+    };
+    assert_eq!(next.path, "/api/v1/health");
+    assert!(next.unread.is_none());
+
+    for (method, path) in [
+        ("PUT", "/api/v1/files"),
+        ("post", "/api/v1/files"),
+        ("POST", "/api/v1/files/"),
+        ("POST", "/api/v1/files/x"),
+        ("POST", "/api/v1/Files"),
+        ("POST", "/files"),
+        ("POST", "/api/v1/api/v1/files"),
+    ] {
+        let over = format!("{method} {path} HTTP/1.1\r\nContent-Length: 65537\r\n\r\n");
+        assert!(
+            matches!(parse(&over), Err(RequestError::BodyTooLarge)),
+            "{method} {path}"
+        );
+        let chunked = format!("{method} {path} HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n");
+        assert!(
+            matches!(parse(&chunked), Err(RequestError::Unsupported)),
+            "{method} {path}"
+        );
+    }
+}
+
+/// A body with no length, chunked or plain, has no end anyone knows: it never
+/// counts as spent, so the connection is never reused behind it.
+#[test]
+fn an_upload_without_a_length_is_never_spent() {
+    for headers in [
+        "",
+        "Transfer-Encoding: chunked\r\n",
+        "Content-Length: 3\r\nTransfer-Encoding: chunked\r\n",
+        "Transfer-Encoding: chunked\r\nContent-Length: 3\r\n",
+    ] {
+        let raw = format!("POST /api/v1/files?name=a HTTP/1.1\r\n{headers}\r\nabc");
+        let mut body = parse(&raw)
+            .unwrap_or_else(|_| panic!("{headers:?} parses"))
+            .unread
+            .expect("the body is unread");
+        assert_eq!(body.declared(), None, "{headers:?}");
+        body.discard(&mut std::io::empty());
+        assert!(!body.is_spent(), "{headers:?}");
+    }
+    // A length that disagrees with itself is a framing error here too.
+    assert!(matches!(
+        parse("POST /api/v1/files HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\n"),
+        Err(RequestError::Malformed)
+    ));
+}
+
 /// Chunked is the other half of every request-smuggling pair and no client of
 /// this API needs it, so it is refused rather than implemented.
 #[test]

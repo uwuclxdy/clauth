@@ -4006,6 +4006,7 @@ mod route_harness {
             authorization_seen: bearer.is_some(),
             if_none_match: None,
             body: body.as_bytes().to_vec(),
+            unread: None,
             // Routing does not depend on this; the connection loop owns it.
             keep_alive: true,
             ws: Default::default(),

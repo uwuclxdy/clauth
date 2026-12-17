@@ -349,6 +349,13 @@ pub(crate) mod rank {
         /// a removal, an insert), and every check, store read, herdr call and
         /// line that follows a removal runs after the guard drops.
         TerminalTickets = 1906;
+        /// The upload store's ledger (`daemon::api::files::Store`): what each
+        /// stored file and each running upload takes. A true leaf: every
+        /// acquisition does in-memory work, plus one free-space query at an
+        /// admission, which two admissions must not interleave. No file is
+        /// written, read or deleted under it, and every line it decides on is
+        /// written after the guard drops.
+        Uploads = 1907;
         /// The per-account `limit-reset` spend flock
         /// (`usage::limit_reset_pending::LimitResetLock`,
         /// `~/.clauth/limit-reset-locks/<name>.lock`). A true leaf: the spend

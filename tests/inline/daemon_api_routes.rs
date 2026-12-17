@@ -432,6 +432,7 @@ fn the_route_table_is_exactly_this() {
             ("GET", "/agents", Access::View),
             ("HEAD", "/agents", Access::View),
             ("POST", "/agents/{id}/stop", Access::Control),
+            ("POST", "/files", Access::Control),
             ("GET", "/gateway", Access::View),
             ("HEAD", "/gateway", Access::View),
             ("GET", "/proxies", Access::View),
@@ -1210,6 +1211,60 @@ fn the_document_holds_both_agents_routes() {
             .is_some_and(|text| text.contains("Whether the stop route can stop the run now")),
         "{can_stop}"
     );
+}
+
+/// The upload's part of the document: the name as a required query string, the
+/// body as raw bytes, the answer's four fields, and each refusal code where it
+/// answers.
+#[test]
+fn the_document_holds_the_upload() {
+    let doc = openapi_document_bytes().expect("document serializes");
+    let value: serde_json::Value = serde_json::from_slice(&doc).expect("json");
+    let upload = &value["paths"]["/api/v1/files"]["post"];
+    let parameters = upload["parameters"].as_array().expect("its parameters");
+    assert_eq!(parameters.len(), 1, "{parameters:?}");
+    assert_eq!(
+        [
+            &parameters[0]["name"],
+            &parameters[0]["in"],
+            &parameters[0]["required"],
+            &parameters[0]["schema"]
+        ],
+        [
+            &serde_json::json!("name"),
+            &serde_json::json!("query"),
+            &serde_json::json!(true),
+            &serde_json::json!({"type": "string"})
+        ]
+    );
+    assert_eq!(
+        upload["requestBody"]["content"],
+        serde_json::json!({
+            "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+        })
+    );
+    assert_eq!(upload["requestBody"]["required"], serde_json::json!(true));
+    assert_eq!(
+        upload["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/FileStored"
+    );
+    assert_eq!(served_required("FileStored"), ["id", "name", "ok", "size"]);
+    for (status, code) in [
+        ("400", "bad_request"),
+        ("408", "request_timeout"),
+        ("411", "length_required"),
+        ("413", "payload_too_large"),
+        ("503", "uploads_busy"),
+        ("507", "store_full"),
+    ] {
+        let description = upload["responses"][status]["description"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            description.contains(&format!("`{code}`")),
+            "{status} {code}: {description:?}"
+        );
+    }
 }
 
 /// Drive the real router through each documented success answer and every
@@ -2816,6 +2871,7 @@ fn every_reachable_answer_matches_the_schema_the_document_names() {
         ("POST", "/sessions/{id}/asks/{ask}"),
         ("GET", "/agents"),
         ("POST", "/agents/{id}/stop"),
+        ("POST", "/files"),
         ("GET", "/gateway"),
         ("GET", "/proxies"),
         ("GET", "/push/key"),
@@ -2854,6 +2910,7 @@ fn every_reachable_answer_matches_the_schema_the_document_names() {
         ("/sessions/{id}/interrupt", "{}"),
         ("/sessions/{id}/asks/{ask}", r#"{"decision":"allow"}"#),
         ("/agents/{id}/stop", ""),
+        ("/files", ""),
         ("/sessions", r#"{"cwd":"/"}"#),
     ] {
         let resp = call(&ctx, &req("POST", &concrete(path), Some(OTHER_TOKEN), body));
@@ -2882,6 +2939,7 @@ fn every_reachable_answer_matches_the_schema_the_document_names() {
         ("POST", "/sessions/{id}/asks/{ask}"),
         ("GET", "/agents"),
         ("POST", "/agents/{id}/stop"),
+        ("POST", "/files"),
         ("GET", "/gateway"),
         ("GET", "/proxies"),
         ("GET", "/push/key"),
@@ -3002,6 +3060,19 @@ fn every_reachable_answer_matches_the_schema_the_document_names() {
         &mut driven,
         &mut produced,
     );
+
+    // The upload's own answers, off the head and then off the body.
+    for (status, answer) in files::tests::upload_answers(&ctx) {
+        check_answer(
+            &doc,
+            "POST",
+            "/files",
+            status,
+            &answer,
+            &mut driven,
+            &mut produced,
+        );
+    }
 
     // A refused origin stops ahead of the table, so every bearer row gives one
     // answer.
@@ -3466,6 +3537,7 @@ fn every_reachable_answer_matches_the_schema_the_document_names() {
         ("POST", "/sessions/{id}/asks/{ask}"),
         ("GET", "/agents"),
         ("POST", "/agents/{id}/stop"),
+        ("POST", "/files"),
         ("GET", "/gateway"),
         ("GET", "/proxies"),
         ("GET", "/push/key"),

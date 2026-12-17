@@ -234,6 +234,7 @@ fn req(method: &str, path: &str, bearer: Option<&str>, body: &str) -> Request {
         authorization_seen: bearer.is_some(),
         if_none_match: None,
         body: body.as_bytes().to_vec(),
+        unread: None,
         keep_alive: true,
         ws: Default::default(),
         cross_origin: Default::default(),
