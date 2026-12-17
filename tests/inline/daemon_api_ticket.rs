@@ -199,7 +199,7 @@ fn assert_refused(handled: &Handled) {
     assert_eq!(handled.response.status, 401, "the status");
     assert_eq!(
         body_json(&handled.response),
-        serde_json::json!({"ok": false, "error": "unauthorized"})
+        serde_json::json!({"ok": false, "error": "unauthorized", "notice": null})
     );
     assert!(handled.response.challenge, "the bearer challenge");
     assert_eq!(handled.device, None, "no device earned this connection");
@@ -272,7 +272,7 @@ fn a_csprng_failure_answers_500_and_mints_nothing() {
     assert_eq!(handled.response.status, 500);
     assert_eq!(
         body_json(&handled.response),
-        serde_json::json!({"ok": false, "error": "internal"})
+        serde_json::json!({"ok": false, "error": "internal", "notice": null})
     );
     assert_eq!(fixture.ctx.tickets.held(), 0);
 }
@@ -304,7 +304,8 @@ fn a_mint_with_no_origin_names_the_origin_requirement() {
             "ok": false,
             "error": "origin_required",
             "reason": "a ticket binds the page that minted it, and this request named no Origin; \
-                       a client that is not a page sends its bearer on the upgrade"
+                       a client that is not a page sends its bearer on the upgrade",
+            "notice": null
         })
     );
     assert_eq!(fixture.ctx.tickets.held(), 0);
@@ -345,7 +346,8 @@ fn a_mint_from_an_origin_no_list_can_hold_says_so_on_every_list() {
                     "error": "origin_not_allowed",
                     "reason": "this page sends an origin `[serve] app_origins` can never list \
                                (`null`, sent twice, or not UTF-8); open the app from the web \
-                               address it is served at"
+                               address it is served at",
+                    "notice": null
                 }),
                 "case {case}, list {origins:?}"
             );
@@ -1041,7 +1043,7 @@ fn a_device_list_that_does_not_read_answers_500_and_logs_once() {
         assert_eq!(handled.response.status, 500);
         assert_eq!(
             body_json(&handled.response),
-            serde_json::json!({"ok": false, "error": "internal"})
+            serde_json::json!({"ok": false, "error": "internal", "notice": null})
         );
         assert_eq!(handled.device, None);
         assert!(handled.hijack.is_none());

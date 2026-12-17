@@ -416,7 +416,7 @@ fn a_bad_cursor_or_limit_is_400() {
             (resp.status, body_json(&resp)),
             (
                 400,
-                serde_json::json!({"ok": false, "error": "bad_request"})
+                serde_json::json!({"ok": false, "error": "bad_request", "notice": null})
             ),
             "{query}"
         );
@@ -814,7 +814,7 @@ fn an_unattended_value_other_than_true_or_false_is_400() {
             (resp.status, body_json(&resp)),
             (
                 400,
-                serde_json::json!({"ok": false, "error": "bad_request"})
+                serde_json::json!({"ok": false, "error": "bad_request", "notice": null})
             ),
             "{value:?}"
         );
@@ -971,6 +971,7 @@ fn a_transcript_that_cannot_be_opened_is_404_and_logged() {
                 "ok": false,
                 "error": "session_not_found",
                 "reason": SESSION_NOT_FOUND,
+                "notice": null,
             })
         )
     );
@@ -993,6 +994,7 @@ fn an_unknown_or_path_shaped_id_is_404_and_a_bad_query_400() {
         "ok": false,
         "error": "session_not_found",
         "reason": SESSION_NOT_FOUND,
+        "notice": null,
     });
     for id in [
         "ghost",
@@ -1015,7 +1017,10 @@ fn an_unknown_or_path_shaped_id_is_404_and_a_bad_query_400() {
     let routed = call(&ctx, &req("GET", "/api/v1/sessions/../x", Some(TOKEN), ""));
     assert_eq!(
         (routed.status, body_json(&routed)),
-        (404, serde_json::json!({"ok": false, "error": "not_found"}))
+        (
+            404,
+            serde_json::json!({"ok": false, "error": "not_found", "notice": null}),
+        )
     );
     for query in [
         "limit=0",
@@ -1038,7 +1043,7 @@ fn an_unknown_or_path_shaped_id_is_404_and_a_bad_query_400() {
             (resp.status, body_json(&resp)),
             (
                 400,
-                serde_json::json!({"ok": false, "error": "bad_request"})
+                serde_json::json!({"ok": false, "error": "bad_request", "notice": null})
             ),
             "{query}"
         );

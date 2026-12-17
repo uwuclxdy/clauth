@@ -4666,6 +4666,189 @@ fn a_tui_switch_never_swallows_another_accounts_copy_back() {
     );
 }
 
+/// The name prompt's `SaveBareItem` arm, with a copy-back already on an
+/// anchored profile's store, must still let the token list follow the store on
+/// the next `reload_if_state_changed`: the arm leaves the reload fingerprint
+/// unadopted, so its own capture write never covers a peer's write.
+#[test]
+fn a_tui_bare_item_save_never_swallows_another_accounts_copy_back() {
+    use crate::profile::{AppConfig, AppState, ClaudeCredentials, OAuthToken, save_app_state};
+
+    let _home = crate::testutil::HomeSandbox::new();
+
+    let alpha = stored_oauth_profile("alpha", far_future());
+    let beta = stored_oauth_profile("beta", far_future());
+    let gamma = stored_oauth_profile("gamma", far_future());
+    let names: Vec<ProfileName> = ["alpha", "beta", "gamma"].map(ProfileName::from).to_vec();
+    save_app_state(&AppState {
+        active_profile: Some(ProfileName::from("alpha")),
+        profiles: names.clone(),
+        fallback_chain: names.clone(),
+        ..AppState::default()
+    })
+    .expect("persist state");
+    crate::claude::force_link_profile_credentials(&ProfileName::from("alpha")).expect("link alpha");
+    // Anchor gamma so its stored-token move reads clean to the identity compare.
+    crate::usage::seed_login_anchor(
+        &ProfileName::from("gamma"),
+        Some(&crate::profile::AccountId::from("uuid-G")),
+    );
+
+    let mut app = App::new(AppConfig {
+        state: AppState {
+            active_profile: Some(ProfileName::from("alpha")),
+            profiles: names.clone(),
+            fallback_chain: names,
+            ..AppState::default()
+        },
+        profiles: vec![alpha, beta, gamma],
+    });
+
+    // The copy-back lands AFTER the app's fingerprint, before this process's
+    // own write: the capture must not swallow it.
+    let cred = crate::profile::profile_subpath(&ProfileName::from("gamma"), "credentials.json")
+        .expect("gamma cred path");
+    crate::profile::atomic_write_600(
+        &cred,
+        serde_json::to_vec(&ClaudeCredentials {
+            claude_ai_oauth: Some(OAuthToken {
+                access_token: "at-G2".to_string(),
+                refresh_token: Some("rt-at-G2".to_string()),
+                expires_at: Some(far_future()),
+                scopes: None,
+                subscription_type: None,
+                ..OAuthToken::default_extra()
+            }),
+        })
+        .expect("encode copied login"),
+    )
+    .expect("copy-back write");
+
+    app.bare_item_naming = Some(super::BareItemNaming {
+        login: crate::testutil::creds("at-new"),
+        account: None,
+        write: super::BareItemWrite::CaptureName {
+            name: "captured".to_string(),
+            snapshot: Box::new(crate::actions::CaptureSnapshot {
+                credentials: Some(crate::testutil::creds("at-new")),
+                base_url: None,
+                api_key: None,
+                anchor: crate::actions::AnchorAction::Unproven,
+                plan: None,
+            }),
+            from_divergence: None,
+        },
+    });
+    app.open_modal(super::Modal::NamePrompt(super::NamePromptForm {
+        input: InputState::new("captured"),
+        action: super::NamePromptAction::SaveBareItem,
+    }));
+    super::handle_name_prompt_key(
+        &mut app,
+        crate::testutil::key(ratatui::crossterm::event::KeyCode::Enter),
+    );
+    assert!(
+        app.config().find(&ProfileName::from("captured")).is_some(),
+        "the capture landed"
+    );
+
+    assert!(
+        app.reload_if_state_changed(),
+        "the capture write is left unadopted, so the reload fires"
+    );
+    assert_eq!(
+        oauth_token(&app, "gamma").as_deref(),
+        Some("at-G2"),
+        "gamma's entry follows its store"
+    );
+}
+
+/// The capture commit (`commit_capture_name`), with a copy-back already on an
+/// anchored profile's store, must still let the token list follow the store on
+/// the next `reload_if_state_changed`: the commit leaves the reload
+/// fingerprint unadopted, so its own write never covers a peer's write.
+#[test]
+fn a_tui_capture_never_swallows_another_accounts_copy_back() {
+    use crate::profile::{AppConfig, AppState, ClaudeCredentials, OAuthToken, save_app_state};
+
+    let _home = crate::testutil::HomeSandbox::new();
+
+    let alpha = stored_oauth_profile("alpha", far_future());
+    let beta = stored_oauth_profile("beta", far_future());
+    let gamma = stored_oauth_profile("gamma", far_future());
+    let names: Vec<ProfileName> = ["alpha", "beta", "gamma"].map(ProfileName::from).to_vec();
+    save_app_state(&AppState {
+        active_profile: Some(ProfileName::from("alpha")),
+        profiles: names.clone(),
+        fallback_chain: names.clone(),
+        ..AppState::default()
+    })
+    .expect("persist state");
+    crate::claude::force_link_profile_credentials(&ProfileName::from("alpha")).expect("link alpha");
+    // Anchor gamma so its stored-token move reads clean to the identity compare.
+    crate::usage::seed_login_anchor(
+        &ProfileName::from("gamma"),
+        Some(&crate::profile::AccountId::from("uuid-G")),
+    );
+
+    let mut app = App::new(AppConfig {
+        state: AppState {
+            active_profile: Some(ProfileName::from("alpha")),
+            profiles: names.clone(),
+            fallback_chain: names,
+            ..AppState::default()
+        },
+        profiles: vec![alpha, beta, gamma],
+    });
+
+    // The copy-back lands AFTER the app's fingerprint, before this process's
+    // own write: the capture must not swallow it.
+    let cred = crate::profile::profile_subpath(&ProfileName::from("gamma"), "credentials.json")
+        .expect("gamma cred path");
+    crate::profile::atomic_write_600(
+        &cred,
+        serde_json::to_vec(&ClaudeCredentials {
+            claude_ai_oauth: Some(OAuthToken {
+                access_token: "at-G2".to_string(),
+                refresh_token: Some("rt-at-G2".to_string()),
+                expires_at: Some(far_future()),
+                scopes: None,
+                subscription_type: None,
+                ..OAuthToken::default_extra()
+            }),
+        })
+        .expect("encode copied login"),
+    )
+    .expect("copy-back write");
+
+    super::commit_capture_name(
+        &mut app,
+        "captured".to_string(),
+        Box::new(crate::actions::CaptureSnapshot {
+            credentials: Some(crate::testutil::creds("at-cap")),
+            base_url: None,
+            api_key: None,
+            anchor: crate::actions::AnchorAction::Unproven,
+            plan: None,
+        }),
+        None,
+    );
+    assert!(
+        app.config().find(&ProfileName::from("captured")).is_some(),
+        "the capture landed"
+    );
+
+    assert!(
+        app.reload_if_state_changed(),
+        "the capture write is left unadopted, so the reload fires"
+    );
+    assert_eq!(
+        oauth_token(&app, "gamma").as_deref(),
+        Some("at-G2"),
+        "gamma's entry follows its store"
+    );
+}
+
 // ── F2: durable key-rejection seeding ────────────────────────────────────────
 
 /// F2: a fingerprint-bound key rejection survives a TUI restart. The durable
@@ -5358,6 +5541,110 @@ fn the_tui_log_out_path_forgets_an_own_change_exactly_once() {
     assert!(
         app.reload_if_state_changed(),
         "the log-out write is left unadopted, so the reload fires"
+    );
+    assert_eq!(
+        epoch_value(&ProfileName::from("a"), Half::OAuth),
+        base + 1,
+        "the epoch advanced exactly once: the write-site drain already forgot it"
+    );
+}
+
+/// The TUI's real switch path (`perform_switch`) drains a pending forget at
+/// the write site, and the following reload compare advances the epoch
+/// exactly once.
+#[test]
+fn the_tui_switch_path_forgets_an_own_change_exactly_once() {
+    use crate::profile::{AppState, ProfileName, save_app_state, save_profile};
+    use crate::usage::{Half, epoch_value};
+
+    let _home = crate::testutil::HomeSandbox::new();
+
+    let a = oauth_profile("a", "access-A", None, None);
+    let b = oauth_profile("b", "access-B", None, None);
+    save_app_state(&AppState {
+        active_profile: Some(ProfileName::from("a")),
+        profiles: vec![a.name.clone(), b.name.clone()],
+        ..AppState::default()
+    })
+    .expect("persist app state");
+    save_profile(&a).expect("persist a");
+    save_profile(&b).expect("persist b");
+
+    let mut app = app_with(vec![a, b]);
+    seed_oauth_reading(&app, &["a"]);
+    let base = epoch_value(&ProfileName::from("a"), Half::OAuth);
+
+    // A forget a capture or sidecar write queued before the switch: the Ok
+    // arm's drain is what applies it while the switch lands.
+    crate::usage::note_forget(&ProfileName::from("a"), Half::OAuth);
+
+    super::perform_switch(&mut app, &ProfileName::from("b"));
+    super::drain_switch_gates(&mut app);
+    assert!(
+        app.config().is_active(&ProfileName::from("b")),
+        "the switch landed"
+    );
+    assert_eq!(
+        epoch_value(&ProfileName::from("a"), Half::OAuth),
+        base + 1,
+        "the switch path applied the pending forget at the write site"
+    );
+
+    assert!(
+        app.reload_if_state_changed(),
+        "the switch write is left unadopted, so the reload fires"
+    );
+    assert_eq!(
+        epoch_value(&ProfileName::from("a"), Half::OAuth),
+        base + 1,
+        "the epoch advanced exactly once: the write-site drain already forgot it"
+    );
+}
+
+/// The TUI's real switch-off path (`perform_switch_off`) drains a pending
+/// forget at the write site, and the following reload compare advances the
+/// epoch exactly once.
+#[test]
+fn the_tui_switch_off_path_forgets_an_own_change_exactly_once() {
+    use crate::profile::{AppState, ProfileName, save_app_state, save_profile};
+    use crate::usage::{Half, epoch_value};
+
+    let _home = crate::testutil::HomeSandbox::new();
+
+    let a = oauth_profile("a", "access-A", None, None);
+    save_app_state(&AppState {
+        active_profile: Some(ProfileName::from("a")),
+        profiles: vec![a.name.clone()],
+        ..AppState::default()
+    })
+    .expect("persist app state");
+    save_profile(&a).expect("persist a");
+
+    let mut app = app_with(vec![a]);
+    // The shared fixture's in-memory state names no active account; a live
+    // TUI's mirrors disk's, which `perform_switch_off` reads.
+    app.config().state.active_profile = Some(ProfileName::from("a"));
+    seed_oauth_reading(&app, &["a"]);
+    let base = epoch_value(&ProfileName::from("a"), Half::OAuth);
+
+    // A forget a capture or sidecar write queued before the switch-off: the
+    // Ok arm's drain is what applies it while the switch-off lands.
+    crate::usage::note_forget(&ProfileName::from("a"), Half::OAuth);
+
+    super::perform_switch_off(&mut app);
+    assert!(
+        app.config().state.active_profile.is_none(),
+        "the switch-off landed"
+    );
+    assert_eq!(
+        epoch_value(&ProfileName::from("a"), Half::OAuth),
+        base + 1,
+        "the switch-off path applied the pending forget at the write site"
+    );
+
+    assert!(
+        app.reload_if_state_changed(),
+        "the switch-off write is left unadopted, so the reload fires"
     );
     assert_eq!(
         epoch_value(&ProfileName::from("a"), Half::OAuth),

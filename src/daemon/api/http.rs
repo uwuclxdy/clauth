@@ -741,6 +741,8 @@ pub(crate) struct ErrorBody {
     pub(crate) error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
+    /// macOS only: what a switch did with the Keychain login before it failed, such as saving it to an account. `null` otherwise.
+    pub(crate) notice: Option<String>,
 }
 
 impl ErrorBody {
@@ -749,7 +751,14 @@ impl ErrorBody {
             ok: false,
             error: error.to_string(),
             reason: reason.map(str::to_string),
+            notice: None,
         }
+    }
+
+    /// The same body carrying the notice a switch's settle landed before it.
+    fn with_notice(mut self, notice: Option<&str>) -> Self {
+        self.notice = notice.map(str::to_string);
+        self
     }
 }
 
@@ -807,7 +816,7 @@ impl Response {
     /// panicking.
     pub(crate) fn serialize<T: serde::Serialize>(status: u16, value: &T) -> Self {
         let body = serde_json::to_vec(value)
-            .unwrap_or_else(|_| br#"{"ok":false,"error":"internal"}"#.to_vec());
+            .unwrap_or_else(|_| br#"{"ok":false,"error":"internal","notice":null}"#.to_vec());
         Self::raw_json(status, body)
     }
 
@@ -829,6 +838,26 @@ impl Response {
     /// either way, so it cannot break out of the body.
     pub(crate) fn refused(status: u16, code: &str, reason: &str) -> Self {
         Self::serialize(status, &ErrorBody::new(code, Some(reason)))
+    }
+
+    /// A fixed error code carrying the notice a switch's settle landed before
+    /// it.
+    pub(crate) fn error_with_notice(status: u16, code: &str, notice: Option<&str>) -> Self {
+        Self::serialize(status, &ErrorBody::new(code, None).with_notice(notice))
+    }
+
+    /// [`Self::refused`] carrying the notice a switch's settle landed before
+    /// it.
+    pub(crate) fn refused_with_notice(
+        status: u16,
+        code: &str,
+        reason: &str,
+        notice: Option<&str>,
+    ) -> Self {
+        Self::serialize(
+            status,
+            &ErrorBody::new(code, Some(reason)).with_notice(notice),
+        )
     }
 
     pub(crate) fn unauthorized() -> Self {

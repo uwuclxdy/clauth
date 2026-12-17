@@ -20669,7 +20669,8 @@ fn every_save_app_state_call_under_src_is_a_known_site() {
 ///   `take_back_live_link`;
 /// - the relinks: `actions.rs` `rename_profile`, `relink_login_saved_elsewhere`,
 ///   `repoint_link_into_moved_dir`, `while_disk_names_active`,
-///   `switch_profile_cli`, `switch_profile_noninteractive`; `tui/app.rs`
+///   `switch_profile_cli`, `switch_profile_noninteractive` and its
+///   `switch_after_settle` tail; `tui/app.rs`
 ///   `switch_to`, `perform_clear_session_token`, `relink_at_boot`,
 ///   `run_discard_divergence`, `run_divergence_answer`, `start_rolling_switch`,
 ///   `run_body` (shutdown); `claude.rs` `adopt_first_login`; `daemon/mod.rs`
@@ -20882,7 +20883,8 @@ actions.rs::switch_profile_discard_gated::mirror_active_on_disk 1
 actions.rs::switch_profile_locked_with::force_install_credentials 1
 actions.rs::switch_profile_locked_with::install_credentials 1
 actions.rs::switch_profile_locked_with::mirror_active_on_disk 1
-actions.rs::switch_profile_noninteractive::mirror_active_on_disk 2
+actions.rs::switch_after_settle::mirror_active_on_disk 1
+actions.rs::switch_profile_noninteractive::mirror_active_on_disk 1
 actions.rs::switch_profile_reconciled_for_gated::force_link_profile_credentials 2
 actions.rs::switch_profile_reconciled_for_gated::mirror_active_on_disk 1
 actions.rs::take_back_live_link::detach_credentials_link 1
@@ -22791,7 +22793,7 @@ fn a_relogin_on_the_active_account_during_the_wait_is_never_saved() {
 /// sentence the API reflects, not its 500 literal.
 #[test]
 fn a_store_write_refusal_reflects_as_its_sentence() {
-    let err = SwitchError::Failed(
+    let err = SwitchError::failed(
         anyhow::Error::new(crate::profile::ChainHeldElsewhere {
             owner: ProfileName::from("b"),
         })
@@ -22808,7 +22810,7 @@ fn a_store_write_refusal_reflects_as_its_sentence() {
 #[test]
 fn an_unread_item_refusal_at_the_write_reflects_as_its_sentence() {
     use crate::claude::{BareItemUnplaced, BareItemWriter};
-    let err = SwitchError::Failed(
+    let err = SwitchError::failed(
         BareItemUnplaced::Unread
             .refusal(BareItemWriter::Switch)
             .context("failed to relink"),

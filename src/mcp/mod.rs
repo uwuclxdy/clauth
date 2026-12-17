@@ -1316,7 +1316,10 @@ disturbing this session, use `delegate`."
                     serde_json::json!({
                         "ok": false,
                         "reason": e.to_string(),
-                        "deferred": matches!(e, crate::actions::SwitchError::Deferred(_)),
+                        "deferred": matches!(
+                            e.kind,
+                            crate::actions::SwitchErrorKind::Deferred(_)
+                        ),
                     }),
                     &config,
                     DigestMode::Reseed(&self.digest),

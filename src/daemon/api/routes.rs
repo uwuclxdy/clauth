@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use sha2::Digest as _;
 
-use crate::actions::{SwitchError, switch_profile_noninteractive};
+use crate::actions::{SwitchErrorKind, switch_profile_noninteractive};
 use crate::daemon::build_status;
 use crate::lock::StateLockTimeout;
 use crate::lockorder::{RankedMutex, rank};
@@ -1148,16 +1148,18 @@ pub(crate) struct SwitchBody {
     profile: String,
 }
 
-/// The answer a successful switch carries: the profile left behind and the one
-/// now active. `previous` is `None` exactly when there was no active profile to
-/// leave, which today's wire answers as `null` — so the `Option` is serialized,
-/// never skipped.
+/// The answer a successful switch carries: the profile left behind and the one now active.
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub(crate) struct SwitchOk {
     ok: bool,
+    /// The profile left behind. `None` exactly when there was no active
+    /// profile to leave, which today's wire answers as `null` — so the
+    /// `Option` is serialized, never skipped.
     #[schema(required = true)]
     previous: Option<String>,
     active: String,
+    /// macOS only: what the switch did with the Keychain login, such as saving it to an account. `null` otherwise.
+    notice: Option<String>,
 }
 
 /// `POST /api/v1/switch` — relink the global active profile.
@@ -1243,9 +1245,7 @@ fn switch(ctx: &ApiContext, req: &Request, caller: &Caller<'_>) -> Response {
         oauth::refresh_result,
         spend_marker,
     ) {
-        // A bare-item notice is on daemon.log already: the body's schema has
-        // no text field to carry it.
-        Ok((previous, active, _notice)) => {
+        Ok((previous, active, notice)) => {
             logline!(
                 "clauth api: device '{}' switched to '{active}'",
                 caller.device_for_log()
@@ -1271,6 +1271,7 @@ fn switch(ctx: &ApiContext, req: &Request, caller: &Caller<'_>) -> Response {
                     ok: true,
                     previous,
                     active,
+                    notice,
                 },
             )
         }
@@ -1291,33 +1292,42 @@ fn switch(ctx: &ApiContext, req: &Request, caller: &Caller<'_>) -> Response {
                 caller.device_for_log(),
                 sanitize_for_log(&format!("{e:#}"))
             );
+            // The settle runs above the gate, so an error here can follow a
+            // Keychain save: every arm carries the line it landed.
+            let notice = e.notice.as_deref();
             // A held state flock is the one retryable failure here: another
             // clauth process is mid-write, and the same request will work in a
             // moment. Everything else needs the operator to change something.
             if let Some(timeout) = e.state_lock_timeout() {
-                Response::refused(
+                Response::refused_with_notice(
                     503,
                     "state_locked",
                     &flatten_control_chars(&timeout.to_string()),
+                    notice,
                 )
             } else if let Some(sentence) = e.deep_refusal() {
                 // A refusal authored by a leg's own gate (the deep membership
                 // re-read under the state flock): the sentence is the same
                 // closed set, so it reflects like the arms above.
-                Response::refused(409, "switch_refused", &sentence)
+                Response::refused_with_notice(409, "switch_refused", &sentence, notice)
             } else {
-                match &e {
-                    SwitchError::Refused(sentence) | SwitchError::Deferred(sentence) => {
-                        Response::refused(409, "switch_refused", sentence)
+                match &e.kind {
+                    SwitchErrorKind::Refused(sentence) | SwitchErrorKind::Deferred(sentence) => {
+                        Response::refused_with_notice(409, "switch_refused", sentence, notice)
                     }
                     // The daemon's stop flag refused the gate's refresh under
                     // the rotation lock: nothing was sent, retry once it is back.
-                    SwitchError::Stopping => Response::error(503, "daemon_stopping"),
+                    SwitchErrorKind::Stopping => {
+                        Response::error_with_notice(503, "daemon_stopping", notice)
+                    }
                     // The reflected copy is a fixed literal, so it needs no
                     // sanitize; the variable chain stays in daemon.log.
-                    SwitchError::Failed(_) => {
-                        Response::refused(500, "switch_failed", "the switch failed; see daemon.log")
-                    }
+                    SwitchErrorKind::Failed(_) => Response::refused_with_notice(
+                        500,
+                        "switch_failed",
+                        "the switch failed; see daemon.log",
+                        notice,
+                    ),
                 }
             }
         }

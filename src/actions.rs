@@ -1533,19 +1533,20 @@ pub(crate) fn switch_profile_cli(
 /// under the config mutex. `refresher` is injected so the gate is testable
 /// offline (production callers pass [`oauth::refresh_result`]).
 /// Why a headless switch ([`switch_profile_noninteractive`]) failed, split so
-/// each caller can reflect only what its surface may show.
+/// each caller can reflect only what its surface may show, together with the
+/// notice the switch's macOS Keychain settle landed before the failure.
 ///
-/// [`SwitchError::Refused`] carries an authored sentence — the `bail!` arms
+/// [`SwitchErrorKind::Refused`] carries an authored sentence — the `bail!` arms
 /// and the `format::Message` renders below, the closed diagnostic set every
 /// clauth surface already spells the same way. A reflectable refusal: it
 /// names the condition and the fix, never a path.
 ///
-/// [`SwitchError::Deferred`] is a refusal that names no failure: the gate's
+/// [`SwitchErrorKind::Deferred`] is a refusal that names no failure: the gate's
 /// refresh met a login change whose kept login is expiring, so the switch waits
 /// for a retry. Same reflection rules as a refusal; surfaces that frame a
 /// refusal as a failure show its sentence alone.
 ///
-/// [`SwitchError::Failed`] carries the open anyhow chain (the IO arms and
+/// [`SwitchErrorKind::Failed`] carries the open anyhow chain (the IO arms and
 /// path-bearing contexts under `finish_switch` and the link/snapshot
 /// helpers). A chain like that names absolute paths under the operator's
 /// home, so only local surfaces may read it: the MCP tool (stdio to the
@@ -1554,7 +1555,16 @@ pub(crate) fn switch_profile_cli(
 /// the chain itself — the route reflects only the fixed literal, the
 /// path-free `StateLockTimeout` Display, and the closed-set `DeepRefusal`.
 #[derive(Debug)]
-pub(crate) enum SwitchError {
+pub(crate) struct SwitchError {
+    pub(crate) kind: SwitchErrorKind,
+    /// The settle's line when one landed before this error. The settle runs
+    /// above the AUTH-1 gate, so a switch that then refuses can still have
+    /// saved a login into its account; the line rides the refusal to say so.
+    pub(crate) notice: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) enum SwitchErrorKind {
     Refused(String),
     Deferred(String),
     Failed(anyhow::Error),
@@ -1564,13 +1574,35 @@ pub(crate) enum SwitchError {
 }
 
 impl SwitchError {
-    /// The retryable condition inside a [`Failed`] chain, if any: contention
-    /// on the state flock can be raised anywhere down the switch, so it is
-    /// asked of the chain rather than caught at one site.
+    fn new(kind: SwitchErrorKind) -> Self {
+        Self { kind, notice: None }
+    }
+
+    pub(crate) fn refused(sentence: impl Into<String>) -> Self {
+        Self::new(SwitchErrorKind::Refused(sentence.into()))
+    }
+
+    pub(crate) fn deferred(sentence: impl Into<String>) -> Self {
+        Self::new(SwitchErrorKind::Deferred(sentence.into()))
+    }
+
+    pub(crate) fn failed(chain: anyhow::Error) -> Self {
+        Self::new(SwitchErrorKind::Failed(chain))
+    }
+
+    pub(crate) fn stopping() -> Self {
+        Self::new(SwitchErrorKind::Stopping)
+    }
+
+    /// The retryable condition inside a [`SwitchErrorKind::Failed`] chain, if
+    /// any: contention on the state flock can be raised anywhere down the
+    /// switch, so it is asked of the chain rather than caught at one site.
     pub(crate) fn state_lock_timeout(&self) -> Option<&StateLockTimeout> {
-        match self {
-            Self::Refused(_) | Self::Deferred(_) | Self::Stopping => None,
-            Self::Failed(e) => e.downcast_ref(),
+        match &self.kind {
+            SwitchErrorKind::Refused(_)
+            | SwitchErrorKind::Deferred(_)
+            | SwitchErrorKind::Stopping => None,
+            SwitchErrorKind::Failed(e) => e.downcast_ref(),
         }
     }
 
@@ -1578,9 +1610,11 @@ impl SwitchError {
     /// arms above, if any: the same closed set, so the route reflects it as
     /// a 409 rather than answering an authored refusal with the 500 literal.
     pub(crate) fn deep_refusal(&self) -> Option<String> {
-        match self {
-            Self::Refused(_) | Self::Deferred(_) | Self::Stopping => None,
-            Self::Failed(e) => e
+        match &self.kind {
+            SwitchErrorKind::Refused(_)
+            | SwitchErrorKind::Deferred(_)
+            | SwitchErrorKind::Stopping => None,
+            SwitchErrorKind::Failed(e) => e
                 .downcast_ref::<DeepRefusal>()
                 .map(|r| r.0.clone())
                 .or_else(|| crate::profile::ChainHeldElsewhere::find(e).map(ToString::to_string))
@@ -1591,14 +1625,16 @@ impl SwitchError {
 
 impl std::fmt::Display for SwitchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
+        match &self.kind {
             // `alternate()` is what `{:#}` sets: the full chain for the one
             // surface (daemon.log) that may read it. The plain form keeps
             // anyhow's head-line semantics, so the MCP tool's `reason`
             // payload stays byte-identical for every input.
-            Self::Refused(sentence) | Self::Deferred(sentence) => f.write_str(sentence),
-            Self::Stopping => f.write_str(crate::format::DAEMON_STOPPING),
-            Self::Failed(e) => {
+            SwitchErrorKind::Refused(sentence) | SwitchErrorKind::Deferred(sentence) => {
+                f.write_str(sentence)
+            }
+            SwitchErrorKind::Stopping => f.write_str(crate::format::DAEMON_STOPPING),
+            SwitchErrorKind::Failed(e) => {
                 if f.alternate() {
                     write!(f, "{e:#}")
                 } else {
@@ -1616,7 +1652,7 @@ impl std::error::Error for SwitchError {}
 /// `From` is what keeps the call sites bare.
 impl From<anyhow::Error> for SwitchError {
     fn from(e: anyhow::Error) -> Self {
-        Self::Failed(e)
+        Self::failed(e)
     }
 }
 
@@ -1650,7 +1686,7 @@ pub(crate) fn switch_profile_noninteractive(
     // authoritative `ensure_switch_target_ok` gate inside `switch_profile`
     // stays the backstop, this only prevents the spurious rotation.
     if target_disabled {
-        return Err(SwitchError::Refused(crate::disabled_account_refusal(
+        return Err(SwitchError::refused(crate::disabled_account_refusal(
             target,
         )));
     }
@@ -1676,11 +1712,11 @@ pub(crate) fn switch_profile_noninteractive(
             None => (None, None),
             Some(writer) => {
                 let settled = match crate::claude::settle_bare_keychain_item(writer)
-                    .map_err(|e| SwitchError::Refused(format!("{e:#}")))?
+                    .map_err(|e| SwitchError::refused(format!("{e:#}")))?
                 {
                     crate::claude::BareItemSettle::Settled(settled) => settled,
                     crate::claude::BareItemSettle::NeedsChoice(unplaced) => {
-                        return Err(SwitchError::Refused(format!(
+                        return Err(SwitchError::refused(format!(
                             "{:#}",
                             unplaced.refusal(writer)
                         )));
@@ -1701,11 +1737,12 @@ pub(crate) fn switch_profile_noninteractive(
     };
     #[cfg(not(target_os = "macos"))]
     let notice = None;
+    // Test seam: a test host produces no settle notice (`keychain::enabled()` is
+    // false under `cfg(test)`), so a test plants one to pin its ride into the
+    // reply body.
+    #[cfg(test)]
+    let notice = crate::testutil::bare_item_notice_seam::take(notice);
 
-    // AUTH-1 (Incident C): gate the target before its credentials land in the
-    // Keychain — the same gate as the CLI switch, so "a quarantined account is
-    // refused as a switch target" holds for EVERY noninteractive entry point
-    // (MCP today; any future headless caller inherits it).
     // A switch onto the already-active profile installs the target's STORED
     // login only when the live slot serves another account's saved login,
     // which the switch replaces with the target's own
@@ -1715,13 +1752,50 @@ pub(crate) fn switch_profile_noninteractive(
     // the symlinked live file (a lost race false-quarantines). The reconcile
     // save arm installs the live login it just captured, not a stored chain,
     // so it needs no gate.
-    let refresher = &refresher;
     let gated =
         previous.as_deref() != Some(target) || crate::claude::live_login_saved_elsewhere(target);
+    match switch_after_settle(
+        config,
+        target,
+        on_divergence,
+        &refresher,
+        spend_marker,
+        gated,
+    ) {
+        Ok((previous, active)) => Ok((previous, active, notice)),
+        Err(mut e) => {
+            // Every error this tail returns ran after the settle, so each
+            // carries the line it landed.
+            e.notice = notice;
+            Err(e)
+        }
+    }
+}
+
+/// The tail of [`switch_profile_noninteractive`] after its settle: the AUTH-1
+/// gate, the divergence read and the switch itself, answering the outgoing and
+/// active names. Split out so its caller can put the settle's notice on every
+/// error the tail returns, whichever arm produced it.
+///
+/// AUTH-1 (Incident C): gate the target before its credentials land in the
+/// Keychain — the same gate as the CLI switch, so "a quarantined account is
+/// refused as a switch target" holds for EVERY noninteractive entry point
+/// (MCP today; any future headless caller inherits it).
+fn switch_after_settle(
+    config: &ConfigHandle,
+    target: &ProfileName,
+    on_divergence: Option<DivergenceChoice>,
+    refresher: &impl Fn(
+        &str,
+        Option<&str>,
+    ) -> std::result::Result<oauth::TokenResponse, oauth::RefreshError>,
+    spend_marker: SpendMarker<'_>,
+    gated: bool,
+) -> std::result::Result<(Option<String>, String), SwitchError> {
     let run_gate = |config: &ConfigHandle| -> Result<(), SwitchError> {
         match oauth::ensure_installable(config, target, refresher, spend_marker) {
             oauth::AuthGate::Ready | oauth::AuthGate::Refreshed => Ok(()),
-            oauth::AuthGate::Broken => Err(SwitchError::Refused(
+            oauth::AuthGate::Broken => Err(SwitchError::refused(
                 crate::format::login_expired(target).line(),
             )),
             // NOT a CLI stderr path — this is the MCP tool's JSON `reason`, so
@@ -1729,14 +1803,14 @@ pub(crate) fn switch_profile_noninteractive(
             oauth::AuthGate::Transient(e) => {
                 let sentence = crate::format::refresh_transient(target, &e).line();
                 Err(if e.is_login_change() {
-                    SwitchError::Deferred(sentence)
+                    SwitchError::deferred(sentence)
                 } else {
-                    SwitchError::Refused(sentence)
+                    SwitchError::refused(sentence)
                 })
             }
             // The daemon's stop flag refused the spend under the rotation lock:
             // no request went out, so answer with the typed stopping variant.
-            oauth::AuthGate::Stopping => Err(SwitchError::Stopping),
+            oauth::AuthGate::Stopping => Err(SwitchError::stopping()),
         }
     };
     if gated {
@@ -1784,7 +1858,7 @@ pub(crate) fn switch_profile_noninteractive(
                     }
                     Some(DivergenceChoice::NewProfile) | None => {
                         refuse_switch_off_unclassifiable(outgoing.as_ref(), target)?;
-                        return Err(SwitchError::Refused(crate::format::unsaved_live_login(
+                        return Err(SwitchError::refused(crate::format::unsaved_live_login(
                             outgoing.as_deref().unwrap_or_default(),
                         )));
                     }
@@ -1796,25 +1870,22 @@ pub(crate) fn switch_profile_noninteractive(
         };
     match switch(&outgoing, diverged, gated) {
         Ok(()) => {}
-        Err(SwitchError::Failed(chain))
-            if !gated && chain.downcast_ref::<GateNeeded>().is_some() =>
-        {
+        Err(SwitchError {
+            kind: SwitchErrorKind::Failed(chain),
+            ..
+        }) if !gated && chain.downcast_ref::<GateNeeded>().is_some() => {
             run_gate(config)?;
             // A peer write in the retry's gate can move the outgoing account
             // again: re-read it so the reply's `previous` names the account
             // disk names after the gate, the order the first attempt uses.
             let (fresh_outgoing, fresh_diverged) = read_outgoing_diverged()?;
             switch(&fresh_outgoing, fresh_diverged, true)?;
-            return Ok((
-                fresh_outgoing.map(|p| p.to_string()),
-                target.to_string(),
-                notice,
-            ));
+            return Ok((fresh_outgoing.map(|p| p.to_string()), target.to_string()));
         }
         Err(e) => return Err(e),
     }
 
-    Ok((outgoing.map(|p| p.to_string()), target.to_string(), notice))
+    Ok((outgoing.map(|p| p.to_string()), target.to_string()))
 }
 
 /// Snapshot active creds then clear them so Claude Code can't spend any account,

@@ -570,20 +570,23 @@ fn only_the_401_carries_a_bearer_challenge() {
     assert!(!ok.contains("WWW-Authenticate"));
 }
 
-/// The one error body is typed now, and serializes to exactly the bytes the
-/// `json!` it replaced produced. The load-bearing half is the absent `reason`:
+/// The one error body is typed, and each constructor serializes to the literal
+/// beside it. The load-bearing half is the absent `reason`:
 /// an `error()` answer has no `reason` key today, so `None` must be skipped,
 /// never written as `null` — while `refused()` adds the key when it has one.
+/// `notice` is the other direction: every error body writes it, `null` when
+/// none, because a client generated from the document reads the same shape on
+/// every route.
 #[test]
-fn the_error_body_serializes_byte_identically_to_the_json_it_replaced() {
+fn the_error_body_serializes_to_the_literals_beside_it() {
     let code = "bad_request";
     let reason = "this device is paired view-only";
 
     assert_eq!(
         Response::error(400, code).body,
-        serde_json::to_vec(&serde_json::json!({ "ok": false, "error": code }))
+        serde_json::to_vec(&serde_json::json!({ "ok": false, "error": code, "notice": null }))
             .expect("json! serializes"),
-        "error() is byte-identical to the json! it replaced"
+        "error() serializes to the literal beside it"
     );
     assert_eq!(
         Response::refused(403, "control_required", reason).body,
@@ -591,16 +594,109 @@ fn the_error_body_serializes_byte_identically_to_the_json_it_replaced() {
             "ok": false,
             "error": "control_required",
             "reason": reason,
+            "notice": null,
         }))
         .expect("json! serializes"),
-        "refused() is byte-identical to the json! it replaced"
+        "refused() serializes to the literal beside it"
     );
     assert_eq!(
         Response::unauthorized().body,
-        serde_json::to_vec(&serde_json::json!({ "ok": false, "error": "unauthorized" }))
-            .expect("json! serializes"),
+        serde_json::to_vec(&serde_json::json!({
+            "ok": false,
+            "error": "unauthorized",
+            "notice": null,
+        }))
+        .expect("json! serializes"),
         "unauthorized() is error(401, \"unauthorized\"), no reason key"
     );
+}
+
+/// The noticed constructors keep the one error shape and carry the line the
+/// switch's settle landed.
+#[test]
+fn an_error_carrying_a_settle_notice_serializes_it_beside_the_code() {
+    let notice = "saved the Keychain login Claude Code wrote into alpha";
+    assert_eq!(
+        Response::error_with_notice(503, "daemon_stopping", Some(notice)).body,
+        serde_json::to_vec(&serde_json::json!({
+            "ok": false,
+            "error": "daemon_stopping",
+            "notice": notice,
+        }))
+        .expect("json! serializes"),
+        "a fixed-code error carries its notice, and no reason key"
+    );
+    assert_eq!(
+        Response::refused_with_notice(409, "switch_refused", "the refusal", Some(notice)).body,
+        serde_json::to_vec(&serde_json::json!({
+            "ok": false,
+            "error": "switch_refused",
+            "reason": "the refusal",
+            "notice": notice,
+        }))
+        .expect("json! serializes"),
+        "a refused error carries its notice beside its reason"
+    );
+    assert_eq!(
+        Response::refused_with_notice(
+            500,
+            "switch_failed",
+            "the switch failed; see daemon.log",
+            None,
+        )
+        .body,
+        serde_json::to_vec(&serde_json::json!({
+            "ok": false,
+            "error": "switch_failed",
+            "reason": "the switch failed; see daemon.log",
+            "notice": null,
+        }))
+        .expect("json! serializes"),
+        "a noticed constructor with no notice still writes the key as null"
+    );
+}
+
+/// A serializer failure still answers the one error shape, `notice` included:
+/// the fallback is an error answer like any other.
+#[test]
+fn a_serializer_failure_answers_the_internal_body_with_the_notice_key() {
+    struct Unserializable;
+    impl serde::Serialize for Unserializable {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("unserializable"))
+        }
+    }
+    assert_eq!(
+        Response::serialize(500, &Unserializable).body,
+        serde_json::to_vec(&serde_json::json!({
+            "ok": false,
+            "error": "internal",
+            "notice": null,
+        }))
+        .expect("json! serializes"),
+        "the serializer-failure fallback carries the notice key null"
+    );
+}
+
+/// Every error answer carries the `notice` key, `null` when the switch's
+/// settle left none, so a client generated from the document reads the same
+/// shape on every route's error.
+#[test]
+fn every_error_body_carries_the_notice_key_null_when_none() {
+    for response in [
+        Response::error(400, "bad_request"),
+        Response::refused(409, "switch_refused", "the switch was refused"),
+        Response::unauthorized(),
+    ] {
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("the error body is JSON");
+        assert_eq!(
+            body.get("notice"),
+            Some(&serde_json::Value::Null),
+            "every error body serializes notice, null when none: {}",
+            String::from_utf8_lossy(&response.body)
+        );
+    }
 }
 
 /// The connection budget is wall-clock, not per-read: without it a peer

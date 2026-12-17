@@ -7740,6 +7740,189 @@ fn a_keychain_item_no_single_store_owns_saves_nothing_and_says_so() {
     );
 }
 
+/// A sign-out whose item holds no keys beside the login reads no store and
+/// names no loss: over a torn active store the owner search would read the
+/// torn bytes and log the not-saved line for keys that do not exist.
+#[test]
+fn a_torn_store_sign_out_with_no_keys_to_save_logs_no_line() {
+    let _home = HomeSandbox::new();
+    roster_holding(&[("a", live_pair("a-acc", "a-ref"), "uuid-a")]);
+    let item = live_pair("a-acc", "a-ref");
+    fs::write(store_of("a"), b"{torn").expect("tear the active store");
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+
+    assert!(!sync_item_into_its_store(&item, None));
+    drop(capture);
+
+    let snapshot = lines.snapshot();
+    let skips = snapshot
+        .iter()
+        .filter(|line| line.contains("not saved into its account's store"))
+        .count();
+    assert_eq!(
+        skips, 0,
+        "no keys to save, so the owner search must not run: {snapshot:?}"
+    );
+    assert!(
+        snapshot.is_empty(),
+        "an item holding no non-login key reads no store, so it logs nothing: {snapshot:?}"
+    );
+}
+
+/// A sign-out whose item DOES hold keys reads each candidate store once, so a
+/// torn active store (asked first as the outgoing account, then again in the
+/// roster walk) logs the not-saved line once, not twice.
+#[test]
+fn a_torn_store_sign_out_with_keys_to_save_logs_once() {
+    let _home = HomeSandbox::new();
+    roster_holding(&[("a", live_pair("a-acc", "a-ref"), "uuid-a")]);
+    let mut item = live_pair("a-acc", "a-ref");
+    item["designOauth"] = design_login();
+    fs::write(store_of("a"), b"{torn").expect("tear the active store");
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+
+    assert!(!sync_item_into_its_store(&item, None));
+    drop(capture);
+
+    let snapshot = lines.snapshot();
+    let skips = snapshot
+        .iter()
+        .filter(|line| line.contains("not saved into its account's store"))
+        .count();
+    assert_eq!(
+        skips, 1,
+        "the torn store is read once per sign-out: {snapshot:?}"
+    );
+}
+
+/// A sign-out whose item holds the login beside only the carried MCP logins
+/// still runs the owner search — the MCP logins are what the store takes — and
+/// over a torn active store says so on the merge line, naming no design login:
+/// the not-saved line stays keyed on the keys the install would drop, which
+/// this item does not hold.
+#[test]
+fn a_torn_store_sign_out_with_only_mcp_logins_logs_no_not_saved_line() {
+    let _home = HomeSandbox::new();
+    roster_holding(&[("a", live_pair("a-acc", "a-ref"), "uuid-a")]);
+    let mut item = live_pair("a-acc", "a-ref");
+    item["mcpOAuth"] = serde_json::json!({
+        "srv": { "accessToken": "k", "refreshToken": "rk", "expiresAt": 9 }
+    });
+    fs::write(store_of("a"), b"{torn").expect("tear the active store");
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+
+    assert!(!sync_item_into_its_store(&item, None));
+    drop(capture);
+
+    let snapshot = lines.snapshot();
+    let skips = snapshot
+        .iter()
+        .filter(|line| line.contains("not saved into its account's store"))
+        .count();
+    assert_eq!(
+        skips, 0,
+        "no design-login loss to name, so the not-saved line stays off: {snapshot:?}"
+    );
+    let merged = snapshot
+        .iter()
+        .filter(|line| line.contains("could not be merged into its account's store"))
+        .count();
+    assert_eq!(
+        merged, 1,
+        "the owner search ran once for the MCP logins the store takes: {snapshot:?}"
+    );
+}
+
+/// A torn store that is not the owner is no lost merge: the search reads it as
+/// a failed candidate, keeps going, and lands the item's MCP logins in the
+/// owner further on. A line raised at the failed read would say they could not
+/// be merged while the owner's store took them.
+#[test]
+fn a_torn_non_owner_store_logs_nothing_when_the_owner_is_found() {
+    let _home = HomeSandbox::new();
+    roster_holding(&[
+        ("a", live_pair("a-acc", "a-ref"), "uuid-a"),
+        ("b", live_pair("b-acc", "b-ref"), "uuid-b"),
+    ]);
+    let mut item = live_pair("b-acc", "b-ref");
+    let mcp = serde_json::json!({
+        "srv": { "accessToken": "k", "refreshToken": "rk", "expiresAt": 9 }
+    });
+    item["mcpOAuth"] = mcp.clone();
+    fs::write(store_of("a"), b"{torn").expect("tear the active store");
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+
+    assert!(
+        sync_item_into_its_store(&item, None),
+        "the roster's b owns the login and takes the MCP logins"
+    );
+    drop(capture);
+
+    assert_eq!(
+        read_value(&store_of("b"))["mcpOAuth"],
+        mcp,
+        "the merge landed in b"
+    );
+    let snapshot = lines.snapshot();
+    assert!(
+        snapshot.is_empty(),
+        "a torn non-owner store raises no lost-merge line: {snapshot:?}"
+    );
+}
+
+/// A live file holding nothing beside its login has no key to save, so a torn
+/// store is never read: the not-saved line would name keys the file does not
+/// hold.
+#[test]
+fn a_live_file_with_no_non_login_key_over_a_torn_store_logs_nothing() {
+    let home = HomeSandbox::new();
+    let stores = roster_holding(&[("a", live_pair("a-acc", "a-ref"), "uuid-a")]);
+    let live = home.home().join("live.json");
+    write_value(&live, &live_pair("live-acc", "live-ref"));
+    fs::write(&stores[0], b"{torn").expect("tear the store");
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+
+    assert!(!sync_live_extra_into(&live, &stores[0]).expect("nothing to sync"));
+    drop(capture);
+
+    let snapshot = lines.snapshot();
+    assert!(
+        snapshot.is_empty(),
+        "a login-only live file reads no store: {snapshot:?}"
+    );
+}
+
+/// A cleared sidecar holding nothing beside its token has no key to hand over,
+/// so a torn `credentials.json` is never read: the not-moved line would name
+/// keys the sidecar does not hold.
+#[test]
+fn a_cleared_sidecar_with_no_non_login_key_over_a_torn_store_logs_nothing() {
+    let _home = HomeSandbox::new();
+    let stores = roster_holding(&[("a", live_pair("a-acc", "a-ref"), "uuid-a")]);
+    let sidecar = stores[0].with_file_name("session-token.json");
+    write_value(
+        &sidecar,
+        &serde_json::json!({ "claudeAiOauth": { "accessToken": "mint-acc" } }),
+    );
+    fs::write(&stores[0], b"{torn").expect("tear the store");
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+
+    hand_sidecar_keys_to_store(&sidecar);
+    drop(capture);
+
+    let snapshot = lines.snapshot();
+    assert!(
+        snapshot.is_empty(),
+        "a token-only sidecar reads no store: {snapshot:?}"
+    );
+}
+
 /// The on-disk active profile is asked first: during a switch it is still the
 /// outgoing account, whose login the item holds, so its store takes the keys
 /// even where another store holds the same login and the roster alone could not

@@ -3892,6 +3892,7 @@ fn a_view_device_is_refused_every_control_route() {
                     "ok": false,
                     "error": "control_required",
                     "reason": CONTROL_REQUIRED,
+                    "notice": null,
                 })
             ),
             "{} {}",
@@ -3988,6 +3989,7 @@ fn an_unknown_tier_device_is_refused_while_the_others_work() {
                     "ok": false,
                     "error": "device_tier_unknown",
                     "reason": TIER_UNKNOWN,
+                    "notice": null,
                 })
             ),
             "{} {}",
@@ -4058,7 +4060,7 @@ fn a_long_poll_whose_device_is_revoked_mid_wait_answers_401_on_a_change() {
         (resp.status, body_json(&resp)),
         (
             401,
-            serde_json::json!({"ok": false, "error": "unauthorized"})
+            serde_json::json!({"ok": false, "error": "unauthorized", "notice": null})
         )
     );
     assert_eq!(
@@ -4150,7 +4152,7 @@ fn a_waited_answer_with_no_device_fails_closed() {
     assert_eq!(resp.status, 500);
     assert_eq!(
         body_json(&resp),
-        serde_json::json!({"ok": false, "error": "internal"})
+        serde_json::json!({"ok": false, "error": "internal", "notice": null})
     );
     assert_eq!(
         devices::row_reads_here() - reads,
@@ -4194,7 +4196,10 @@ fn a_long_poll_whose_device_list_stops_reading_mid_wait_answers_500() {
     );
     assert_eq!(
         (resp.status, body_json(&resp)),
-        (500, serde_json::json!({"ok": false, "error": "internal"}))
+        (
+            500,
+            serde_json::json!({"ok": false, "error": "internal", "notice": null}),
+        )
     );
     assert_eq!(
         lines
@@ -4231,7 +4236,10 @@ fn an_unreadable_device_list_refuses_every_request() {
         let resp = call(&ctx, &req("GET", "/api/v1/health", Some(TOKEN), ""));
         assert_eq!(
             (resp.status, body_json(&resp)),
-            (500, serde_json::json!({"ok": false, "error": "internal"}))
+            (
+                500,
+                serde_json::json!({"ok": false, "error": "internal", "notice": null}),
+            )
         );
     }
     assert_eq!(
@@ -4296,12 +4304,12 @@ fn health_reports_the_feed_schema() {
     );
 }
 
-/// The three answer bodies are typed structs now, and each serializes to
-/// exactly the bytes the `json!` it replaced produced. Declaration order is the
-/// wire key order and every value below is distinct, so a reordered or
-/// mis-typed field changes the bytes.
+/// The three answer bodies are typed structs, and each serializes to the
+/// literal beside it: declaration order is the wire key order, every value
+/// below is distinct, and the `SwitchOk` body carries the `notice` key its
+/// field adds, so a reordered or mis-typed field changes the bytes.
 #[test]
-fn the_answer_bodies_serialize_byte_identically_to_the_json_they_replaced() {
+fn the_answer_bodies_serialize_to_the_literals_beside_them() {
     assert_eq!(
         serde_json::to_vec(&HealthBody {
             ok: true,
@@ -4323,12 +4331,14 @@ fn the_answer_bodies_serialize_byte_identically_to_the_json_they_replaced() {
             ok: true,
             previous: Some("alpha".to_string()),
             active: "beta".to_string(),
+            notice: None,
         })
         .expect("SwitchOk serializes"),
         serde_json::to_vec(&serde_json::json!({
             "ok": true,
             "previous": "alpha",
             "active": "beta",
+            "notice": null,
         }))
         .expect("json! serializes"),
         "the switch body is byte-identical"
@@ -4341,12 +4351,14 @@ fn the_answer_bodies_serialize_byte_identically_to_the_json_they_replaced() {
             ok: true,
             previous: None,
             active: "beta".to_string(),
+            notice: None,
         })
         .expect("SwitchOk serializes"),
         serde_json::to_vec(&serde_json::json!({
             "ok": true,
             "previous": null,
             "active": "beta",
+            "notice": null,
         }))
         .expect("json! serializes"),
         "a missing previous profile is `null`, not a dropped key"
@@ -4682,6 +4694,128 @@ fn switch_relinks_and_reports_the_previous_account() {
     );
 }
 
+/// The switch reply always carries the bare-item settle's notice beside
+/// `previous` and `active`, so a remote reader sees the Keychain save the
+/// switch made (daemon.log alone carried it). A test build produces no notice
+/// (`keychain::enabled()` is false under `cfg(test)`), so the field serializes
+/// as `null` — serialized, never skipped, like `previous`.
+#[test]
+fn switch_reply_carries_the_bare_item_notice_field() {
+    let _home = HomeSandbox::new();
+    let ctx = ctx_with(seeded_config());
+
+    let resp = call(
+        &ctx,
+        &req(
+            "POST",
+            "/api/v1/switch",
+            Some(TOKEN),
+            r#"{"profile":"beta"}"#,
+        ),
+    );
+    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    let body = body_json(&resp);
+    let notice = body
+        .get("notice")
+        .expect("the reply always carries a `notice` field");
+    assert!(
+        notice.is_null(),
+        "a test build produces no settle notice, so the field serializes as null: {notice}"
+    );
+}
+
+/// A notice the settle yields rides the reply body, not just daemon.log. The
+/// settle cannot run in a test build, so a planted notice stands in for it and
+/// pins the hop from the switch action's answer into `SwitchOk`.
+#[test]
+fn a_settle_notice_reaches_the_switch_reply_body() {
+    let _home = HomeSandbox::new();
+    let ctx = ctx_with(seeded_config());
+    let notice = "saved the Keychain login Claude Code wrote into beta";
+    crate::testutil::bare_item_notice_seam::plant(Some(notice.to_string()));
+
+    let resp = call(
+        &ctx,
+        &req(
+            "POST",
+            "/api/v1/switch",
+            Some(TOKEN),
+            r#"{"profile":"beta"}"#,
+        ),
+    );
+    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    let body = body_json(&resp);
+    assert_eq!(
+        body["notice"],
+        serde_json::json!(notice),
+        "the settle's notice rides the reply body"
+    );
+    crate::testutil::bare_item_notice_seam::assert_empty();
+}
+
+/// A switch whose settle landed a line before a later refusal reports that
+/// line in the refusal too: the settle runs above the AUTH-1 gate, so a
+/// refused switch can still have saved the item's login into its account.
+#[test]
+fn a_refused_switch_after_the_settle_carries_its_notice() {
+    let _home = HomeSandbox::new();
+    let ctx = ctx_with(seeded_config());
+    // A live login no stored account owns is a divergence a headless switch
+    // cannot resolve, so the switch refuses after the settle ran.
+    crate::testutil::write_live_creds(&crate::testutil::creds("cc-own"));
+    let notice = "saved the Keychain login Claude Code wrote into beta";
+    crate::testutil::bare_item_notice_seam::plant(Some(notice.to_string()));
+
+    let resp = call(
+        &ctx,
+        &req(
+            "POST",
+            "/api/v1/switch",
+            Some(TOKEN),
+            r#"{"profile":"beta"}"#,
+        ),
+    );
+
+    let body = body_json(&resp);
+    assert_eq!(resp.status, 409, "{}", String::from_utf8_lossy(&resp.body));
+    assert_eq!(body["error"], serde_json::json!("switch_refused"));
+    assert_eq!(
+        body["notice"],
+        serde_json::json!(notice),
+        "the settle's line rides the refusal body"
+    );
+    crate::testutil::bare_item_notice_seam::assert_empty();
+}
+
+/// A post-settle error after a settle that left no line carries `notice` as
+/// `null`, never a stale or absent value.
+#[test]
+fn a_post_settle_error_with_no_notice_serializes_null() {
+    let _home = HomeSandbox::new();
+    let ctx = ctx_with(seeded_config());
+    crate::testutil::write_live_creds(&crate::testutil::creds("cc-own"));
+
+    let resp = call(
+        &ctx,
+        &req(
+            "POST",
+            "/api/v1/switch",
+            Some(TOKEN),
+            r#"{"profile":"beta"}"#,
+        ),
+    );
+
+    let body = body_json(&resp);
+    assert_eq!(resp.status, 409, "{}", String::from_utf8_lossy(&resp.body));
+    assert_eq!(body["error"], serde_json::json!("switch_refused"));
+    assert_eq!(
+        body.get("notice"),
+        Some(&serde_json::Value::Null),
+        "a post-settle error after a settle that left no line carries notice null"
+    );
+    crate::testutil::bare_item_notice_seam::assert_empty();
+}
+
 /// Shared fixture for the two REST-switch forget tests: an overwrite-default
 /// config, a diverged live slot, and fresh memory stores registered and seeded
 /// with a reading for the displaced account. Returns the config and stores for
@@ -5013,6 +5147,8 @@ fn a_switch_parked_on_the_rotation_lock_sends_nothing_once_stopping() {
     // hook's thread-local slot is this one.
     let flag = std::sync::Arc::clone(&shutting_down);
     let releaser = crate::testutil::stop_when_parked(flag, holder);
+    let notice = "saved the Keychain login Claude Code wrote into beta";
+    crate::testutil::bare_item_notice_seam::plant(Some(notice.to_string()));
 
     let resp = call(
         &ctx,
@@ -5032,6 +5168,11 @@ fn a_switch_parked_on_the_rotation_lock_sends_nothing_once_stopping() {
     assert_eq!(body["ok"], serde_json::json!(false));
     assert_eq!(body["error"], serde_json::json!("daemon_stopping"));
     assert_eq!(
+        body["notice"],
+        serde_json::json!(notice),
+        "the settle's line rides the stop refusal body"
+    );
+    assert_eq!(
         server.join().expect("listener"),
         Vec::<String>::new(),
         "a gate that waited out the stop signal sends no token request"
@@ -5046,6 +5187,7 @@ fn a_switch_parked_on_the_rotation_lock_sends_nothing_once_stopping() {
         Some("alpha"),
         "a stopping daemon leaves the active profile where it was"
     );
+    crate::testutil::bare_item_notice_seam::assert_empty();
 }
 
 #[test]
@@ -5200,6 +5342,8 @@ fn a_switch_to_a_clock_expired_target_does_not_invert_the_lock_order() {
         save_profile(beta).expect("save");
     }
     let ctx = ctx_with(std::sync::Arc::clone(&config));
+    let notice = "saved the Keychain login Claude Code wrote into beta";
+    crate::testutil::bare_item_notice_seam::plant(Some(notice.to_string()));
 
     let resp = call(
         &ctx,
@@ -5215,6 +5359,18 @@ fn a_switch_to_a_clock_expired_target_does_not_invert_the_lock_order() {
         resp.status, 409,
         "an unrefreshable target is refused, not unwound through the gate"
     );
+    let body = body_json(&resp);
+    assert_eq!(
+        body["error"],
+        serde_json::json!("switch_refused"),
+        "the gate's transient refusal answers the authored refusal"
+    );
+    assert_eq!(
+        body["notice"],
+        serde_json::json!(notice),
+        "the settle's line rides the gate refusal body"
+    );
+    crate::testutil::bare_item_notice_seam::assert_empty();
 }
 
 /// The switch is the same action `clauth <name>` and the MCP tool perform, so
@@ -5230,6 +5386,8 @@ fn a_switch_to_a_clock_expired_target_does_not_invert_the_lock_order() {
 fn a_failed_switch_reflects_no_home_path() {
     let home = HomeSandbox::new();
     let config = seeded_config();
+    let notice = "saved the Keychain login Claude Code wrote into beta";
+    crate::testutil::bare_item_notice_seam::plant(Some(notice.to_string()));
     {
         let mut cfg = config.lock().expect("config");
         // A diverged-looking live slot routes to the divergence machinery, so
@@ -5264,6 +5422,11 @@ fn a_failed_switch_reflects_no_home_path() {
         String::from_utf8_lossy(&resp.body)
     );
     assert_eq!(body["error"], serde_json::json!("switch_failed"));
+    assert_eq!(
+        body["notice"],
+        serde_json::json!(notice),
+        "the settle's line rides the failed switch body"
+    );
     assert!(
         !reason.contains(&sandbox) && !reason.contains("/home/"),
         "the reflected reason must carry no home path, got: {reason}"
@@ -5278,6 +5441,7 @@ fn a_failed_switch_reflects_no_home_path() {
         Some("alpha"),
         "a failed switch must leave the active profile unchanged"
     );
+    crate::testutil::bare_item_notice_seam::assert_empty();
 }
 
 /// The 500 the failed switch answers is a fixed literal, so the context that
@@ -5374,6 +5538,11 @@ fn a_refused_switch_reflects_the_authored_sentence() {
         body["reason"],
         serde_json::json!("'beta': account is disabled")
     );
+    assert_eq!(
+        body.get("notice"),
+        Some(&serde_json::Value::Null),
+        "the disabled refusal runs before the settle, so the reply carries notice null"
+    );
 }
 
 /// A switch away from `alpha`, whose `config.toml` turned unclassifiable after
@@ -5456,6 +5625,8 @@ fn a_switch_away_from_an_unclassifiable_account_reflects_the_refusal() {
 fn a_target_vanishing_mid_switch_answers_refused_not_failed() {
     let _home = HomeSandbox::new();
     let config = seeded_config();
+    let notice = "saved the Keychain login Claude Code wrote into beta";
+    crate::testutil::bare_item_notice_seam::plant(Some(notice.to_string()));
     // seeded_config saved a roster carrying both profiles; take beta back off
     // the disk while the in-memory handle keeps it, which is exactly what a
     // delete racing the route's pre-check leaves behind.
@@ -5487,6 +5658,12 @@ fn a_target_vanishing_mid_switch_answers_refused_not_failed() {
         body["reason"],
         serde_json::json!("profile 'beta' not found")
     );
+    assert_eq!(
+        body["notice"],
+        serde_json::json!(notice),
+        "the settle's line rides the deep refusal body"
+    );
+    crate::testutil::bare_item_notice_seam::assert_empty();
 }
 
 /// A held state flock is the one retryable refusal, and its reason is the
@@ -5530,6 +5707,49 @@ fn a_state_lock_timeout_is_503_with_a_path_free_reason() {
         reason.contains("state lock"),
         "the reason names the condition, got: {reason}"
     );
+}
+
+/// A state flock a peer takes after the settle is the same retryable 503, and
+/// its body carries the settle's line like every other post-settle error. The
+/// peer's hold is planted at the switch's own seam between its gate and its
+/// state hold, so the first read (before the settle) succeeds.
+#[test]
+fn a_state_lock_timeout_after_the_settle_carries_its_notice() {
+    let _home = HomeSandbox::new();
+    let ctx = ctx_with(seeded_config());
+    let notice = "saved the Keychain login Claude Code wrote into beta";
+    crate::testutil::bare_item_notice_seam::plant(Some(notice.to_string()));
+    let dir = crate::profile::clauth_dir().expect("clauth dir");
+    let peer_handle = crate::profile::open_state_file(&dir.join(crate::lock::LOCK_FILENAME))
+        .expect("open the peer's state handle");
+    crate::testutil::switch_race_seam::plant(move || {
+        peer_handle.lock().expect("the peer holds the state flock");
+        // Kept open past the closure: closing it would free the flock.
+        std::mem::forget(peer_handle);
+    });
+    crate::lock::set_state_lock_timeout_override(Some(std::time::Duration::from_millis(100)));
+
+    let resp = call(
+        &ctx,
+        &req(
+            "POST",
+            "/api/v1/switch",
+            Some(TOKEN),
+            r#"{"profile":"beta"}"#,
+        ),
+    );
+
+    crate::lock::set_state_lock_timeout_override(None);
+    crate::testutil::switch_race_seam::assert_empty();
+    let body = body_json(&resp);
+    assert_eq!(resp.status, 503, "{}", String::from_utf8_lossy(&resp.body));
+    assert_eq!(body["error"], serde_json::json!("state_locked"));
+    assert_eq!(
+        body["notice"],
+        serde_json::json!(notice),
+        "the settle's line rides the retryable state-lock body"
+    );
+    crate::testutil::bare_item_notice_seam::assert_empty();
 }
 
 // --------------------------------------------------------------- audit
@@ -6057,7 +6277,12 @@ fn a_refused_origin_no_list_can_hold_says_so() {
         assert_eq!(resp.status, 403, "case {case}");
         assert_eq!(
             body_json(&resp),
-            serde_json::json!({"ok": false, "error": "origin_not_allowed", "reason": reason}),
+            serde_json::json!({
+                "ok": false,
+                "error": "origin_not_allowed",
+                "reason": reason,
+                "notice": null
+            }),
             "case {case}"
         );
     }

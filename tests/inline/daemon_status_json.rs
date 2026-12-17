@@ -3231,7 +3231,10 @@ fn status_schema_agrees_with_the_serialized_body() {
 /// `SessionsBody.next_before`, `SessionRow.last_ran_profile`/`first_message`/
 /// `last_message`/`title`/`git_branch` and `HistoryBody.next_before` answer
 /// `null`, never a dropped key), and the skip-when-absent `Option`s
-/// (`ErrorBody.reason`, `HerdrState.reason`) stay optional.
+/// (`ErrorBody.reason`, `HerdrState.reason`) stay optional. `SwitchOk.notice`
+/// and `ErrorBody.notice` are serialized on every answer too, but stay
+/// optional: they are additive, and a client generated from the new document
+/// must still read an older daemon's reply, which has no such key.
 #[test]
 fn always_serialized_option_fields_are_required_and_skipped_ones_are_not() {
     use crate::daemon::api::panes::{HerdrState, PaneEntry, PaneSession};
@@ -3251,6 +3254,10 @@ fn always_serialized_option_fields_are_required_and_skipped_ones_are_not() {
     assert!(
         switch_ok_required.iter().any(|name| name == "previous"),
         "SwitchOk.previous is serialized on every answer, so its schema requires it"
+    );
+    assert!(
+        !switch_ok_required.iter().any(|name| name == "notice"),
+        "SwitchOk.notice is additive, so the schema leaves it optional"
     );
 
     let pane_entry_required = required(&PaneEntry::schema(), "PaneEntry");
@@ -3313,6 +3320,18 @@ fn always_serialized_option_fields_are_required_and_skipped_ones_are_not() {
         !error_body_required.iter().any(|name| name == "reason"),
         "ErrorBody.reason is skipped when absent, so its schema leaves it optional"
     );
+    assert!(
+        !error_body_required.iter().any(|name| name == "notice"),
+        "ErrorBody.notice is additive, so the schema leaves it optional: a client generated \
+         from the new document must still read an older daemon's error"
+    );
+    match schema_deref(&ErrorBody::schema(), &no_components) {
+        Schema::Object(object) => assert!(
+            object.properties.contains_key("notice"),
+            "ErrorBody documents the notice key every error body serializes"
+        ),
+        _ => panic!("ErrorBody must be an object"),
+    }
 }
 
 /// The health, switch, pair, error and panes bodies' `ToSchema`-derived
@@ -3344,6 +3363,18 @@ fn every_rest_body_schema_agrees_with_its_wire_shape() {
         "previous": null,
         "active": "beta",
     }));
+    schema_agrees_with_type::<SwitchOk>(&serde_json::json!({
+        "ok": true,
+        "previous": "alpha",
+        "active": "beta",
+        "notice": null,
+    }));
+    schema_agrees_with_type::<SwitchOk>(&serde_json::json!({
+        "ok": true,
+        "previous": "alpha",
+        "active": "beta",
+        "notice": "saved the Keychain login Claude Code wrote into alpha",
+    }));
 
     schema_agrees_with_type::<PairOk>(&serde_json::json!({
         "ok": true,
@@ -3356,10 +3387,18 @@ fn every_rest_body_schema_agrees_with_its_wire_shape() {
         "ok": false,
         "error": "bad_request",
         "reason": "the fix",
+        "notice": null,
+    }));
+    schema_agrees_with_type::<ErrorBody>(&serde_json::json!({
+        "ok": false,
+        "error": "switch_refused",
+        "reason": "a refusal",
+        "notice": "saved the Keychain login Claude Code wrote into alpha",
     }));
     schema_agrees_with_type::<ErrorBody>(&serde_json::json!({
         "ok": false,
         "error": "bad_request",
+        "notice": null,
     }));
 
     schema_agrees_with_type::<PanesBody>(&serde_json::json!({

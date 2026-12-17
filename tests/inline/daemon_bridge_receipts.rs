@@ -47,7 +47,7 @@ fn ok() -> (u16, Value) {
 fn refused(status: u16, code: &str, reason: &str) -> (u16, Value) {
     (
         status,
-        json!({"ok": false, "error": code, "reason": reason}),
+        json!({"ok": false, "error": code, "reason": reason, "notice": null}),
     )
 }
 

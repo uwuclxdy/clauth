@@ -2771,6 +2771,64 @@ pub(crate) mod switch_race_seam {
     }
 }
 
+/// A test-only seam the switch tests plant: the notice the macOS bare-item
+/// settle would leave, which a test build cannot produce
+/// (`keychain::enabled()` is false under `cfg(test)`), so the notice's ride
+/// into the switch's answer is pinned where the settle itself cannot run.
+pub(crate) mod bare_item_notice_seam {
+    use std::cell::RefCell;
+
+    /// A plant's absence spelled out, so the outer state is not an
+    /// `Option<Option<String>>` a caller could mistake for a plain notice.
+    enum Planted {
+        None,
+        #[cfg_attr(
+            not(unix),
+            expect(dead_code, reason = "only the unix-only switch tests plant a notice")
+        )]
+        Notice(Option<String>),
+    }
+
+    thread_local! {
+        static NOTICE: RefCell<Planted> = const { RefCell::new(Planted::None) };
+    }
+
+    /// Plant the notice the settle reports on the calling thread. One at a time.
+    #[cfg(unix)]
+    pub(crate) fn plant(notice: Option<String>) {
+        NOTICE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            assert!(
+                matches!(*slot, Planted::None),
+                "a settle notice is already planted"
+            );
+            *slot = Planted::Notice(notice);
+        });
+    }
+
+    /// The planted notice, `fallback` when a test planted none, cleared at the
+    /// take, so the next switch on the thread reads its own settle.
+    pub(crate) fn take(fallback: Option<String>) -> Option<String> {
+        NOTICE.with(
+            |slot| match std::mem::replace(&mut *slot.borrow_mut(), Planted::None) {
+                Planted::Notice(notice) => notice,
+                Planted::None => fallback,
+            },
+        )
+    }
+
+    /// Test hygiene: nothing left planted after a run.
+    #[cfg(unix)]
+    pub(crate) fn assert_empty() {
+        NOTICE.with(|slot| {
+            assert!(
+                matches!(*slot.borrow(), Planted::None),
+                "a settle notice left planted"
+            );
+        });
+    }
+}
+
 // ── provider-cache fixtures ──────────────────────────────────────────────────
 //
 // A `third_party_cache.json` in each of the two SHAPES the provider legs really
@@ -3934,6 +3992,20 @@ pub(crate) fn schema_agrees_with_type<T: ToSchema>(value: &serde_json::Value) {
     schema_agrees(value, &T::schema(), &components);
 }
 
+/// A Claude login holding `access` and the refresh token `{access}-refresh`, no expiry.
+pub(crate) fn creds(access: &str) -> crate::profile::ClaudeCredentials {
+    crate::profile::ClaudeCredentials {
+        claude_ai_oauth: Some(crate::profile::OAuthToken {
+            access_token: access.to_string(),
+            refresh_token: Some(format!("{access}-refresh")),
+            expires_at: None,
+            scopes: None,
+            subscription_type: None,
+            ..crate::profile::OAuthToken::default_extra()
+        }),
+    }
+}
+
 // ── daemon-route test harness ─────────────────────────────────────────────────
 //
 // The request/context helpers every daemon-route test module shares: the
@@ -3948,10 +4020,11 @@ pub(crate) fn schema_agrees_with_type<T: ToSchema>(value: &serde_json::Value) {
 mod route_harness {
     use std::net::SocketAddr;
 
+    use super::creds;
     use crate::daemon::api::devices::{self, Tier};
     use crate::daemon::api::http::{Request, Response};
     use crate::daemon::api::routes::{ApiContext, handle};
-    use crate::profile::{ClaudeCredentials, ConfigHandle, OAuthToken, Profile, save_profile};
+    use crate::profile::{ConfigHandle, Profile, save_profile};
 
     /// The bearer of the control device every context below pairs.
     pub(crate) const TOKEN: &str =
@@ -3961,19 +4034,6 @@ mod route_harness {
     /// The bearer of a second device, which the tests that need one pair.
     pub(crate) const OTHER_TOKEN: &str =
         "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-
-    pub(crate) fn creds(access: &str) -> ClaudeCredentials {
-        ClaudeCredentials {
-            claude_ai_oauth: Some(OAuthToken {
-                access_token: access.to_string(),
-                refresh_token: Some(format!("{access}-refresh")),
-                expires_at: None,
-                scopes: None,
-                subscription_type: None,
-                ..crate::profile::OAuthToken::default_extra()
-            }),
-        }
-    }
 
     pub(crate) fn stored_profile(name: &str) -> Profile {
         let mut p = Profile::new(name.to_string(), None, None);

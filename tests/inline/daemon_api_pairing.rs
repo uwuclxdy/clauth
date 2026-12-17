@@ -657,6 +657,7 @@ fn every_failed_redemption_answers_the_same_bytes() {
                 "error": "pairing_refused",
                 "reason": "that code did not pair a device: check it, or run `clauth devices \
                            pair <name>` on the host for a new one",
+                "notice": null,
             })
         )
     );
@@ -693,7 +694,7 @@ fn a_body_holding_no_code_is_400_and_costs_no_attempt() {
             (resp.status, body_json(&resp)),
             (
                 400,
-                serde_json::json!({"ok": false, "error": "bad_request"})
+                serde_json::json!({"ok": false, "error": "bad_request", "notice": null})
             ),
             "{body:?}"
         );

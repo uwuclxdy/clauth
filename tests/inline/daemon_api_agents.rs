@@ -327,7 +327,7 @@ fn ids(body: &Value) -> Vec<String> {
 }
 
 fn refusal(code: &str, reason: &str) -> Value {
-    json!({"ok": false, "error": code, "reason": reason})
+    json!({"ok": false, "error": code, "reason": reason, "notice": null})
 }
 
 fn row(id: &str, state: &str, can_stop: bool) -> (String, String, bool) {

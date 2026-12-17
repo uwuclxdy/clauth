@@ -793,6 +793,8 @@ fn a_login_change_during_the_gates_refresh_defers_the_switch() {
     });
     crate::profile::save_app_state(&config.lock().unwrap().state).expect("persist state");
 
+    let notice = "saved the Keychain login Claude Code wrote into target";
+    crate::testutil::bare_item_notice_seam::plant(Some(notice.to_string()));
     let err = switch_profile_noninteractive(
         &config,
         &crate::profile::ProfileName::from("target"),
@@ -823,8 +825,14 @@ fn a_login_change_during_the_gates_refresh_defers_the_switch() {
     )
     .expect_err("an expiring re-login defers the switch");
 
-    match err {
-        SwitchError::Deferred(sentence) => assert_eq!(
+    assert_eq!(
+        err.notice.as_deref(),
+        Some(notice),
+        "the settle's line rides the deferral too"
+    );
+    crate::testutil::bare_item_notice_seam::assert_empty();
+    match err.kind {
+        SwitchErrorKind::Deferred(sentence) => assert_eq!(
             sentence,
             "'target' login changed during its refresh and the new login expires soon. Retry in a moment"
         ),

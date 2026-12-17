@@ -146,7 +146,7 @@ fn answer(response: &Response) -> Answer {
 fn refused(status: u16, code: &str, reason: &str) -> Answer {
     Answer {
         status,
-        body: serde_json::json!({"ok": false, "error": code, "reason": reason}),
+        body: serde_json::json!({"ok": false, "error": code, "reason": reason, "notice": null}),
         log_note: String::new(),
     }
 }
@@ -154,7 +154,7 @@ fn refused(status: u16, code: &str, reason: &str) -> Answer {
 fn bare(status: u16, code: &str) -> Answer {
     Answer {
         status,
-        body: serde_json::json!({"ok": false, "error": code}),
+        body: serde_json::json!({"ok": false, "error": code, "notice": null}),
         log_note: String::new(),
     }
 }

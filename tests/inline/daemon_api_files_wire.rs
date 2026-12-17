@@ -228,11 +228,11 @@ fn post(query: &str, token: &str, headers: &str) -> Vec<u8> {
 }
 
 fn refusal(code: &str, reason: &str) -> serde_json::Value {
-    serde_json::json!({"ok": false, "error": code, "reason": reason})
+    serde_json::json!({"ok": false, "error": code, "reason": reason, "notice": null})
 }
 
 fn bare(code: &str) -> serde_json::Value {
-    serde_json::json!({"ok": false, "error": code})
+    serde_json::json!({"ok": false, "error": code, "notice": null})
 }
 
 /// Not one byte of these bodies is sent, so an answer is the head's alone.

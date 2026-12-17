@@ -4090,8 +4090,8 @@ fn an_mcp_switch_refuses_in_its_reply() {
     )
     .expect_err("refuses");
 
-    match err {
-        crate::actions::SwitchError::Refused(sentence) => assert_eq!(sentence, UNREAD_REFUSAL),
+    match err.kind {
+        crate::actions::SwitchErrorKind::Refused(sentence) => assert_eq!(sentence, UNREAD_REFUSAL),
         other => panic!("a refusal, got {other:?}"),
     }
     route.assert_nothing_moved();

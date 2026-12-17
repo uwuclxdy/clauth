@@ -186,11 +186,13 @@ fn the_gate_order_is_key_then_grant_and_a_view_device_gets_the_table_refusal() {
         "ok": false,
         "error": "session_creation_off",
         "reason": "session creation is off; set `session_creation = true` under `[serve]` in profiles.toml to enable it",
+        "notice": null,
     });
     let no_grant = serde_json::json!({
         "ok": false,
         "error": "sessions_grant_required",
         "reason": "this device lacks the sessions grant; run `clauth devices allow-sessions <name>` on the host to grant it",
+        "notice": null,
     });
     let relative = body_with("relative/dir", "{}");
     let valid = body_with(&cwd, "{}");
@@ -258,7 +260,7 @@ fn validation_refusals_each_name_their_field() {
             (resp.status, body_json(&resp)),
             (
                 400,
-                serde_json::json!({ "ok": false, "error": "bad_request", "reason": reason })
+                serde_json::json!({ "ok": false, "error": "bad_request", "reason": reason, "notice": null })
             ),
             "{body}"
         );
@@ -320,6 +322,7 @@ fn validation_refusals_each_name_their_field() {
                 "ok": false,
                 "error": "profile_not_found",
                 "reason": "no stored claude or codex profile has that name",
+                "notice": null,
             })
         )
     );
@@ -534,6 +537,7 @@ fn herdr_refusals_map_and_close_the_tab() {
                 "ok": false,
                 "error": "workspace_not_found",
                 "reason": "no herdr workspace has that id",
+                "notice": null,
             })
         )
     );
@@ -581,6 +585,7 @@ fn herdr_refusals_map_and_close_the_tab() {
                     "ok": false,
                     "error": "herdr_refused",
                     "reason": "herdr refused the request; see daemon.log",
+                    "notice": null,
                 })
             )
         );
@@ -747,6 +752,7 @@ fn herdr_absent_is_503_and_stops() {
                 "ok": false,
                 "error": "herdr_unavailable",
                 "reason": "herdr is not installed on this host",
+                "notice": null,
             })
         )
     );
@@ -806,7 +812,10 @@ fn an_unparseable_profiles_toml_answers_500_and_logs() {
     );
     assert_eq!(
         (resp.status, body_json(&resp)),
-        (500, serde_json::json!({ "ok": false, "error": "internal" }))
+        (
+            500,
+            serde_json::json!({ "ok": false, "error": "internal", "notice": null }),
+        )
     );
     // The same error the handler saw, rendered the same way, so a `toml` bump
     // that rewords its diagnostics cannot red this pin.
@@ -849,6 +858,7 @@ fn a_hung_agent_start_times_out_closes_and_answers_502() {
                 "ok": false,
                 "error": "herdr_refused",
                 "reason": "herdr refused the request; see daemon.log",
+                "notice": null,
             })
         )
     );
@@ -906,6 +916,7 @@ fn agent_start_server_not_running_closes_and_answers_503() {
                 "ok": false,
                 "error": "herdr_unavailable",
                 "reason": "herdr is installed but no server answered on its socket",
+                "notice": null,
             })
         )
     );
@@ -964,6 +975,7 @@ fn a_refused_pane_run_closes_and_answers_502() {
                 "ok": false,
                 "error": "herdr_refused",
                 "reason": "herdr refused the request; see daemon.log",
+                "notice": null,
             })
         )
     );
@@ -1010,6 +1022,7 @@ fn a_tab_create_with_a_non_envelope_stdout_is_502() {
                 "ok": false,
                 "error": "herdr_refused",
                 "reason": "herdr refused the request; see daemon.log",
+                "notice": null,
             })
         )
     );
@@ -1338,6 +1351,7 @@ fn a_quarantined_codex_login_is_refused_before_a_tab_opens() {
                 "error": "login_quarantined",
                 "reason": "'cx': codex chain is broken (reused since 1970-01-01T00:00:00Z), \
                            run `clauth login cx --codex --browser`",
+                "notice": null,
             })
         )
     );
@@ -1700,7 +1714,7 @@ fn background_body_refusals_each_name_their_field() {
             (resp.status, body_json(&resp)),
             (
                 400,
-                serde_json::json!({"ok": false, "error": "bad_request", "reason": reason})
+                serde_json::json!({"ok": false, "error": "bad_request", "reason": reason, "notice": null})
             ),
             "{extra}"
         );
@@ -1765,7 +1779,7 @@ fn start_refusals_answer_409_before_anything_spawns() {
             (resp.status, body_json(&resp)),
             (
                 409,
-                serde_json::json!({"ok": false, "error": code, "reason": reason})
+                serde_json::json!({"ok": false, "error": code, "reason": reason, "notice": null})
             ),
             "{extra}"
         );
@@ -1803,6 +1817,7 @@ fn a_copy_host_refuses_a_background_create() {
                 "ok": false,
                 "error": "background_unavailable",
                 "reason": crate::runtime::copy_host_background_refusal("acme", "--bg"),
+                "notice": null,
             })
         )
     );
@@ -1820,6 +1835,7 @@ fn a_failed_launch_answers_502_and_logs_the_cause() {
         "ok": false,
         "error": "background_refused",
         "reason": "the background session did not start; see daemon.log",
+        "notice": null,
     });
     let body = body_with(&cwd, r#"{"profile":"acme","background":true}"#);
 
@@ -1891,6 +1907,7 @@ fn a_launch_meeting_a_supervisor_stop_answers_503() {
                 "ok": false,
                 "error": "background_busy",
                 "reason": "clauth is stopping this account's background service; retry in a moment",
+                "notice": null,
             })
         )
     );
@@ -2293,6 +2310,7 @@ fn a_codex_profile_with_fallback_is_refused_before_a_tab_opens() {
                 "reason": "--with-fallback is not available on a codex profile: codex reads \
                            auth.json once at start, so a chain lands at the NEXT start, not \
                            mid-session. Start without the flag",
+                "notice": null,
             })
         )
     );

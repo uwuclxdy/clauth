@@ -3131,7 +3131,7 @@ fn an_empty_list_changes_nothing() {
         env!("CARGO_PKG_VERSION"),
         crate::daemon::SCHEMA_VERSION
     );
-    let unauthorized = r#"{"ok":false,"error":"unauthorized"}"#;
+    let unauthorized = r#"{"ok":false,"error":"unauthorized","notice":null}"#;
     let mut expected_200 = vec![
         "Cache-Control: no-store".to_string(),
         "Connection: close".to_string(),

@@ -175,7 +175,7 @@ fn the_mod_path_refuses_by_name_what_claude_code_always_refuses() {
             prompt(&ctx, "s-one", text),
             (
                 400,
-                json!({"ok": false, "error": "prompt_command", "reason": PROMPT_COMMAND})
+                json!({"ok": false, "error": "prompt_command", "reason": PROMPT_COMMAND, "notice": null})
             ),
             "{text:?}"
         );
@@ -185,14 +185,17 @@ fn the_mod_path_refuses_by_name_what_claude_code_always_refuses() {
             prompt(&ctx, "s-one", text),
             (
                 400,
-                json!({"ok": false, "error": "prompt_blank", "reason": PROMPT_BLANK})
+                json!({"ok": false, "error": "prompt_blank", "reason": PROMPT_BLANK, "notice": null})
             ),
             "{text:?}"
         );
     }
     assert_eq!(
         prompt(&ctx, "s-one", ""),
-        (400, json!({"ok": false, "error": "bad_request"}))
+        (
+            400,
+            json!({"ok": false, "error": "bad_request", "notice": null})
+        )
     );
     assert_eq!(
         commands(&hub, 100, "s-one"),
@@ -314,7 +317,7 @@ fn an_older_mod_gets_no_prompt_ids() {
         prompt(&ctx, "s-one", "/compact"),
         (
             400,
-            json!({"ok": false, "error": "prompt_command", "reason": PROMPT_COMMAND})
+            json!({"ok": false, "error": "prompt_command", "reason": PROMPT_COMMAND, "notice": null})
         )
     );
     assert_eq!(
@@ -357,7 +360,7 @@ fn a_busy_session_mints_no_prompt() {
     assert_eq!(answer["error"], "session_busy");
     assert_eq!(
         answer,
-        json!({"ok": false, "error": "session_busy", "reason": "the mod's command queue is full; retry after its next poll"})
+        json!({"ok": false, "error": "session_busy", "reason": "the mod's command queue is full; retry after its next poll", "notice": null})
     );
     assert!(
         answer.get("prompt").is_none(),
@@ -648,7 +651,7 @@ fn queued_prompts_are_capped_even_when_polled_out() {
     );
     assert_eq!(
         answer,
-        json!({"ok": false, "error": "session_busy", "reason": "the session holds too many prompts that have not run yet; retry once some of them run"})
+        json!({"ok": false, "error": "session_busy", "reason": "the session holds too many prompts that have not run yet; retry once some of them run", "notice": null})
     );
     assert!(
         answer.get("prompt").is_none(),

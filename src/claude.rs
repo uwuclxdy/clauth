@@ -4250,11 +4250,16 @@ fn bare_item_leg_unstarted_line(e: &impl std::fmt::Display) -> String {
 }
 
 /// macOS: put `active`'s login back into the bare item, or sign the item out
-/// when `active` stores none or there is no active profile, skipped when a
-/// switch landed since the leg read the active profile. A rotation staged
-/// for `active` lands first, under its rotation guard, so the item never
-/// takes a pair whose refresh token was already sent. A read failing past the
-/// leg's own goes on under the daemon's permit.
+/// when `active` stores no readable login (a torn store reads as none) or
+/// there is no active profile, skipped when a switch landed since the leg read
+/// the active profile.
+///
+/// A rotation staged for `active` lands first, under its rotation guard, so
+/// the item never takes a pair whose refresh token was already sent. A stage
+/// that cannot land (a torn store beside it, which
+/// [`crate::oauth::land_stage_for_install`] refuses) fails the restore before
+/// the mirror reads the store, leaving the item as it was. A read failing past
+/// the leg's own goes on under the daemon's permit.
 ///
 /// The `security` read, write and verify run inside the state-flock hold,
 /// like a switch's: the hold is what orders this write against a switch's,
@@ -4266,8 +4271,8 @@ pub(crate) fn restore_bare_item(
     placed: Option<&[u8; 32]>,
 ) -> Result<bool> {
     let _permit = BareItemPlacement::enter(None).replacing_unread();
-    // Any store file, a torn one included, may have a stage beside it that
-    // must land before the mirror reads the store.
+    // A stage beside the store must land before the mirror reads it; one over a
+    // torn store fails here instead of letting the mirror read the torn bytes.
     let _rotation = match active {
         Some(active) if install_source_path(active).is_ok_and(|path| path.exists()) => {
             let guard = crate::runtime::RotationGuard::acquire(active)?;
@@ -5841,27 +5846,36 @@ fn login_access_token(store: &serde_json::Value) -> Option<&str> {
 /// JSON says so on the event line, `purpose` naming what the skip costs, so a
 /// merge skipped over it does not let its keys die unlogged with the next write.
 fn read_store_for_merge(path: &Path, purpose: &str) -> Option<serde_json::Value> {
+    match read_store_for_merge_quietly(path)? {
+        Ok(value) => Some(value),
+        Err(reason) => {
+            logline!("clauth: {reason}, so {purpose}");
+            None
+        }
+    }
+}
+
+/// [`read_store_for_merge`]'s read without its event line: `None` when the
+/// file is absent, `Some(Err(reason))` when it is present but unreadable or
+/// not JSON, `reason` phrased to follow `clauth: ` and precede
+/// `, so <purpose>`. A caller that reads candidates before its decision (the
+/// Keychain owner search) keeps the reasons and names only the ones whose loss
+/// it can state.
+fn read_store_for_merge_quietly(path: &Path) -> Option<Result<serde_json::Value, String>> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => {
-            logline!(
-                "clauth: could not read {} ({e}), so {purpose}",
-                path.display()
-            );
-            return None;
-        }
+        Err(e) => return Some(Err(format!("could not read {} ({e})", path.display()))),
     };
     match serde_json::from_slice(&bytes) {
-        Ok(value) => Some(value),
+        Ok(value) => Some(Ok(value)),
         Err(e) => {
             let frame = crate::format::parse_refusal(
                 format!("{} is not valid JSON", path.display()),
                 crate::format::json_parse_position(&e),
             )
             .to_string();
-            logline!("clauth: {frame}, so {purpose}");
-            None
+            Some(Err(frame))
         }
     }
 }
@@ -6112,9 +6126,10 @@ fn non_login_keys_for_login(
 /// live file carrying another account's login is not this account's data, and
 /// what crosses accounts is the carry's decision alone
 /// ([`CARRIED_CREDENTIAL_KEYS`]). A no-op when the live slot resolves to
-/// `store` itself, and when either side is absent; a present side that does
-/// not parse is skipped with an event line. Stands down while a rotation is
-/// staged beside a `credentials.json` store
+/// `store` itself, when either side is absent, and when the live file holds
+/// nothing beside its login: no store is read then, so a torn one names no
+/// loss. A present side that does not parse is skipped with an event line.
+/// Stands down while a rotation is staged beside a `credentials.json` store
 /// ([`crate::profile::rotation_staged_beside`]): a store written after the
 /// stage reads as the newer commit, and the load would discard the staged pair.
 /// The keys then stay only in the live file: a caller that relinks it away
@@ -6141,10 +6156,13 @@ fn sync_live_extra_matching(link: &Path, store: &Path, login: Option<&str>) -> R
     }
     let purpose = "the live credential's non-login keys (a design login, MCP logins) were not \
                    saved into the account's store";
-    let (Some(mut live), Some(stored)) = (
-        read_store_for_merge(link, purpose),
-        read_store_for_merge(store, purpose),
-    ) else {
+    let Some(mut live) = read_store_for_merge(link, purpose) else {
+        return Ok(false);
+    };
+    if non_login_key_names(&live).is_empty() {
+        return Ok(false);
+    }
+    let Some(stored) = read_store_for_merge(store, purpose) else {
         return Ok(false);
     };
     drop_signed_out_logins(&mut live);
@@ -6231,16 +6249,24 @@ pub(crate) fn sync_live_extra_matching_best_effort(link: &Path, store: &Path, lo
 /// The owner is the store holding the item's login (the same non-empty access
 /// token), looked for in this order: `relinked`, the store a relink installs;
 /// the on-disk active profile's, still the outgoing account while a switch
-/// relinks; the one roster profile whose store does. A profiles.toml that does
-/// not load falls back to every profile directory on disk. No owner, or two
-/// stores claiming one login, saves nothing and says so; so does an item that
-/// holds a design login and no login at all, which the install is about to
-/// drop. clauth rotates the chain it mirrors into the item and writes the store
-/// first, so the two agree in the normal state; after a refresh Claude Code
-/// made inside the item no store matches (not measured). Callers hold the state
-/// flock and pass the item as read before the write, so this spends no
-/// `security` call of its own. Best-effort: a failure costs the keys, never the
-/// switch.
+/// relinks; the one roster profile whose store does. Each store is read at most
+/// once per call: the active profile's, asked first, is skipped when the roster
+/// walk reaches it. A profiles.toml that does not load falls back to every
+/// profile directory on disk. An item holding no non-login key at all (not even
+/// the carried MCP logins) returns `false` before any store is read: no store
+/// has anything to take from it. No owner, or two stores claiming one login,
+/// saves nothing, saying so when the item holds such keys; an item holding them
+/// beside no login says so only on the relink, where the install is about to
+/// drop them. The no-login and no-owner lines name only the keys the install
+/// would drop (a design login); a failed read or write names the carried MCP
+/// logins when they are all the item holds beside its login. A store that does
+/// not read is no owner, and its line waits for the search to end with none, so
+/// a merge that lands is never contradicted on the event line. clauth rotates
+/// the chain it mirrors into the item and writes the store first, so the two
+/// agree in the normal state; after a refresh Claude Code made inside the item
+/// no store matches (not measured). Callers hold the state flock and pass the
+/// item as read before the write, so this spends no `security` call of its own.
+/// Best-effort: a failure costs the keys, never the switch.
 #[cfg_attr(
     not(target_os = "macos"),
     allow(
@@ -6249,7 +6275,11 @@ pub(crate) fn sync_live_extra_matching_best_effort(link: &Path, store: &Path, lo
     )
 )]
 pub(crate) fn sync_item_into_its_store(item: &serde_json::Value, relinked: Option<&Path>) -> bool {
-    let unsaved: Vec<&str> = non_login_key_names(item)
+    let non_login = non_login_key_names(item);
+    if non_login.is_empty() {
+        return false;
+    }
+    let unsaved: Vec<&str> = non_login
         .into_iter()
         .filter(|key| !CARRIED_CREDENTIAL_KEYS.contains(key))
         .collect();
@@ -6263,23 +6293,50 @@ pub(crate) fn sync_item_into_its_store(item: &serde_json::Value, relinked: Optio
         }
         return false;
     };
-    let purpose = "the macOS Keychain item's non-login keys (a design login) were not saved \
-                   into its account's store";
-    let owns = |store: &Path| {
-        read_store_for_merge(store, purpose)
-            .filter(|value| login_access_token(value) == Some(login))
-            .map(|value| (store.to_path_buf(), value))
+    let purpose = if unsaved.is_empty() {
+        "the macOS Keychain item's MCP logins could not be merged into its account's store"
+    } else {
+        "the macOS Keychain item's non-login keys (a design login) were not saved into its \
+         account's store"
     };
-    let owner = relinked.and_then(owns).or_else(|| {
+    let owns = |store: &Path, failed: &mut Vec<(PathBuf, String)>| {
+        let read = read_store_for_merge_quietly(store);
+        match read {
+            None => None,
+            Some(Ok(value)) => {
+                (login_access_token(&value) == Some(login)).then(|| (store.to_path_buf(), value))
+            }
+            Some(Err(reason)) => {
+                failed.push((store.to_path_buf(), reason));
+                None
+            }
+        }
+    };
+    // Every store already read: a failed read claims nothing, so skipping it
+    // later cannot change the owner. A torn store is named once, at the end,
+    // and only when the search finds no owner.
+    let mut examined: Vec<PathBuf> = Vec::new();
+    let mut failed: Vec<(PathBuf, String)> = Vec::new();
+    let owner = if let Some(store) = relinked {
+        examined.push(store.to_path_buf());
+        owns(store, &mut failed)
+    } else {
+        None
+    };
+    let owner = owner.or_else(|| {
         let names = match crate::profile::load_app_state() {
             Ok(state) => {
-                let active = state
+                let active_store = state
                     .active_profile
                     .as_ref()
                     .and_then(|name| install_source_path(name).ok())
-                    .and_then(|store| owns(&store));
-                if active.is_some() {
-                    return active;
+                    .filter(|store| !examined.contains(store));
+                if let Some(store) = active_store.as_deref() {
+                    examined.push(store.to_path_buf());
+                    let active = owns(store, &mut failed);
+                    if active.is_some() {
+                        return active;
+                    }
                 }
                 state.profiles
             }
@@ -6288,13 +6345,17 @@ pub(crate) fn sync_item_into_its_store(item: &serde_json::Value, relinked: Optio
         let mut owners = names
             .iter()
             .filter_map(|name| install_source_path(name).ok())
-            .filter_map(|store| owns(&store));
+            .filter(|store| !examined.contains(store))
+            .filter_map(|store| owns(&store, &mut failed));
         match (owners.next(), owners.next()) {
             (Some(one), None) => Some(one),
             _ => None,
         }
     });
     let Some((store, value)) = owner else {
+        for (_, reason) in &failed {
+            logline!("clauth: {reason}, so {purpose}");
+        }
         if !unsaved.is_empty() {
             logline!(
                 "clauth: no single profile holds the macOS Keychain item's login, so {} it held \
@@ -6333,7 +6394,9 @@ pub(crate) fn sync_item_into_its_store(item: &serde_json::Value, relinked: Optio
 /// account kept there stays installed once `credentials.json` is the install
 /// source again. The same account's other store, so no login check, but never
 /// out of a mis-fill, whose keys are evidence; the staged-rotation stand-down
-/// holds as for every write of that file. Callers hold the state flock.
+/// holds as for every write of that file. A sidecar holding nothing beside its
+/// token returns before the store is read, so a torn store names no loss of
+/// keys the sidecar does not hold. Callers hold the state flock.
 /// Best-effort, logged.
 fn hand_sidecar_keys_to_store(sidecar: &Path) {
     if !preserve_non_login_keys() {
@@ -6353,16 +6416,17 @@ fn hand_sidecar_keys_to_store(sidecar: &Path) {
     if misfilled {
         return;
     }
+    let held_keys = non_login_key_names(&held);
+    if held_keys.is_empty() {
+        return;
+    }
     let Some(mut stored) = read_store_for_merge(&store, purpose) else {
-        let held_keys = non_login_key_names(&held);
-        if !held_keys.is_empty() {
-            logline!(
-                "clauth: {} held {} beside the cleared token and the profile stores no \
-                 credentials.json to take them, so they go with the token",
-                sidecar.display(),
-                held_keys.join(", ")
-            );
-        }
+        logline!(
+            "clauth: {} held {} beside the cleared token and the profile stores no \
+             credentials.json to take them, so they go with the token",
+            sidecar.display(),
+            held_keys.join(", ")
+        );
         return;
     };
     if !copy_non_login_keys(&mut stored, &held) {

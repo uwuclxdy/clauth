@@ -232,6 +232,7 @@ fn herdrs_not_found_answers_are_404_pane_not_found() {
         "ok": false,
         "error": "pane_not_found",
         "reason": "no pane with that id in herdr's default session",
+        "notice": null,
     });
     for answer in [failed(AGENT_NOT_FOUND), failed(PANE_NOT_FOUND_ENVELOPE)] {
         let (ctx, calls) = ctx_over(answer);
@@ -268,6 +269,7 @@ fn a_blocked_agent_is_409_on_the_prompt_route_alone() {
                 "ok": false,
                 "error": "agent_blocked",
                 "reason": "the agent is waiting on a prompt of its own; answer it with keys or the terminal stream",
+                "notice": null,
             })
         )
     );
@@ -316,6 +318,7 @@ fn herdr_absent_is_503_with_the_panes_sentences() {
                         "ok": false,
                         "error": "herdr_unavailable",
                         "reason": reason,
+                        "notice": null,
                     })
                 ),
                 "{path}"
@@ -336,6 +339,7 @@ fn any_other_herdr_failure_is_502_with_its_output_in_the_log_not_the_body() {
         "ok": false,
         "error": "herdr_refused",
         "reason": "herdr refused the request; see daemon.log",
+        "notice": null,
     });
     let (ctx, _) = ctx_over(failed(TIMEOUT_ENVELOPE));
     let lines = crate::logline::LogLines::new();
@@ -402,7 +406,7 @@ fn a_bad_body_is_400_before_herdr_is_asked() {
     let _home = HomeSandbox::new();
     seed();
     let (ctx, calls) = ctx_over(ok());
-    let bad = serde_json::json!({"ok": false, "error": "bad_request"});
+    let bad = serde_json::json!({"ok": false, "error": "bad_request", "notice": null});
     let thirty_three = serde_json::to_string(&serde_json::json!({"keys": vec!["y"; 33]})).unwrap();
     let long_key = serde_json::to_string(&serde_json::json!({"keys": ["a".repeat(33)]})).unwrap();
     for (path, body) in [
@@ -499,7 +503,10 @@ fn the_pane_id_is_the_path_segment_decoded_once() {
         let resp = call(&ctx, &req("POST", path, Some(TOKEN), PROMPT_BODY));
         assert_eq!(
             (resp.status, body_json(&resp)),
-            (404, serde_json::json!({"ok": false, "error": "not_found"})),
+            (
+                404,
+                serde_json::json!({"ok": false, "error": "not_found", "notice": null}),
+            ),
             "{path} matches no route"
         );
     }
@@ -517,6 +524,7 @@ fn the_pane_id_is_the_path_segment_decoded_once() {
         "ok": false,
         "error": "pane_not_found",
         "reason": "no pane with that id in herdr's default session",
+        "notice": null,
     });
     for (path, body) in [
         ("/api/v1/panes/--help/prompt", PROMPT_BODY),

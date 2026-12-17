@@ -255,6 +255,7 @@ fn a_pane_missing_from_the_snapshot_answers_404() {
         "ok": false,
         "error": "pane_not_found",
         "reason": "no pane with that id in herdr's default session",
+        "notice": null,
     });
     for path in [
         "/api/v1/panes/w9:pZZ/stream",
@@ -282,7 +283,10 @@ fn a_pane_missing_from_the_snapshot_answers_404() {
     );
     assert_eq!(
         (malformed.status, body_json(&malformed)),
-        (404, serde_json::json!({"ok": false, "error": "not_found"})),
+        (
+            404,
+            serde_json::json!({"ok": false, "error": "not_found", "notice": null}),
+        ),
         "a malformed encoding is no route at all, never a missing pane"
     );
 }
@@ -1690,7 +1694,7 @@ fn eight_dead_presentations_answer_one_set_of_bytes() {
     assert!(text.starts_with("HTTP/1.1 401 "), "the answer: {text}");
     assert!(text.contains("Connection: close\r\n"), "the answer: {text}");
     assert!(
-        text.ends_with(r#"{"ok":false,"error":"unauthorized"}"#),
+        text.ends_with(r#"{"ok":false,"error":"unauthorized","notice":null}"#),
         "the answer: {text}"
     );
 

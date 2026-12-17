@@ -96,6 +96,22 @@ fn stage(name: &str) {
     fs::write(store(name).with_file_name("credentials.json.staged"), b"{}").expect("stage");
 }
 
+/// A parseable stage beside `name`'s store whose base is the fingerprint of
+/// the refresh token the store held, so a readable store holding `base_refresh`
+/// makes the pair live. `base_access` is that old login's access token.
+fn live_stage(name: &str, base_refresh: &str, base_access: &str, access: &str, refresh: &str) {
+    let staged = serde_json::json!({
+        "base": crate::codex_auth::token_fingerprint(base_refresh),
+        "base_access": base_access,
+        "creds": pair(access, refresh, 2),
+    });
+    fs::write(
+        store(name).with_file_name("credentials.json.staged"),
+        serde_json::to_vec(&staged).expect("ser"),
+    )
+    .expect("stage");
+}
+
 fn sha256(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
 }
@@ -449,10 +465,12 @@ fn every_settle_runs_above_its_gate_and_no_drain_blocks_on_a_probe() {
             actions,
             "ensure_installable(",
         ),
+        // The gate lives in the tail fn now; the caller settles above the
+        // tail's call, so the settle still runs above the gate on every path.
         (
             "pub(crate) fn switch_profile_noninteractive(",
             actions,
-            "ensure_installable(",
+            "switch_after_settle(",
         ),
         // The rolling arm lives in the shared arm half; both of its callers
         // settle the bare item above the arm-half call, which keeps the
@@ -468,6 +486,10 @@ fn every_settle_runs_above_its_gate_and_no_drain_blocks_on_a_probe() {
             "{entry} settles the bare item above its {gate}"
         );
     }
+    assert!(
+        item_body(actions, "fn switch_after_settle(", "\n}\n").contains("ensure_installable("),
+        "the switch tail owns the AUTH-1 gate the settle runs above"
+    );
     // The pre-arm half runs before the settle in both rolling callers, so a
     // refused switch settles nothing.
     for (entry, text) in [
@@ -1326,4 +1348,348 @@ fn an_unread_item_asks_and_refuses_in_its_own_words() {
     ] {
         assert!(other.offers_save(), "{other:?}");
     }
+}
+
+/// A stage beside a torn store is never a login the restore puts back: its
+/// lander reads the store before it judges the stage, so a torn store fails
+/// that read and the lander refuses; an unparseable `.staged` (`b"{}"`) is no
+/// stage to the reader, so the restore goes on to the torn store and signs the
+/// item out. Either way the leg's tail is the sign-out line, never "put a
+/// back". The legacy `.pending` sidecar is a LOAD's to adopt, never this
+/// restore's, so it does not count either.
+#[test]
+fn a_stage_beside_a_torn_store_is_never_a_login_the_restore_puts_back() {
+    let _home = HomeSandbox::new();
+    let active = ProfileName::from("a");
+    profile_holding("a", &pair("at-a", "rt-a", 1), None);
+
+    assert!(
+        bare_item_active_has_login(&active),
+        "a readable store holds the login to put back"
+    );
+    assert_eq!(
+        bare_item_restore_tail(Some(&active)),
+        "put a back",
+        "the leg names the readable store's put-back"
+    );
+
+    fs::write(store("a"), b"{torn").expect("tear the active store");
+    assert!(
+        !bare_item_active_has_login(&active),
+        "a torn store with no stage signs the item out"
+    );
+    assert_eq!(
+        bare_item_restore_tail(Some(&active)),
+        "signed the Keychain out, since a has no login to put back",
+        "the leg names the sign-out over a torn stage-less store"
+    );
+
+    live_stage("a", "rt-a", "at-a", "at-a-next", "rt-a-next");
+    assert!(
+        !bare_item_active_has_login(&active),
+        "a stage the lander cannot land is no login the restore puts back"
+    );
+    assert_eq!(
+        bare_item_restore_tail(Some(&active)),
+        "signed the Keychain out, since a has no login to put back",
+        "a parseable stage beside a torn store does not make the tail a put-back"
+    );
+
+    stage("a");
+    assert!(
+        !bare_item_active_has_login(&active),
+        "an unparseable stage is absent to the restore's reader"
+    );
+    assert_eq!(
+        bare_item_restore_tail(Some(&active)),
+        "signed the Keychain out, since a has no login to put back",
+        "the leg names the sign-out over a torn store whose only stage does not read"
+    );
+
+    fs::remove_file(
+        profile_dir(&active)
+            .expect("profile dir")
+            .join("credentials.json.staged"),
+    )
+    .expect("remove the stage");
+    fs::write(
+        profile_dir(&active)
+            .expect("profile dir")
+            .join("credentials.json.pending"),
+        b"{}",
+    )
+    .expect("stage the legacy sidecar");
+    assert!(
+        !bare_item_active_has_login(&active),
+        "the legacy sidecar is a load's to adopt, not the restore's to land"
+    );
+    assert_eq!(
+        bare_item_restore_tail(Some(&active)),
+        "signed the Keychain out, since a has no login to put back",
+        "the leg names the sign-out over a torn store whose only stage is legacy"
+    );
+}
+
+/// The restore's own lander over the two states a `.staged` file can hold
+/// beside a torn store, driven through the functions the restore calls:
+///
+/// - a parseable stage is never landed: `resolve_stage` reads the store first
+///   and a torn store fails that parse, so `land_stage_for_install` refuses,
+///   the stage stays on disk and the store keeps its bytes;
+/// - an unparseable stage (`b"{}"`) is absent to `StagedPair::read`, the
+///   lander succeeds with nothing to land, the torn store stays unlinkable,
+///   and the restore's absent-source arm signs the item out.
+#[test]
+fn a_torn_store_never_lands_a_stage_and_takes_the_sign_out_arm() {
+    let _home = HomeSandbox::new();
+    let active = ProfileName::from("a");
+    profile_holding("a", &pair("at-a", "rt-a", 1), None);
+    fs::write(store("a"), b"{torn").expect("tear the active store");
+    let torn = fs::read(store("a")).expect("read the torn store");
+
+    live_stage("a", "rt-a", "at-a", "at-a-next", "rt-a-next");
+    let guard = crate::runtime::RotationGuard::acquire(&active).expect("rotation guard");
+    crate::oauth::land_stage_for_install(&active, &guard)
+        .expect_err("a torn store's stage cannot be judged, so nothing lands");
+    drop(guard);
+    assert!(
+        crate::oauth::StagedPair::read(&active).is_some(),
+        "the stage is still on disk, unlanded"
+    );
+    assert_eq!(
+        fs::read(store("a")).expect("read"),
+        torn,
+        "the store keeps its torn bytes"
+    );
+
+    fs::write(store("a").with_file_name("credentials.json.staged"), b"{}")
+        .expect("stage an unparseable rotation");
+    assert!(
+        crate::oauth::StagedPair::read(&active).is_none(),
+        "an unparseable stage is absent to the reader"
+    );
+    let guard = crate::runtime::RotationGuard::acquire(&active).expect("rotation guard");
+    crate::oauth::land_stage_for_install(&active, &guard)
+        .expect("an unparseable stage leaves nothing to land");
+    drop(guard);
+    let target = install_source_path(&active).expect("install source");
+    assert!(
+        !linkable_install_source(&target),
+        "the torn store holds no login to install"
+    );
+    assert_eq!(
+        keychain_mirror_verdict(linkable_install_source(&target), AbsentSource::SignOut),
+        KeychainMirrorAction::SignOut,
+        "the restore's absent-source arm signs the item out over a torn store"
+    );
+}
+
+/// The prompt's save sites read a fresh config after their prompts, before any
+/// write: the config a caller holds predates the prompts, and a save written
+/// from it would revert a profile another clauth created or a switch the
+/// daemon made meanwhile. Both sites are macOS-only arms no Linux test can
+/// drive, so the wiring is pinned in the source.
+#[test]
+fn the_prompt_save_sites_read_a_fresh_config_after_their_prompts() {
+    let save = fn_body(
+        "fn save_bare_item_as_profile_fresh(",
+        include_str!("../../src/actions.rs"),
+    );
+    assert!(
+        save.contains("crate::profile::load_config()"),
+        "the prompt's save reads a fresh config, not the caller's pre-prompt copy"
+    );
+    assert!(
+        save.contains("save_bare_item_as_profile(&mut fresh"),
+        "the save lands on the fresh config"
+    );
+    assert!(
+        save.contains("*config = fresh"),
+        "the caller's config becomes the config the save landed on"
+    );
+
+    let login = fn_body("fn cmd_login(", include_str!("../../src/main.rs"));
+    let confirm_before_fresh = |body: &str| {
+        let confirm = body
+            .find("confirm_claimed_reauth")
+            .expect("the reauth confirm runs before its callbacks");
+        let fresh = body
+            .find("let mut fresh = load_config()")
+            .expect("the reauth settle reads a fresh config");
+        confirm < fresh
+    };
+    assert!(
+        confirm_before_fresh(&login),
+        "the reauth settle reads its config after the confirm"
+    );
+    // Controls through the same matcher: a config read before the confirm is
+    // flagged, the confirm-then-read order passes.
+    assert!(
+        !confirm_before_fresh("let mut fresh = load_config()?; confirm_claimed_reauth(..)"),
+        "control: a config read before the confirm is flagged"
+    );
+    assert!(
+        confirm_before_fresh("confirm_claimed_reauth(..); let mut fresh = load_config()"),
+        "control: the confirm-then-read order passes"
+    );
+    // The settle's call and its first argument sit on separate lines, so the
+    // scan compares whitespace-collapsed text; a synthetic pair pins the
+    // matcher: a wrapped call joins, a different argument does not.
+    let joined = |src: &str| src.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        joined("settle_bare_item_for_cli(\n    &mut fresh,")
+            .contains("settle_bare_item_for_cli( &mut fresh,")
+    );
+    assert!(
+        !joined("settle_bare_item_for_cli(\n    &fresh,")
+            .contains("settle_bare_item_for_cli( &mut fresh,")
+    );
+    assert!(
+        joined(&login).contains("settle_bare_item_for_cli( &mut fresh,"),
+        "the settle runs on the fresh config"
+    );
+    // One site each: the declaration and the settle call that takes it by
+    // name, so two different sites (a second fresh local beside a moved
+    // settle) cannot satisfy the checks above.
+    let body = joined(&login);
+    assert_eq!(
+        body.matches("let mut fresh = load_config()?;").count(),
+        1,
+        "the reauth closes over one fresh config read"
+    );
+    assert_eq!(
+        body.matches("_placed = settle_bare_item_for_cli( &mut fresh,")
+            .count(),
+        1,
+        "the reauth's one settle takes that fresh config"
+    );
+    let site = body
+        .find("let mut fresh = load_config()?;")
+        .expect("the reauth settle reads a fresh config");
+    let body_confirm = body
+        .find("confirm_claimed_reauth")
+        .expect("the reauth confirm runs before its callbacks");
+    assert!(
+        body_confirm < site,
+        "the reauth settle reads its config after the confirm"
+    );
+}
+
+/// The restore's first doc sentence: the torn-store sign-out outcome, fixed.
+const RESTORE_FIRST_SENTENCE: &str = "`active`'s login back into the bare item, or sign the \
+    item out when `active` stores no readable login (a torn store reads as none) or there is no \
+    active profile, skipped when a switch landed since the leg read the active profile";
+
+/// Whether `doc`'s first sentence is the torn-store sign-out, flattened across
+/// the doc's line breaks. An equality, not a word search: a doc that keeps
+/// "torn" while dropping the outcome clause does not pass.
+fn doc_names_the_torn_store_sign_out(doc: &str) -> bool {
+    let flat = doc
+        .lines()
+        .map(|line| line.trim().trim_start_matches("///").trim())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let first = flat
+        .split_once(". ")
+        .map_or(flat.as_str(), |(sentence, _)| sentence);
+    first == RESTORE_FIRST_SENTENCE
+}
+
+/// The restore's doc names the torn-store sign-out: a torn active store reads
+/// as "stores no login" and signs the item out, the outcome nobody expects
+/// from a put-back leg. Pinned in the source: the doc is the only record.
+#[test]
+fn the_restore_bare_item_doc_names_the_torn_store_sign_out() {
+    let src = include_str!("../../src/claude.rs");
+    let (_, after_head) = src
+        .split_once("/// macOS: put ")
+        .expect("the restore's doc block");
+    let (doc, _) = after_head
+        .split_once("fn restore_bare_item(")
+        .expect("the doc sits on the fn");
+    assert!(
+        doc.contains("torn"),
+        "the restore's doc must name the torn-store sign-out: {doc}"
+    );
+    assert!(
+        doc_names_the_torn_store_sign_out(doc),
+        "the restore's first sentence must state the torn-store sign-out: {doc}"
+    );
+    // Controls for the scan: the fixed sentence passes across a line break,
+    // and a doc that keeps "torn" while dropping the outcome does not.
+    assert!(
+        doc_names_the_torn_store_sign_out(
+            "`active`'s login back into the bare item, or sign the item out when `active` \
+             stores no readable login (a torn store reads as none) or there is no active \
+             profile, skipped when a switch landed since the leg read the active profile. A \
+             rotation staged"
+        ),
+        "control: the fixed first sentence is recognised"
+    );
+    assert!(
+        !doc_names_the_torn_store_sign_out(
+            "`active`'s login back into the bare item, or leave the item when `active` stores \
+             no readable login (a torn store reads as none) or there is no active profile."
+        ),
+        "control: naming `torn` without the sign-out outcome does not pass"
+    );
+}
+
+/// The anchor lookup claims the profile id BEFORE it writes the anchor, under
+/// one flock hold: the claim is what a carry lands by, so an anchor written
+/// first could name a profile the claim never held (a delete + recreate in
+/// the window). Both calls take the same hold, so no test can observe the
+/// order at runtime; the wiring is pinned in the source.
+#[test]
+fn the_anchor_lookup_writes_the_anchor_after_the_claim() {
+    let body = fn_body(
+        "fn cache_looked_up_anchor(",
+        include_str!("../../src/claude.rs"),
+    );
+    let claim_before_anchor = |body: &str| {
+        let claim = body
+            .find("claim_unless_proxy_account(name)?")
+            .expect("the lookup claims the profile id");
+        let anchor = body
+            .find("reconcile_identity_anchor_to_held(name, id, held)")
+            .expect("the lookup writes the anchor");
+        claim < anchor
+    };
+    assert!(
+        claim_before_anchor(&body),
+        "the claim lands before the anchor write, so a carry lands by the claimed id"
+    );
+    // Controls through the same matcher: a reversed pair is flagged, the real
+    // order passes.
+    assert!(
+        !claim_before_anchor(
+            "fn cache_looked_up_anchor() {\n    \
+             reconcile_identity_anchor_to_held(name, id, held);\n    \
+             claim_unless_proxy_account(name)?;\n}\n"
+        ),
+        "control: an anchor written before the claim is flagged"
+    );
+    assert!(
+        claim_before_anchor(
+            "fn cache_looked_up_anchor() {\n    \
+             claim_unless_proxy_account(name)?;\n    \
+             reconcile_identity_anchor_to_held(name, id, held);\n}\n"
+        ),
+        "control: the claimed-then-written order passes"
+    );
+}
+
+/// A source scan's `fn` extractor: the text from the signature to the first
+/// line-start closing brace. The `.expect`s pin the extractor alone — a
+/// renamed fn reds here instead of scanning nothing — so each scan controls
+/// what it matches on its own synthetic inputs.
+fn fn_body(start: &str, src: &str) -> String {
+    src.split_once(start)
+        .expect("fn defined")
+        .1
+        .split_once("\n}\n")
+        .expect("fn body closes")
+        .0
+        .to_string()
 }
