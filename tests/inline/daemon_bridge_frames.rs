@@ -1212,6 +1212,8 @@ fn two_instances_on_one_id_snapshot_in_a_fixed_order() {
                     .push(MintedPrompt {
                         id: format!("p-{pid}"),
                         state: PromptState::Queued,
+                        files: Vec::new(),
+                        handed: false,
                     });
             }
         }

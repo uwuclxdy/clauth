@@ -122,6 +122,7 @@ fn poll_query(hub: &Hub, pid: u32, query: &str, wait: Duration) -> (u16, serde_j
         status,
         body,
         drained,
+        ..
     } = hub.poll_announced(pid, session, wait, Announced::from_poll(&path));
     if let Some(drained) = drained {
         hub.consume(drained);
@@ -159,7 +160,7 @@ fn interrupt(hub: &Hub, session: &str) {
 /// The id a phone prompt queued now gets: `None` while the instance does not
 /// track prompt outcomes.
 fn prompt_id(hub: &Hub, session: &str) -> Option<String> {
-    match hub.deliver_prompt(session, "hello") {
+    match hub.deliver_prompt(session, "hello", &[]) {
         PromptDelivery::Queued { prompt } => prompt,
         _ => panic!("the prompt was not queued for {session}"),
     }

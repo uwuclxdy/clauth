@@ -632,7 +632,8 @@ fn queued_prompts_are_capped_even_when_polled_out() {
     start(&hub, 100, "s-one");
     let mut first = None;
     for n in 0..MAX_QUEUED_COMMANDS {
-        let PromptDelivery::Queued { prompt: Some(id) } = hub.deliver_prompt("s-one", "p") else {
+        let PromptDelivery::Queued { prompt: Some(id) } = hub.deliver_prompt("s-one", "p", &[])
+        else {
             panic!("prompt {n} was not queued with an id");
         };
         first.get_or_insert(id);

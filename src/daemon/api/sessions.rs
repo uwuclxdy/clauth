@@ -102,8 +102,9 @@ pub(crate) struct SessionRow {
     lacks: Vec<String>,
     /// The capabilities the session's live mod declared: `notes` (it applies
     /// an answer's notes), `answer_receipts` (it confirms each answer, so
-    /// the asks route answers once the answer took) and `agent_stop` (it stops
-    /// one subagent or delegate for the agents stop route); empty without a
+    /// the asks route answers once the answer took), `agent_stop` (it stops
+    /// one subagent or delegate for the agents stop route) and `prompt_files`
+    /// (it takes a prompt carrying uploaded files); empty without a
     /// live mod, or once every instance on the id is ending (`via` still lists
     /// `mod`: an ending instance takes no more answers). Two live mods on one
     /// id list only what both declared.

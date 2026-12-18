@@ -489,6 +489,10 @@ impl ApiContext {
         session_spawn: super::create::SessionSpawn,
         #[cfg(unix)] bridge: Option<Arc<crate::daemon::bridge::Hub>>,
     ) -> Arc<Self> {
+        #[cfg(unix)]
+        let uploads = Arc::new(files::Store::reporting_to(bridge.clone()));
+        #[cfg(not(unix))]
+        let uploads = Arc::new(files::Store::default());
         Arc::new(Self {
             config,
             status_path,
@@ -506,7 +510,7 @@ impl ApiContext {
             last_origins: RankedMutex::new(None),
             origins_failed_noted: AtomicBool::new(false),
             tickets: super::ticket::Tickets::new(Box::new(super::ticket::Stamp::now)),
-            uploads: Arc::new(files::Store::default()),
+            uploads,
         })
     }
 

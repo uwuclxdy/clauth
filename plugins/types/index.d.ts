@@ -24,6 +24,9 @@ export type ClauthQueuedPrompt = {
   /** Present only while this prompt's submit is out: a fresh load finds it
    *  and reports its fate unknown rather than sending it twice. */
   submitting?: true
+  /** The absolute paths of the uploaded files the prompt carries; absent on a
+   *  prompt without files. One gone when its turn comes drops the prompt. */
+  files?: string[]
 }
 
 /** A delegate's state word: `running` and `blocking` are live (a background

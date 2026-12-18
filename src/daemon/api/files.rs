@@ -162,6 +162,46 @@ impl FileId {
     }
 }
 
+/// One stored file a prompt carries, in the order the prompt named it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StoredFile {
+    /// The id the store holds it under, which [`Store::holds`] answers for.
+    pub(crate) id: String,
+    /// Where it lies, the home directory spelled out.
+    pub(crate) path: String,
+}
+
+/// Why a prompt's `files` names nothing a prompt can carry.
+pub(crate) enum FilesRefusal {
+    /// Not a list of at most `per_prompt` ids, each once.
+    BadFile { per_prompt: u32 },
+    /// An id the store does not hold, or one past its deletion time.
+    NotFound,
+    /// clauth's own failure, already logged.
+    Failed,
+}
+
+impl FilesRefusal {
+    pub(crate) fn response(&self) -> Response {
+        match *self {
+            Self::BadFile { per_prompt } => {
+                let unit = if per_prompt == 1 { "file" } else { "files" };
+                Response::refused(
+                    400,
+                    "bad_file",
+                    &format!("a prompt takes up to {per_prompt} uploaded {unit}, each once"),
+                )
+            }
+            Self::NotFound => Response::refused(
+                404,
+                "file_not_found",
+                "one of those files is not stored any more; upload it again",
+            ),
+            Self::Failed => Response::error(500, "internal"),
+        }
+    }
+}
+
 /// Every character that is no letter, digit or combining mark of any script, and
 /// none of `.`, `-` and `_`.
 #[expect(clippy::expect_used, reason = "the pattern is a literal")]
@@ -293,6 +333,10 @@ pub(crate) struct Store {
     disk: Disk,
     /// What `upload_minutes` counts in, so a test can run one out.
     minute: Duration,
+    /// The mod bridge hub, when one exists: a sweep that deletes uploads
+    /// tells it which files left, so every conversation's list drops them.
+    #[cfg(unix)]
+    hub: Option<std::sync::Arc<crate::daemon::bridge::Hub>>,
 }
 
 impl Default for Store {
@@ -304,6 +348,19 @@ impl Default for Store {
                 write: Box::new(Write::write_all),
             },
             minute: Duration::from_secs(60),
+            #[cfg(unix)]
+            hub: None,
+        }
+    }
+}
+
+impl Store {
+    /// A store whose sweeps report the uploads they deleted to `bridge`'s hub.
+    #[cfg(unix)]
+    pub(crate) fn reporting_to(bridge: Option<std::sync::Arc<crate::daemon::bridge::Hub>>) -> Self {
+        Self {
+            hub: bridge,
+            ..Self::default()
         }
     }
 }
@@ -348,6 +405,91 @@ impl Store {
             );
         }
         Some(settings)
+    }
+
+    /// Whether the store still holds the file `id`. Once it does not, it never
+    /// will again: an id is minted for one upload and leaves the ledger only
+    /// when the sweep finds its directory gone or deletes it. The mod bridge
+    /// asks it, so it is unix-only as the bridge is.
+    #[cfg(unix)]
+    pub(crate) fn holds(&self, id: &str) -> bool {
+        FileId::parse(id).is_some_and(|id| self.ledger().kept.contains_key(&id))
+    }
+
+    /// The stored files a prompt's `files` names, in its order: absent and `[]`
+    /// name none; the route passes JSON `null` to this as absent. Each entry
+    /// must be an id's shape, named once, and at
+    /// most `per_prompt` of them; an id reaches the disk only once the ledger
+    /// holds it, and its file then counts only while it is the one whole file
+    /// in its directory and short of its deletion time. A `[serve.files]` that
+    /// never read leaves every file short of it, as the sweep does.
+    pub(crate) fn prompt_files(
+        &self,
+        files: &serde_json::Value,
+        now: SystemTime,
+    ) -> Result<Vec<StoredFile>, FilesRefusal> {
+        if files.as_array().is_some_and(Vec::is_empty) {
+            return Ok(Vec::new());
+        }
+        let settings = self.settings();
+        let per_prompt = settings.as_ref().map_or_else(
+            || UploadSettings::default().per_prompt,
+            |settings| settings.per_prompt,
+        );
+        let bad = || FilesRefusal::BadFile { per_prompt };
+        let named = files.as_array().ok_or_else(bad)?;
+        if named.len() > usize::try_from(per_prompt).unwrap_or(usize::MAX) {
+            return Err(bad());
+        }
+        let mut ids: Vec<FileId> = Vec::with_capacity(named.len());
+        for entry in named {
+            let id = entry.as_str().and_then(FileId::parse).ok_or_else(bad)?;
+            if ids.contains(&id) {
+                return Err(bad());
+            }
+            ids.push(id);
+        }
+        if !ids.iter().all(|id| self.ledger().kept.contains_key(id)) {
+            return Err(FilesRefusal::NotFound);
+        }
+        let keep =
+            settings.map(|settings| Duration::from_secs(u64::from(settings.keep_hours) * 3_600));
+        let root = store_root().map_err(|e| {
+            logline!(
+                "clauth api: the upload store cannot be named: {}",
+                sanitize_for_log(&format!("{e:#}"))
+            );
+            FilesRefusal::Failed
+        })?;
+        ids.into_iter()
+            .map(|id| {
+                let file = match whole_file(&root.join(&id.0)) {
+                    Ok(Some((file, uploaded))) => {
+                        let age = now.duration_since(uploaded).unwrap_or_default();
+                        if keep.is_some_and(|keep| age >= keep) {
+                            return Err(FilesRefusal::NotFound);
+                        }
+                        file
+                    }
+                    Ok(None) => return Err(FilesRefusal::NotFound),
+                    Err(e) if e.kind() == ErrorKind::NotFound => {
+                        return Err(FilesRefusal::NotFound);
+                    }
+                    Err(e) => {
+                        logline!("clauth api: the upload {} cannot be read: {e}", id.0);
+                        return Err(FilesRefusal::Failed);
+                    }
+                };
+                let Some(path) = file.to_str() else {
+                    logline!("clauth api: the upload {}'s path is not UTF-8", id.0);
+                    return Err(FilesRefusal::Failed);
+                };
+                Ok(StoredFile {
+                    path: path.to_owned(),
+                    id: id.0,
+                })
+            })
+            .collect()
     }
 
     /// How long one upload may run.
@@ -415,20 +557,30 @@ impl Store {
     }
 
     /// Delete what is due at `now` and recount the rest. A failure is logged
-    /// once while it lasts.
+    /// once while it lasts. Files the sweep deleted are reported to the mod
+    /// bridge's hub, so no conversation keeps listing them.
     pub(super) fn sweep(&self, now: SystemTime) {
-        let faults = self.sweep_store(now).unwrap_or_else(|e| {
-            BTreeSet::from([format!("the upload store cannot be swept: {e:#}")])
+        let (faults, removed) = self.sweep_store(now).unwrap_or_else(|e| {
+            (
+                BTreeSet::from([format!("the upload store cannot be swept: {e:#}")]),
+                BTreeSet::new(),
+            )
         });
         let known = std::mem::replace(&mut self.ledger().unswept, faults.clone());
         for fault in faults.difference(&known) {
             logline!("clauth daemon: {}", sanitize_for_log(fault));
         }
+        #[cfg(unix)]
+        if let Some(hub) = &self.hub {
+            hub.forget_store_files(&removed);
+        }
+        #[cfg(not(unix))]
+        let _ = removed;
     }
 
     /// [`sweep`](Self::sweep)'s work: what it could not judge or delete comes
-    /// back, and still counts.
-    fn sweep_store(&self, now: SystemTime) -> anyhow::Result<BTreeSet<String>> {
+    /// back, and still counts; also the ids it deleted.
+    fn sweep_store(&self, now: SystemTime) -> anyhow::Result<(BTreeSet<String>, BTreeSet<String>)> {
         // Without a setting to go by nothing is too old: the one it cannot read
         // may keep files for longer than the default.
         let keep = self
@@ -462,6 +614,11 @@ impl Store {
                 }
             }
         }
+        let removed: BTreeSet<String> = before
+            .iter()
+            .filter(|id| !seen.contains_key(*id))
+            .map(|id| id.0.clone())
+            .collect();
         let mut ledger = self.ledger();
         // An upload that ended since `before` was taken counted itself.
         ledger
@@ -469,7 +626,7 @@ impl Store {
             .retain(|id, _| !before.contains(id) || seen.contains_key(id));
         ledger.kept.extend(seen);
         drop(ledger);
-        Ok(faults)
+        Ok((faults, removed))
     }
 }
 
@@ -537,6 +694,26 @@ fn is_real_dir(root: &Path) -> std::io::Result<bool> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+/// The one whole file an upload's directory holds and when its upload ended;
+/// `None` when the directory is a link or holds anything else. Nothing in it
+/// is followed.
+fn whole_file(dir: &Path) -> std::io::Result<Option<(PathBuf, SystemTime)>> {
+    if !dir.symlink_metadata()?.is_dir() {
+        return Ok(None);
+    }
+    let mut found = None;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        // `DirEntry::metadata` reads a link as the link.
+        let meta = entry.metadata()?;
+        if found.is_some() || !meta.is_file() || entry.file_name() == PARTIAL {
+            return Ok(None);
+        }
+        found = Some((entry.path(), meta.modified()?));
+    }
+    Ok(found)
 }
 
 /// One running upload's place in the store. However the upload ends, dropping

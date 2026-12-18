@@ -1069,7 +1069,7 @@ fn a_flagged_poll_over_the_socket_turns_prompt_ids_on() {
     assert!(out.starts_with("HTTP/1.1 200"), "{out:?}");
     assert!(
         matches!(
-            hub.deliver_prompt("s-self", "a"),
+            hub.deliver_prompt("s-self", "a", &[]),
             PromptDelivery::Queued { prompt: None }
         ),
         "a flagless poll turned ids on"
@@ -1081,7 +1081,7 @@ fn a_flagged_poll_over_the_socket_turns_prompt_ids_on() {
     assert!(out.starts_with("HTTP/1.1 200"), "{out:?}");
     assert!(
         matches!(
-            hub.deliver_prompt("s-self", "a"),
+            hub.deliver_prompt("s-self", "a", &[]),
             PromptDelivery::Queued { prompt: Some(_) }
         ),
         "a flagged poll left ids off"

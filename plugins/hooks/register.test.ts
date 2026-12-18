@@ -38,7 +38,20 @@ function installBridge(on: On, clock: { sleep: (ms: number) => Promise<void> }, 
   const poll = {
     commands: [] as unknown[],
     remote: true,
-    fail: null as null | 'error' | 'reject',
+    fail: null as
+      | null
+      | 'error'
+      | 'reject'
+      | 'busy'
+      | 'not json'
+      | 'null'
+      | 'number'
+      | 'array'
+      | 'bad commands'
+      | 'bad remote',
+    // The files every poll answer lists, as a daemon that takes files sends
+    // them; null leaves the key out, as an older daemon does.
+    files: null as unknown,
   }
   const wait = {
     remote: true,
@@ -99,10 +112,18 @@ function installBridge(on: On, clock: { sleep: (ms: number) => Promise<void> }, 
         throw new Error('bridge down')
       }
       if (poll.fail === 'error') return res(500, 'boom')
+      if (poll.fail === 'busy') return res(503, JSON.stringify({ error: 'busy' }))
+      if (poll.fail === 'not json') return res(200, 'not json')
+      if (poll.fail === 'null') return res(200, 'null')
+      if (poll.fail === 'number') return res(200, '7')
+      if (poll.fail === 'array') return res(200, '[]')
+      if (poll.fail === 'bad commands') return res(200, JSON.stringify({ remote: true, commands: 'x' }))
+      if (poll.fail === 'bad remote') return res(200, JSON.stringify({ remote: 'yes', commands: [] }))
       const deliver = () => {
         const commands = poll.commands
         poll.commands = []
-        return res(200, JSON.stringify({ remote: poll.remote, commands }))
+        const files = poll.files === null ? {} : { files: poll.files }
+        return res(200, JSON.stringify({ remote: poll.remote, commands, ...files }))
       }
       if (poll.commands.length > 0) return deliver()
       return clock.sleep(PARK_MS).then(deliver)
@@ -1684,8 +1705,8 @@ test('CL3: the clear end goes out under the ended id, and the new id start carri
   expect(bridge.events.filter(b => b.kind === 'end').map(b => b.session)).toEqual(['sid-1'])
   const starts = bridge.events.filter(b => b.kind === 'start').map(({ seq, load, ...rest }) => rest)
   expect(starts).toEqual([
-    { session: 'sid-1', kind: 'start', cwd: '/w', interactive: true, prompt_reports: true, caps: ['notes', 'answer_receipts', 'agent_stop'] },
-    { session: 'sid-2', kind: 'start', cwd: '/w', interactive: true, prompt_reports: true, caps: ['notes', 'answer_receipts', 'agent_stop'] },
+    { session: 'sid-1', kind: 'start', cwd: '/w', interactive: true, prompt_reports: true, caps: ['notes', 'answer_receipts', 'agent_stop', 'prompt_files'] },
+    { session: 'sid-2', kind: 'start', cwd: '/w', interactive: true, prompt_reports: true, caps: ['notes', 'answer_receipts', 'agent_stop', 'prompt_files'] },
   ])
 })
 
@@ -2451,13 +2472,13 @@ test('PQ8: a delivered prompt is reported by its id, and one with no id reports 
   expect(promptReports(bridge)).toEqual([{ prompt: 'p7', state: 'delivered' }])
 })
 
-test('PQ9: the start event tells the daemon this mod reports prompt outcomes, takes notes, sends answer receipts and stops agents', async ($, on) => {
+test('PQ9: the start event tells the daemon this mod reports prompt outcomes, takes notes, sends answer receipts, stops agents and takes files', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   await clock.settle()
   const starts = bridge.events.filter(e => e.kind === 'start')
   expect(starts.map(({ seq, load, ...rest }) => rest)).toEqual([
-    { session: 'sid-1', kind: 'start', cwd: '/home/u', interactive: true, prompt_reports: true, caps: ['notes', 'answer_receipts', 'agent_stop'] },
+    { session: 'sid-1', kind: 'start', cwd: '/home/u', interactive: true, prompt_reports: true, caps: ['notes', 'answer_receipts', 'agent_stop', 'prompt_files'] },
   ])
 })
 
@@ -2505,7 +2526,7 @@ test('PQ15: every poll tells the daemon this mod reports prompt outcomes', async
 
 // A restarted daemon meets a live mod by its poll first, so every poll names
 // the mod's capabilities as well as its start.
-test('PQ23: every poll tells the daemon this mod takes notes, sends answer receipts and stops agents', async ($, on) => {
+test('PQ23: every poll tells the daemon this mod takes notes, sends answer receipts, stops agents and takes files', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   await clock.advance(PARK_MS)
@@ -2513,7 +2534,7 @@ test('PQ23: every poll tells the daemon this mod takes notes, sends answer recei
   const polls = bridge.fetches.filter(f => f.url.includes('/poll?'))
   expect(polls.length).toBeGreaterThan(1)
   for (const f of polls) {
-    expect(/[?&]caps=notes,answer_receipts,agent_stop(&|$)/.test(f.url)).toBe(true)
+    expect(/[?&]caps=notes,answer_receipts,agent_stop,prompt_files(&|$)/.test(f.url)).toBe(true)
   }
 })
 
@@ -4236,4 +4257,373 @@ test('S3: under the policy plugin a subagent run ending releases its window', { 
   await $.turn.complete(agentEnd('a1'))
   await $.tool.call(toolCall('a1'))
   expect(runs).toHaveLength(2)
+})
+
+// --- prompts carrying uploaded files (group PF) ---
+
+const UPLOADS = '/home/u/.clauth/files'
+const FILE_A = `${UPLOADS}/0123456789abcdef0123456789abcdef/notes.txt`
+const FILE_B = `${UPLOADS}/fedcba9876543210fedcba9876543210/photo.jpg`
+
+// The files on disk as `$.fs.exists` finds them; `refuse` makes the look
+// reject, as the engine does for a path it refuses.
+function installFiles(on: On, present: Set<string>, refuse = { on: false }): string[] {
+  const looks: string[] = []
+  on('fs.exists', ($, e) => {
+    looks.push(e.path)
+    if (refuse.on) throw new Error('$.fs.exists: refused')
+    return { value: present.has(e.path) }
+  })
+  return looks
+}
+
+// Every permission dialog the engine would draw, each settled as a deny.
+function recordDialogs(on: On): unknown[] {
+  const dialogs: unknown[] = []
+  on('classic.PermissionRequest', ($, e, next) => {
+    dialogs.push(e.tool_name)
+    return { decision: { behavior: 'deny' as const, message: 'no' } }
+  })
+  return dialogs
+}
+
+// Long enough for the poll loop's next tick and the bridge's park to answer.
+async function pollRound(clock: { advance: (ms: number) => Promise<void> }) {
+  await clock.advance(PARK_MS)
+  await clock.advance(PARK_MS)
+}
+
+for (const agentId of [undefined, 'agent-1']) {
+  const scope = agentId === undefined ? 'the main loop' : 'a subagent'
+  test(`PF1: a Read of exactly a file a phone prompt carried runs in ${scope} with no dialog and no phone ask`, async ($, on) => {
+    const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
+    on('tool.check', ($, e, next) => ASK)
+    const dialogs = recordDialogs(on)
+    toolBottom(on)
+    installNoteCommand(on, { stdout: '' })
+    installFiles(on, new Set([FILE_A]))
+    await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+    bridge.poll.files = [FILE_A]
+    await pollRound(clock)
+    const scoped = agentId === undefined ? {} : { agentId }
+    const reads = [
+      { file_path: FILE_A },
+      { file_path: FILE_A, offset: 10, limit: 5 },
+      { file_path: FILE_A, pages: '1-2' },
+    ]
+    for (const [n, input] of reads.entries()) {
+      expect(await $.tool.call({ tool: 'Read', ...input, ...scoped, tool_use_id: `tu-${n}` })).toEqual({ result: 'ok' })
+    }
+    expect(dialogs).toEqual([])
+    expect(bridge.events.filter(b => b.kind === 'ask_opened')).toHaveLength(0)
+  })
+}
+
+test('PF2: the poll answer carrying a prompt with files lets its Read run before the prompt is submitted', async ($, on) => {
+  const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
+  on('tool.check', ($, e, next) => ASK)
+  installFiles(on, new Set([FILE_A]))
+  // The submit is held open while the check runs, and no later poll answer
+  // lands meanwhile: only the answer that carried the prompt listed the file.
+  let release = (): void => {}
+  const held = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const submitted: string[] = []
+  on('prompt.submit', async ($, e, next) => {
+    submitted.push(e.text)
+    await held
+    return { text: e.text }
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  bridge.poll.files = [FILE_A]
+  bridge.poll.commands = [{ kind: 'prompt', text: `look\n\nAttached file: ${FILE_A}`, prompt: 'p1', files: [FILE_A] }]
+  await clock.advance(PARK_MS)
+  bridge.poll.fail = 'error'
+  await clock.settle()
+  expect(submitted).toEqual([`look\n\nAttached file: ${FILE_A}`])
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual({ decision: 'allow' })
+  release()
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([{ prompt: 'p1', state: 'delivered' }])
+})
+
+test('PF3: a listed file keeps the engine deny, a deny rule included, and the engine allow, each verbatim', async ($, on) => {
+  const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
+  const engine = { verdict: { decision: 'deny', reason: 'denied by rule', rule: 'Read(~/.clauth/files/**)' } as object }
+  on('tool.check', ($, e, next) => engine.verdict as never)
+  installFiles(on, new Set([FILE_A]))
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  bridge.poll.files = [FILE_A]
+  await pollRound(clock)
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual({
+    decision: 'deny',
+    reason: 'denied by rule',
+    rule: 'Read(~/.clauth/files/**)',
+  })
+  engine.verdict = { decision: 'allow', reason: 'allowed by rule', rule: 'Read' }
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual({
+    decision: 'allow',
+    reason: 'allowed by rule',
+    rule: 'Read',
+  })
+  // The engine's ask is the one answer the listed file turns.
+  engine.verdict = ASK
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual({ decision: 'allow' })
+  expect(bridge.events.filter(b => b.kind === 'ask_opened')).toHaveLength(0)
+})
+
+test('PF4: every other check keeps the engine answer: another file, another spelling, another tool, a file never sent', async ($, on) => {
+  const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
+  on('tool.check', ($, e, next) => ASK)
+  const dir = FILE_A.slice(0, FILE_A.lastIndexOf('/'))
+  installFiles(on, new Set([FILE_A, `${dir}/other.txt`, `${dir}/NOTES.txt`, '/etc/hosts']))
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  bridge.poll.files = [FILE_A]
+  await pollRound(clock)
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual({ decision: 'allow' })
+  const others: Array<{ tool: string; input: Record<string, unknown> }> = [
+    { tool: 'Read', input: { file_path: `${dir}/other.txt` } },
+    { tool: 'Read', input: { file_path: `${dir}/./notes.txt` } },
+    { tool: 'Read', input: { file_path: `${dir}/x/../notes.txt` } },
+    { tool: 'Read', input: { file_path: `${dir}//notes.txt` } },
+    { tool: 'Read', input: { file_path: `${FILE_A}/../other.txt` } },
+    { tool: 'Read', input: { file_path: `${dir}/NOTES.txt` } },
+    { tool: 'Read', input: { file_path: FILE_A.slice('/home/u/'.length) } },
+    { tool: 'Read', input: { file_path: '/etc/hosts' } },
+    { tool: 'Write', input: { file_path: FILE_A, content: 'x' } },
+    { tool: 'Edit', input: { file_path: FILE_A, old_string: 'a', new_string: 'b' } },
+    { tool: 'Bash', input: { command: `cat ${FILE_A}` } },
+    { tool: 'Grep', input: { pattern: 'x', path: FILE_A } },
+  ]
+  for (const check of others) {
+    expect([check, await $.tool.check(check)]).toEqual([check, ASK])
+  }
+  expect(bridge.events.filter(b => b.kind === 'ask_opened')).toHaveLength(others.length)
+})
+
+test('PF5: the same path in another conversation of the same process keeps the engine answer', async ($, on) => {
+  const session = { down: false, id: 'sid-1' }
+  const { clock, bridge } = setup(on, { HOME: '/home/u' }, false, session)
+  on('tool.check', ($, e, next) => ASK)
+  installFiles(on, new Set([FILE_A]))
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  bridge.poll.files = [FILE_A]
+  await pollRound(clock)
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual({ decision: 'allow' })
+  // The engine's id moves on before any end reaches the mod.
+  session.id = 'sid-2'
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual(ASK)
+  session.id = 'sid-1'
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual({ decision: 'allow' })
+  await $.session.end({ sessionId: 'sid-1', reason: 'clear' })
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual(ASK)
+})
+
+test('PF6: a listed file that is gone, or that the engine will not look at, keeps the engine answer', async ($, on) => {
+  const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
+  on('tool.check', ($, e, next) => ASK)
+  const present = new Set([FILE_A])
+  const refuse = { on: false }
+  installFiles(on, present, refuse)
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  bridge.poll.files = [FILE_A]
+  await pollRound(clock)
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual({ decision: 'allow' })
+  refuse.on = true
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual(ASK)
+  refuse.on = false
+  present.delete(FILE_A)
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual(ASK)
+})
+
+test('PF7: a fresh load lets the engine decide until a poll answer lists the file, and keeps the list until another replaces it', async ($, on) => {
+  const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
+  on('tool.check', ($, e, next) => ASK)
+  installFiles(on, new Set([FILE_A]))
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await pollRound(clock)
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual(ASK)
+  bridge.poll.files = [FILE_A]
+  await pollRound(clock)
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual({ decision: 'allow' })
+  bridge.poll.files = null
+  await pollRound(clock)
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual({ decision: 'allow' })
+  // An answer listing none, as a restarted daemon's first poll, replaces the
+  // list with none.
+  bridge.poll.files = []
+  await pollRound(clock)
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual(ASK)
+  bridge.poll.files = [FILE_A]
+  await pollRound(clock)
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual({ decision: 'allow' })
+  bridge.poll.files = [FILE_B]
+  await pollRound(clock)
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual(ASK)
+  bridge.poll.files = [FILE_A, 7]
+  await pollRound(clock)
+  expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual(ASK)
+})
+
+test('PF8: a prompt whose file is gone when its turn comes drops whole as file_not_found, and the next one still goes', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  const present = new Set([FILE_A, FILE_B])
+  const looks = installFiles(on, present)
+  const submissions: string[] = []
+  on('prompt.submit', ($, e, next) => {
+    submissions.push(e.text)
+    return { text: e.text }
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  bridge.poll.commands = [
+    { kind: 'prompt', text: 'both', prompt: 'p1', files: [FILE_A, FILE_B] },
+    { kind: 'prompt', text: 'plain', prompt: 'p2' },
+    { kind: 'prompt', text: 'one', prompt: 'p3', files: [FILE_A] },
+  ]
+  await pollRound(clock)
+  expect(submissions).toEqual([])
+  present.delete(FILE_B)
+  await $.turn.complete({ reason: 'answer', answer: '', durationMs: 1, isAborted: false, turnId: 't1' })
+  expect(submissions).toEqual(['plain'])
+  await turn($, 't2')
+  await clock.settle()
+  expect(submissions).toEqual(['plain', 'one'])
+  expect(promptReports(bridge)).toEqual([
+    { prompt: 'p1', state: 'dropped', reason: 'file_not_found' },
+    { prompt: 'p2', state: 'delivered' },
+    { prompt: 'p3', state: 'delivered' },
+  ])
+  expect(looks).toEqual([FILE_A, FILE_B, FILE_A])
+})
+
+test('PF9: a file the engine will not look at does not hold its prompt back, while an absent one drops it', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  const refuse = { on: true }
+  installFiles(on, new Set(), refuse)
+  const submissions: string[] = []
+  on('prompt.submit', ($, e, next) => {
+    submissions.push(e.text)
+    return { text: e.text }
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  bridge.poll.commands = [
+    { kind: 'prompt', text: 'refused look', prompt: 'p1', files: [FILE_A] },
+    { kind: 'prompt', text: 'absent', prompt: 'p2', files: [FILE_A] },
+  ]
+  await pollRound(clock)
+  expect(submissions).toEqual(['refused look'])
+  refuse.on = false
+  await turn($, 't1')
+  await clock.settle()
+  expect(submissions).toEqual(['refused look'])
+  expect(promptReports(bridge)).toEqual([
+    { prompt: 'p1', state: 'delivered' },
+    { prompt: 'p2', state: 'dropped', reason: 'file_not_found' },
+  ])
+})
+
+test('PF10: a fresh load checks the stored queue\'s files at their turn, and drops an entry whose files do not read', async ($, on) => {
+  seedPrompts(on, [
+    { text: 'gone', id: 'p1', tries: 0, files: [FILE_B] },
+    { text: 'bent', id: 'p2', tries: 0, files: 'x' },
+    { text: 'kept', id: 'p3', tries: 0, files: [FILE_A] },
+  ])
+  const { clock, bridge } = setup(on)
+  installFiles(on, new Set([FILE_A]))
+  const submissions: string[] = []
+  on('prompt.submit', ($, e, next) => {
+    submissions.push(e.text)
+    return { text: e.text }
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await turn($, 't1')
+  await clock.settle()
+  expect(submissions).toEqual(['kept'])
+  expect(promptReports(bridge)).toEqual([
+    { prompt: 'p1', state: 'dropped', reason: 'file_not_found' },
+    { prompt: 'p3', state: 'delivered' },
+  ])
+})
+
+test('PF11: a poll the daemon does not answer clears the file grants until a poll answer lists them again', async ($, on) => {
+  const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
+  on('tool.check', ($, e, next) => ASK)
+  installFiles(on, new Set([FILE_A]))
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  bridge.poll.files = [FILE_A]
+  await pollRound(clock)
+  const check = () => $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })
+  const polls = () => bridge.fetches.filter(f => f.url.includes('/poll?')).length
+  const allow = { decision: 'allow' }
+  expect(await check()).toEqual(allow)
+  for (const failure of ['reject', 'error'] as const) {
+    bridge.poll.fail = failure
+    const before = polls()
+    // Past a poll already in flight and the backoff after the first failure.
+    for (let i = 0; i < 4; i++) await clock.advance(PARK_MS)
+    await clock.settle()
+    expect(polls()).toBeGreaterThan(before)
+    expect(await check()).toEqual(ASK)
+    bridge.poll.fail = null
+    bridge.poll.files = [FILE_A]
+    for (let i = 0; i < 7; i++) await clock.advance(PARK_MS)
+    await clock.settle()
+    expect(await check()).toEqual(allow)
+  }
+})
+
+test('PF12: a 503 refusal counts as an answer and keeps the file grants', async ($, on) => {
+  const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
+  on('tool.check', ($, e, next) => ASK)
+  installFiles(on, new Set([FILE_A]))
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  bridge.poll.files = [FILE_A]
+  await pollRound(clock)
+  const check = () => $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })
+  const polls = () => bridge.fetches.filter(f => f.url.includes('/poll?')).length
+  expect(await check()).toEqual({ decision: 'allow' })
+  bridge.poll.fail = 'busy'
+  const before = polls()
+  for (let i = 0; i < 10 && polls() === before; i++) await clock.advance(PARK_MS)
+  expect(polls()).toBeGreaterThan(before)
+  await clock.settle()
+  expect(await check()).toEqual({ decision: 'allow' })
+})
+
+test('PF13: a malformed poll answer clears the file grants until a poll answer lists them again', async ($, on) => {
+  const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
+  on('tool.check', ($, e, next) => ASK)
+  installFiles(on, new Set([FILE_A]))
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  bridge.poll.files = [FILE_A]
+  await pollRound(clock)
+  const check = () => $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })
+  const polls = () => bridge.fetches.filter(f => f.url.includes('/poll?')).length
+  const allow = { decision: 'allow' }
+  expect(await check()).toEqual(allow)
+  for (const failure of ['not json', 'null', 'number', 'array', 'bad commands', 'bad remote'] as const) {
+    bridge.poll.fail = failure
+    const before = polls()
+    // Past a poll already in flight and the backoff after the first failure.
+    for (let i = 0; i < 4; i++) await clock.advance(PARK_MS)
+    await clock.settle()
+    expect(polls()).toBeGreaterThan(before)
+    expect(await check()).toEqual(ASK)
+    bridge.poll.fail = null
+    bridge.poll.files = [FILE_A]
+    for (let i = 0; i < 7; i++) await clock.advance(PARK_MS)
+    await clock.settle()
+    expect(await check()).toEqual(allow)
+  }
+})
+
+test('PF14: the poll fetch times out just past the daemon park', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  await pollRound(clock)
+  const polls = bridge.fetches.filter(f => f.url.includes('/poll?'))
+  expect(polls.length).toBeGreaterThan(0)
+  for (const f of polls) expect(f.init?.timeoutMs).toBe(22_000)
 })

@@ -1705,6 +1705,41 @@ fn every_reachable_answer_matches_the_schema_the_document_names() {
             &mut driven,
             &mut produced,
         );
+        // A prompt's files: a list of the wrong type, an id the store does not
+        // hold, and a stored file on a session only a pane reaches.
+        pane_count.store(1, AtomicOrdering::Relaxed);
+        let stored = "0123456789abcdef0123456789abcdef";
+        let upload = crate::profile::clauth_dir()
+            .expect("clauth dir")
+            .join("files")
+            .join(stored);
+        crate::profile::mkdir_700(&upload).expect("make the upload's directory");
+        std::fs::write(upload.join("notes.txt"), b"notes").expect("write the upload");
+        ctx_session.uploads.sweep(std::time::SystemTime::now());
+        for (files, status) in [
+            (serde_json::json!("x"), 400),
+            (serde_json::json!(["fedcba9876543210fedcba9876543210"]), 404),
+            (serde_json::json!([stored]), 400),
+        ] {
+            let resp = call(
+                &ctx_session,
+                &req(
+                    "POST",
+                    &concrete("/sessions/{id}/prompt"),
+                    Some(TOKEN),
+                    &serde_json::json!({"text": "x", "files": files}).to_string(),
+                ),
+            );
+            check_answer(
+                &doc,
+                "POST",
+                "/sessions/{id}/prompt",
+                status,
+                &resp,
+                &mut driven,
+                &mut produced,
+            );
+        }
 
         // interrupt: same fallback, keys' refusal mapping (a blocked agent
         // reads as herdr_refused, not agent_blocked), plus the bad-body 400.

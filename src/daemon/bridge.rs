@@ -14,8 +14,9 @@
 //! own session. Linux and macOS only: the whole module is `#[cfg(unix)]` at
 //! its declaration in `mod.rs`.
 
+use std::collections::btree_map;
 use std::collections::hash_map::{Entry, RandomState};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -29,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
+use crate::daemon::api::files::StoredFile;
 use crate::daemon::api::http::sanitize_for_log;
 use crate::logline::logline;
 use crate::oauth_login::{Malformed, percent_decode_bytes};
@@ -579,6 +581,10 @@ pub(crate) struct Hub {
     /// pins the silence close without sleeping 40 s.
     #[cfg(test)]
     clock_offset: std::sync::atomic::AtomicU64,
+    /// Test-only: a one-shot pause between a poll's first look and its park,
+    /// so a test lands a change inside that window deterministically.
+    #[cfg(test)]
+    before_park: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
 }
 
 /// The live `/events` subscribers, and when the last control-tier one closed.
@@ -669,6 +675,9 @@ struct Inner {
     /// that mints the pid's next instance settles its kept set first
     /// ([`Hub::reconcile`]).
     kept: HashMap<u32, Kept>,
+    /// Each conversation's uploaded-file grants: what poll answers list to a
+    /// mod declaring [`Cap::PromptFiles`].
+    grants: Grants,
 }
 
 impl Inner {
@@ -726,6 +735,183 @@ impl Inner {
     }
 }
 
+/// Each conversation's uploaded-file grants, by session id: what poll answers
+/// list to a mod declaring [`Cap::PromptFiles`]. Grants belong to the
+/// conversation, not an instance, so a resume on another instance with the id
+/// keeps them; they leave when the last prompt carrying them drops for good
+/// unlanded, or once the store lets the file go. A conversation left with no
+/// files keeps no entry, and `next_epoch` never repeats a value, so a
+/// recreated list never matches a listing recorded before it.
+#[derive(Default)]
+struct Grants {
+    by_session: BTreeMap<String, SessionGrants>,
+    next_epoch: u64,
+}
+
+/// The next fresh grant epoch: never 0 (the absent list's epoch) and never
+/// repeated.
+fn bump_epoch(counter: &mut u64) -> u64 {
+    *counter = counter.wrapping_add(1);
+    if *counter == 0 {
+        *counter = 1;
+    }
+    *counter
+}
+
+impl Grants {
+    /// Whether no conversation holds any granted file.
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.by_session.is_empty()
+    }
+
+    /// The epoch of `session`'s list; 0 when it holds no files.
+    fn epoch(&self, session: &str) -> u64 {
+        self.by_session
+            .get(session)
+            .map_or(0, |grants| grants.epoch)
+    }
+
+    /// The paths `session`'s conversation may read without asking.
+    fn paths(&self, session: &str) -> Vec<String> {
+        self.by_session
+            .get(session)
+            .map_or_else(Vec::new, |grants| grants.files.keys().cloned().collect())
+    }
+
+    /// The store's ids among `session`'s granted files, or every
+    /// conversation's when `session` is `None`.
+    fn file_ids(&self, session: Option<&str>) -> BTreeSet<String> {
+        self.by_session
+            .iter()
+            .filter(|(held, _)| session.is_none_or(|only| only == held.as_str()))
+            .flat_map(|(_, grants)| grants.files.values().map(|grant| grant.file.clone()))
+            .collect()
+    }
+
+    /// Grant `files` to `session`'s conversation for a queued prompt carrying
+    /// them, moving the epoch when a path joined the list.
+    fn grant_prompt_files(&mut self, session: &str, files: &[StoredFile]) {
+        if files.is_empty() {
+            return;
+        }
+        let Self {
+            by_session,
+            next_epoch,
+        } = self;
+        let session_grants =
+            by_session
+                .entry(session.to_owned())
+                .or_insert_with(|| SessionGrants {
+                    files: BTreeMap::new(),
+                    epoch: 0,
+                });
+        let mut joined = false;
+        for file in files {
+            match session_grants.files.entry(file.path.clone()) {
+                btree_map::Entry::Occupied(mut slot) => {
+                    let grant = slot.get_mut();
+                    grant.queued = grant.queued.saturating_add(1);
+                }
+                btree_map::Entry::Vacant(slot) => {
+                    slot.insert(Grant {
+                        file: file.id.clone(),
+                        queued: 1,
+                        landed: false,
+                    });
+                    joined = true;
+                }
+            }
+        }
+        if joined {
+            session_grants.epoch = bump_epoch(next_epoch);
+        }
+    }
+
+    /// Settle the files of one prompt of `session`: once it landed (delivered,
+    /// or may have been) they stay; a drop for good takes each out unless
+    /// another queued prompt still carries it. `true` when a path left the
+    /// list, moving its epoch; a conversation with no files left keeps no
+    /// entry.
+    fn settle_prompt_files(&mut self, session: &str, files: &[String], landed: bool) -> bool {
+        let Self {
+            by_session,
+            next_epoch,
+        } = self;
+        let Some(session_grants) = by_session.get_mut(session) else {
+            return false;
+        };
+        let mut left = false;
+        for path in files {
+            let Some(grant) = session_grants.files.get_mut(path) else {
+                continue;
+            };
+            grant.queued = grant.queued.saturating_sub(1);
+            grant.landed |= landed;
+            if grant.queued == 0 && !grant.landed {
+                session_grants.files.remove(path);
+                left = true;
+            }
+        }
+        if left {
+            session_grants.epoch = bump_epoch(next_epoch);
+        }
+        let empty = session_grants.files.is_empty();
+        if empty {
+            by_session.remove(session);
+        }
+        left
+    }
+
+    /// Take every file id in `gone` out of `session`'s grants, or out of every
+    /// conversation's when `session` is `None`. `true` when any list changed;
+    /// a conversation with no files left keeps no entry.
+    fn forget_files(&mut self, session: Option<&str>, gone: &BTreeSet<String>) -> bool {
+        let Self {
+            by_session,
+            next_epoch,
+        } = self;
+        let mut changed = false;
+        for (held, session_grants) in by_session.iter_mut() {
+            if session.is_some_and(|only| only != held) {
+                continue;
+            }
+            let before = session_grants.files.len();
+            session_grants
+                .files
+                .retain(|_, grant| !gone.contains(&grant.file));
+            if session_grants.files.len() != before {
+                session_grants.epoch = bump_epoch(next_epoch);
+                changed = true;
+            }
+        }
+        by_session.retain(|_, session_grants| !session_grants.files.is_empty());
+        changed
+    }
+}
+
+/// The files answer a poll of `peer_pid`'s `live` carries and its listing,
+/// from the conversation's grants: `None` for a mod that does not declare
+/// [`Cap::PromptFiles`].
+fn answer_files(
+    live: &mut Live,
+    peer_pid: u32,
+    grants: &Grants,
+) -> (Option<Vec<String>>, Option<Listing>) {
+    let session = live.session_id.clone();
+    let epoch = grants.epoch(&session);
+    let paths = grants.paths(&session);
+    match live.list_files_to_current_load(peer_pid, epoch, paths) {
+        Some((files, listing)) => (Some(files), Some(listing)),
+        None => (None, None),
+    }
+}
+
+/// Whether `live` owes its current load the conversation's files list.
+fn owes_files(live: &Live, grants: &Grants) -> bool {
+    live.owes_files(grants.epoch(&live.session_id))
+}
+
 /// Defines `Cap`, its wire names and its variant list from one table, so a
 /// capability cannot reach the enum without also reaching the wire parse (the
 /// shape `lockorder`'s `ranks!` gives its own one-line definitions).
@@ -769,6 +955,11 @@ caps! {
     /// became of it (`stop_receipt`). The agents route sends a stop to such a
     /// mod alone.
     AgentStop => "agent_stop",
+    /// The mod takes a prompt carrying uploaded files (`files`), submits it
+    /// only while each file is still there, and lets Claude read exactly those
+    /// files without asking in that conversation while its poll answers list
+    /// them. The prompt route sends a prompt with files to such a mod alone.
+    PromptFiles => "prompt_files",
 }
 
 impl Cap {
@@ -906,6 +1097,40 @@ struct Live {
     prompts: Vec<MintedPrompt>,
     /// The settled ids in `prompts`, oldest settle first: the eviction order.
     settled_prompts: VecDeque<String>,
+    /// The conversation file list last recorded as sent to this instance's
+    /// current load ([`Live::owes_files`]). A load that has not been sent the
+    /// list as it stands answers its next poll at once instead of parking, so
+    /// a reloaded mod, a resumed conversation and a restarted daemon get
+    /// their list within one poll round trip.
+    listed: Option<Listed>,
+}
+
+/// The conversation's file list as one poll answer recorded sending it: the
+/// load that received it and the grant epoch it carried.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Listed {
+    loads: Loads,
+    epoch: u64,
+}
+
+/// One conversation's uploaded-file grants, keyed by absolute path. A
+/// prompt's files join at its queueing, so they are listed before its submit;
+/// they leave when the prompt drops for good unlanded, or once the store lets
+/// the file go ([`Hub::prune_grants`]). `epoch` moves on each change to the
+/// list, so an answer that listed an older list is known stale.
+struct SessionGrants {
+    files: BTreeMap<String, Grant>,
+    epoch: u64,
+}
+
+/// One uploaded file in a conversation's grants.
+struct Grant {
+    /// The id the upload store holds it under.
+    file: String,
+    /// The prompts carrying it with no outcome yet.
+    queued: usize,
+    /// Whether a prompt carrying it reached the conversation, or may have.
+    landed: bool,
 }
 
 impl Live {
@@ -945,6 +1170,7 @@ impl Live {
             last_poll: now,
             prompts: Vec::new(),
             settled_prompts: VecDeque::new(),
+            listed: None,
         }
     }
 
@@ -996,25 +1222,80 @@ impl Live {
     }
 
     /// Move a queued prompt to its settled `state`, evicting the oldest
-    /// settled one past [`KEPT_PROMPT_OUTCOMES`]. `false` for an id this
+    /// settled one past [`KEPT_PROMPT_OUTCOMES`], and hand back the files it
+    /// carried for the conversation's grants to settle. `None` for an id this
     /// instance holds no queued prompt under: a repeat report, or one naming
     /// an id never minted here.
-    fn settle_prompt(&mut self, id: &str, state: PromptState) -> bool {
-        let Some(entry) = self
+    fn settle_prompt(&mut self, id: &str, state: PromptState) -> Option<Vec<String>> {
+        let entry = self
             .prompts
             .iter_mut()
-            .find(|minted| minted.id == id && minted.state == PromptState::Queued)
-        else {
-            return false;
-        };
+            .find(|minted| minted.id == id && minted.state == PromptState::Queued)?;
         entry.state = state;
+        let files = std::mem::take(&mut entry.files);
         self.settled_prompts.push_back(id.to_owned());
         if self.settled_prompts.len() > KEPT_PROMPT_OUTCOMES
             && let Some(evicted) = self.settled_prompts.pop_front()
         {
             self.prompts.retain(|minted| minted.id != evicted);
         }
-        true
+        Some(files)
+    }
+
+    /// Set the handed mark of the prompt commands among `commands`: a poll
+    /// draining them marks each true, and a failed answer's requeue clears it.
+    fn mark_handed(&mut self, commands: &[Value], handed: bool) {
+        for command in commands {
+            if command.get("kind").and_then(Value::as_str) != Some("prompt") {
+                continue;
+            }
+            let Some(id) = command.get("prompt").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(minted) = self.prompts.iter_mut().find(|minted| minted.id == id) {
+                minted.handed = handed;
+            }
+        }
+    }
+
+    /// What a poll answer to the current load lists under `files`
+    /// ([`poll_body`]): the conversation's paths when this instance declares
+    /// [`Cap::PromptFiles`], recorded as listed to the current load at
+    /// `epoch`; `None` for a mod that does not take files.
+    fn list_files_to_current_load(
+        &mut self,
+        peer_pid: u32,
+        epoch: u64,
+        paths: Vec<String>,
+    ) -> Option<(Vec<String>, Listing)> {
+        if !self.caps.contains(&Cap::PromptFiles) {
+            return None;
+        }
+        let listed = Listed {
+            loads: self.loads,
+            epoch,
+        };
+        self.listed = Some(listed);
+        Some((
+            paths,
+            Listing {
+                peer_pid,
+                generation: self.generation,
+                listed,
+            },
+        ))
+    }
+
+    /// Whether the current load of a mod taking files has not been sent the
+    /// conversation's list as it stands at `epoch`: its next poll answers at
+    /// once instead of parking.
+    fn owes_files(&self, epoch: u64) -> bool {
+        self.caps.contains(&Cap::PromptFiles)
+            && self.listed
+                != Some(Listed {
+                    loads: self.loads,
+                    epoch,
+                })
     }
 }
 
@@ -1080,21 +1361,28 @@ impl Loads {
     }
 }
 
-/// One prompt minted for an instance: its id and where it stands.
+/// One prompt minted for an instance: its id, where it stands, and the paths
+/// of the files it carries until it settles.
 struct MintedPrompt {
     id: String,
     state: PromptState,
+    files: Vec<String>,
+    /// Whether a poll drained this prompt's command into an answer the mod
+    /// may have taken; cleared when a failed answer's requeue puts it back.
+    /// A handed prompt counts as possibly read if the instance ends before
+    /// its outcome reaches the daemon.
+    handed: bool,
 }
 
 /// What a silence close keeps of the instance it closed: a module that stops
 /// polling may only be stopped (a desk `claude` suspended with Ctrl+Z), and
 /// it keeps its own prompt queue, so the prompts it may still run wait here
 /// instead of dropping. They go back, ids unchanged, to the next instance on
-/// the same pid, process start and session id ([`Hub::reconcile`]), and drop
-/// `session_end` once nothing can run them: the pid's record moved or its
-/// process is gone ([`Hub::sweep`], or the pid's next contact), or an `end`
-/// for the session lands, since the mod empties its queue at every session
-/// end.
+/// the same pid, process start and session id ([`Hub::reconcile`]), and the
+/// prompts drop `session_end` once nothing can run them: the pid's record
+/// moved or its process is gone ([`Hub::sweep`], or the pid's next contact),
+/// or an `end` for the session lands, since the mod empties its queue at
+/// every session end.
 struct Kept {
     proc_start: String,
     session_id: String,
@@ -1154,6 +1442,8 @@ enum DropReason {
     /// The mod cannot tell whether Claude Code took it: a fresh module load
     /// found the submit still out.
     Unknown,
+    /// A file it carries was gone when its turn to be submitted came.
+    FileNotFound,
     /// The session ended with it still queued; only the daemon reports this.
     SessionEnd,
 }
@@ -1167,6 +1457,7 @@ impl PromptState {
             Self::Dropped(DropReason::Refused) => ("dropped", Some("refused")),
             Self::Dropped(DropReason::Removed) => ("dropped", Some("removed")),
             Self::Dropped(DropReason::Unknown) => ("dropped", Some("unknown")),
+            Self::Dropped(DropReason::FileNotFound) => ("dropped", Some("file_not_found")),
             Self::Dropped(DropReason::SessionEnd) => ("dropped", Some("session_end")),
         };
         let mut frame = json!({"session": session, "prompt": prompt, "state": state});
@@ -1189,6 +1480,7 @@ fn prompt_report(value: &Value) -> Option<(&str, PromptState)> {
         ("dropped", Some(Some("refused"))) => PromptState::Dropped(DropReason::Refused),
         ("dropped", Some(Some("removed"))) => PromptState::Dropped(DropReason::Removed),
         ("dropped", Some(Some("unknown"))) => PromptState::Dropped(DropReason::Unknown),
+        ("dropped", Some(Some("file_not_found"))) => PromptState::Dropped(DropReason::FileNotFound),
         _ => return None,
     };
     Some((prompt, state))
@@ -1214,6 +1506,26 @@ impl PromptRefusal {
         } else {
             None
         }
+    }
+}
+
+/// The prompt the model reads: the text, then one `Attached file: <path>` line
+/// per file in the order sent. A text Claude Code would trim to nothing is left
+/// out, so the lines alone make the prompt; a prompt without files is its text,
+/// byte for byte.
+fn with_attachments<'a>(text: &'a str, files: &[StoredFile]) -> std::borrow::Cow<'a, str> {
+    if files.is_empty() {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let lines: Vec<String> = files
+        .iter()
+        .map(|file| format!("Attached file: {}", file.path))
+        .collect();
+    let lines = lines.join("\n");
+    if text.trim_matches(is_js_whitespace).is_empty() {
+        std::borrow::Cow::Owned(lines)
+    } else {
+        std::borrow::Cow::Owned(format!("{text}\n\n{lines}"))
     }
 }
 
@@ -1264,7 +1576,11 @@ pub(crate) enum PromptDelivery {
     /// The one live instance holds [`MAX_QUEUED_COMMANDS`] prompts still
     /// awaiting an outcome: a poll frees no place, only a report does.
     PromptsBusy,
-    /// No live instance: the route falls back to herdr, text untouched.
+    /// A prompt with files, and the one live instance's mod does not declare
+    /// [`Cap::PromptFiles`] or report outcomes: nothing queued.
+    FilesUnsupported,
+    /// No live instance: the route falls back to herdr, text untouched, for a
+    /// prompt without files.
     NoMod,
 }
 
@@ -1435,27 +1751,51 @@ struct Drained {
     commands: Vec<Value>,
 }
 
+/// A poll answer's `files` listing as recorded to a load, kept so `serve` can
+/// clear it when writing the answer fails and the mod never received the list.
+struct Listing {
+    peer_pid: u32,
+    generation: u64,
+    listed: Listed,
+}
+
+/// What a woken parked poll does next: answer the mod or park again.
+enum ParkStep {
+    Answer(PollAnswer),
+    Wait,
+}
+
 /// One poll's full answer: the wire pair every caller reads, plus the drained
-/// commands only `serve` uses to requeue on a failed write.
+/// commands and the list's listing only `serve` uses when the write fails.
 struct PollAnswer {
     status: u16,
     body: Value,
     drained: Option<Drained>,
+    listing: Option<Listing>,
 }
 
 impl PollAnswer {
     /// An answer that drained nothing, so there is nothing to requeue.
-    fn empty(status: u16, body: Value) -> Self {
+    fn empty(status: u16, body: Value, listing: Option<Listing>) -> Self {
         Self {
             status,
             body,
             drained: None,
+            listing,
         }
     }
 
-    /// A 200 carrying `commands`, and the drained token when it is non-empty.
-    fn commands(peer_pid: u32, generation: u64, remote: bool, commands: Vec<Value>) -> Self {
-        let body = poll_body(remote, &commands);
+    /// A 200 carrying `commands` and `files`, and the drained token when
+    /// `commands` is non-empty.
+    fn commands(
+        peer_pid: u32,
+        generation: u64,
+        remote: bool,
+        commands: Vec<Value>,
+        files: Option<Vec<String>>,
+        listing: Option<Listing>,
+    ) -> Self {
+        let body = poll_body(remote, &commands, files);
         let drained = (!commands.is_empty()).then(|| Drained {
             peer_pid,
             generation,
@@ -1465,6 +1805,7 @@ impl PollAnswer {
             status: 200,
             body,
             drained,
+            listing,
         }
     }
 }
@@ -1510,6 +1851,8 @@ impl Hub {
             receipt_wait,
             #[cfg(test)]
             clock_offset: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            before_park: Mutex::new(None),
         })
     }
 
@@ -1538,6 +1881,37 @@ impl Hub {
             Ordering::Relaxed,
         );
         self.changed.notify_all();
+    }
+
+    /// Test-only: arm a one-shot pause between a poll's first look and its
+    /// park. The next poll past the first look signals `reached` and waits up
+    /// to five seconds for `release`, holding that window open so a test lands
+    /// a change in it deterministically.
+    #[cfg(test)]
+    pub(crate) fn arm_before_park(
+        &self,
+        reached: std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    ) {
+        *self
+            .before_park
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((reached, release));
+    }
+
+    /// The seam's pause, called with no hub lock held between a poll's first
+    /// look and its park. One arm runs once.
+    #[cfg(test)]
+    fn pause_before_park(&self) {
+        let armed = self
+            .before_park
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some((reached, release)) = armed {
+            let _ = reached.send(());
+            let _ = release.recv_timeout(Duration::from_secs(5));
+        }
     }
 
     /// Test-only: wait until a poll has parked on `pid`'s instance — its poll
@@ -1729,7 +2103,7 @@ impl Hub {
     /// ([`Inner::unmint`]), an `end` one drops them through
     /// [`Hub::drop_queued`]. A silence close that is not ending takes the
     /// queued prompts out into a [`Kept`] set first, so it sends no drop.
-    fn emit_instance_end(&self, live: &Live) {
+    fn emit_instance_end(&self, grants: &mut Grants, live: &Live) {
         for awaited in &live.stops {
             awaited.settle(awaited.unreceipted(&live.commands));
         }
@@ -1744,7 +2118,7 @@ impl Hub {
                 json!({"session": live.session_id, "ask": ask, "state": "closed", "by": "session_end"}),
             );
         }
-        self.drop_queued(&live.session_id, &live.prompts);
+        self.drop_queued(grants, &live.session_id, &live.prompts);
         self.broadcast(
             "session.status",
             json!({"session": live.session_id, "state": "end"}),
@@ -1753,15 +2127,22 @@ impl Hub {
     }
 
     /// One `dropped` `session_end` frame for each of `prompts` still queued:
-    /// nothing can run it any more.
-    fn drop_queued(&self, session: &str, prompts: &[MintedPrompt]) {
+    /// nothing can run it any more, and its files leave the conversation's
+    /// grants unless another queued prompt still carries them or a poll
+    /// already handed it to the mod, which then counts as possibly read.
+    fn drop_queued(&self, grants: &mut Grants, session: &str, prompts: &[MintedPrompt]) {
+        let mut changed = false;
         for minted in prompts {
             if minted.state == PromptState::Queued {
                 self.broadcast(
                     "session.prompt",
                     PromptState::Dropped(DropReason::SessionEnd).frame(session, &minted.id),
                 );
+                changed |= grants.settle_prompt_files(session, &minted.files, minted.handed);
             }
+        }
+        if changed {
+            self.changed.notify_all();
         }
     }
 
@@ -2039,7 +2420,7 @@ impl Hub {
                 // the mod's end emptied from its own queue.
                 if created {
                     if let Some(fresh) = inner.instances.remove(&peer_pid) {
-                        self.drop_queued(&fresh.session_id, &fresh.prompts);
+                        self.drop_queued(&mut inner.grants, &fresh.session_id, &fresh.prompts);
                     }
                     return (200, json!({ "ok": true }));
                 }
@@ -2089,7 +2470,7 @@ impl Hub {
                         .instances
                         .remove(&peer_pid)
                         .unwrap_or_else(|| unreachable!("the slot wait saw the instance"));
-                    self.emit_instance_end(&live);
+                    self.emit_instance_end(&mut guard.grants, &live);
                     return (200, json!({ "ok": true }));
                 }
                 queue = guard
@@ -2127,6 +2508,7 @@ impl Hub {
         let mut opened_wait = false;
         let mut append_agent: Option<Option<String>> = None;
         let mut settled_run: Option<AwaitedRun> = None;
+        let mut settled_prompt: Option<(String, Vec<String>, bool)> = None;
         let (status, body) = match kind {
             "start" => {
                 // A start of an older load than the current one changes nothing.
@@ -2327,8 +2709,13 @@ impl Hub {
             }
             "prompt" => {
                 if let Some((prompt, state)) = report
-                    && live.settle_prompt(prompt, state)
+                    && let Some(files) = live.settle_prompt(prompt, state)
                 {
+                    let landed = matches!(
+                        state,
+                        PromptState::Delivered | PromptState::Dropped(DropReason::Unknown)
+                    );
+                    settled_prompt = Some((live.session_id.clone(), files, landed));
                     self.broadcast("session.prompt", state.frame(named, prompt));
                 }
                 (200, json!({ "ok": true }))
@@ -2345,6 +2732,11 @@ impl Hub {
             }
             _ => unreachable!("the kind was validated above"),
         };
+        if let Some((session, files, landed)) = settled_prompt
+            && inner.grants.settle_prompt_files(&session, &files, landed)
+        {
+            self.changed.notify_all();
+        }
         if let Some(turn) = &agent {
             inner.note_agent_turn(self.now(), named, turn.agent_id, turn.aborted);
         }
@@ -2385,7 +2777,7 @@ impl Hub {
         }
         inner.note_agent_turn(self.now(), session, agent, true);
         if !matches!(
-            self.queue_prompt(inner, pid, follow_up, PromptRoom::StopFollowUp),
+            self.queue_prompt(inner, pid, follow_up, &[], PromptRoom::StopFollowUp),
             PromptDelivery::Queued { .. }
         ) {
             logline!(
@@ -2764,6 +3156,7 @@ impl Hub {
             status,
             body,
             drained,
+            ..
         } = self.poll_answer(peer_pid, session, wait, reports);
         if let Some(drained) = drained {
             self.consume(drained);
@@ -2798,6 +3191,7 @@ impl Hub {
             status,
             body,
             drained,
+            ..
         } = self.poll_announced(peer_pid, session, wait, announced);
         if let Some(drained) = drained {
             self.consume(drained);
@@ -2853,9 +3247,21 @@ impl Hub {
     /// command vanish (A#1). A restarted daemon first meets a live mod by its
     /// poll, so the poll's [`Announced`] lands on the instance it reconciles:
     /// its `prompt_reports` and `caps` replace the instance's, and its open
-    /// turns, when it reports them, replace `main_turn` and `agent_turns`. A
-    /// poll of an older module load than the instance's current one
-    /// ([`Loads`]) answers empty at once and touches nothing: no
+    /// turns, when it reports them, replace `main_turn` and `agent_turns`.
+    /// Each answer to the current load lists the files its conversation may
+    /// read without asking, read under the same lock hold as its commands
+    /// ([`poll_body`]). A load not yet sent that list answers its next poll at
+    /// once instead of parking ([`Live::owes_files`]): a fresh module load, a
+    /// resumed conversation and a restarted daemon get the list within one
+    /// poll round trip. A poll checks its commands and the list owed its
+    /// current load before every wait, the first included, so a command or a
+    /// list change that landed between its first look and its park still
+    /// answers at once; a parked poll wakes early with either when it changes
+    /// ([`Hub::prune_grants`], a settled prompt or a sweep's
+    /// [`Hub::forget_store_files`]), so the change reaches the mod within one
+    /// round trip. The listing is recorded here and cleared by `serve` when
+    /// the write fails. A poll of an older module load than the instance's
+    /// current one ([`Loads`]) answers empty at once and touches nothing: no
     /// announcement, no drain, no liveness, no park, so the current load's
     /// parked poll stays parked.
     fn poll_announced(
@@ -2867,36 +3273,60 @@ impl Hub {
     ) -> PollAnswer {
         let resolved = match self.resolve_peer(peer_pid, session, "poll") {
             Ok(resolved) => resolved,
-            Err((status, body)) => return PollAnswer::empty(status, body),
+            Err((status, body)) => return PollAnswer::empty(status, body, None),
         };
         // The device store is read once per poll answer (A#15), before the hub
         // lock, so the read never stalls the hub (SB-10).
         let remote = self.remote_flag();
         let load = announced.load;
-        let (created, generation, commands) = {
+        let (created, generation, commands, files, listing, now_answered) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let now = self.now();
             self.close_silent(&mut inner, now);
-            let (live, created) = self.reconcile(&mut inner, peer_pid, &resolved, now);
-            // A just-minted instance has heard no load, so it admits this poll
-            // and never stays behind with its registration tail slot held.
-            if !live.loads.admit_poll(load) {
-                return PollAnswer::empty(200, poll_body(remote, &[]));
-            }
-            live.last_poll = now;
-            live.prompt_reports = announced.prompt_reports;
-            live.caps = announced.caps;
-            // The mod's open turns ride the poll like its caps: an accepted
-            // poll replaces them, so a start or end frame the bridge refused
-            // or lost, or a silence close's dropped state, is right again
-            // within one poll.
-            if let Some(turns) = announced.turns {
-                live.main_turn = turns.main;
-                live.agent_turns = turns.agents;
-            }
+            let created = {
+                let (live, created) = self.reconcile(&mut inner, peer_pid, &resolved, now);
+                // A just-minted instance has heard no load, so it admits this poll
+                // and never stays behind with its registration tail slot held.
+                if !live.loads.admit_poll(load) {
+                    return PollAnswer::empty(200, poll_body(remote, &[], None), None);
+                }
+                live.last_poll = now;
+                live.prompt_reports = announced.prompt_reports;
+                live.caps = announced.caps;
+                // The mod's open turns ride the poll like its caps: an accepted
+                // poll replaces them, so a start or end frame the bridge refused
+                // or lost, or a silence close's dropped state, is right again
+                // within one poll.
+                if let Some(turns) = announced.turns {
+                    live.main_turn = turns.main;
+                    live.agent_turns = turns.agents;
+                }
+                created
+            };
+            let Inner {
+                instances, grants, ..
+            } = &mut *inner;
+            let live = instances
+                .get_mut(&peer_pid)
+                .unwrap_or_else(|| unreachable!("reconcile left the instance live"));
             let commands: Vec<Value> = live.commands.drain(..).collect();
             live.inflight += commands.len();
-            (created, live.generation, commands)
+            live.mark_handed(&commands, true);
+            // A load still owed its files answers at once rather than park.
+            let now_answered = !commands.is_empty() || wait.is_zero() || owes_files(live, grants);
+            let (files, listing) = if now_answered {
+                answer_files(live, peer_pid, grants)
+            } else {
+                (None, None)
+            };
+            (
+                created,
+                live.generation,
+                commands,
+                files,
+                listing,
+                now_answered,
+            )
         };
         // A poll as the instance's first contact registers its transcripts too
         // (SB-11): a daemon restart under a live mod meets it by poll first,
@@ -2904,9 +3334,14 @@ impl Hub {
         if created {
             self.locate_at_registration(peer_pid, session, generation);
         }
-        if !commands.is_empty() || wait.is_zero() {
-            return PollAnswer::commands(peer_pid, generation, remote, commands);
+        if now_answered {
+            return PollAnswer::commands(peer_pid, generation, remote, commands, files, listing);
         }
+
+        // Test seam: a test holds this window open between the first look
+        // above and the park below to land a change inside it.
+        #[cfg(test)]
+        self.pause_before_park();
 
         // Park: this poll replaces any prior parked poll of the same instance,
         // and a parked poll only ever drains its own instance's queue (SB-4).
@@ -2919,45 +3354,84 @@ impl Hub {
             // The instance was replaced or closed during the registration
             // locate, or a newer load started since the drain: this poll no
             // longer owns the park.
-            _ => return PollAnswer::empty(200, poll_body(remote, &[])),
+            _ => return PollAnswer::empty(200, poll_body(remote, &[], None), None),
         };
         let my_generation = generation;
+        // Whether this poll still speaks for the instance at `peer_pid`.
+        let owns = |live: &Live| {
+            live.generation == my_generation
+                && live.poll_epoch == my_epoch
+                && live.loads.admits_poll(load)
+        };
         // Wake the poll this one replaced (A#2).
         self.changed.notify_all();
         let mut guard = inner;
         let deadline = Instant::now() + wait;
+        // Checked before each wait, the first included: a command or a list
+        // change landing between the drain's hold above and this park's found
+        // no waiter to wake; a timed-out pass answers from the same check.
+        let mut timed_out = false;
         loop {
+            let step = {
+                let Inner {
+                    instances, grants, ..
+                } = &mut *guard;
+                match instances.get_mut(&peer_pid) {
+                    // The instance was replaced (a `/clear` or recycled pid), a
+                    // newer poll parked on it, or a newer load started: empty,
+                    // never a command the successor owns (A#1, A#3).
+                    Some(live) if !owns(live) => {
+                        ParkStep::Answer(PollAnswer::empty(200, poll_body(remote, &[], None), None))
+                    }
+                    Some(live) => {
+                        let commands: Vec<Value> = live.commands.drain(..).collect();
+                        live.inflight += commands.len();
+                        live.mark_handed(&commands, true);
+                        // A list that changed since this load was sent it wakes
+                        // the park with the new list, never after the wait.
+                        let answered =
+                            !commands.is_empty() || timed_out || owes_files(live, grants);
+                        if !answered {
+                            ParkStep::Wait
+                        } else {
+                            let (files, listing) = answer_files(live, peer_pid, grants);
+                            if commands.is_empty() {
+                                ParkStep::Answer(PollAnswer::empty(
+                                    200,
+                                    poll_body(remote, &[], files),
+                                    listing,
+                                ))
+                            } else {
+                                ParkStep::Answer(PollAnswer::commands(
+                                    peer_pid,
+                                    my_generation,
+                                    remote,
+                                    commands,
+                                    files,
+                                    listing,
+                                ))
+                            }
+                        }
+                    }
+                    None => {
+                        ParkStep::Answer(PollAnswer::empty(200, poll_body(remote, &[], None), None))
+                    }
+                }
+            };
+            if let ParkStep::Answer(answer) = step {
+                return answer;
+            }
             let now = Instant::now();
             if now >= deadline {
-                return PollAnswer::empty(200, poll_body(remote, &[]));
+                timed_out = true;
+                continue;
             }
             let (g, timeout) = self
                 .changed
                 .wait_timeout(guard, deadline - now)
                 .unwrap_or_else(|p| p.into_inner());
             guard = g;
-            let (commands, replaced) = match guard.instances.get_mut(&peer_pid) {
-                // The instance was replaced (a `/clear` or recycled pid): empty,
-                // never the new instance's commands (A#3).
-                Some(live) if live.generation != my_generation => (Vec::new(), true),
-                // A newer poll parked on the same instance: empty, never a
-                // command the replacement owns (A#1).
-                Some(live) if live.poll_epoch != my_epoch => (Vec::new(), true),
-                // A newer load started: empty, never a command it owns.
-                Some(live) if !live.loads.admits_poll(load) => (Vec::new(), true),
-                Some(live) => {
-                    let commands: Vec<Value> = live.commands.drain(..).collect();
-                    live.inflight += commands.len();
-                    (commands, false)
-                }
-                None => (Vec::new(), true),
-            };
-            if !commands.is_empty() {
-                return PollAnswer::commands(peer_pid, my_generation, remote, commands);
-            }
-            if replaced || timeout.timed_out() {
-                return PollAnswer::empty(200, poll_body(remote, &[]));
-            }
+            timed_out = timeout.timed_out();
         }
     }
 
@@ -3096,6 +3570,24 @@ impl Hub {
         }
     }
 
+    /// Clear the listing a poll answer recorded when its write failed: the
+    /// mod never got the list, so the load's next poll answers with it at
+    /// once instead of parking through the wait. Clears only the exact record
+    /// that answer made, so a newer load's or a changed list's listing stands.
+    fn unlist(&self, listing: &Listing) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(live) = inner.instances.get_mut(&listing.peer_pid) else {
+            return;
+        };
+        if live.generation == listing.generation && live.listed == Some(listing.listed) {
+            live.listed = None;
+            self.changed.notify_all();
+        }
+    }
+
     /// Put a poll's drained commands back at the front of their instance's
     /// queue, in order, when the answer write failed (A#1). Only when that
     /// instance is still the live one at `peer_pid`; a closed or replaced
@@ -3113,6 +3605,7 @@ impl Hub {
             return;
         }
         live.inflight = live.inflight.saturating_sub(drained.commands.len());
+        live.mark_handed(&drained.commands, false);
         for command in drained.commands.into_iter().rev() {
             live.commands.push_front(command);
         }
@@ -3145,15 +3638,64 @@ impl Hub {
     /// with its `queued` frame; one that predates the reports gets the bare
     /// command. The text is judged on the same resolve that would queue it, so
     /// a text Claude Code always refuses is refused only where a mod would
-    /// submit it, and the herdr fallback still gets it untouched.
-    pub(crate) fn deliver_prompt(&self, session: &str, text: &str) -> PromptDelivery {
+    /// submit it, and the herdr fallback still gets it untouched. A prompt
+    /// carrying `files` goes only to a mod declaring [`Cap::PromptFiles`], the
+    /// decision taken under the same lock hold as the queueing.
+    pub(crate) fn deliver_prompt(
+        &self,
+        session: &str,
+        text: &str,
+        files: &[StoredFile],
+    ) -> PromptDelivery {
         let (mut inner, holders) = self.holders(session);
         let pid = match holders {
             Holders::None => return PromptDelivery::NoMod,
             Holders::Many => return PromptDelivery::Ambiguous,
             Holders::One(pid) => pid,
         };
-        self.queue_prompt(&mut inner, pid, text, PromptRoom::Capped)
+        self.queue_prompt(&mut inner, pid, text, files, PromptRoom::Capped)
+    }
+
+    /// Forget each file granted to `session`'s conversation that `holds` says
+    /// the upload store no longer holds, which it never will again. The
+    /// prompt route runs this before it grants more, so a conversation holds
+    /// at most the store's files plus one prompt's. `holds` runs off the hub
+    /// lock.
+    pub(crate) fn prune_grants(&self, session: &str, holds: impl Fn(&str) -> bool) {
+        let granted: BTreeSet<String> = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            inner.grants.file_ids(Some(session))
+        };
+        let gone: BTreeSet<String> = granted.into_iter().filter(|file| !holds(file)).collect();
+        if gone.is_empty() {
+            return;
+        }
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if inner.grants.forget_files(Some(session), &gone) {
+            self.changed.notify_all();
+        }
+    }
+
+    /// Forget every granted file the upload store deleted, from every
+    /// conversation: a sweep calls this so each list drops it, and parked
+    /// polls wake with the list without it.
+    pub(crate) fn forget_store_files(&self, gone: &BTreeSet<String>) {
+        if gone.is_empty() {
+            return;
+        }
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if inner.grants.forget_files(None, gone) {
+            self.changed.notify_all();
+        }
     }
 
     /// [`Hub::deliver_prompt`] for the instance at `pid`, under the caller's
@@ -3163,19 +3705,25 @@ impl Hub {
         inner: &mut Inner,
         pid: u32,
         text: &str,
+        files: &[StoredFile],
         room: PromptRoom,
     ) -> PromptDelivery {
-        if let Some(refusal) = PromptRefusal::of(text) {
+        let text = with_attachments(text, files);
+        if let Some(refusal) = PromptRefusal::of(&text) {
             return PromptDelivery::Refused(refusal);
         }
         let Inner {
             instances,
             last_prompt,
+            grants,
             ..
         } = inner;
         let Some(live) = instances.get_mut(&pid) else {
             return PromptDelivery::NoMod;
         };
+        if !files.is_empty() && !(live.prompt_reports && live.caps.contains(&Cap::PromptFiles)) {
+            return PromptDelivery::FilesUnsupported;
+        }
         if room == PromptRoom::Capped && live.owned() >= MAX_QUEUED_COMMANDS {
             return PromptDelivery::Busy;
         }
@@ -3190,11 +3738,19 @@ impl Hub {
         }
         *last_prompt += 1;
         let prompt = format!("p-{:x}-{last_prompt:x}", self.id_nonce);
-        live.commands
-            .push_back(json!({"kind": "prompt", "text": text, "prompt": prompt}));
+        let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
+        let mut command = json!({"kind": "prompt", "text": text, "prompt": prompt});
+        if !paths.is_empty() {
+            command["files"] = json!(paths);
+        }
+        live.commands.push_back(command);
+        let session = live.session_id.clone();
+        grants.grant_prompt_files(&session, files);
         live.prompts.push(MintedPrompt {
             id: prompt.clone(),
             state: PromptState::Queued,
+            files: paths,
+            handed: false,
         });
         self.changed.notify_all();
         self.broadcast(
@@ -3699,7 +4255,7 @@ impl Hub {
                 {
                     inner.kept.insert(pid, kept);
                 }
-                self.emit_instance_end(&live);
+                self.emit_instance_end(&mut inner.grants, &live);
             }
         }
     }
@@ -3723,7 +4279,7 @@ impl Hub {
             live.proc_start != resolved.proc_start || live.session_id != resolved.session_id
         });
         if moved && let Some(old) = inner.instances.remove(&pid) {
-            self.emit_instance_end(&old);
+            self.emit_instance_end(&mut inner.grants, &old);
         }
         let existed = inner.instances.contains_key(&pid);
         let peers: Vec<u32> = if existed {
@@ -3756,7 +4312,7 @@ impl Hub {
                 live.prompts = kept.prompts;
                 live.commands = kept.commands;
             }
-            Some(kept) => self.drop_queued(&kept.session_id, &kept.prompts),
+            Some(kept) => self.drop_queued(&mut inner.grants, &kept.session_id, &kept.prompts),
             None => {}
         }
         // A pid that resolves is registered, so forget its "unknown, logged
@@ -3819,13 +4375,13 @@ impl Hub {
                 live.proc_start == *proc_start && live.session_id == *session_id
             });
             if matches && let Some(live) = inner.instances.remove(pid) {
-                self.emit_instance_end(&live);
+                self.emit_instance_end(&mut inner.grants, &live);
             }
             let kept_matches = inner.kept.get(pid).is_some_and(|kept| {
                 kept.proc_start == *proc_start && kept.session_id == *session_id
             });
             if kept_matches && let Some(kept) = inner.kept.remove(pid) {
-                self.drop_queued(&kept.session_id, &kept.prompts);
+                self.drop_queued(&mut inner.grants, &kept.session_id, &kept.prompts);
             }
         }
     }
@@ -3854,8 +4410,17 @@ fn error_value(code: &str) -> Value {
     json!({ "error": code })
 }
 
-fn poll_body(remote: bool, commands: &[Value]) -> Value {
-    json!({ "remote": remote, "commands": commands })
+/// One `GET /poll` answer. `files` rides only an answer that speaks for the
+/// instance's current load, and only for a mod declaring [`Cap::PromptFiles`]:
+/// every file the conversation may read without asking, which replaces what
+/// the mod held. Any other answer leaves the key out, and the mod's list as it
+/// was.
+fn poll_body(remote: bool, commands: &[Value], files: Option<Vec<String>>) -> Value {
+    let mut body = json!({ "remote": remote, "commands": commands });
+    if let Some(files) = files {
+        body["files"] = json!(files);
+    }
+    body
 }
 
 /// One `GET /wait` answer: `remote` (whether the mod keeps the hold: control
@@ -4566,6 +5131,7 @@ fn serve(
                 status,
                 body,
                 drained,
+                listing,
             } = hub.poll_announced(pid, session, POLL_WAIT, announced);
             // `written` only means the kernel took the bytes, not that the mod
             // processed them: a mod that closes after a short buffered answer
@@ -4576,6 +5142,9 @@ fn serve(
             // answer to a mod declaring answer receipts has one (`Hub::answer`),
             // and so does every stop (`Hub::stop_run`).
             let written = write_response(&mut stream, status, &body);
+            if !written && let Some(listing) = listing {
+                hub.unlist(&listing);
+            }
             match drained {
                 // A failed write never delivered them: put them back at the
                 // front for the next poll, in order (A#1).
@@ -5156,3 +5725,7 @@ mod receipts_tests;
 #[cfg(test)]
 #[path = "../../tests/inline/daemon_bridge_agents.rs"]
 mod agents_tests;
+
+#[cfg(test)]
+#[path = "../../tests/inline/daemon_bridge_files.rs"]
+mod files_tests;

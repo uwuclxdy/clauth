@@ -92,6 +92,7 @@ fn poll_query(hub: &Hub, pid: u32, query: &str) -> (u16, serde_json::Value) {
         status,
         body,
         drained,
+        ..
     } = hub.poll_announced(pid, session, Duration::ZERO, Announced::from_poll(&path));
     if let Some(drained) = drained {
         hub.consume(drained);
@@ -467,7 +468,8 @@ fn every_instance_removal_takes_the_turn_and_agents_with_it() {
 
     // A silence close keeping a prompt, then the module's next poll, which
     // reports the turns the close dropped.
-    let PromptDelivery::Queued { prompt: Some(kept) } = hub.deliver_prompt("s-silent", "fix it")
+    let PromptDelivery::Queued { prompt: Some(kept) } =
+        hub.deliver_prompt("s-silent", "fix it", &[])
     else {
         panic!("no prompt id minted for s-silent");
     };

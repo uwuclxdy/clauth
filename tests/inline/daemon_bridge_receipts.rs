@@ -185,6 +185,7 @@ impl World {
             status,
             body,
             drained,
+            ..
         } = self.hub.poll_announced(100, "s-one", wait, announced);
         assert_eq!(status, 200);
         if let Some(drained) = drained {

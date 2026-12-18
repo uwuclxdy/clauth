@@ -73,6 +73,7 @@ fn poll(hub: &Hub, pid: u32, session: &str, load: Option<u64>) -> serde_json::Va
         status,
         body,
         drained,
+        ..
     } = hub.poll_announced(pid, session, Duration::ZERO, announced);
     if let Some(drained) = drained {
         hub.consume(drained);
@@ -82,7 +83,7 @@ fn poll(hub: &Hub, pid: u32, session: &str, load: Option<u64>) -> serde_json::Va
 }
 
 fn mint(hub: &Hub, session: &str, text: &str) -> String {
-    match hub.deliver_prompt(session, text) {
+    match hub.deliver_prompt(session, text, &[]) {
         PromptDelivery::Queued { prompt: Some(id) } => id,
         _ => panic!("no prompt id minted for {session}"),
     }

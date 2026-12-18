@@ -18,10 +18,12 @@ import type {
 // One event body, in bytes: past it the daemon refuses 413, so an ask whose
 // body would exceed it is never held (the engine's own dialog draws instead).
 const BODY_LIMIT = 1024 * 1024
-// The poll cycle. The daemon parks a poll up to 20 s and `$.http.fetch` aborts
-// at 30 s; one awaited fetch costs no hook budget, so the re-poll stays bounded
-// on both sides.
+// The poll cycle. The daemon parks a poll up to 20 s, so the poll fetch times
+// out at 22 s, just past that park and under `$.http.fetch`'s 30 s default; one
+// awaited fetch costs no hook budget, so the re-poll stays bounded on both
+// sides.
 const POLL_INTERVAL_MS = 1000
+const POLL_TIMEOUT_MS = 22_000
 // The most open subagent turns one poll lists; the daemon keeps the same
 // bound, so the query stays far under its 16 KiB request-head cap.
 const MAX_POLL_AGENT_TURNS = 64
@@ -82,9 +84,11 @@ const CONTINUING_ENDS = new Set(['clear', 'resume'])
 // refuses a phone note to a session whose mod does not name `notes`, so a note
 // is refused rather than dropped by a mod that cannot apply it; it answers a
 // phone answer to a mod naming `answer_receipts` only once this mod's receipt
-// for it lands (`handleAnswer`), and sends a phone's stop of one subagent or
-// delegate only to a mod naming `agent_stop` (`stopFromPhone`).
-const CAPS = ['notes', 'answer_receipts', 'agent_stop'] as const
+// for it lands (`handleAnswer`), sends a phone's stop of one subagent or
+// delegate only to a mod naming `agent_stop` (`stopFromPhone`), and a phone
+// prompt carrying uploaded files only to a mod naming `prompt_files`
+// (`drainPrompts`, `isGrantedRead`).
+const CAPS = ['notes', 'answer_receipts', 'agent_stop', 'prompt_files'] as const
 // The posts a settled ask's event or a stop's receipt gets, this far apart: the
 // daemon lists the ask, and a phone answer or stop waits, until its close or
 // its receipt lands.
@@ -285,6 +289,13 @@ let agentTurns = new Map<string, string>()
 // Phone prompts oldest first; only the head is ever tried. The same array is
 // kept in `$.state` (PROMPTS), which `session.start` loads as the authority.
 let promptQueue: QueuedPrompt[] = []
+// The uploaded files phone prompts carried into the conversation `grantSession`
+// names, by absolute path: a Read of exactly one of them runs without a
+// dialog there. Each poll answer from a daemon that hands them back replaces
+// both. In memory only, never `$.state`: a fresh load lets the engine decide
+// until its first poll answer.
+let grantSession: string | null = null
+let grantedPaths = new Set<string>()
 // Bumped at each session end: an attempt that settles under an older epoch
 // belongs to a conversation that is gone.
 let promptEpoch = 0
@@ -472,17 +483,32 @@ function bridgeUrl(path: string): string {
   return `http://localhost${path}`
 }
 
-function fetchBridge($: EngineInterface, path: string, method: string, body?: string) {
+function fetchBridge(
+  $: EngineInterface,
+  path: string,
+  method: string,
+  body?: string,
+  timeoutMs?: number,
+) {
   return $.http.fetch(bridgeUrl(path), {
     socketPath: socketPath as string,
     method,
     headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
     body,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   })
 }
 
 function nextSeq($: EngineInterface): Promise<number> {
   return update($, SEQ, cur => (cur ?? 0) + 1)
+}
+
+// A prompt's `files` as the daemon sends them: none when absent, null for
+// anything but a list of paths, which this mod never takes.
+function pathsOf(value: unknown): string[] | null {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || !value.every(path => typeof path === 'string')) return null
+  return value as string[]
 }
 
 // Keeps the prompt queue in `$.state` the way SEQ is kept: every change writes
@@ -505,7 +531,7 @@ async function loadPrompts($: EngineInterface): Promise<void> {
       changed = true
       continue
     }
-    const entry = raw as { text?: unknown; id?: unknown; tries?: unknown; submitting?: unknown }
+    const entry = raw as { text?: unknown; id?: unknown; tries?: unknown; submitting?: unknown; files?: unknown }
     if (typeof entry.text !== 'string') {
       changed = true
       continue
@@ -517,10 +543,16 @@ async function loadPrompts($: EngineInterface): Promise<void> {
       }
       continue
     }
+    const files = pathsOf(entry.files)
+    if (files === null) {
+      changed = true
+      continue
+    }
     promptQueue.push({
       text: entry.text,
       ...(typeof entry.id === 'string' ? { id: entry.id } : {}),
       tries: typeof entry.tries === 'number' ? entry.tries : 0,
+      ...(files.length > 0 ? { files } : {}),
     })
   }
   if (changed) await savePrompts($)
@@ -786,19 +818,22 @@ async function handleAnswer(
 async function handleCommand($: EngineInterface, cmd: Record<string, unknown>, session: string): Promise<void> {
   if (typeof cmd !== 'object' || cmd === null) return
   switch (cmd.kind) {
-    case 'prompt':
-      if (typeof cmd.text === 'string') {
+    case 'prompt': {
+      const files = pathsOf(cmd.files)
+      if (typeof cmd.text === 'string' && files !== null) {
         // It joins the tail; an idle arrival starts the drain, which always
         // takes the head, so it never overtakes an older prompt.
         promptQueue.push({
           text: cmd.text,
           ...(typeof cmd.prompt === 'string' ? { id: cmd.prompt } : {}),
           tries: 0,
+          ...(files.length > 0 ? { files } : {}),
         })
         await savePrompts($)
         if (turnId === null) void drainPrompts($)
       }
       break
+    }
     case 'interrupt':
       if (turnId !== null) {
         interruptedTurn = turnId
@@ -891,6 +926,16 @@ async function drainPrompts($: EngineInterface): Promise<void> {
     while (turnId === null && promptQueue.length > 0) {
       const head = promptQueue[0]
       if (head === undefined) break
+      // A prompt whose file is gone would send the model to a path that no
+      // longer opens: it drops whole, its text included.
+      if (head.files !== undefined) {
+        const present = await filesPresent($, head.files)
+        if (epoch !== promptEpoch) return
+        if (!present) {
+          await settleHead($, 'dropped', 'file_not_found')
+          continue
+        }
+      }
       // Marked in flight before the submit, so a reload mid-submit sees it and
       // never resubmits a prompt Claude Code may already hold.
       head.submitting = true
@@ -938,10 +983,17 @@ async function tryPrompt($: EngineInterface, text: string): Promise<PromptOutcom
   return HELD_INPUT_DROPS.includes(drop) ? 'held' : 'removed'
 }
 
+// Whether every file a prompt carries is still there. A look the engine
+// refuses counts as there: the model's own Read then meets the same answer.
+async function filesPresent($: EngineInterface, files: readonly string[]): Promise<boolean> {
+  const found = await Promise.all(files.map(path => $.fs.exists(path).catch(() => true)))
+  return found.every(Boolean)
+}
+
 async function settleHead(
   $: EngineInterface,
   state: 'delivered' | 'dropped',
-  reason?: 'refused' | 'removed',
+  reason?: 'refused' | 'removed' | 'file_not_found',
 ): Promise<void> {
   const head = promptQueue.shift()
   if (head === undefined) return
@@ -960,6 +1012,30 @@ async function submitPhonePrompt($: EngineInterface, text: string): Promise<unkn
   } catch {
     return await $.prompt.submit({ text })
   }
+}
+
+// Whether a check is the model's Read of exactly one of the files phone
+// prompts carried into the conversation running now, the file still there.
+// The path is compared as the call spells it: a spelling that only resolves
+// to the file keeps the engine's answer. A check standing for this or another
+// mod's own `$.fs` call (`op`) is no Read the model makes.
+async function isGrantedRead(
+  $: EngineInterface,
+  e: { tool: string; input: unknown; op?: unknown },
+): Promise<boolean> {
+  if (e.tool !== 'Read' || e.op !== undefined || grantSession === null) return false
+  const path = (e.input as { file_path?: unknown } | null)?.file_path
+  if (typeof path !== 'string' || !grantedPaths.has(path)) return false
+  // The engine's own id: a `/clear` moves it before the poll speaks for the
+  // next conversation.
+  let current: string
+  try {
+    current = await $.session.id()
+  } catch {
+    return false
+  }
+  if (current !== grantSession) return false
+  return await $.fs.exists(path).catch(() => false)
 }
 
 async function onPollError($: EngineInterface): Promise<void> {
@@ -981,9 +1057,10 @@ function pollTurns(): string {
   return `turn=${encodeURIComponent(turnId ?? '')}&agents=${agents}`
 }
 
-// One timer poll: the session's only poll, carrying prompts, interrupts and
-// (redundantly) answers. A held check never pumps this loop — it waits on its
-// own `/wait` — so a poll error or a dropped remote flag here touches no hold.
+// One timer poll: the session's only poll, carrying prompts, interrupts,
+// (redundantly) answers and the files phone prompts carried into the
+// conversation. A held check never pumps this loop — it waits on its own
+// `/wait` — so a poll error or a dropped remote flag here touches no hold.
 async function doPoll($: EngineInterface): Promise<void> {
   try {
     const session = await pollSession($)
@@ -991,29 +1068,64 @@ async function doPoll($: EngineInterface): Promise<void> {
     // Captured at issue: a reply that lands after the conversation ended must
     // not dispatch its commands into the next one.
     const epoch = promptEpoch
+    // Only an answer from the daemon keeps the list: with no answer its
+    // deletion sweep is not running, so the engine's own answer holds until a
+    // poll answer lists the files again.
+    const forgetGrants = (): void => {
+      if (epoch !== promptEpoch) return
+      grantSession = null
+      grantedPaths = new Set()
+    }
     let res
     try {
       res = await fetchBridge(
         $,
         `/poll?session=${encodeURIComponent(session)}&prompt_reports=1&caps=${CAPS.join(',')}&load=${loadNumber}&${pollTurns()}`,
         'GET',
+        undefined,
+        POLL_TIMEOUT_MS,
       )
     } catch {
+      forgetGrants()
       await onPollError($)
       return
     }
     if (!res.ok) {
+      // A refusal the daemon answers (503 busy) still counts as an answer.
+      if (res.status !== 503) forgetGrants()
       await onPollError($)
       return
     }
-    let reply: { remote?: boolean; commands?: Record<string, unknown>[] }
+    let parsed: unknown
     try {
-      reply = JSON.parse(res.text) as typeof reply
+      parsed = JSON.parse(res.text)
     } catch {
+      forgetGrants()
+      await onPollError($)
+      return
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      forgetGrants()
+      await onPollError($)
+      return
+    }
+    const reply = parsed as { remote?: boolean; commands?: Record<string, unknown>[]; files?: unknown }
+    if (
+      (reply.remote !== undefined && typeof reply.remote !== 'boolean') ||
+      (reply.commands !== undefined && !Array.isArray(reply.commands))
+    ) {
+      forgetGrants()
       await onPollError($)
       return
     }
     nextPollAfter = 0
+    // The daemon's list is the whole of what this conversation may read
+    // without asking; an answer that carries none leaves the last list
+    // standing, and one this mod cannot read grants nothing.
+    if (reply.files !== undefined && epoch === promptEpoch) {
+      grantSession = session
+      grantedPaths = new Set(pathsOf(reply.files) ?? [])
+    }
     if (reply.remote !== true) return
     for (const cmd of reply.commands ?? []) {
       // Checked per command: an earlier command can wait while the
@@ -2440,6 +2552,9 @@ export const register: Register = on => {
       // saves finds an epoch already past and runs none of its commands.
       promptQueue = []
       promptEpoch += 1
+      // Its files were sent into it alone.
+      grantSession = null
+      grantedPaths = new Set()
       // The ended conversation's turns went with it: the next poll reports
       // none, so the daemon's snapshot drops what no end frame reached.
       turnId = null
@@ -2600,6 +2715,9 @@ export const register: Register = on => {
       // (measured 2026-11-11 at the desk).
       if (inert || e.tool === 'AskUserQuestion') return next(e)
       const v = await next(e)
+      // Only the engine's ask turns: its allow and its deny, a deny rule's
+      // included, stand as it answered them.
+      if (v.decision === 'ask' && (await isGrantedRead($, e))) return { decision: 'allow' }
       if (v.decision !== 'ask') return v
       if (!interactive) return v
       // The ask is a dialog only for a real call (a bare query opens none).

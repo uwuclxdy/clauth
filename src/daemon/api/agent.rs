@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use utoipa::ToSchema;
 
+use super::files::FilesRefusal;
 use super::http::{Request, Response, sanitize_for_log};
 use super::panes::{
     HerdrOut, HerdrProbeOut, NO_SERVER, NOT_INSTALLED, PANE_NOT_FOUND, listed_panes,
@@ -28,6 +29,25 @@ use crate::logline::logline;
 pub(crate) struct PromptBody {
     /// The prompt, non-empty.
     text: String,
+}
+
+/// What `POST /api/v1/sessions/{id}/prompt` accepts.
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct SessionPromptBody {
+    /// The prompt: non-empty, unless `files` names a file, when it may be
+    /// empty or blank.
+    text: String,
+    /// Uploaded files the prompt carries, by the `id` `POST /api/v1/files`
+    /// answered: at most `per_prompt` of them (`[serve.files]` in
+    /// profiles.toml, 20 by default), each once. The model reads the text,
+    /// then one `Attached file: <path>` line per file in this order, and in
+    /// that conversation Claude reads exactly those files without asking
+    /// until each is deleted. Only a session whose live mod declares
+    /// `prompt_files` takes one. Absent, `null` or empty: a prompt without
+    /// files.
+    #[serde(default)]
+    #[schema(value_type = Option<Vec<String>>)]
+    files: Option<serde_json::Value>,
 }
 
 /// The one field `POST /api/v1/panes/{id}/keys` accepts.
@@ -287,6 +307,10 @@ pub(crate) fn keys(ctx: &ApiContext, req: &Request, caller: &Caller<'_>) -> Resp
 #[path = "../../../tests/inline/daemon_api_agent.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "../../../tests/inline/daemon_api_prompt_files.rs"]
+mod prompt_files_tests;
+
 /// The answer both session-keyed command routes carry once the command reached
 /// its target: `via` names the mod or the herdr fallback.
 #[derive(Serialize, ToSchema)]
@@ -327,6 +351,8 @@ pub(super) const SESSION_AMBIGUOUS: &str =
 const PROMPT_COMMAND: &str = "Claude Code reads a prompt starting with / as a command and refuses it from the phone; type it at the session's terminal";
 #[cfg(unix)]
 const PROMPT_BLANK: &str = "the prompt holds only whitespace";
+const FILES_UNSUPPORTED: &str =
+    "this session has no mod that can take files; send the prompt without them";
 #[cfg(unix)]
 pub(super) const SESSION_BUSY: &str = "the mod's command queue is full; retry after its next poll";
 #[cfg(unix)]
@@ -351,6 +377,17 @@ const ANSWER_WITHDRAWN: &str =
     "the session's mod did not take the answer in time, so it was taken back; send it again.";
 #[cfg(unix)]
 const ANSWER_UNCONFIRMED: &str = "the session's mod took the answer but did not confirm it in time; it may still apply, and the ask closes if it does.";
+
+/// The refusal of a prompt with files that no mod declaring `prompt_files`
+/// takes: nothing is queued and no pane receives it.
+fn files_unsupported(caller: &Caller<'_>, session: &str) -> Response {
+    logline!(
+        "clauth api: device '{}' refused on session '{}': files_unsupported",
+        caller.device_for_log(),
+        sanitize_for_log(session)
+    );
+    Response::refused(400, "files_unsupported", FILES_UNSUPPORTED)
+}
 
 /// Where the herdr fallback landed for one session id.
 enum PaneFallback {
@@ -383,23 +420,26 @@ fn session_pane(ctx: &ApiContext, id: &str) -> PaneFallback {
 /// `POST /api/v1/sessions/{id}/prompt` — prompt the session's mod, else the
 /// herdr pane joined on the session id. Control tier; the mod half is unix-only
 /// (Windows has no bridge), while the herdr fallback still applies on Windows.
+/// A prompt carrying files goes to a mod declaring `prompt_files` alone, never
+/// to a pane: the mod lets Claude read those files without asking, which no
+/// pane can.
 #[utoipa::path(
     post,
     path = "/api/v1/sessions/{id}/prompt",
     params(
         ("id" = String, Path, description = "the session id, as `GET /api/v1/sessions` lists it")
     ),
-    request_body = PromptBody,
+    request_body = SessionPromptBody,
     responses(
-        (status = 200, description = "the prompt reached the session's mod, with the `prompt` id its `session.prompt` frames carry from queued to delivered or dropped when the mod reports outcomes (absent for a mod that predates them), or the herdr pane joined on the session id, with no id", body = SessionDriveOk),
-        (status = 400, description = "the body held no non-empty text, or a text carrying a NUL (`bad_request`); on a session with a live mod, a text whose first non-whitespace character is a slash (`prompt_command`) or one holding only whitespace (`prompt_blank`), both judged by JavaScript's whitespace set, which Claude Code always refuses; nothing is queued", body = ErrorBody),
+        (status = 200, description = "the prompt reached the session's mod, with the `prompt` id its `session.prompt` frames carry from queued to delivered or dropped when the mod reports outcomes (absent for a mod that predates them), or the herdr pane joined on the session id, with no id; a prompt with files only ever reaches a mod, and drops with the reason `file_not_found` when one of its files is gone once its turn to be submitted comes", body = SessionDriveOk),
+        (status = 400, description = "the body held no text, a text carrying a NUL, or an empty text and no files (`bad_request`); files that are not a list of at most per_prompt uploaded file ids (under [serve.files] in profiles.toml, 20 by default), each once (`bad_file`); files on a session whose live mod does not take them, or that only a herdr pane reaches (`files_unsupported`); on a session with a live mod, a text whose first non-whitespace character is a slash (`prompt_command`) or, without files, one holding only whitespace (`prompt_blank`), both judged by JavaScript's whitespace set, which Claude Code always refuses; nothing is queued and no pane receives anything", body = ErrorBody),
         (status = 401, description = "no bearer, or one matching no paired device (`unauthorized`)", body = ErrorBody),
         (status = 403, description = "a page's origin outside the app_origins list (`origin_not_allowed`); a device paired by a newer clauth with a tier this one does not know (`device_tier_unknown`), or a view-only device (`control_required`)", body = ErrorBody),
-        (status = 404, description = "no live session with that id (`session_not_live`), or the herdr fallback's pane is gone (`pane_not_found`)", body = ErrorBody),
+        (status = 404, description = "no live session with that id (`session_not_live`), the herdr fallback's pane is gone (`pane_not_found`), or one of the files is not stored, or is past its deletion time (`file_not_found`); nothing is queued", body = ErrorBody),
         (status = 409, description = "two live sessions share that id (`session_ambiguous`), or the herdr fallback's agent is blocked (`agent_blocked`)", body = ErrorBody),
         (status = 502, description = "herdr refused the fallback prompt for another reason, recorded in daemon.log (`herdr_refused`)", body = ErrorBody),
         (status = 503, description = "the herdr fallback's pane list answered, but no herdr server answered the prompt (`herdr_unavailable`), or the mod's command queue is full, or the session holds 8192 prompts with no outcome yet (`session_busy`)", body = ErrorBody),
-        (status = 500, description = "the device list does not read (`internal`)", body = ErrorBody)
+        (status = 500, description = "the device list does not read, or a stored file cannot be read (`internal`)", body = ErrorBody)
     ),
     security(("bearer" = ["control"]))
 )]
@@ -407,23 +447,55 @@ pub(crate) fn session_prompt(ctx: &ApiContext, req: &Request, caller: &Caller<'_
     let Some(id) = caller.target else {
         return Response::error(500, "internal");
     };
-    let Ok(body) = serde_json::from_slice::<PromptBody>(&req.body) else {
+    let Ok(body) = serde_json::from_slice::<SessionPromptBody>(&req.body) else {
         return Response::error(400, "bad_request");
     };
-    if body.text.is_empty() || body.text.contains('\0') {
+    if body.text.contains('\0') {
+        return Response::error(400, "bad_request");
+    }
+    let files = match &body.files {
+        None => Vec::new(),
+        Some(files) => match ctx
+            .uploads
+            .prompt_files(files, std::time::SystemTime::now())
+        {
+            Ok(files) => files,
+            Err(refusal) => {
+                if matches!(refusal, FilesRefusal::NotFound) {
+                    logline!(
+                        "clauth api: device '{}' refused on session '{}': file_not_found",
+                        caller.device_for_log(),
+                        sanitize_for_log(id)
+                    );
+                }
+                return refusal.response();
+            }
+        },
+    };
+    if body.text.is_empty() && files.is_empty() {
         return Response::error(400, "bad_request");
     }
     #[cfg(unix)]
     {
         if let Some(hub) = &ctx.bridge {
-            match hub.deliver_prompt(id, &body.text) {
+            if !files.is_empty() {
+                hub.prune_grants(id, |file| ctx.uploads.holds(file));
+            }
+            match hub.deliver_prompt(id, &body.text, &files) {
                 PromptDelivery::Queued { prompt } => {
+                    // A file count rides the line of a prompt that carries
+                    // files; a plain prompt's line stays as it was.
+                    let counted = if files.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" files={}", files.len())
+                    };
                     let minted = prompt
                         .as_deref()
                         .map(|prompt| format!(" prompt={prompt}"))
                         .unwrap_or_default();
                     logline!(
-                        "clauth api: device '{}' prompted session '{}' via mod text_len={}{minted}",
+                        "clauth api: device '{}' prompted session '{}' via mod text_len={}{counted}{minted}",
                         caller.device_for_log(),
                         sanitize_for_log(id),
                         body.text.len()
@@ -477,12 +549,18 @@ pub(crate) fn session_prompt(ctx: &ApiContext, req: &Request, caller: &Caller<'_
                     );
                     return Response::refused(503, "session_busy", SESSION_PROMPTS_BUSY);
                 }
+                PromptDelivery::FilesUnsupported => return files_unsupported(caller, id),
                 PromptDelivery::NoMod => {}
             }
         }
     }
     match session_pane(ctx, id) {
         PaneFallback::None => Response::refused(404, "session_not_live", SESSION_NOT_LIVE),
+        // No pane lets Claude read a file without asking, so a prompt with
+        // files never reaches one.
+        PaneFallback::Ambiguous | PaneFallback::Pane(_) if !files.is_empty() => {
+            files_unsupported(caller, id)
+        }
         PaneFallback::Ambiguous => {
             logline!(
                 "clauth api: device '{}' refused on session '{}': ambiguous",
