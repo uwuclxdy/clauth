@@ -415,6 +415,10 @@ pub(crate) struct Profile {
     /// answered and which only lets serving chain members claim. Lets one account own the weekend without an external
     /// job rewriting `config.toml` twice a day.
     pub(crate) preferred_days: Vec<Weekday>,
+    /// Directory trees this account claims for `clauth start --dir`, as written
+    /// (`~` stays unexpanded, so the rewrite keeps the user's spelling). Read
+    /// through [`AppConfig::profile_for_dir`].
+    pub(crate) directories: Vec<String>,
     /// The local day this account's canceled plan ends, copied by the user off
     /// claude.ai's billing page. Read through [`Profile::plan_dates`], which
     /// says when it wins over `plan_renews`: see [`crate::usage::PlanDates`].
@@ -576,6 +580,7 @@ impl Profile {
             last_resort: false,
             preferred: false,
             preferred_days: Vec::new(),
+            directories: Vec::new(),
             plan_ends: None,
             plan_renews: None,
             rolling_token: false,
@@ -2380,6 +2385,48 @@ impl AppConfig {
             .map(str::to_string)
     }
 
+    /// The enabled profile whose `directories` claim `cwd`, for `clauth start
+    /// --dir`. Claims match by whole path components (`~/work` does not claim
+    /// `~/workspace`) and the deepest one wins, so a client folder inside a
+    /// broader work tree can name its own account. `None` when nothing claims
+    /// `cwd`; an error when two profiles claim the same deepest tree, since
+    /// picking either would be a silent guess.
+    pub(crate) fn profile_for_dir(&self, cwd: &Path) -> Result<Option<ProfileName>> {
+        let home = home_dir().ok();
+        let cwd = resolve_claim_path(cwd);
+        let mut best: Option<(usize, &Profile)> = None;
+        let mut rival: Option<&Profile> = None;
+        for profile in self.enabled_profiles() {
+            for raw in &profile.directories {
+                let Some(claim) = expand_claimed_dir(raw, home.as_deref()) else {
+                    continue;
+                };
+                let claim = resolve_claim_path(&claim);
+                if !cwd.starts_with(&claim) {
+                    continue;
+                }
+                let depth = claim.components().count();
+                match best {
+                    Some((d, held)) if depth < d || (depth == d && held.name == profile.name) => {}
+                    Some((d, _)) if depth == d => rival = Some(profile),
+                    _ => {
+                        best = Some((depth, profile));
+                        rival = None;
+                    }
+                }
+            }
+        }
+        if let (Some((_, held)), Some(other)) = (best, rival) {
+            anyhow::bail!(
+                "'{}' and '{}' both claim {} in `directories`: keep the tree in one of them",
+                held.name,
+                other.name,
+                cwd.display()
+            );
+        }
+        Ok(best.map(|(_, p)| p.name.clone()))
+    }
+
     pub(crate) fn add(&mut self, profile: Profile) {
         self.state.profiles.push(profile.name.clone());
         self.profiles.push(profile);
@@ -2658,6 +2705,9 @@ struct ProfileConfig {
     /// drops it from disk, which is the visible signal it was not understood.
     #[serde(default)]
     preferred_days: Vec<String>,
+    /// The trees behind [`Profile::directories`], as written.
+    #[serde(default)]
+    directories: Vec<String>,
     /// The `YYYY-MM-DD` behind [`Profile::plan_ends`], quoted or a bare TOML
     /// date ([`plan_date_text`]). Text rather than a date so a date clauth
     /// cannot read costs this key alone: the load reads it as unset and
@@ -6348,6 +6398,7 @@ fn build_profile(name: &ProfileName, source: ProfileSource) -> (Profile, PathBuf
         last_resort: config.last_resort,
         preferred: config.preferred,
         preferred_days: parse_preferred_days(&config.preferred_days),
+        directories: parse_directories(&config.directories),
         plan_ends: config
             .plan_ends
             .as_deref()
@@ -6409,6 +6460,7 @@ fn canonical_profile_config(profile: &Profile) -> ProfileConfig {
         last_resort: profile.last_resort,
         preferred: profile.preferred,
         preferred_days: render_preferred_days(&profile.preferred_days),
+        directories: profile.directories.clone(),
         plan_ends: profile.plan_ends.map(crate::usage::render_plan_date),
         plan_renews: profile.plan_renews.map(crate::usage::render_plan_date),
         rolling_token: profile.rolling_token,
@@ -7329,6 +7381,40 @@ fn parse_preferred_days(raw: &[String]) -> Vec<Weekday> {
     out
 }
 
+/// `directories` entries, trimmed, with blank ones and duplicates dropped. The
+/// paths are kept as written: whether one resolves is decided at match time,
+/// where a moved or not-yet-created tree just claims nothing.
+fn parse_directories(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for entry in raw {
+        let entry = entry.trim();
+        if !entry.is_empty() && !out.iter().any(|d| d == entry) {
+            out.push(entry.to_string());
+        }
+    }
+    out
+}
+
+/// A `directories` entry as an absolute path: `~` and `~/…` against `home`,
+/// an absolute path as is. `None` for a relative entry, which names no tree
+/// until something says relative to what.
+fn expand_claimed_dir(raw: &str, home: Option<&Path>) -> Option<PathBuf> {
+    if raw == "~" {
+        return home.map(Path::to_path_buf);
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return home.map(|h| h.join(rest));
+    }
+    let path = Path::new(raw);
+    path.is_absolute().then(|| path.to_path_buf())
+}
+
+/// `path` with its symlinks resolved when it exists, so a claim on `/tmp/x`
+/// and a working directory reported as `/private/tmp/x` (macOS) compare equal.
+fn resolve_claim_path(path: &Path) -> PathBuf {
+    crate::canonical::identity(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// The canonical on-disk spelling: lowercase three-letter names, so a rewrite
 /// of a hand-written `["Saturday", "SUN"]` settles instead of alternating.
 pub(crate) fn render_preferred_days(days: &[Weekday]) -> Vec<String> {
@@ -7341,7 +7427,7 @@ pub(crate) fn render_preferred_days(days: &[Weekday]) -> Vec<String> {
 /// pinned against `ProfileConfig`'s serialized root scalar key set, so a scalar
 /// added to the model without a doc block and example fails a test.
 #[cfg(test)]
-const MODELLED_SCALARS: [&str; 20] = [
+const MODELLED_SCALARS: [&str; 21] = [
     "base_url",
     "api_key",
     "auto_start",
@@ -7352,6 +7438,7 @@ const MODELLED_SCALARS: [&str; 20] = [
     "last_resort",
     "preferred",
     "preferred_days",
+    "directories",
     "plan_ends",
     "plan_renews",
     "rolling_token",
@@ -7456,6 +7543,13 @@ fn push_scalar_doc(out: &mut String, key: &str) {
             );
             out.push_str("# does not is dropped on the next rewrite.\n");
         }
+        "directories" => {
+            out.push_str("# Directory trees this account claims. `clauth start --dir` launches on\n");
+            out.push_str("# the account whose entry holds the working directory, the deepest entry\n");
+            out.push_str("# winning; two accounts claiming the same deepest tree is refused. Use\n");
+            out.push_str("# absolute paths or `~/…`. Only `--dir` reads this list: a switch, a\n");
+            out.push_str("# named start and the fallback chain ignore it.\n");
+        }
         "plan_ends" => {
             out.push_str("# The day this account's canceled plan ends (YYYY-MM-DD, local time), as\n");
             out.push_str("# claude.ai's billing page states it. Wins over plan_renews until it\n");
@@ -7548,6 +7642,7 @@ fn scalar_example(key: &str) -> String {
         "last_resort" => "# last_resort = true\n".to_string(),
         "preferred" => "# preferred = true\n".to_string(),
         "preferred_days" => "# preferred_days = [\"sat\", \"sun\"]\n".to_string(),
+        "directories" => "# directories = [\"~/work\"]\n".to_string(),
         "plan_ends" => "# plan_ends = \"2026-12-31\"\n".to_string(),
         "plan_renews" => "# plan_renews = \"2026-12-15\"\n".to_string(),
         "rolling_token" => "# rolling_token = true\n".to_string(),
@@ -7755,6 +7850,21 @@ fn render_config_toml(profile: &Profile) -> String {
             out.push('"');
             out.push_str(day);
             out.push('"');
+        }
+        out.push_str("]\n");
+    }
+    out.push('\n');
+
+    push_scalar_doc(&mut out, "directories");
+    if profile.directories.is_empty() {
+        out.push_str(&scalar_example("directories"));
+    } else {
+        out.push_str("directories = [");
+        for (i, dir) in profile.directories.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&toml_str(dir));
         }
         out.push_str("]\n");
     }
@@ -8780,10 +8890,10 @@ fn unset_table(
     }
 }
 
-fn preferred_days_value(days: &[String]) -> toml_edit::Value {
+fn str_array_value(values: &[String]) -> toml_edit::Value {
     let mut arr = toml_edit::Array::new();
-    for d in days {
-        arr.push(d.clone());
+    for v in values {
+        arr.push(v.clone());
     }
     toml_edit::Value::from(arr)
 }
@@ -9043,6 +9153,7 @@ fn modelled_scalar(key: &str) -> Option<(ScalarKind, &'static str)> {
         "check_scoped" => (ScalarKind::OptBool, "check_scoped"),
         "check_credit_cap" => (ScalarKind::OptBool, "check_credit_cap"),
         "preferred_days" => (ScalarKind::StrArray, "preferred_days"),
+        "directories" => (ScalarKind::StrArray, "directories"),
         _ => return None,
     })
 }
@@ -9195,6 +9306,7 @@ fn edited(key: &str, on_disk: &ProfileConfig, canonical: &ProfileConfig) -> bool
         "last_resort" => on_disk.last_resort != canonical.last_resort,
         "preferred" => on_disk.preferred != canonical.preferred,
         "preferred_days" => on_disk.preferred_days != canonical.preferred_days,
+        "directories" => on_disk.directories != canonical.directories,
         "plan_ends" => on_disk.plan_ends != canonical.plan_ends,
         "plan_renews" => on_disk.plan_renews != canonical.plan_renews,
         "rolling_token" => on_disk.rolling_token != canonical.rolling_token,
@@ -9355,13 +9467,23 @@ fn apply_config_edits(
                     set_scalar(
                         doc,
                         "preferred_days",
-                        preferred_days_value(&canonical.preferred_days),
+                        str_array_value(&canonical.preferred_days),
                     );
                 }
             }
         }
         ConfigEditMode::Load => {
             edit_preferred_days_load(doc, &od.preferred_days, &canonical.preferred_days);
+        }
+    }
+    // Unlike `preferred_days`, a load has no typo to keep beside the fix: the
+    // list is stored as written, so it only differs by a blank or repeated
+    // entry, and both modes write it in place.
+    if od.directories != canonical.directories {
+        if canonical.directories.is_empty() {
+            unset_scalar(doc, "directories");
+        } else {
+            set_scalar(doc, "directories", str_array_value(&canonical.directories));
         }
     }
     for (key, od_date, ca_date) in [
@@ -9474,12 +9596,12 @@ fn edit_preferred_days_load(doc: &mut toml_edit::DocumentMut, od: &[String], ca:
         if ca.is_empty() {
             comment_out_scalar(doc, "preferred_days");
         } else {
-            comment_out_and_set_preferred_days(doc, preferred_days_value(ca));
+            comment_out_and_set_preferred_days(doc, str_array_value(ca));
         }
     } else if ca.is_empty() {
         unset_scalar(doc, "preferred_days");
     } else {
-        set_scalar(doc, "preferred_days", preferred_days_value(ca));
+        set_scalar(doc, "preferred_days", str_array_value(ca));
     }
 }
 

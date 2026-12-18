@@ -682,11 +682,19 @@ pub(crate) struct StartArgs {
     /// guessing would silently eat one of them.
     #[arg(long)]
     pub(crate) auto: bool,
+    /// Pick the account by the working directory: the profile whose
+    /// `directories` list (in its config.toml) claims the deepest tree holding
+    /// it. Refused when no profile claims it, or when two claim the same tree.
+    ///
+    /// Like `--auto`, it takes the place of the profile name, so separate
+    /// `claude`'s own args with `--`: `clauth start --dir -- -p "hi"`.
+    #[arg(long, conflicts_with = "auto")]
+    pub(crate) dir: bool,
     /// Print the account a start would launch on, and why, without launching it.
     #[arg(long)]
     pub(crate) explain: bool,
     /// Profile to launch under.
-    #[arg(required_unless_present = "auto")]
+    #[arg(required_unless_present_any = ["auto", "dir"])]
     pub(crate) profile: Option<String>,
     /// Args handed to `claude` as given, except a `--settings` before `--`,
     /// which clauth merges into its own settings file when it passes one.
@@ -698,12 +706,14 @@ pub(crate) struct StartArgs {
     pub(crate) claude_args: Vec<String>,
 }
 
-/// Which account a `clauth start` runs under: the name the operator typed, or
-/// the one the fallback-chain walk picks for the models the session may run.
+/// Which account a `clauth start` runs under: the name the operator typed, the
+/// one the fallback-chain walk picks for the models the session may run, or the
+/// one whose `directories` claim the working directory.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum StartTarget {
     Named(String),
     Auto,
+    Dir,
 }
 
 impl StartArgs {
@@ -717,12 +727,15 @@ impl StartArgs {
         }
     }
 
-    /// The account to start on. `--auto` defers it to the fallback-chain walk;
-    /// without it the positional is required, so the `unwrap_or_default` is
-    /// unreachable rather than a fallback.
+    /// The account to start on. `--auto` defers it to the fallback-chain walk
+    /// and `--dir` to the working directory; without either the positional is
+    /// required, so the `unwrap_or_default` is unreachable rather than a
+    /// fallback.
     pub(crate) fn target(&self) -> StartTarget {
         if self.auto {
             StartTarget::Auto
+        } else if self.dir {
+            StartTarget::Dir
         } else {
             StartTarget::Named(self.profile.clone().unwrap_or_default())
         }
@@ -730,13 +743,13 @@ impl StartArgs {
 
     /// Args for `claude`.
     ///
-    /// `--auto` leaves no profile to fill, but clap fills positionals in
-    /// declaration order and binds the first trailing value to that slot
-    /// anyway, so `clauth start --auto -- -p "hi"` parks `-p` in `profile` and
+    /// `--auto` and `--dir` leave no profile to fill, but clap fills
+    /// positionals in declaration order and binds the first trailing value to
+    /// that slot anyway, so `clauth start --auto -- -p "hi"` parks `-p` in `profile` and
     /// leaves `claude` a bare `hi`. Folding it back is what makes the `--`
     /// spelling come out whole on the other side.
     pub(crate) fn passthrough(&self) -> Vec<String> {
-        match (&self.profile, self.auto) {
+        match (&self.profile, self.auto || self.dir) {
             (Some(first), true) => std::iter::once(first.clone())
                 .chain(self.claude_args.iter().cloned())
                 .collect(),

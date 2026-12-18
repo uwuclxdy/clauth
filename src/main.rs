@@ -1012,6 +1012,16 @@ fn cmd_start(
             };
             (ProfileName::from(canonical), Vec::new(), None, Vec::new())
         }
+        cli::StartTarget::Dir => {
+            let cwd = std::env::current_dir().context("cannot read the working directory")?;
+            let Some(name) = config.profile_for_dir(&cwd)? else {
+                anyhow::bail!(
+                    "no profile claims {}: add the tree to a profile's `directories` in its config.toml, or name the profile",
+                    cwd.display()
+                );
+            };
+            (name, Vec::new(), None, Vec::new())
+        }
         cli::StartTarget::Auto => fallback::start_pick(
             &config,
             isolation,
@@ -1034,7 +1044,9 @@ fn cmd_start(
     }
 
     let announce = match target {
-        cli::StartTarget::Auto => Some(format::start_launch_line(name.as_str(), &demand)),
+        cli::StartTarget::Auto | cli::StartTarget::Dir => {
+            Some(format::start_launch_line(name.as_str(), &demand))
+        }
         cli::StartTarget::Named(_) => None,
     };
 

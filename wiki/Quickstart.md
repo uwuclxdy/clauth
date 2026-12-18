@@ -68,6 +68,7 @@ Without `--pid`, `clauth which --json` carries `tps`: `speed` (float or `null`) 
 | `clauth <profile>` | | switch to that profile and exit — deprecated, use `clauth switch <name>`; a codex name moves the codex active marker instead ([Codex](Codex#switch)) |
 | `clauth start <profile> [claude args…]` | `--isolated`, `--with-fallback`, `--explain` | run `claude` under that profile's own config dir; a codex profile runs `codex` under its own `CODEX_HOME` instead, and `--with-fallback` is refused there ([Codex](Codex#run)) |
 | `clauth start --auto [claude args…]` | `--isolated`, `--with-fallback`, `--explain` | start on the fallback-chain member with headroom for the models the session will run, taken in your `walk_order` |
+| `clauth start --dir [claude args…]` | `--isolated`, `--with-fallback`, `--explain` | start on the account whose `directories` claim the working directory ([Configuration](Configuration#configtoml)) |
 | `clauth login <profile>` | `--base-url`, `--api-key`, `--setup-token`, `--yes`, `--model` | add an account, or re-authenticate one in place; a proxy account re-authenticates only with `--proxy` |
 | `clauth login <profile> --proxy <service>` | `--model` | add an account on an enabled clauth proxy through the proxy's own login, or log that account in again; clauth keeps the proxy's inference key as the account's api key, never the upstream credential ([below](Quickstart#rules-worth-knowing)) |
 | `clauth login <profile> --codex` | `--browser` | adopt the `codex login` in your `~/.codex` as a codex profile; `--browser` mints a fresh ChatGPT login in the browser instead and leaves `~/.codex` alone ([Codex](Codex#add-an-account)) |
@@ -114,6 +115,10 @@ Without `--pid`, `clauth which --json` carries `tps`: `speed` (float or `null`) 
 - **`start --auto`** picks the account instead of you naming one: the fallback-chain member with headroom for the models the session will run, taken in your `walk_order` ([Auto-switch](Auto-Switch#choosing-where-a-session-starts)).
   - It takes the profile name's place, so separate `claude`'s own args with `--` whenever the first of them starts with a hyphen: `clauth start --auto -- -p "hi"`. With no name in that slot there is nothing to tell a passthrough `-p` from a misspelled clauth flag.
   - Refused when the fallback chain is empty, or when no member of it can start.
+- **`start --dir`** picks the account by where you run it: the profile whose `directories` list in its `config.toml` claims the deepest tree holding the working directory. One `directories = ["~/work"]` line keeps every repository under `~/work` on that account, and several sessions on different accounts run side by side.
+  - Like `--auto`, it takes the profile name's place, so separate `claude`'s own args with `--`: `clauth start --dir -- -p "hi"`.
+  - Refused when no profile claims the working directory, or when two claim the same deepest tree.
+  - The session stays on that account: `preferred`, `preferred_days` and a global switch move only the global account, so a repository can stay on its account on every day of the week. Add `--with-fallback` to let the session follow the chain instead.
 - **`start --explain`** prints the account a start would launch on and the walk behind it, then exits without launching. It runs the refusals a real launch runs and dates every usage reading it judged, so a stale cache shows as one.
 - **`start --isolated` keeps the session.** Its transcripts and session state are lifted into your global store before the throwaway runtime is discarded, so the run stays resumable and its tokens are counted.
   - A hard kill (SIGKILL) skips that teardown; the next stale-runtime sweep lifts the tree into the global store before deleting it, so a killed session is rescued too.

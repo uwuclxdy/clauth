@@ -324,6 +324,25 @@ fn start_auto_composes_with_with_fallback() {
     assert_eq!(a.target(), crate::cli::StartTarget::Auto);
 }
 
+// ── --dir ───────────────────────────────────────────────────────────
+
+/// `--dir` takes the profile's place like `--auto`, folding the first trailing
+/// value back into `claude`'s args.
+#[test]
+fn start_dir_defers_the_account_and_folds_the_positional_back() {
+    let Command::Start(a) = command(&["start", "--dir", "--", "-p", "hi"]) else {
+        panic!("start --dir must parse with no profile");
+    };
+    assert_eq!(a.target(), crate::cli::StartTarget::Dir);
+    assert_eq!(a.passthrough(), ["-p", "hi"]);
+}
+
+/// `--dir` and `--auto` both pick the account, so they cannot both apply.
+#[test]
+fn start_dir_conflicts_with_auto() {
+    parse(&["start", "--dir", "--auto"]).expect_err("--dir and --auto both pick the account");
+}
+
 // ── start's own flags ───────────────────────────────────────────────────────
 
 #[test]
@@ -428,6 +447,7 @@ fn start_args_accessors_map_flags_to_the_runtime_types() {
         isolated: false,
         with_fallback: false,
         auto: false,
+        dir: false,
         explain: false,
         profile: Some("acme".into()),
         claude_args: Vec::new(),
@@ -438,6 +458,7 @@ fn start_args_accessors_map_flags_to_the_runtime_types() {
         isolated: true,
         with_fallback: false,
         auto: false,
+        dir: false,
         explain: false,
         profile: Some("acme".into()),
         claude_args: Vec::new(),

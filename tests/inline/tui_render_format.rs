@@ -181,6 +181,7 @@ fn cue_profile(status: Option<FetchStatus>) -> (Profile, Option<FetchStatus>) {
             last_resort: false,
             preferred: false,
             preferred_days: Vec::new(),
+            directories: Vec::new(),
             plan_ends: None,
             plan_renews: None,
             rolling_token: false,
