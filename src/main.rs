@@ -380,7 +380,12 @@ fn dispatch(cli: Cli) -> Result<()> {
             yes,
             force,
         } => report_delete_refusal(cmd_delete(&profile, yes, force)),
-        Command::Rename { profile, new_name } => cmd_rename(&profile, &new_name),
+        Command::Rename {
+            profile,
+            new_name,
+            dry_run,
+            force,
+        } => cmd_rename(&profile, &new_name, dry_run, force),
         Command::Disable { profile, yes } => cmd_disable(&profile, yes),
         Command::StaticToken {
             profile,
@@ -3605,12 +3610,18 @@ fn refuse_if_disabled(config: &AppConfig, name: &ProfileName) -> Result<()> {
     Ok(())
 }
 
-/// `clauth rename <profile> <new>` — the Setup tab's rename from the shell.
-/// No confirm gate, same as the Setup tab: nothing is removed. A name that
-/// `validate_new_name` now refuses can't be renamed back to, though.
-fn cmd_rename(name: &str, new_name: &str) -> Result<()> {
+/// `clauth rename <profile> <new> [--dry-run] [--force]` — the Setup tab's
+/// rename from the shell. No confirm gate, same as the Setup tab: nothing is
+/// removed. A name that `validate_new_name` now refuses can't be renamed back
+/// to, though. `--force` meets the guards the way `delete --force` does;
+/// `--dry-run` prints the plan and refuses the same way, changing nothing.
+fn cmd_rename(name: &str, new_name: &str, dry_run: bool, force: bool) -> Result<()> {
     platform::init();
-    let mut config = load_config()?;
+    let mut config = if dry_run {
+        crate::profile::read_config()?
+    } else {
+        load_config()?
+    };
     let old = resolve_or_bail(&config, name, "rename")?;
     // A stored roster name is not re-validated on load, so a hand edit can
     // leave a control byte in it; the lines below spell it escaped.
@@ -3628,6 +3639,13 @@ fn cmd_rename(name: &str, new_name: &str) -> Result<()> {
     )?;
     let new = ProfileName::from(new_name);
     let new_shown = crate::format::escape_unless(new.as_str(), crate::actions::is_name_char);
+    let gate = actions::guard_gate(force, true);
+
+    if dry_run {
+        let plan = actions::plan_rename(&old, &new, gate)?;
+        print_rename_plan(&old_shown, &new_shown, &plan);
+        return Ok(());
+    }
 
     // Renaming the active profile relinks the live slot, the same settle
     // `commit_rename` runs before its relink.
@@ -3649,9 +3667,46 @@ fn cmd_rename(name: &str, new_name: &str) -> Result<()> {
         placed
     };
     let rotation = actions::rotation_guard_for_mutation(&old)?;
-    actions::rename_profile(&mut config, &old, &new, &rotation)?;
+    actions::rename_profile_gated(&mut config, &old, &new, &rotation, gate)?;
     outln!("clauth: renamed '{old_shown}' to '{new_shown}'.");
     Ok(())
+}
+
+/// `clauth rename --dry-run`'s report: one line per step the rename would
+/// take, under a head that says nothing changed.
+fn print_rename_plan(old_shown: &str, new_shown: &str, plan: &actions::RenamePlan) {
+    outln!("clauth: dry run, would rename '{old_shown}' to '{new_shown}' (nothing changed):");
+    if plan.forced_past_live_session {
+        outln!("  go past a live session (--force); it keeps reading the old path");
+    }
+    for supervisor in &plan.supervisors {
+        match supervisor {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            crate::runtime::TreeStopPreview::Stop(tree) => {
+                outln!("  stop the background supervisor of {}", tree.display());
+            }
+            crate::runtime::TreeStopPreview::LeftRunning(tree) => {
+                outln!(
+                    "  leave running the supervisor of {} it cannot stop (--force)",
+                    tree.display()
+                );
+            }
+        }
+    }
+    if plan.gateway_token {
+        outln!("  move the gateway client token to '{new_shown}'");
+    }
+    match &plan.moved_dir {
+        Some((from, to)) => outln!("  move {} to {}", from.display(), to.display()),
+        None => outln!("  no directory to move; finish the record of an earlier move"),
+    }
+    if plan.repoints_link {
+        outln!("  repoint the live credentials link into the moved directory");
+    }
+    outln!("  update profiles.toml: {}", plan.references.join(", "));
+    if plan.relinks {
+        outln!("  relink the live credentials to '{new_shown}'");
+    }
 }
 
 /// `clauth disable <name> [--yes|-y]` — mark `name` as user-disabled

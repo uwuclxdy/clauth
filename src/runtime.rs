@@ -11193,10 +11193,10 @@ fn runtime_trees_under(profile_dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Whether a delete/rename caller offers `--force` as the way past a
-/// supervisor refusal. The CLI's delete does — `--force` still stops every verifiable
-/// supervisor and waives the refusal for any supervisor it cannot stop
-/// (unverifiable, or verified but still alive after SIGTERM); rename has no
-/// such flag, so its refusal names only the retry.
+/// supervisor refusal. The CLI's delete and rename do — `--force` still stops
+/// every verifiable supervisor and waives the refusal for any supervisor it
+/// cannot stop (unverifiable, or verified but still alive after SIGTERM); the
+/// TUI has no such flag, so its refusal names only the retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SupervisorStopGate {
     /// `--force` was passed: stop every verifiable supervisor, remove every
@@ -11204,8 +11204,8 @@ pub(crate) enum SupervisorStopGate {
     /// after SIGTERM, spares with no signal or a skipped re-wait).
     Forced,
     /// No `--force`: stop each tree; refuse naming the tree. `offers_force`
-    /// selects the message tail — the CLI's delete appends the `--force`
-    /// clause; rename and the TUI's delete (which have no such flag) do not.
+    /// selects the message tail — the CLI's delete and rename append the
+    /// `--force` clause; the TUI's delete and rename (no such flag) do not.
     Refused { offers_force: bool },
 }
 
@@ -11232,6 +11232,7 @@ pub(crate) fn stop_profile_tree_supervisors(
     name: &ProfileName,
     profile_dir: &Path,
     gate: SupervisorStopGate,
+    op: crate::actions::GuardedOp,
 ) -> Result<()> {
     match gate {
         SupervisorStopGate::Refused { offers_force } => {
@@ -11250,16 +11251,7 @@ pub(crate) fn stop_profile_tree_supervisors(
                     }
                 };
                 if spare {
-                    let tail = if offers_force {
-                        ", or pass --force to remove it anyway"
-                    } else {
-                        ""
-                    };
-                    anyhow::bail!(
-                        "'{name}': runtime tree {} still has a background supervisor \
-                         clauth cannot stop on this host; retry once it has exited{tail}",
-                        tree.display()
-                    );
+                    return Err(supervisor_refusal(name, &tree, offers_force, op));
                 }
             }
             Ok(())
@@ -11271,6 +11263,68 @@ pub(crate) fn stop_profile_tree_supervisors(
             Ok(())
         }
     }
+}
+
+/// The refusal for a tree whose supervisor clauth cannot stop: shared by the
+/// stop itself and a dry run's preview, so both spell it the same way. The
+/// `--force` tail names the action `op` would take: delete removes the tree,
+/// rename moves it.
+fn supervisor_refusal(
+    name: &ProfileName,
+    tree: &Path,
+    offers_force: bool,
+    op: crate::actions::GuardedOp,
+) -> anyhow::Error {
+    let tail = match (offers_force, op) {
+        (false, _) => "",
+        (true, crate::actions::GuardedOp::Delete) => ", or pass --force to remove it anyway",
+        (true, crate::actions::GuardedOp::Rename) => ", or pass --force to rename it anyway",
+    };
+    anyhow::anyhow!(
+        "'{name}': runtime tree {} still has a background supervisor \
+         clauth cannot stop on this host; retry once it has exited{tail}",
+        tree.display()
+    )
+}
+
+/// What [`stop_profile_tree_supervisors`] would do to one runtime tree, read
+/// without signalling, waiting or taking the state flock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TreeStopPreview {
+    /// A verified supervisor the stop would SIGTERM and wait on (linux/macOS).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Stop(PathBuf),
+    /// A supervisor clauth cannot verify or stop; only a forced gate goes
+    /// past it, leaving it running.
+    LeftRunning(PathBuf),
+}
+
+/// The read-only half of [`stop_profile_tree_supervisors`] for a dry run: each
+/// runtime tree under `profile_dir` that records a live supervisor, and the
+/// same refusal the stop gives for one it cannot stop under
+/// [`SupervisorStopGate::Refused`]. A verified supervisor that would outlive
+/// its SIGTERM is only found by the real stop.
+pub(crate) fn preview_profile_tree_supervisors(
+    name: &ProfileName,
+    profile_dir: &Path,
+    gate: SupervisorStopGate,
+    op: crate::actions::GuardedOp,
+) -> Result<Vec<TreeStopPreview>> {
+    let mut previews = Vec::new();
+    for tree in runtime_trees_under(profile_dir) {
+        match supervisor_state(&tree) {
+            SupervisorState::None | SupervisorState::Gone => {}
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            SupervisorState::Ours { .. } => previews.push(TreeStopPreview::Stop(tree)),
+            SupervisorState::Unverifiable { .. } => match gate {
+                SupervisorStopGate::Refused { offers_force } => {
+                    return Err(supervisor_refusal(name, &tree, offers_force, op));
+                }
+                SupervisorStopGate::Forced => previews.push(TreeStopPreview::LeftRunning(tree)),
+            },
+        }
+    }
+    Ok(previews)
 }
 
 /// Re-check under a fresh flock hold that the tree's supervisor is gone, the
@@ -12013,12 +12067,17 @@ fn is_session_alive(pid_file: &Path) -> bool {
     // reads as dead. Folding one into a false would delete a live session's
     // marker, then let the rotation leg spend the single-use refresh token that
     // session still holds.
-    let file = match OpenOptions::new().read(true).write(true).open(pid_file) {
+    //
+    // Read-only, with a SHARED lock: a live owner holds its marker exclusively
+    // ([`claim_session_marker`]), so a shared try fails exactly while it runs,
+    // and the probe never opens the marker for writing or takes it exclusively
+    // (a dry run reads markers and must leave them as it found them).
+    let file = match OpenOptions::new().read(true).open(pid_file) {
         Ok(file) => file,
         Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
     };
     // Any I/O error: treat as alive so we don't race a live session.
-    file.try_lock().is_err()
+    file.try_lock_shared().is_err()
 }
 
 /// Build or incrementally update the runtime tree.

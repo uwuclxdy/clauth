@@ -2763,14 +2763,81 @@ impl std::error::Error for RenamedButNotRelinked {
     }
 }
 
-/// `_rotation` is [`rotation_guard_for_mutation`]'s guard for `old`: a second
-/// acquisition at the same rank is a lock-order violation whichever profile it
-/// names, so `new` cannot carry one of its own.
+/// Which destructive account action a live-session refusal speaks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GuardedOp {
+    Delete,
+    Rename,
+}
+
+/// The gate delete and rename meet their guards with: `force` waives the
+/// live-session refusal and any supervisor clauth cannot stop; without it,
+/// `offers_force` adds the `--force` way past to the refusal, for a caller
+/// whose command has the flag.
+pub(crate) fn guard_gate(force: bool, offers_force: bool) -> crate::runtime::SupervisorStopGate {
+    if force {
+        crate::runtime::SupervisorStopGate::Forced
+    } else {
+        crate::runtime::SupervisorStopGate::Refused { offers_force }
+    }
+}
+
+/// The live-session refusal delete and rename share: a running session's
+/// runtime tree, markers and env paths all live under the profile directory,
+/// so removing or moving it breaks the session. A forced gate goes past it.
+pub(crate) fn refuse_live_session(
+    name: &ProfileName,
+    gate: crate::runtime::SupervisorStopGate,
+    op: GuardedOp,
+) -> Result<()> {
+    let crate::runtime::SupervisorStopGate::Refused { offers_force } = gate else {
+        return Ok(());
+    };
+    if !crate::runtime::has_live_session(name) {
+        return Ok(());
+    }
+    match (op, offers_force) {
+        (GuardedOp::Delete, true) => {
+            bail!("'{name}' has a live session, pass --force to delete it anyway")
+        }
+        (GuardedOp::Delete, false) => bail!("'{name}' has a live session"),
+        (GuardedOp::Rename, true) => {
+            bail!("'{name}' has a live session, close it first or pass --force to rename it anyway")
+        }
+        (GuardedOp::Rename, false) => bail!("'{name}' has a live session, close it first"),
+    }
+}
+
+/// [`rename_profile_gated`] for a caller with no `--force` flag (the TUI): a
+/// live session or a supervisor clauth cannot stop refuses, naming only the
+/// retry.
 pub(crate) fn rename_profile(
     config: &mut AppConfig,
     old: &ProfileName,
     new: &ProfileName,
+    rotation: &RotationGuard,
+) -> Result<()> {
+    rename_profile_gated(
+        config,
+        old,
+        new,
+        rotation,
+        crate::runtime::SupervisorStopGate::Refused {
+            offers_force: false,
+        },
+    )
+}
+
+/// `_rotation` is [`rotation_guard_for_mutation`]'s guard for `old`: a second
+/// acquisition at the same rank is a lock-order violation whichever profile it
+/// names, so `new` cannot carry one of its own. `gate` is the same one delete
+/// meets its guards with ([`guard_gate`]).
+pub(crate) fn rename_profile_gated(
+    config: &mut AppConfig,
+    old: &ProfileName,
+    new: &ProfileName,
     _rotation: &RotationGuard,
+    gate: crate::runtime::SupervisorStopGate,
 ) -> Result<()> {
     // Asserted rather than stated in prose: every caller today rejects a
     // duplicate `new` first, and a future one that forgets renames onto a live
@@ -2790,28 +2857,18 @@ pub(crate) fn rename_profile(
     #[cfg(test)]
     crate::gateway_tokens::run_pre_hold_hook(old.as_str());
     with_state_lock(|_held| {
-        // Same gate delete and disable carry, same predicate and copy: a live
-        // session's runtime tree, markers and env paths all live under this
-        // directory, so moving it out from under the child breaks the session
-        // (the registry rows keep naming the old profile; nothing rekeys them).
-        if crate::runtime::has_live_session(old) {
-            bail!("'{old}' has a live session, close it first");
-        }
-        Ok(())
+        // Same gate delete carries, through the same code: moving the directory
+        // out from under a live session breaks it (the registry rows keep
+        // naming the old profile; nothing rekeys them), so only `--force` goes
+        // past it.
+        refuse_live_session(old, gate, GuardedOp::Rename)
     })?;
     // Stop every runtime tree's supervisor before the profile dir moves,
     // with the flock dropped (a signal or wait never spans it). The rotation
     // guard the caller holds for `old` keeps an acquire from re-minting a path
-    // during the stop. Rename has no `--force` flag, so a refusal names only
-    // the retry.
+    // during the stop. A forced gate still stops every verifiable supervisor.
     let old_dir = profile_dir(old)?;
-    crate::runtime::stop_profile_tree_supervisors(
-        old,
-        &old_dir,
-        crate::runtime::SupervisorStopGate::Refused {
-            offers_force: false,
-        },
-    )?;
+    crate::runtime::stop_profile_tree_supervisors(old, &old_dir, gate, GuardedOp::Rename)?;
     with_state_lock(|held| {
         let old_dir = profile_dir(old)?;
         let new_dir = profile_dir(new)?;
@@ -2827,55 +2884,7 @@ pub(crate) fn rename_profile(
         // create included (its directory holds a single-use login). Ahead of
         // the directory check: a taken name's directory is that account's,
         // never the orphan that check describes.
-        if !state.profiles.iter().any(|n| n == old) {
-            bail!("{}", profile_not_found_head(old.as_str()));
-        }
-        if folds_onto(
-            state.profiles.iter().map(|n| n.as_str()),
-            new.as_str(),
-            Some(old.as_str()),
-        ) {
-            bail!("a profile named '{new}' already exists");
-        }
-        validate_foreign_harness_free(new.as_str(), Harness::Claude)?;
-        // A case-only rename (`d3` -> `D3`) resolves to ONE directory on a
-        // case-insensitive filesystem (the macOS default), so same-inode pairs
-        // are exempt.
-        let same_dir = crate::canonical::identity(&old_dir)
-            .ok()
-            .zip(crate::canonical::identity(&new_dir).ok())
-            .is_some_and(|(a, b)| a == b);
-        // A codex create's directory holds its single-use login, so it is no
-        // orphan, and with `old_dir` gone the retry below must not adopt it:
-        // `symlink_metadata` alone counts a dangling link as held, where
-        // `exists` follows it and reads one as absent.
-        if !same_dir && std::fs::symlink_metadata(new_dir.join("auth.json")).is_ok() {
-            bail!(
-                "'{new}' has a directory at {} holding a codex login with no account \
-                 behind it, keep the directory and pick another name",
-                new_dir.display()
-            );
-        }
-        // The name validation above checked the RECORD; a directory can outlive
-        // its record — a per-profile cache a stale-config fetch leg wrote after
-        // the account was deleted re-creates the dir (the writer is gated now,
-        // but leftovers predate it). rename(2) onto an existing non-empty dir
-        // fails ENOTEMPTY, which reads as an internal failure; refuse here with
-        // the actionable shape instead. Gated on `old_dir` existing: that is
-        // the only branch that renames, so it is the only one ENOTEMPTY can
-        // fire in — and with `old` absent, a `new` directory past the codex
-        // refusal reads as the OTHER half of a rename this process (or a dead
-        // one) moved the dir for but never recorded: a SIGKILL or a failing
-        // save between the move and `save_app_state` below. That directory is
-        // taken for this profile's own content, so its retry must complete the
-        // record rename, never send the operator to delete it.
-        if old_dir.exists() && new_dir.exists() && !same_dir {
-            bail!(
-                "'{new}' already has a directory at {} with no account behind it, \
-                 delete the directory or pick another name",
-                new_dir.display()
-            );
-        }
+        rename_preflight(&state, old, new, &old_dir, &new_dir)?;
         // Before the first move: a failed store write leaves everything as it
         // was, and a retry after a later failure finds the token already moved.
         crate::gateway_tokens::rename_profile_token(
@@ -2927,6 +2936,158 @@ pub(crate) fn rename_profile(
     // state flock (500), so this asserts if it ever moves in — see that rank's doc
     // for why the clock's file IO must not hold a cross-process flock.
     crate::usage::expire_profile_ttl(old);
+    Ok(())
+}
+
+/// What `clauth rename --dry-run` reports: the steps a real rename would take,
+/// read without writing anything, taking the state flock or the rotation lock,
+/// or stopping a supervisor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RenamePlan {
+    /// The profile directory move, `None` when the old directory is already
+    /// gone (a retry that finishes the record of an earlier move).
+    pub(crate) moved_dir: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// Where `profiles.toml` names the old profile, in the words the plan
+    /// prints: the roster, the fallback chain, the broken-login list, the
+    /// active profile.
+    pub(crate) references: Vec<&'static str>,
+    /// The gateway client token moves to the new name.
+    pub(crate) gateway_token: bool,
+    /// The live credentials link points into the moved directory and follows it.
+    pub(crate) repoints_link: bool,
+    /// The profile is active, so the live credentials are relinked.
+    pub(crate) relinks: bool,
+    /// The profile has a live session that only a forced rename goes past.
+    pub(crate) forced_past_live_session: bool,
+    /// Each runtime tree supervisor the rename would stop or leave running.
+    pub(crate) supervisors: Vec<crate::runtime::TreeStopPreview>,
+}
+
+/// The dry run of [`rename_profile_gated`]: the same refusals, in the same
+/// order and words, from reads alone, plus the relink's refusal for an active
+/// profile ([`crate::claude::relink_precheck`]), which the real rename meets
+/// only after it has moved everything. What only the real rename finds: a
+/// token rotation holding the profile (its lock is never taken here), a
+/// verified supervisor that outlives its SIGTERM, and on macOS the settle and
+/// Keychain mirror ahead of the relink. A clean plan is no promise the run
+/// succeeds.
+pub(crate) fn plan_rename(
+    old: &ProfileName,
+    new: &ProfileName,
+    gate: crate::runtime::SupervisorStopGate,
+) -> Result<RenamePlan> {
+    let gateway_token = crate::gateway_tokens::refuse_profile_rename(old.as_str(), new.as_str())?;
+    refuse_live_session(old, gate, GuardedOp::Rename)?;
+    let forced_past_live_session = matches!(gate, crate::runtime::SupervisorStopGate::Forced)
+        && crate::runtime::has_live_session(old);
+    let old_dir = profile_dir(old)?;
+    let supervisors =
+        crate::runtime::preview_profile_tree_supervisors(old, &old_dir, gate, GuardedOp::Rename)?;
+    let new_dir = profile_dir(new)?;
+    let state = crate::profile::load_app_state()?;
+    rename_preflight(&state, old, new, &old_dir, &new_dir)?;
+    let mut references = vec!["roster"];
+    if state.fallback_chain.iter().any(|n| n == old) {
+        references.push("fallback chain");
+    }
+    if state.auth_broken.iter().any(|n| n == old) {
+        references.push("broken-login list");
+    }
+    let relinks = state.active_profile.as_ref() == Some(old);
+    if relinks {
+        references.push("active profile");
+        // The real rename relinks last, after the directory and the record
+        // have moved, so its refusal lands as [`RenamedButNotRelinked`] with
+        // the rename done. The plan runs the same check up front and reports
+        // it, so a clean preview never ends in that half-done exit. A retry
+        // whose earlier attempt already moved the directory links the store
+        // under `new`, so that is the one the live file is judged against.
+        let source = if old_dir.exists() { old } else { new };
+        crate::claude::relink_precheck(source, new).map_err(|relink| {
+            let old = crate::format::escape_unless(old.as_str(), is_name_char);
+            let new = crate::format::escape_unless(new.as_str(), is_name_char);
+            relink.context(format!(
+                "renaming '{old}' to '{new}' would rename it but not relink the live \
+                 credentials, and exit 1"
+            ))
+        })?;
+    }
+    let moved_dir = old_dir.exists().then(|| (old_dir.clone(), new_dir));
+    let repoints_link = moved_dir.is_some()
+        && crate::claude::claude_credentials_path()
+            .ok()
+            .and_then(|link| std::fs::read_link(link).ok())
+            .is_some_and(|target| target.starts_with(&old_dir));
+    Ok(RenamePlan {
+        moved_dir,
+        references,
+        gateway_token,
+        repoints_link,
+        relinks,
+        forced_past_live_session,
+        supervisors,
+    })
+}
+
+/// The roster and directory checks a rename makes against `state`, the
+/// roster it decides on: shared by the rename's hold and a dry run, so both
+/// refuse with the same words.
+fn rename_preflight(
+    state: &AppState,
+    old: &ProfileName,
+    new: &ProfileName,
+    old_dir: &std::path::Path,
+    new_dir: &std::path::Path,
+) -> Result<()> {
+    if !state.profiles.iter().any(|n| n == old) {
+        bail!("{}", profile_not_found_head(old.as_str()));
+    }
+    if folds_onto(
+        state.profiles.iter().map(|n| n.as_str()),
+        new.as_str(),
+        Some(old.as_str()),
+    ) {
+        bail!("a profile named '{new}' already exists");
+    }
+    validate_foreign_harness_free(new.as_str(), Harness::Claude)?;
+    // A case-only rename (`d3` -> `D3`) resolves to ONE directory on a
+    // case-insensitive filesystem (the macOS default), so same-inode pairs
+    // are exempt.
+    let same_dir = crate::canonical::identity(old_dir)
+        .ok()
+        .zip(crate::canonical::identity(new_dir).ok())
+        .is_some_and(|(a, b)| a == b);
+    // A codex create's directory holds its single-use login, so it is no
+    // orphan, and with `old_dir` gone the retry below must not adopt it:
+    // `symlink_metadata` alone counts a dangling link as held, where
+    // `exists` follows it and reads one as absent.
+    if !same_dir && std::fs::symlink_metadata(new_dir.join("auth.json")).is_ok() {
+        bail!(
+            "'{new}' has a directory at {} holding a codex login with no account \
+             behind it, keep the directory and pick another name",
+            new_dir.display()
+        );
+    }
+    // The name validation above checked the RECORD; a directory can outlive
+    // its record — a per-profile cache a stale-config fetch leg wrote after
+    // the account was deleted re-creates the dir (the writer is gated now,
+    // but leftovers predate it). rename(2) onto an existing non-empty dir
+    // fails ENOTEMPTY, which reads as an internal failure; refuse here with
+    // the actionable shape instead. Gated on `old_dir` existing: that is
+    // the only branch that renames, so it is the only one ENOTEMPTY can
+    // fire in — and with `old` absent, a `new` directory past the codex
+    // refusal reads as the OTHER half of a rename this process (or a dead
+    // one) moved the dir for but never recorded: a SIGKILL or a failing
+    // save between the move and `save_app_state` below. That directory is
+    // taken for this profile's own content, so its retry must complete the
+    // record rename, never send the operator to delete it.
+    if old_dir.exists() && new_dir.exists() && !same_dir {
+        bail!(
+            "'{new}' already has a directory at {} with no account behind it, \
+             delete the directory or pick another name",
+            new_dir.display()
+        );
+    }
     Ok(())
 }
 
@@ -3469,11 +3630,8 @@ fn stop_and_rescue_profile_trees(
     crate::runtime::stop_profile_tree_supervisors(
         name,
         &dir,
-        if force {
-            crate::runtime::SupervisorStopGate::Forced
-        } else {
-            crate::runtime::SupervisorStopGate::Refused { offers_force }
-        },
+        guard_gate(force, offers_force),
+        GuardedOp::Delete,
     )?;
     // Lift what the profile's dead runtime trees alone hold before the removal
     // takes them, with the flock dropped (the rescue is tree-sized IO).
@@ -3530,12 +3688,7 @@ fn delete_profile_inner<C: std::ops::DerefMut<Target = AppConfig>>(
         // override this; only `force` does. A Claude Code background job naming
         // any tree under this profile's dir is a live session for this refusal
         // too — `has_live_session` unions both sources.
-        if !force && crate::runtime::has_live_session(name) {
-            if offers_force {
-                bail!("'{name}' has a live session, pass --force to delete it anyway");
-            }
-            bail!("'{name}' has a live session");
-        }
+        refuse_live_session(name, guard_gate(force, offers_force), GuardedOp::Delete)?;
         // Same discipline: the gateway's last client token refuses here,
         // before anything is removed; `force` waives the session gate alone.
         crate::gateway_tokens::refuse_profile_delete(token, name.as_str(), held)?;

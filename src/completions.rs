@@ -24,6 +24,8 @@ const BASH_TEMPLATE: &str = r#"_clauth() {
         COMPREPLY=( $(compgen -W "--isolated --with-fallback --auto --explain" -- "${cur}") )
     elif [ "${COMP_WORDS[1]}" = "daemon" ] && [ "${cur:0:2}" = "--" ]; then
         COMPREPLY=( $(compgen -W "--standby --no-standby --replace --status --listen --cert --key --dump-openapi" -- "${cur}") )
+    elif [ "${COMP_WORDS[1]}" = "rename" ] && [ "${cur:0:2}" = "--" ]; then
+        COMPREPLY=( $(compgen -W "--dry-run --force" -- "${cur}") )
     elif [ "${COMP_WORDS[1]}" = "start" ] && { [ "$prev" = "--isolated" ] || [ "$prev" = "--explain" ]; } && ! printf '%s\n' "${COMP_WORDS[@]:2:COMP_CWORD-2}" | grep -vxE -- '--(isolated|explain)' >/dev/null; then
         local profiles codex
         profiles=$(clauth __complete 2>/dev/null)
@@ -173,6 +175,9 @@ _clauth() {
         _values 'option' '--theme[force a color depth instead of auto-detecting]'
     elif (( CURRENT >= 3 )) && [[ "${words[CURRENT-1]}" == "--theme" ]]; then
         _values 'tier' 'full[24-bit truecolor]' 'compatible[xterm-256 palette, safe on every terminal]'
+    elif (( CURRENT >= 3 )) && [[ "${words[2]}" == rename ]] && [[ "${words[CURRENT]}" == -* ]]; then
+        _values 'flag' '--dry-run[print what the rename would do and change nothing]' \
+            '--force[override the live-session guard]'
     elif (( CURRENT == 3 )) && [[ "${words[2]}" == (start|login|capture|delete|rename|disable|enable|rolling-token|static-token) ]]; then
         local -a profiles codex
         profiles=(${(f)"$(clauth __complete 2>/dev/null)"})
@@ -444,6 +449,8 @@ complete -c clauth -f -n "__fish_seen_subcommand_from capture" -a --new -d "Keep
 complete -c clauth -f -n "__fish_seen_subcommand_from delete" -a --yes -d "Skip the confirm prompt"
 complete -c clauth -f -n "__fish_seen_subcommand_from delete" -a -y -d "Skip the confirm prompt"
 complete -c clauth -f -n "__fish_seen_subcommand_from delete" -a --force -d "Override the live-session guard"
+complete -c clauth -f -n "__fish_seen_subcommand_from rename" -a --dry-run -d "Print what the rename would do and change nothing"
+complete -c clauth -f -n "__fish_seen_subcommand_from rename" -a --force -d "Override the live-session guard"
 complete -c clauth -f -n "__fish_seen_subcommand_from static-token" -a --clear -d "Remove the long-lived token"
 complete -c clauth -f -n "__fish_seen_subcommand_from static-token" -a --yes -d "Skip the confirm prompt"
 complete -c clauth -f -n "__fish_seen_subcommand_from static-token" -a -y -d "Skip the confirm prompt"

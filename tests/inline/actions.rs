@@ -16262,7 +16262,8 @@ fn delete_profile_with_force_removes_an_unverifiable_supervisor_tree() {
 }
 
 /// the rename twin of the unverifiable-supervisor refusal, and
-/// its exact message — rename has no `--force`, so its tail stops at the retry.
+/// its exact message — the TUI's rename has no `--force`, so its tail stops at
+/// the retry.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn rename_profile_refuses_an_unverifiable_supervisor_tree() {
@@ -16319,6 +16320,68 @@ fn rename_profile_refuses_an_unverifiable_supervisor_tree() {
         tree.exists(),
         "the tree is spared while its supervisor cannot be verified"
     );
+    assert!(
+        foreign.0.try_wait().is_ok_and(|status| status.is_none()),
+        "the foreign pid must not be signalled"
+    );
+}
+
+/// The CLI's rename offers `--force` past an unverifiable supervisor, and its
+/// tail says what the flag does to a rename: the real stop and the dry run's
+/// preview spell it the same way, and neither says "remove", which is delete's.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_cli_rename_refusal_offers_force_to_rename_it_anyway() {
+    let home = HomeSandbox::new();
+    let mut config = AppConfig {
+        state: AppState::default(),
+        profiles: Vec::new(),
+    };
+    create_blank_profile(
+        &mut config,
+        "old".to_string(),
+        None,
+        None,
+        Default::default(),
+        None,
+    )
+    .expect("create profile");
+    let tree = home
+        .home()
+        .join(".clauth")
+        .join("profiles")
+        .join("old")
+        .join("runtime-4242-0");
+    std::fs::create_dir_all(&tree).expect("mkdir tree");
+    let mut foreign = crate::testutil::Owned(
+        std::process::Command::new("sleep")
+            .args(["100000"])
+            .spawn()
+            .expect("spawn foreign pid"),
+    );
+    let start = crate::testutil::proc_start_of(foreign.0.id()).expect("the live start");
+    crate::testutil::write_daemon_lock(&tree, foreign.0.id(), &start);
+    let (old, new) = (
+        crate::profile::ProfileName::from("old"),
+        crate::profile::ProfileName::from("new"),
+    );
+    let want = format!(
+        "'old': runtime tree {} still has a background supervisor clauth \
+         cannot stop on this host; retry once it has exited, or pass --force \
+         to rename it anyway",
+        tree.display()
+    );
+
+    let planned = plan_rename(&old, &new, guard_gate(false, true))
+        .expect_err("the preview refuses an unverifiable supervisor");
+    assert_eq!(planned.to_string(), want, "the dry run's words");
+
+    let guard = rotation_guard("old");
+    let err = rename_profile_gated(&mut config, &old, &new, &guard, guard_gate(false, true))
+        .expect_err("an unverifiable supervisor must refuse the rename");
+    drop(guard);
+    assert_eq!(err.to_string(), want, "the real rename's words");
+    assert!(tree.exists(), "the tree is spared");
     assert!(
         foreign.0.try_wait().is_ok_and(|status| status.is_none()),
         "the foreign pid must not be signalled"
@@ -16437,14 +16500,26 @@ fn rename_profile_stops_a_tree_supervisor_first() {
     let mut sup = crate::testutil::FakeSupervisor::spawn(&tree, false);
     crate::testutil::write_daemon_lock(&tree, sup.pid, &sup.proc_start);
 
+    let old = crate::profile::ProfileName::from("old");
+    let new = crate::profile::ProfileName::from("new");
+    let marker = tree.join("daemon.lock");
+    let before = std::fs::read(&marker).expect("read supervisor record");
+    let plan = plan_rename(&old, &new, guard_gate(false, true)).expect("preview rename");
+    assert_eq!(
+        plan.supervisors,
+        vec![crate::runtime::TreeStopPreview::Stop(tree.clone())]
+    );
+    assert!(
+        sup.child.try_wait().expect("check supervisor").is_none(),
+        "the preview left the supervisor running"
+    );
+    assert_eq!(
+        std::fs::read(&marker).expect("read supervisor record"),
+        before
+    );
+
     let guard = rotation_guard("old");
-    rename_profile(
-        &mut config,
-        &crate::profile::ProfileName::from("old"),
-        &crate::profile::ProfileName::from("new"),
-        &guard,
-    )
-    .expect("rename");
+    rename_profile(&mut config, &old, &new, &guard).expect("rename");
     drop(guard);
 
     let status = crate::testutil::reap_bounded(&mut sup.child);
@@ -16516,7 +16591,7 @@ fn a_moved_profile_directory_takes_the_live_link_with_it() {
 fn the_rename_repoints_the_link_before_the_steps_that_can_refuse() {
     let src = include_str!("../../src/actions.rs");
     let body = src
-        .split_once("pub(crate) fn rename_profile(")
+        .split_once("pub(crate) fn rename_profile_gated(")
         .expect("rename defined")
         .1
         .split_once("\n}\n")
@@ -20667,7 +20742,7 @@ fn every_save_app_state_call_under_src_is_a_known_site() {
 /// No live apply follows:
 /// - blanking and rollback: `actions.rs` `clear_profile_credentials`,
 ///   `take_back_live_link`;
-/// - the relinks: `actions.rs` `rename_profile`, `relink_login_saved_elsewhere`,
+/// - the relinks: `actions.rs` `rename_profile_gated`, `relink_login_saved_elsewhere`,
 ///   `repoint_link_into_moved_dir`, `while_disk_names_active`,
 ///   `switch_profile_cli`, `switch_profile_noninteractive` and its
 ///   `switch_after_settle` tail; `tui/app.rs`
@@ -20685,7 +20760,7 @@ fn every_save_app_state_call_under_src_is_a_known_site() {
 /// - the delete's and the rename's marker writes: `profile.rs` `remove` (the
 ///   delete's marker clear, reached through `delete_profile_inner`'s save after
 ///   its pre-checked blanking apply) and `rename_all_occurrences` (the rename's
-///   marker move, reached through `rename_profile`'s save, which no apply
+///   marker move, reached through `rename_profile_gated`'s save, which no apply
 ///   follows);
 /// - an account's own login mirrored after a rotation: `oauth.rs`
 ///   `land_pair_with` (twice) and `restamp_rolling_token`, whose rotations
@@ -20871,7 +20946,7 @@ actions.rs::overwrite_captured_profile_held::force_link_profile_credentials 1
 actions.rs::overwrite_captured_profile_held::link_profile_credentials 1
 actions.rs::overwrite_captured_profile_held::set_active 2
 actions.rs::relink_login_saved_elsewhere::force_link_profile_credentials 1
-actions.rs::rename_profile::link_profile_credentials 1
+actions.rs::rename_profile_gated::link_profile_credentials 1
 actions.rs::repoint_link_into_moved_dir::publish_credential_link 1
 actions.rs::switch_codex_profile_from::set_active 1
 actions.rs::switch_off_locked::clear_claude_credentials 1

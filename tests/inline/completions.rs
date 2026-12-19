@@ -281,16 +281,65 @@ fn every_shell_completes_renames_profile_position_only() {
         ),
         "fish must offer rename among its subcommands",
     );
-    let rename_lines: Vec<&str> = FISH
+    let rename_profile_lines: Vec<&str> = FISH
         .lines()
-        .filter(|line| line.contains("__fish_seen_subcommand_from rename"))
+        .filter(|line| {
+            line.contains("__fish_seen_subcommand_from rename") && !line.contains(" -a --")
+        })
         .collect();
     assert_eq!(
-        rename_lines.as_slice(),
+        rename_profile_lines.as_slice(),
         &[
             r#"complete -c clauth -f -n "__fish_seen_subcommand_from rename; and test (count (commandline -opc)) -lt 3" -a "(__clauth_profiles)" -d Profile"#
         ],
-        "fish must offer the claude roster alone at rename's first position, then nothing",
+        "fish must offer the claude roster alone at rename's first position, then no profile",
+    );
+}
+
+/// `rename`'s two flags, `--dry-run` and `--force`, in every shell, and no
+/// other flag: bash and zsh once the word starts with a dash, fish as rename's
+/// flag lines.
+#[test]
+fn every_shell_completes_renames_dry_run_and_force() {
+    let bash = guarded_arms(&BASH, |guard| {
+        guard.contains(r#"[ "${COMP_WORDS[1]}" = "rename" ]"#)
+            && guard.contains(r#"[ "${cur:0:2}" = "--" ]"#)
+    })
+    .expect("bash must have a rename flag arm");
+    assert!(
+        bash.contains(r#"compgen -W "--dry-run --force""#),
+        "bash must offer exactly --dry-run and --force: {bash}"
+    );
+
+    let zsh = guarded_arms(&ZSH, |guard| {
+        zsh_word_matches(guard, 2, "rename") && guard.contains(r#"[[ "${words[CURRENT]}" == -* ]]"#)
+    })
+    .expect("zsh must have a rename flag arm");
+    assert!(
+        zsh.contains("'--dry-run[") && zsh.contains("'--force["),
+        "zsh must offer --dry-run and --force: {zsh}"
+    );
+
+    let fish_flags: Vec<&str> = FISH
+        .lines()
+        .filter(|line| {
+            line.starts_with(
+                r#"complete -c clauth -f -n "__fish_seen_subcommand_from rename" -a --"#,
+            )
+        })
+        .map(|line| {
+            line.split(" -a ")
+                .nth(1)
+                .unwrap_or("")
+                .split(' ')
+                .next()
+                .unwrap_or("")
+        })
+        .collect();
+    assert_eq!(
+        fish_flags,
+        ["--dry-run", "--force"],
+        "fish must offer both flags"
     );
 }
 
