@@ -28,6 +28,8 @@ const AGENT_NOT_READY: &str = r#"{"error":{"code":"agent_not_ready","message":"a
 const PANE_GET_BLOCKED: &str = r#"{"id":"cli:pane:get","result":{"pane":{"agent":"claude","agent_status":"blocked","cwd":"/tmp/work","focused":false,"pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1"},"type":"pane_info"}}"#;
 const PANE_GET_IDLE: &str = r#"{"id":"cli:pane:get","result":{"pane":{"agent":"claude","agent_status":"idle","cwd":"/tmp/work","focused":false,"pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1"},"type":"pane_info"}}"#;
 const WORKSPACE_NOT_FOUND_ERR: &str = r#"{"error":{"code":"workspace_not_found","message":"workspace w9:nope not found"},"id":"cli:tab:create"}"#;
+/// `workspace create`'s envelope, trimmed to the fields read.
+const WORKSPACE_CREATED: &str = r#"{"id":"cli:workspace:create","result":{"root_pane":{"pane_id":"w1:p1","tab_id":"w1:t1","workspace_id":"w1"},"type":"workspace_created"}}"#;
 const SERVER_NOT_RUNNING_ERR: &str = r#"{"id":"cli:tab:create","error":{"code":"server_not_running","message":"no herdr server is running at /nonexistent/herdr.sock; run `herdr` to start or attach it"}}"#;
 const UNSUPPORTED_KIND: &str = "unsupported interactive agent kind: bogus";
 const PANE_NOT_FOUND_ENVELOPE: &str =
@@ -497,17 +499,66 @@ fn a_profile_runs_clauth_start_and_answers_null_status() {
     );
 }
 
-/// `workspace_not_found` is 409, `server_not_running` is 503, and a refused
-/// `agent start` closes the tab before the 502; a failed close is logged and
-/// the 502 stands.
 #[test]
-fn herdr_refusals_map_and_close_the_tab() {
+fn no_workspace_left_opens_one_and_lands_the_tab_there() {
+    let sb = HomeSandbox::new();
+    let cwd = cwd(&sb);
+    seed_control(true);
+    let (probe, calls) = seam(|args| match args {
+        ["tab", "create", "--cwd", _, "--no-focus"] => failed(WORKSPACE_NOT_FOUND_ERR),
+        ["workspace", "create", "--cwd", _, "--focus"] => ok(WORKSPACE_CREATED),
+        [
+            "tab",
+            "create",
+            "--cwd",
+            _,
+            "--no-focus",
+            "--workspace",
+            "w1",
+        ] => ok(TAB_CREATED),
+        ["pane", "run", "w1:p2", "clauth", "start", "acme"] => ok(""),
+        _ => Answer::NeverRan,
+    });
+    let ctx = ctx_with_probe(probe);
+
+    let resp = call(
+        &ctx,
+        &req(
+            "POST",
+            path(),
+            Some(TOKEN),
+            &body_with(&cwd, r#"{"profile":"acme"}"#),
+        ),
+    );
+    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    assert_eq!(body_json(&resp)["workspace_id"], "w1");
+    assert_eq!(body_json(&resp)["pane_id"], "w1:p2");
+    assert_eq!(
+        argv_list(&calls),
+        vec![
+            vec!["tab", "create", "--cwd", &cwd, "--no-focus"],
+            vec!["workspace", "create", "--cwd", &cwd, "--focus"],
+            vec![
+                "tab",
+                "create",
+                "--cwd",
+                &cwd,
+                "--no-focus",
+                "--workspace",
+                "w1"
+            ],
+            vec!["pane", "run", "w1:p2", "clauth", "start", "acme"],
+        ]
+    );
+}
+
+#[test]
+fn named_workspace_missing_answers_409_without_creating_one() {
     let sb = HomeSandbox::new();
     let cwd = cwd(&sb);
     seed_control(true);
 
-    // workspace_not_found.
-    let (probe, _) = seam(|args| match args {
+    let (probe, calls) = seam(|args| match args {
         [
             "tab",
             "create",
@@ -541,6 +592,106 @@ fn herdr_refusals_map_and_close_the_tab() {
             })
         )
     );
+    assert_eq!(
+        argv_list(&calls),
+        vec![vec![
+            "tab",
+            "create",
+            "--cwd",
+            &cwd,
+            "--no-focus",
+            "--workspace",
+            "w9"
+        ]]
+    );
+}
+
+#[test]
+fn workspace_create_failure_preserves_the_original_409() {
+    let sb = HomeSandbox::new();
+    let cwd = cwd(&sb);
+    seed_control(true);
+    let (probe, calls) = seam(|args| match args {
+        ["tab", "create", "--cwd", _, "--no-focus"] => failed(WORKSPACE_NOT_FOUND_ERR),
+        ["workspace", "create", "--cwd", _, "--focus"] => failed("workspace creation refused"),
+        _ => Answer::NeverRan,
+    });
+    let ctx = ctx_with_probe(probe);
+    let resp = call(
+        &ctx,
+        &req("POST", path(), Some(TOKEN), &body_with(&cwd, "{}")),
+    );
+    assert_eq!(
+        (resp.status, body_json(&resp)),
+        (
+            409,
+            serde_json::json!({
+                "ok": false,
+                "error": "workspace_not_found",
+                "reason": "no herdr workspace has that id",
+            })
+        )
+    );
+    assert_eq!(
+        argv_list(&calls),
+        vec![
+            vec!["tab", "create", "--cwd", &cwd, "--no-focus"],
+            vec!["workspace", "create", "--cwd", &cwd, "--focus"],
+        ]
+    );
+}
+
+#[test]
+fn tab_create_retry_failure_answers_with_the_retry_response() {
+    let sb = HomeSandbox::new();
+    let cwd = cwd(&sb);
+    seed_control(true);
+    let (probe, calls) = seam(|args| match args {
+        ["tab", "create", "--cwd", _, "--no-focus"] => failed(WORKSPACE_NOT_FOUND_ERR),
+        ["workspace", "create", "--cwd", _, "--focus"] => ok(WORKSPACE_CREATED),
+        [
+            "tab",
+            "create",
+            "--cwd",
+            _,
+            "--no-focus",
+            "--workspace",
+            "w1",
+        ] => failed(SERVER_NOT_RUNNING_ERR),
+        _ => Answer::NeverRan,
+    });
+    let ctx = ctx_with_probe(probe);
+    let resp = call(
+        &ctx,
+        &req("POST", path(), Some(TOKEN), &body_with(&cwd, "{}")),
+    );
+    assert_eq!(resp.status, 503);
+    assert_eq!(body_json(&resp)["error"], "herdr_unavailable");
+    assert_eq!(
+        argv_list(&calls),
+        vec![
+            vec!["tab", "create", "--cwd", &cwd, "--no-focus"],
+            vec!["workspace", "create", "--cwd", &cwd, "--focus"],
+            vec![
+                "tab",
+                "create",
+                "--cwd",
+                &cwd,
+                "--no-focus",
+                "--workspace",
+                "w1"
+            ],
+        ]
+    );
+}
+
+/// `server_not_running` is 503, and a refused `agent start` closes the tab
+/// before the 502; a failed close is logged and the 502 stands.
+#[test]
+fn herdr_refusals_map_and_close_the_tab() {
+    let sb = HomeSandbox::new();
+    let cwd = cwd(&sb);
+    seed_control(true);
 
     // server_not_running on the tab create.
     let (probe, _) = seam(|args| match args {
