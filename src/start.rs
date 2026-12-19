@@ -1502,6 +1502,23 @@ pub(crate) fn run_for_code(
     if isolation == Isolation::Isolated {
         command.arg("--strict-mcp-config");
     }
+    // profiles.toml's start effort rides argv, never the carrier: Claude Code
+    // applies `--effort` at launch and `/effort` still changes it. Never ahead
+    // of a first word that may be a subcommand: with any option ahead, claude
+    // 2.1.337 runs `attach`, `logs`, `stop`, `rm`, `respawn` and `daemon` as a
+    // prompt. A start that already passes an option of its own first runs them
+    // as a prompt anyway (`--setting-sources user` in the home directory,
+    // `--strict-mcp-config`, or a shared start's `--settings` where its stores
+    // are linked), so the gate keeps only the starts that pass none as they
+    // were. No subcommand name holds whitespace, so a prompt such as
+    // `"fix the bug"` still gets it.
+    if claude_args
+        .first()
+        .is_none_or(|word| word.starts_with('-') || word.contains(char::is_whitespace))
+        && let Some(level) = crate::model_effort::launch_effort(&config.state, profile, claude_args)
+    {
+        command.args(["--effort", level]);
+    }
     // Marks this run's window: on the shared global store, only sessions touched
     // at or after this instant are attributed to `name` (see stamp below).
     let run_start = SystemTime::now();

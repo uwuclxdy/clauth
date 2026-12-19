@@ -684,7 +684,7 @@ pub(crate) const MODEL_PRESETS: [&str; 5] = ["fable", "opus", "sonnet", "haiku",
 
 /// The `effort` row cycle (space advances it). `None` renders as `unset` (no
 /// `effort` key); a custom value set via ⏎ is outside this list.
-pub(crate) const EFFORT_PRESETS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+pub(crate) const EFFORT_PRESETS: [&str; 5] = crate::model_effort::START_LEVELS;
 
 /// The `+ new` form's account type: which harness the form creates for, picked
 /// on the `type` cycle row (`claude` / `codex` / `shunt`). `n` presets it from
