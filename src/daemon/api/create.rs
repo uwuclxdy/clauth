@@ -204,17 +204,38 @@ enum Start<'a> {
     Profile(&'a str),
 }
 
-/// The success envelope shared by herdr tab and workspace creation.
+/// What [`create_herdr_root`] asks herdr to create.
+#[derive(Clone, Copy)]
+enum NewRoot<'a> {
+    /// A tab in the named workspace, or in herdr's default one.
+    Tab { workspace: Option<&'a str> },
+    /// A workspace with a first tab of its own.
+    Workspace,
+}
+
+impl NewRoot<'_> {
+    /// The herdr subcommand, which the log lines also use as the noun.
+    fn noun(self) -> &'static str {
+        match self {
+            NewRoot::Tab { .. } => "tab",
+            NewRoot::Workspace => "workspace",
+        }
+    }
+}
+
+/// The success envelope `herdr tab create` and `herdr workspace create` share.
 #[derive(Deserialize)]
-struct TabCreatedEnvelope {
-    result: TabCreatedResult,
+struct RootCreatedEnvelope {
+    result: RootCreatedResult,
 }
 
 #[derive(Deserialize)]
-struct TabCreatedResult {
+struct RootCreatedResult {
     root_pane: RootPane,
 }
 
+/// The root pane of a new tab or workspace, with the ids of the tab and the
+/// workspace holding it.
 #[derive(Deserialize)]
 struct RootPane {
     pane_id: String,
@@ -232,13 +253,6 @@ struct PaneGetEnvelope {
 #[derive(Deserialize)]
 struct PaneGetResult {
     pane: crate::herdr::HerdrPane,
-}
-
-/// The tab `tab create` left behind.
-struct CreatedTab {
-    pane_id: String,
-    tab_id: String,
-    workspace_id: String,
 }
 
 /// A herdr kind's shape: 1..=32 ASCII lowercase letters or digits, judged
@@ -471,19 +485,26 @@ fn launch_background_session(
 /// Create a tab or workspace through the seam and read its root pane.
 fn create_herdr_root(
     ctx: &ApiContext,
-    args: &[&str],
+    root: NewRoot<'_>,
     device: &str,
     cwd: &str,
-) -> Result<CreatedTab, Response> {
-    let target = args.first().copied().unwrap_or("herdr");
-    let out = match (ctx.herdr_probe)(args, crate::herdr::PROBE_TIMEOUT) {
+) -> Result<RootPane, Response> {
+    let noun = root.noun();
+    let mut args = vec![noun, "create", "--cwd", cwd, "--no-focus"];
+    if let NewRoot::Tab {
+        workspace: Some(workspace),
+    } = root
+    {
+        args.extend(["--workspace", workspace]);
+    }
+    let out = match (ctx.herdr_probe)(&args, crate::herdr::PROBE_TIMEOUT) {
         HerdrProbeOut::NotInstalled => {
             return Err(Response::refused(503, "herdr_unavailable", NOT_INSTALLED));
         }
         HerdrProbeOut::Ran(None) => {
             logline!(
-                "clauth api: device '{device}' {target} create in cwd '{}' did not answer (deadline \
-                 or spawn failure); a {target} may exist unattributed",
+                "clauth api: device '{device}' {noun} create in cwd '{}' did not answer (deadline \
+                 or spawn failure); a {noun} may exist unattributed",
                 sanitize_for_log(cwd)
             );
             return Err(Response::refused(503, "herdr_unavailable", NO_SERVER));
@@ -498,38 +519,21 @@ fn create_herdr_root(
             Some("server_not_running") => Response::refused(503, "herdr_unavailable", NO_SERVER),
             _ => {
                 logline!(
-                    "clauth api: device '{device}' {target} create refused by herdr: {}",
+                    "clauth api: device '{device}' {noun} create refused by herdr: {}",
                     output_for_log(&out)
                 );
                 Response::refused(502, "herdr_refused", HERDR_REFUSED)
             }
         });
     }
-    match serde_json::from_slice::<TabCreatedEnvelope>(&out.stdout)
-        .ok()
-        .map(|envelope| CreatedTab {
-            pane_id: envelope.result.root_pane.pane_id,
-            tab_id: envelope.result.root_pane.tab_id,
-            workspace_id: envelope.result.root_pane.workspace_id,
-        }) {
-        Some(tab) => Ok(tab),
-        None => {
-            logline!(
-                "clauth api: device '{device}' {target} create answered an unparseable envelope: {}",
-                output_for_log(&out)
-            );
-            Err(Response::refused(502, "herdr_refused", HERDR_REFUSED))
-        }
-    }
-}
-
-/// Open a focused workspace. Its root shell pane keeps it alive after the
-/// session's tab closes.
-fn workspace_create(ctx: &ApiContext, device: &str, cwd: &str) -> Option<String> {
-    let args = ["workspace", "create", "--cwd", cwd, "--focus"];
-    create_herdr_root(ctx, &args, device, cwd)
-        .ok()
-        .map(|root| root.workspace_id)
+    let Ok(envelope) = serde_json::from_slice::<RootCreatedEnvelope>(&out.stdout) else {
+        logline!(
+            "clauth api: device '{device}' {noun} create answered an unparseable envelope: {}",
+            output_for_log(&out)
+        );
+        return Err(Response::refused(502, "herdr_refused", HERDR_REFUSED));
+    };
+    Ok(envelope.result.root_pane)
 }
 
 /// Read the pane's `agent_status` back after an `agent start`; `unknown` when
@@ -587,7 +591,7 @@ fn close_tab(ctx: &ApiContext, tab_id: &str, device: &str) {
         (status = 401, description = "no bearer, or one matching no paired device (`unauthorized`)", body = ErrorBody),
         (status = 403, description = "a page's origin outside the app_origins list (`origin_not_allowed`); a device paired by a newer clauth with a tier this one does not know (`device_tier_unknown`), a view-only device (`control_required`), session creation off in profiles.toml (`session_creation_off`), or a device without the sessions grant (`sessions_grant_required`)", body = ErrorBody),
         (status = 404, description = "the profile is not stored in the claude or codex roster (`profile_not_found`)", body = ErrorBody),
-        (status = 409, description = "the named workspace is missing, opening a workspace after a missing default failed, or the retry reports the new workspace missing (`workspace_not_found`); a disabled account (`profile_disabled`); a with_fallback refusal from clauth start (`with_fallback_unavailable`); a background launch refused on a copy host (`background_unavailable`); or a quarantined codex login (`login_quarantined`)", body = ErrorBody),
+        (status = 409, description = "the named workspace is missing, or none was open and clauth could not open one (`workspace_not_found`); a disabled account (`profile_disabled`); a with_fallback refusal from clauth start (`with_fallback_unavailable`); a background launch refused on a copy host (`background_unavailable`); or a quarantined codex login (`login_quarantined`)", body = ErrorBody),
         (status = 502, description = "herdr refused the creation for another reason (`herdr_refused`), or the background session did not start (`background_refused`), recorded in daemon.log", body = ErrorBody),
         (status = 503, description = "herdr is not installed, or no server answered on its socket (`herdr_unavailable`); or clauth is stopping that account's background service (`background_busy`)", body = ErrorBody),
         (status = 500, description = "the device list does not read, or profiles.toml or a roster does not read (`internal`)", body = ErrorBody)
@@ -623,10 +627,11 @@ pub(crate) fn create(ctx: &ApiContext, req: &Request, caller: &Caller<'_>) -> Re
     let Ok(body) = serde_json::from_slice::<SessionCreateBody>(&req.body) else {
         return Response::error(400, "bad_request");
     };
-    if !std::path::Path::new(&body.cwd).is_absolute() {
+    let cwd = Path::new(&body.cwd);
+    if !cwd.is_absolute() {
         return Response::refused(400, "bad_request", CWD_NOT_ABSOLUTE);
     }
-    if !std::fs::metadata(&body.cwd).is_ok_and(|meta| meta.is_dir()) {
+    if !cwd.is_dir() {
         return Response::refused(400, "bad_request", CWD_NOT_A_DIRECTORY);
     }
     if body.profile.is_some() && body.kind.is_some() {
@@ -664,9 +669,8 @@ pub(crate) fn create(ctx: &ApiContext, req: &Request, caller: &Caller<'_>) -> Re
     }
     // Resolve the profile claude-first, then the codex roster, the way
     // `clauth start` does; one roster read answers the 404 and the launch arm.
-    // The claude arm answers the canonical spelling, admitted in-process the
-    // way the CLI admits it; the codex pane arm keeps the body's spelling.
-    // `None` = bare claude.
+    // Both arms answer the roster's canonical spelling; the claude arm admits it
+    // in-process the way the CLI does. `None` = bare claude.
     let profile_arg: Option<String> = match &body.profile {
         Some(profile) => {
             if crate::actions::validate_name_chars(profile).is_err() {
@@ -728,27 +732,29 @@ pub(crate) fn create(ctx: &ApiContext, req: &Request, caller: &Caller<'_>) -> Re
         return launch_background_session(ctx, launcher, &argv, &form, &body, &device);
     }
 
-    let mut tab_args: Vec<&str> = vec!["tab", "create", "--cwd", &body.cwd, "--no-focus"];
-    if let Some(workspace) = &body.workspace {
-        tab_args.push("--workspace");
-        tab_args.push(workspace);
-    }
-    let created = match create_herdr_root(ctx, &tab_args, &device, &body.cwd) {
-        Ok(tab) => tab,
+    let tab = NewRoot::Tab {
+        workspace: body.workspace.as_deref(),
+    };
+    let created = match create_herdr_root(ctx, tab, &device, &body.cwd) {
+        Ok(pane) => pane,
         // herdr closes a workspace with its last pane. With no workspace
         // named, workspace_not_found means the tab has no default to land in.
+        // The opened workspace's own root pane keeps it alive after the
+        // session's tab closes.
         Err(response) if response.status == 409 && body.workspace.is_none() => {
-            let Some(workspace) = workspace_create(ctx, &device, &body.cwd) else {
+            let Ok(opened) = create_herdr_root(ctx, NewRoot::Workspace, &device, &body.cwd) else {
                 return response;
             };
             logline!(
                 "clauth api: device '{device}' found no herdr workspace; opened '{}' in cwd '{}'",
-                sanitize_for_log(&workspace),
+                sanitize_for_log(&opened.workspace_id),
                 sanitize_for_log(&body.cwd)
             );
-            tab_args.extend(["--workspace", workspace.as_str()]);
-            match create_herdr_root(ctx, &tab_args, &device, &body.cwd) {
-                Ok(tab) => tab,
+            let tab = NewRoot::Tab {
+                workspace: Some(&opened.workspace_id),
+            };
+            match create_herdr_root(ctx, tab, &device, &body.cwd) {
+                Ok(pane) => pane,
                 Err(response) => return response,
             }
         }
@@ -813,8 +819,7 @@ pub(crate) fn create(ctx: &ApiContext, req: &Request, caller: &Caller<'_>) -> Re
         ""
     };
     logline!(
-        "clauth api: device '{}' created a session form='{}'{fallback} cwd='{}' tab='{}' pane='{}'",
-        device,
+        "clauth api: device '{device}' created a session form='{}'{fallback} cwd='{}' tab='{}' pane='{}'",
         sanitize_for_log(&form.for_log()),
         sanitize_for_log(&body.cwd),
         sanitize_for_log(&created.tab_id),

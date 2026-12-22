@@ -51,9 +51,10 @@ pub(crate) enum HerdrProbeOut {
 /// per-call deadline in and the bounded call's outcome out, so no test runs a
 /// real herdr: this route's `pane list` and `process-info`, the terminal
 /// bridge's `api snapshot`, the agent routes' `agent prompt` and `pane
-/// send-keys`, and the session route's `tab create`/`agent start`/`pane run`
-/// all go through it. The daemon fills [`ApiContext::herdr_probe`] with
-/// [`real_probe`]; tests fill it with fixture-backed probes.
+/// send-keys`, and the session route's `tab create`/`workspace create`/`agent
+/// start`/`pane run` all go through it. The daemon fills
+/// [`ApiContext::herdr_probe`] with [`real_probe`]; tests fill it with
+/// fixture-backed probes.
 pub(crate) type PaneProbe =
     Box<dyn Fn(&[&str], std::time::Duration) -> HerdrProbeOut + Send + Sync>;
 

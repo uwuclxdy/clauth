@@ -506,7 +506,7 @@ fn no_workspace_left_opens_one_and_lands_the_tab_there() {
     seed_control(true);
     let (probe, calls) = seam(|args| match args {
         ["tab", "create", "--cwd", _, "--no-focus"] => failed(WORKSPACE_NOT_FOUND_ERR),
-        ["workspace", "create", "--cwd", _, "--focus"] => ok(WORKSPACE_CREATED),
+        ["workspace", "create", "--cwd", _, "--no-focus"] => ok(WORKSPACE_CREATED),
         [
             "tab",
             "create",
@@ -537,7 +537,7 @@ fn no_workspace_left_opens_one_and_lands_the_tab_there() {
         argv_list(&calls),
         vec![
             vec!["tab", "create", "--cwd", &cwd, "--no-focus"],
-            vec!["workspace", "create", "--cwd", &cwd, "--focus"],
+            vec!["workspace", "create", "--cwd", &cwd, "--no-focus"],
             vec![
                 "tab",
                 "create",
@@ -613,7 +613,7 @@ fn workspace_create_failure_preserves_the_original_409() {
     seed_control(true);
     let (probe, calls) = seam(|args| match args {
         ["tab", "create", "--cwd", _, "--no-focus"] => failed(WORKSPACE_NOT_FOUND_ERR),
-        ["workspace", "create", "--cwd", _, "--focus"] => failed("workspace creation refused"),
+        ["workspace", "create", "--cwd", _, "--no-focus"] => failed("workspace creation refused"),
         _ => Answer::NeverRan,
     });
     let ctx = ctx_with_probe(probe);
@@ -637,7 +637,7 @@ fn workspace_create_failure_preserves_the_original_409() {
         argv_list(&calls),
         vec![
             vec!["tab", "create", "--cwd", &cwd, "--no-focus"],
-            vec!["workspace", "create", "--cwd", &cwd, "--focus"],
+            vec!["workspace", "create", "--cwd", &cwd, "--no-focus"],
         ]
     );
 }
@@ -649,7 +649,7 @@ fn tab_create_retry_failure_answers_with_the_retry_response() {
     seed_control(true);
     let (probe, calls) = seam(|args| match args {
         ["tab", "create", "--cwd", _, "--no-focus"] => failed(WORKSPACE_NOT_FOUND_ERR),
-        ["workspace", "create", "--cwd", _, "--focus"] => ok(WORKSPACE_CREATED),
+        ["workspace", "create", "--cwd", _, "--no-focus"] => ok(WORKSPACE_CREATED),
         [
             "tab",
             "create",
@@ -672,7 +672,7 @@ fn tab_create_retry_failure_answers_with_the_retry_response() {
         argv_list(&calls),
         vec![
             vec!["tab", "create", "--cwd", &cwd, "--no-focus"],
-            vec!["workspace", "create", "--cwd", &cwd, "--focus"],
+            vec!["workspace", "create", "--cwd", &cwd, "--no-focus"],
             vec![
                 "tab",
                 "create",
@@ -684,6 +684,109 @@ fn tab_create_retry_failure_answers_with_the_retry_response() {
             ],
         ]
     );
+}
+
+/// The opened workspace outlives the session's tab, and this line is the only
+/// record of it.
+#[test]
+fn an_opened_workspace_is_logged_before_the_audit_line() {
+    let sb = HomeSandbox::new();
+    let cwd = cwd(&sb);
+    seed_control(true);
+    let (probe, _) = seam(|args| match args {
+        ["tab", "create", .., "--workspace", "w1"] => ok(TAB_CREATED),
+        ["tab", "create", ..] => failed(WORKSPACE_NOT_FOUND_ERR),
+        ["workspace", "create", ..] => ok(WORKSPACE_CREATED),
+        ["agent", "start", ..] => ok(""),
+        ["pane", "get", "w1:p2"] => ok(PANE_GET_IDLE),
+        _ => Answer::NeverRan,
+    });
+    let ctx = ctx_with_probe(probe);
+    let lines = crate::logline::LogLines::new();
+    let _capture = lines.capture_here();
+
+    let resp = call(
+        &ctx,
+        &req("POST", path(), Some(TOKEN), &body_with(&cwd, "{}")),
+    );
+    assert_eq!(resp.status, 200);
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            format!(
+                "clauth api: device 'test' found no herdr workspace; opened 'w1' in cwd '{cwd}'"
+            ),
+            format!(
+                "clauth api: device 'test' created a session form='claude' cwd='{cwd}' tab='w1:t2' pane='w1:p2'"
+            ),
+        ]
+    );
+}
+
+/// Every way `workspace create` fails answers the first `tab create`'s 409,
+/// and each logged failure names the workspace, never the tab.
+#[test]
+fn a_failed_workspace_create_is_logged_as_a_workspace() {
+    let sb = HomeSandbox::new();
+    let cwd = cwd(&sb);
+    seed_control(true);
+
+    let cases = [
+        (
+            "no answer",
+            Answer::NeverRan,
+            vec![format!(
+                "clauth api: device 'test' workspace create in cwd '{cwd}' did not answer (deadline or spawn failure); a workspace may exist unattributed"
+            )],
+        ),
+        (
+            "refused",
+            failed("workspace creation refused"),
+            vec![
+                "clauth api: device 'test' workspace create refused by herdr: workspace creation refused"
+                    .to_string(),
+            ],
+        ),
+        (
+            "unparseable",
+            ok("{}"),
+            vec![
+                "clauth api: device 'test' workspace create answered an unparseable envelope: {}"
+                    .to_string(),
+            ],
+        ),
+        ("server gone", failed(SERVER_NOT_RUNNING_ERR), vec![]),
+        ("binary gone", Answer::NotInstalled, vec![]),
+    ];
+    for (case, answer, logged) in cases {
+        let (probe, _) = seam(move |args| match args {
+            ["tab", "create", ..] => failed(WORKSPACE_NOT_FOUND_ERR),
+            ["workspace", "create", ..] => answer,
+            _ => Answer::NeverRan,
+        });
+        let ctx = ctx_with_probe(probe);
+        let lines = crate::logline::LogLines::new();
+        let _capture = lines.capture_here();
+
+        let resp = call(
+            &ctx,
+            &req("POST", path(), Some(TOKEN), &body_with(&cwd, "{}")),
+        );
+        assert_eq!(
+            (resp.status, body_json(&resp)),
+            (
+                409,
+                serde_json::json!({
+                    "ok": false,
+                    "error": "workspace_not_found",
+                    "reason": "no herdr workspace has that id",
+                    "notice": null,
+                })
+            ),
+            "{case}"
+        );
+        assert_eq!(lines.snapshot(), logged, "{case}");
+    }
 }
 
 /// `server_not_running` is 503, and a refused `agent start` closes the tab
