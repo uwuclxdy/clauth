@@ -150,6 +150,34 @@ would start on 'work' for opus + sonnet
 
 The candidate set is the fallback chain — the accounts you have already said may be entered unattended — so an empty chain refuses and names the fix, and so does a chain with no member left to start on; a chain naming no account that exists refuses and lists the names it holds. This never moves a running session. `--with-fallback` moves one on its own as the account runs out, and `clauth switch <sid> <profile>` moves one by hand; `--auto` and `--with-fallback` compose: pick the entry point, then let the chain rescue it if that account runs out.
 
+## A chain per directory
+
+`clauth start --dir` picks the account by where you run it. A `[chains.<name>]` table in `~/.clauth/profiles.toml` names the directories it covers and the accounts sessions there may use, first choice first:
+
+```toml
+fallback_chain = ["work", "personal"]
+
+[chains.company]
+directories = ["~/src/company"]
+members = ["work", "personal"]
+
+[chains.private]
+directories = ["~/src/private"]
+members = ["personal"]
+```
+
+| Where you run `clauth start --dir` | What it starts on |
+|------|------------------|
+| under `~/src/company` | `work` while it has headroom, else `personal` |
+| under `~/src/private` | `personal`, or a refusal once it is spent; never `work` |
+| anywhere else | the active account, as `preferred`, `preferred_days` and your switches leave it |
+
+- **Matching.** Directories match by whole path components (`~/work` does not cover `~/workspace`) and through symlinks, and the deepest one wins. Two chains naming the same directory are refused, and so is a relative path. `directories = ["~"]` covers everything under your home that no other chain names.
+- **Order.** A chain runs in the order you wrote it, on every day of the week: `walk_order`, `preferred` and `preferred_days` belong to `fallback_chain` alone. Each account's own lines (`rotate at`, the weekly line, its gates) still apply.
+- **Pinning.** A chain with one member keeps its directories on that account.
+- **`--with-fallback`** moves the session among the chain's members only, and back to the first one once it is clear. When every member is spent the session stays where it is. It needs at least two members. A session keeps the chain it started with; edits to its `members` apply to it, and if you remove the chain it moves no more. Elsewhere the flag follows `fallback_chain` as usual.
+- **What does not read these tables.** A named start, `start --auto`, `clauth resume` (`--with-fallback` included), `clauth switch` and the global account, so a bare `claude` or one an IDE launches runs on the active account in every directory.
+
 ## Mixing account types
 
 A chain holding both OAuth and API-key accounts raises a confirm before it is saved. Switching away from an API-key member does not unset the environment variables a running bare `claude` already read, so that session can keep using the old endpoint until it restarts. `clauth start` sessions are unaffected.

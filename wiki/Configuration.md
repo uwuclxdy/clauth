@@ -227,6 +227,9 @@ clauth keeps no file for the queue: it derives the last open from `usage_history
 | `active_profile` | string | none | the account currently linked into `~/.claude` |
 | `profiles` | list | `[]` | display order |
 | `fallback_chain` | list | `[]` | ordered chain members ([Auto-switch](Auto-Switch)) |
+| `[chains.<name>]` | table | none | a chain of its own for sessions started with `clauth start --dir` under its directories ([Auto-switch](Auto-Switch#a-chain-per-directory)); set by hand |
+| `[chains.<name>] directories` | list | `[]` | the directory trees that use this chain, each an absolute path or one under `~`; `clauth start --dir` refuses to run while one is relative |
+| `[chains.<name>] members` | list | `[]` | its Claude Code accounts, first choice first (a codex profile is skipped); a rename or delete of an account updates it |
 | `refresh_interval_ms` | int | `90000` | usage poll cadence, 10 s to 1 h |
 | `context_nudge_threshold_tokens` | int | none | context-window nudge threshold in tokens, 50k to 2M |
 | `refresh_spent_accounts` | bool | `true` | keep polling accounts at 100% |
