@@ -7073,7 +7073,7 @@ fn the_silent_adopt_skips_an_account_whose_config_cannot_be_classified() {
         outcomes,
         vec![
             (
-                Ok(()),
+                Ok(crate::claude::SnapshotOutcome::default()),
                 vec![
                     "clauth daemon: Claude Code signed in while 'px' was active, but clauth can't \
                      read its config, so it did not save that login into 'px'. Fix its \
@@ -7146,8 +7146,8 @@ fn a_switch_off_drops_the_login_the_adopt_skipped() {
     let tree = profile_tree("px");
     let live = write_live_login("at-r19-off", "rt-r19-off");
 
-    let off = crate::actions::switch_off_locked(&mut config)
-        .map(|departed| departed.is_some())
+    let off = crate::actions::switch_off_locked(&mut config, &mut false)
+        .map(|(departed, _)| departed.is_some())
         .map_err(|e| e.to_string());
 
     assert_eq!(
@@ -7263,7 +7263,12 @@ fn the_not_saved_line_keys_on_the_signed_in_account() {
 /// live login is dropped, and nothing of px's moves.
 #[test]
 fn a_cli_switch_away_from_a_proxy_account_asks_nothing_and_drops_the_login() {
-    let (_home, mut config) = active_proxy_account();
+    let (home, mut config) = active_proxy_account();
+    // A proxy outgoing's login is its proxy's and is dropped, so the switch
+    // installs nothing and no lookup runs: a request would queue on the deaf
+    // listener.
+    let (listener, base) = crate::testutil::deaf_listener();
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     with_other_oauth_account(&mut config);
     let px = config.find_mut(&ProfileName::from("px")).unwrap();
     px.credentials = Some(crate::profile::ClaudeCredentials {
@@ -7303,6 +7308,7 @@ fn a_cli_switch_away_from_a_proxy_account_asks_nothing_and_drops_the_login() {
         ),
         "(switch, stdout, px's bytes kept, the live slot still holds the live login)"
     );
+    crate::testutil::assert_nothing_sent(&listener);
 }
 
 /// `clauth capture <name>` over an existing proxy account names the login its
@@ -7498,7 +7504,13 @@ fn a_refresh_after_the_account_block_lands_late_raises_no_second_line() {
 /// arm leaves a non-proxy account byte-for-byte.
 #[test]
 fn a_cli_switch_away_from_a_plain_account_still_asks() {
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    // The switch's pre-hold lookup proves the diverged live login: one
+    // `/profile` request, budget 2.
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let mut config = crate::profile::AppConfig {
         state: crate::profile::AppState::default(),
         profiles: vec![],
@@ -8574,7 +8586,7 @@ fn a_reauth_claim_onto_a_proxy_account_is_refused_and_mints_no_id() {
     .map(|landed| landed.is_some())
     .map_err(|e| {
         let text = format!("{e:#}");
-        (text, crate::exit_code_to(Err(e), &mut Vec::new()))
+        (text, crate::exit_code_to(Err(e.error), &mut Vec::new()))
     });
 
     assert_eq!(
@@ -9876,7 +9888,13 @@ fn a_plain_readable_account_switches_and_deletes_over_an_unsaved_login() {
     let mut deletes = Vec::new();
     for login in logins {
         {
-            let _home = crate::testutil::HomeSandbox::new();
+            let home = crate::testutil::HomeSandbox::new();
+            // The switch's pre-hold lookup proves the live login it installs:
+            // one `/profile` request, budget 2.
+            let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+                (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+            });
+            let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
             let config = work_loaded_mentioning_proxy(login);
             let out = crate::out::OutCapture::new();
             let capture = out.capture_here();
@@ -9898,12 +9916,22 @@ fn a_plain_readable_account_switches_and_deletes_over_an_unsaved_login() {
                 disk_active(),
             ));
         }
+        // The pre-hold lookup fires only when the switch can install the live
+        // login: an Overwrite answer, or a first-login outgoing (whatever the
+        // choice). The other arms look nothing up and hold no stub.
+        let first = matches!(&login, WorkLogin::First);
         for choice in [
             None,
             Some(DivergenceChoice::Overwrite),
             Some(DivergenceChoice::Discard),
         ] {
-            let _home = crate::testutil::HomeSandbox::new();
+            let home = crate::testutil::HomeSandbox::new();
+            let _endpoints = (choice == Some(DivergenceChoice::Overwrite) || first).then(|| {
+                let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+                    (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+                });
+                crate::testutil::EndpointSandbox::new(&home, &base)
+            });
             let handle = Arc::new(crate::lockorder::RankedMutex::new(
                 work_loaded_mentioning_proxy(login),
             ));

@@ -6549,6 +6549,18 @@ pub(crate) fn stored_access_token(name: &ProfileName) -> Option<String> {
     creds.claude_ai_oauth.map(|o| o.access_token)
 }
 
+/// The profile's stored claude credentials, read from `credentials.json` directly,
+/// as [`stored_access_token`] reads its token: never [`load_profile`] (a live
+/// stage's pair or a legacy `.pending` write-through is not the committed store).
+/// `None` on an absent or unparseable store. The anchor worker looks the login
+/// this returns up, so what it proves is the store's login, never a staged one.
+pub(crate) fn stored_credentials(name: &ProfileName) -> Option<ClaudeCredentials> {
+    let Ok(path) = profile_credentials_path(name) else {
+        return None;
+    };
+    read_json_file::<ClaudeCredentials>(&path).ok()
+}
+
 /// The access token `fetched` answered for is STILL the profile's stored one —
 /// the ONE shared guard the `/profile` read's two ride-alongs run under the state
 /// flock, because that reading is evidence about the exact token that fetched it,

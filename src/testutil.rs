@@ -1275,11 +1275,24 @@ impl<'a> EndpointSandbox<'a> {
 
 impl Drop for EndpointSandbox<'_> {
     fn drop(&mut self) {
+        // Join the TUI workers BEFORE clearing the endpoint overrides: a
+        // worker whose HTTP fires once the overrides are gone hits the
+        // test-build endpoint guard (its panic swallowed by `catch_unwind`),
+        // so a test that forgot `join_test_workers()` would otherwise lose
+        // the worker that proves its anchor half and stay green. Bounded like
+        // `HomeSandbox::drop`, and never asserting here — this fixture's drop
+        // must not panic, so a miss detaches the stuck workers and logs the
+        // message instead of handing it to a later teardown that can no
+        // longer see them.
+        let stuck = join_tui_workers_bounded();
         crate::oauth::clear_endpoint_overrides();
         crate::usage::clear_usage_endpoint_override();
         crate::usage::reset_request_slots();
         crate::usage::reset_identity_memo();
         crate::oauth::reset_stored_probe_suppression();
+        if let Some(msg) = stuck {
+            crate::out::errln!("clauth: {msg}");
+        }
     }
 }
 
@@ -2829,6 +2842,56 @@ pub(crate) mod bare_item_notice_seam {
     }
 }
 
+/// The anchor worker's test seam (`tui::app::spawn_install_anchor`): a planted
+/// write runs once on the WORKER thread, after the worker read the profile's
+/// stored login and before its lookup, so a test can move the store between
+/// the two without a sleep. Process-global rather than thread-local
+/// ([`switch_race_seam`]'s shape): the seam point is not the test's own thread.
+pub(crate) mod install_anchor_seam {
+    use std::sync::{Mutex, OnceLock};
+
+    type Seam = Box<dyn FnOnce() + Send + 'static>;
+
+    fn slot() -> &'static Mutex<Option<Seam>> {
+        static SLOT: OnceLock<Mutex<Option<Seam>>> = OnceLock::new();
+        SLOT.get_or_init(|| Mutex::new(None))
+    }
+
+    /// Plant the write to run at the next seam point. One at a time; the
+    /// returned guard retires an unrun seam, so a panicking test cannot hand
+    /// it to a later test's worker.
+    #[must_use]
+    pub(crate) fn plant(f: impl FnOnce() + Send + 'static) -> Disarm {
+        let mut g = slot()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(g.is_none(), "an anchor-worker seam is already planted");
+        *g = Some(Box::new(f));
+        Disarm
+    }
+
+    /// Run (and clear) the planted write, if any.
+    pub(crate) fn run() {
+        let seam = match slot().lock() {
+            Ok(mut g) => g.take(),
+            Err(p) => p.into_inner().take(),
+        };
+        if let Some(f) = seam {
+            f();
+        }
+    }
+
+    pub(crate) struct Disarm;
+
+    impl Drop for Disarm {
+        fn drop(&mut self) {
+            if let Ok(mut g) = slot().lock() {
+                g.take();
+            }
+        }
+    }
+}
+
 // ── provider-cache fixtures ──────────────────────────────────────────────────
 //
 // A `third_party_cache.json` in each of the two SHAPES the provider legs really
@@ -2959,6 +3022,7 @@ pub(crate) fn live_row(session_id: &str, profile: &str) -> crate::live_sessions:
         credit_leave: false,
         credit_leave_aware: false,
         current_member: None,
+        member_claude_account: None,
         last_swap_at: None,
         launch_store: None,
         boot_transport: None,

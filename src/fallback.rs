@@ -4,7 +4,7 @@ use std::path::Path;
 use anyhow::Result;
 use chrono::NaiveDate;
 
-use crate::actions::{switch_off_locked, switch_profile_locked_gated};
+use crate::actions::{switch_off_locked_reporting, switch_profile_locked_gated};
 use crate::lock::with_state_lock;
 use crate::profile::{AppConfig, Profile, ProfileName, WalkOrder};
 use crate::usage::{
@@ -3767,6 +3767,9 @@ fn auto_decision_gap(action: &SwitchAction) {
 pub(crate) struct StartupSwitch {
     pub(crate) action: SwitchAction,
     pub(crate) left: Option<ProfileName>,
+    /// The snapshot sink's install into `left` stayed unproven, so the caller
+    /// owes it an account lookup once the dispatch's hold has returned.
+    pub(crate) unproven: bool,
 }
 
 /// If the active profile is a chain member the scheduler walk leaves — past its
@@ -3800,6 +3803,11 @@ pub(crate) struct StartupSwitch {
 /// this call already holds — and the guard is dropped before the feed republish
 /// below, so that sweep runs under no config guard. A caller holding a guard
 /// across this call self-deadlocks.
+///
+/// A switch that ran also says whether the snapshot sink's install into the
+/// account it left stayed unproven (an adopted first login with no memo
+/// proof): the TUI caller spawns the anchor worker for it only after this
+/// call's state-flock hold has returned — no lookup may run inside it.
 #[expect(
     clippy::too_many_arguments,
     reason = "the scheduler's stores are separate handles, one parameter each"
@@ -3814,7 +3822,7 @@ pub(crate) fn auto_switch_if_needed(
     streaks: &PollStreaks,
     third_party_streaks: &ThirdPartyStreaks,
     kick_blocks: &KickBlocks,
-) -> Result<Option<StartupSwitch>> {
+) -> Result<Option<StartupSwitch>, crate::actions::InstallFailed> {
     let (decided_active, decision) = {
         let (mut snapshot, third_party_names, polled, key_rejected) = {
             #[expect(
@@ -3872,7 +3880,10 @@ pub(crate) fn auto_switch_if_needed(
         reason = "config mutex poisoning is unrecoverable"
     )]
     let mut guard = config.lock().expect("config mutex poisoned");
-    let (taken, left, changed) = with_state_lock(|_held| {
+    // The sink's post-install facts: an error after the install still owes the
+    // account its lookup, in the account the hold installed into.
+    let mut installed = crate::actions::InstallStatus::default();
+    let dispatch = with_state_lock(|_held| {
         let config = &mut *guard;
         // Re-validate under the hold: the decision was made about
         // `decided_active`; an explicit switch that landed in the gap between
@@ -3885,11 +3896,11 @@ pub(crate) fn auto_switch_if_needed(
         if config.state.active_profile.as_deref() != Some(decided_active.as_str())
             || disk_active.as_deref() != Some(decided_active.as_str())
         {
-            return Ok((None, None, false));
+            return Ok((None, None, false, false));
         }
         #[cfg(test)]
         auto_decision_rendezvous(&action);
-        let (left, changed) = match &action {
+        let (left, changed, unproven) = match &action {
             SwitchAction::To(target) => {
                 // The drains' twin at the one-shot's dispatch: re-read the
                 // target's stored login on disk before linking. A store that
@@ -3906,13 +3917,17 @@ pub(crate) fn auto_switch_if_needed(
                         // `GateNeeded` the caller would swallow. The walk excluded
                         // the members flagged in this process's config copy
                         // (`snapshot.broken`); a flag that copy lacks is not
-                        // re-checked in this hold.
-                        let outcome = switch_profile_locked_gated(config, &target, true)?;
-                        (outcome.left, outcome.changed)
+                        // re-checked in this hold. No lookup may run here (this
+                        // dispatch holds the state flock), so a first-login
+                        // adopt the sink leaves unproven is carried out to the
+                        // caller, which anchors it once the hold returns.
+                        let outcome =
+                            switch_profile_locked_gated(config, &target, true, &mut installed)?;
+                        (outcome.left, outcome.changed, outcome.unproven)
                     }
                     crate::profile::StoredLogin::HoldsNone
                     | crate::profile::StoredLogin::Unknown => {
-                        return Ok((None, None, false));
+                        return Ok((None, None, false, false));
                     }
                 }
             }
@@ -3925,15 +3940,24 @@ pub(crate) fn auto_switch_if_needed(
                 // and takes no ranked lock. A read that errors proceeds, as at
                 // every boolean gate on it.
                 if crate::claude::live_diverged_and_unsaved(&decided_active).unwrap_or(false) {
-                    return Ok((None, None, false));
+                    return Ok((None, None, false, false));
                 }
-                let departed = switch_off_locked(config)?;
+                let (departed, outcome) = switch_off_locked_reporting(config, &mut installed)?;
                 let changed = departed.is_some();
-                (departed, changed)
+                (departed, changed, outcome.unproven)
             }
         };
-        Ok((Some(action), left, changed))
-    })?;
+        Ok((Some(action), left, changed, unproven))
+    });
+    let (taken, left, changed, unproven) = match dispatch {
+        Ok(parts) => parts,
+        Err(error) => {
+            return Err(crate::actions::InstallFailed {
+                error,
+                install: installed,
+            });
+        }
+    };
     drop(guard);
     if changed {
         // Strip AFTER the flock: the strip try-onces the .claude.json sync
@@ -3942,7 +3966,11 @@ pub(crate) fn auto_switch_if_needed(
         crate::claude_json::strip_home_oauth_account();
         crate::daemon::publish_status(config);
     }
-    Ok(taken.map(|action| StartupSwitch { action, left }))
+    Ok(taken.map(|action| StartupSwitch {
+        action,
+        left,
+        unproven,
+    }))
 }
 
 #[cfg(test)]

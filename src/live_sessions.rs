@@ -53,6 +53,18 @@ pub(crate) enum Launcher {
     Delegate,
 }
 
+/// The account the session's `.claude.json` named when a row recorded its
+/// member: a SEEN value, whose inner `None` means the file held no
+/// `oauthAccount` at that moment. Serialized as an OBJECT (`{"account": null}`
+/// for a seen absence) rather than a bare option, because serde folds a JSON
+/// `null` into the `Option`'s `None` at every level — a bare-null shape would
+/// read a seen absence back as the ABSENT key that marks a row that never
+/// recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SeenClaudeAccount {
+    pub(crate) account: Option<crate::profile::AccountId>,
+}
+
 /// One live session's row. Every field is written by exactly one of the two
 /// writers; which one is enforced by the mutator views, not by this listing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +171,18 @@ pub(crate) struct LiveSession {
     /// Session-owned: the member this session's credential link resolves to.
     #[serde(default)]
     pub(crate) current_member: Option<String>,
+    /// Session-owned: the account the session's `.claude.json` named when the
+    /// row last recorded its member — the launch registration records the
+    /// launch member's pair, and every swap rewrites it beside
+    /// [`current_member`](Self::current_member) in the same row update. The
+    /// copy-back keep gate's second arm compares this against the account the
+    /// file names now: equal keeps a copy-back into the recorded member's
+    /// store, while a `/login` elsewhere rewrites `oauthAccount` and drops it.
+    /// The outer `None` is the upgrade gate: a row written by an older clauth
+    /// never recorded, and keeps the unswapped keep arm alone. `serde` omits
+    /// the key when absent, so such a row round-trips byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) member_claude_account: Option<SeenClaudeAccount>,
     /// Session-owned: every member the session has run on, in visit order, the
     /// launch member first. Seeded by [`LiveSession::starting`] with the launch
     /// member. The swap executor appends the incoming member in its own row
@@ -284,6 +308,7 @@ impl LiveSession {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store,
             boot_transport,
@@ -292,6 +317,15 @@ impl LiveSession {
             background_hold: false,
             visited_members: vec![start_profile.to_string()],
         }
+    }
+
+    /// Record the account the session's `.claude.json` named when this row's
+    /// member was recorded. `seen` is the read itself: `None` means the file
+    /// held no `oauthAccount` — a seen absence, kept distinct from a row that
+    /// never recorded ([`member_claude_account`](Self::member_claude_account)
+    /// absent).
+    pub(crate) fn record_member_claude_account(&mut self, seen: Option<crate::profile::AccountId>) {
+        self.member_claude_account = Some(SeenClaudeAccount { account: seen });
     }
 
     /// Whether the session this row names still holds its marker flock:
@@ -417,6 +451,14 @@ pub(crate) struct SessionFields<'a>(&'a mut LiveSession);
 impl SessionFields<'_> {
     pub(crate) fn set_current_member(&mut self, member: impl Into<String>) {
         self.0.current_member = Some(member.into());
+    }
+
+    /// The swap's record of the account the session's `.claude.json` named
+    /// when the swap ran, written in the same row update as
+    /// [`set_current_member`](Self::set_current_member) so the member and its
+    /// account land in one write.
+    pub(crate) fn record_member_claude_account(&mut self, seen: Option<crate::profile::AccountId>) {
+        self.0.record_member_claude_account(seen);
     }
 
     /// Append a member to the session's visit history, in visit order. A

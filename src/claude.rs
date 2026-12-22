@@ -2002,7 +2002,11 @@ pub(crate) fn keychain_mirror_source_for_config_dir(
 /// and a skipped rescue overwrites the account's only live refresh token — so
 /// any item whose login expires later is adopted.
 #[cfg(target_os = "macos")]
-pub(crate) fn carry_session_item_into(store: &Path, config_dir: &Path) -> Result<()> {
+pub(crate) fn carry_session_item_into(
+    store: &Path,
+    config_dir: &Path,
+    row: Option<&crate::live_sessions::LiveSession>,
+) -> Result<()> {
     let blob = match crate::keychain::read_config_dir_item(config_dir) {
         Ok(Some(blob)) => blob,
         Ok(None) => return Ok(()),
@@ -2028,6 +2032,7 @@ pub(crate) fn carry_session_item_into(store: &Path, config_dir: &Path) -> Result
     if parsed.claude_ai_oauth.is_none() {
         return Ok(());
     }
+    let mut copied = false;
     crate::lock::with_state_lock(|held| {
         let store_bytes = std::fs::read(store).ok();
         if store_bytes.as_deref() == Some(bytes.as_slice()) {
@@ -2066,15 +2071,31 @@ pub(crate) fn carry_session_item_into(store: &Path, config_dir: &Path) -> Result
         crate::profile::atomic_write_600(store, &bytes)
             .with_context(|| format!("failed to write {}", store.display()))?;
         // Mark the `/profile` reading stale only when the carried LOGIN changed,
-        // never for a rewrite that touched only other keys.
+        // never for a rewrite that touched only other keys. The carry keeps
+        // the anchor when the session's own `.claude.json` names the anchored
+        // account, or when the row's recorded member-and-account pair still
+        // holds; any other carry drops it in this same hold, so no window
+        // lets the displaced account's id vouch for the new login. A dropped
+        // anchor's login is looked up and anchored by a worker spawned after
+        // the hold.
         if crate::profile::login_changed(store_creds.as_ref(), &parsed) {
+            let anchor = crate::actions::settle_copyback_anchor(store, Some(config_dir), row);
             crate::usage::mark_profile_read_stale(store);
+            copied = anchor == crate::actions::CopybackAnchor::Dropped;
         }
         Ok(())
-    })
+    })?;
+    // The carry copied a session-side login whose anchor it dropped (the
+    // session's own `.claude.json` named another or no account): look it up
+    // after the hold (never under it), on a thread that may block; the
+    // worker anchors the store's login while the store still holds it.
+    if copied {
+        crate::actions::spawn_copyback_anchor(store);
+    }
+    Ok(())
 }
 
-/// The spent-token gate of [`carry_session_item_into`]: `Ok(true)` lets the
+/// The spent-token gate of `carry_session_item_into`: `Ok(true)` lets the
 /// item's login be written over `store`, `Ok(false)` keeps the store (an item
 /// still holding a token the server consumed is a rewind, the rule the file
 /// drain keeps), and `Err` refuses the carry when the record beside the store
@@ -2925,7 +2946,7 @@ pub(crate) fn bare_item_may_be_replaced(
 /// state-flock hold, only while `owner` still holds `account`, the
 /// [`crate::profile::ProfileId`] claimed when the owner was named (`None`: a
 /// proxy account then, never claimed, so a name no longer one was re-created
-/// since): the bare-item twin of [`carry_session_item_into`]'s store side, its gates in
+/// since): the bare-item twin of `carry_session_item_into`'s store side, its gates in
 /// its order (an equal login, [`item_login_outranks_store`], the spent
 /// record), behind the stand-down every other writer of that file keeps for
 /// a rotation staged (`credentials.json.staged`) or pending (`.pending`)
@@ -2953,7 +2974,8 @@ pub(crate) fn carry_bare_item_login_into(
         return Ok(BareItemCarry::Refused);
     }
     let store = &profile_dir(owner)?.join("credentials.json");
-    with_state_lock(|held| {
+    let mut copied = false;
+    let carry = with_state_lock(|held| {
         if adopt_skips_proxy_account(owner) {
             return Ok(BareItemCarry::ProxyAccount);
         }
@@ -2990,11 +3012,23 @@ pub(crate) fn carry_bare_item_login_into(
         let bytes = crate::profile::serialize_credentials_preserving_extra(&parsed, store)?;
         atomic_write_600(store, bytes)
             .with_context(|| format!("failed to write {}", store.display()))?;
+        // No anchor removal here, unlike the session copy-back drains: the
+        // settle places the item only on a probe or an anchor match, so the
+        // carried login is proven and the anchor stays; the worker's lookup
+        // re-affirms it (the settle's probe memo answers it, so no request).
         if crate::profile::login_changed(store_creds.as_ref(), &parsed) {
             crate::usage::mark_profile_read_stale(store);
+            copied = true;
         }
         Ok(BareItemCarry::Saved)
-    })
+    })?;
+    // The carry copied a session-side login into the store: look it up after
+    // the hold (never under it), on a thread that may block; the worker
+    // anchors the store's login while the store still holds it.
+    if copied {
+        crate::actions::spawn_copyback_anchor(store);
+    }
+    Ok(carry)
 }
 
 /// Which writer settles the bare item before it writes: its refusals name
@@ -9421,10 +9455,17 @@ fn first_for_login(memo: &LoginMemo, name: &ProfileName, login: UnsavedLogin) ->
 /// `force_snapshot_active_credentials` after user confirmation. First-login
 /// on a credential-less profile is adopted instead, except on a proxy account
 /// ([`adopt_skips_proxy_account`]), which logs the not-saved warning.
-pub(crate) fn snapshot_active_credentials(config: &mut AppConfig) -> Result<()> {
-    with_state_lock(|held| {
+pub(crate) fn snapshot_active_credentials(
+    config: &mut AppConfig,
+) -> Result<SnapshotOutcome, crate::actions::InstallFailed> {
+    // The adopt's error carries the sink's outcome, so a caller whose install
+    // landed before the relink failed still owes it the lookup. Held out of
+    // the closure's own anyhow chain, where the typed error would flatten.
+    let mut adopted: Option<crate::actions::InstallFailed> = None;
+    let mut installed = crate::actions::InstallStatus::default();
+    let result = with_state_lock(|held| {
         let Some(active) = config.state.active_profile.as_ref().cloned() else {
-            return Ok(());
+            return Ok(SnapshotOutcome::default());
         };
         // The live link points at the active profile's torn store: reading
         // through it would fail the snapshot (and the switch riding on it)
@@ -9432,22 +9473,38 @@ pub(crate) fn snapshot_active_credentials(config: &mut AppConfig) -> Result<()> 
         // detached live file is left to the caller's divergence handling (the
         // CLI reconcile captures it).
         if active_unreadable_store_is_linked(config)? {
-            return Ok(());
+            return Ok(SnapshotOutcome::default());
         }
         if matches!(classify_credentials_link(&active)?, LinkState::Diverged) {
-            if is_first_login(&active)?
-                && let Some(claim) = adopt_first_login(config, &active)?
-                && let Some(warning) =
-                    unsaved_proxy_login_warning(&active, &claim, UnsavedLogin::live())
-            {
-                let prefix = crate::logline::role(crate::logline::stamped());
-                logline!("{prefix}: {warning}");
+            if is_first_login(&active)? {
+                let (outcome, claim) = match adopt_first_login(config, &active) {
+                    Ok(adopted) => adopted,
+                    Err(failed) => {
+                        adopted = Some(failed);
+                        return Ok(SnapshotOutcome::default());
+                    }
+                };
+                if let Some(claim) = claim
+                    && let Some(warning) =
+                        unsaved_proxy_login_warning(&active, &claim, UnsavedLogin::live())
+                {
+                    let prefix = crate::logline::role(crate::logline::stamped());
+                    logline!("{prefix}: {warning}");
+                }
+                return Ok(outcome);
             }
-            return Ok(());
+            return Ok(SnapshotOutcome::default());
         }
-        snapshot_active_credentials_unchecked(config, &active, held, false)?;
-        Ok(())
-    })
+        snapshot_active_credentials_unchecked(config, &active, held, false, &mut installed)
+    });
+    match (result, adopted) {
+        (Err(error), _) => Err(crate::actions::InstallFailed {
+            error,
+            install: installed,
+        }),
+        (Ok(outcome), None) => Ok(outcome),
+        (Ok(_), Some(failed)) => Err(failed),
+    }
 }
 
 /// Store the live `.credentials.json` into the profile then replace it with a
@@ -9467,11 +9524,14 @@ pub(crate) fn snapshot_active_credentials(config: &mut AppConfig) -> Result<()> 
 /// is that claim ([`proxy_claim_skipping_adopt`]), read under this hold, for
 /// the caller's [`unsaved_proxy_login_warning`]. The proxy record's writers
 /// take this flock, so a lock-free read before the call cannot stand in for it.
+/// Returns the sink's outcome (a default one when the adopt skipped) beside
+/// the proxy claim (`None` once the adopt ran).
 pub(crate) fn adopt_first_login(
     config: &mut AppConfig,
     active: &ProfileName,
-) -> Result<Option<crate::profile::ProxyClaim>> {
-    with_state_lock(|held| {
+) -> Result<(SnapshotOutcome, Option<crate::profile::ProxyClaim>), crate::actions::InstallFailed> {
+    let mut installed = crate::actions::InstallStatus::default();
+    let result = with_state_lock(|held| {
         // Re-verified under the same hold the snapshot sink runs in: the
         // startup cascade checks the predicate unlocked, and a switch landing
         // in between must not be overwritten by a boot adopt.
@@ -9480,20 +9540,51 @@ pub(crate) fn adopt_first_login(
             "refusing to adopt for '{active}': the live login is no longer a first login"
         );
         if let Some(claim) = proxy_claim_skipping_adopt(active) {
-            return Ok(Some(claim));
+            return Ok((SnapshotOutcome::default(), Some(claim)));
         }
         #[cfg(target_os = "macos")]
         if crate::keychain::enabled() {
             crate::keychain::refuse_unread_bare_item()?;
         }
-        snapshot_active_credentials_unchecked(config, active, held, true)?;
+        let outcome =
+            snapshot_active_credentials_unchecked(config, active, held, true, &mut installed)?;
+        // The sink ran: record what it installed before the relink can fail,
+        // so the caller's error path still anchors the adopted login.
+        installed = crate::actions::InstallStatus {
+            unproven: outcome.unproven,
+            account: Some(active.clone()),
+            failed: None,
+        };
         anyhow::ensure!(
             install_source_path(active)?.exists(),
             "refusing to relink '{active}': the live login was not captured into it"
         );
         force_link_profile_credentials(active)?;
-        Ok(None)
-    })
+        Ok((outcome, None))
+    });
+    match result {
+        Ok(adopted) => Ok(adopted),
+        Err(error) => Err(crate::actions::InstallFailed {
+            error,
+            install: installed,
+        }),
+    }
+}
+
+/// What a snapshot's capture made of the profile's OAuth identity.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SnapshotOutcome {
+    /// Whether the OAuth half's stored identity changed, so a caller can
+    /// expire the `/profile` clock only when it did.
+    pub(crate) oauth_changed: bool,
+    /// An OAuth login was installed with no memo proof for its own access
+    /// token: the identity memo held nothing for it at commit time. False
+    /// when the capture wrote nothing, when no login was installed, or when
+    /// the memo proved the anchor. The sink never states a lookup failure —
+    /// a surface says so only off a lookup result it holds itself; this flag
+    /// names the install the next usage check's `/profile` ride-along
+    /// re-anchors (an unproven install reads lapsed and pulls).
+    pub(crate) unproven: bool,
 }
 
 fn snapshot_active_credentials_unchecked(
@@ -9501,7 +9592,8 @@ fn snapshot_active_credentials_unchecked(
     active: &ProfileName,
     held: &StateLockHeld,
     remove_anchor: bool,
-) -> Result<bool> {
+    installed: &mut crate::actions::InstallStatus,
+) -> Result<SnapshotOutcome> {
     // CLA-SPLIT: a profile whose live slot holds its static session token carries
     // nothing to snapshot, and capturing the live file into `profile.credentials`
     // would clobber the clauth-private usage OAuth pair. The guard lives at this
@@ -9518,7 +9610,7 @@ fn snapshot_active_credentials_unchecked(
     // live login IS the sidecar's ([`sync_live_extra_into`]).
     if has_session_token(active) {
         sync_live_extra_into_install_source(active);
-        return Ok(false);
+        return Ok(SnapshotOutcome::default());
     }
     // Fresh, not just the in-memory active marker: the active profile may have
     // been deleted or renamed out-of-process since this caller's config was
@@ -9527,13 +9619,13 @@ fn snapshot_active_credentials_unchecked(
     // list before writing. Callers run this under the state flock, so the read
     // is stable.
     if !crate::profile::is_configured(active)? {
-        return Ok(false);
+        return Ok(SnapshotOutcome::default());
     }
     // The live login is the account disk names active: a caller whose copy
     // predates a peer's switch would capture the peer's account's login into
     // `active`'s store, two profiles then holding one single-use chain.
     if crate::profile::load_app_state()?.active_profile.as_ref() != Some(active) {
-        return Ok(false);
+        return Ok(SnapshotOutcome::default());
     }
     let credentials = read_claude_credentials()?;
     // Only a real live login is captured. A logged-out shell (blank tokens) OR an
@@ -9544,10 +9636,10 @@ fn snapshot_active_credentials_unchecked(
     // switch, reconcile_startup's default_divergence, adopt), so the invariant
     // belongs here, not in each caller.
     let Some(credentials) = credentials else {
-        return Ok(false);
+        return Ok(SnapshotOutcome::default());
     };
     if live_login_is_empty(&credentials) {
-        return Ok(false);
+        return Ok(SnapshotOutcome::default());
     }
     // A live login another account already stores is saved: capture nothing
     // (no forget either), so the switch or answer riding on this goes on and
@@ -9559,14 +9651,31 @@ fn snapshot_active_credentials_unchecked(
     )?
     .is_some()
     {
-        return Ok(false);
+        return Ok(SnapshotOutcome::default());
     }
-    // A disk-read login proves no uuid, so an anchored profile's identity moves
-    // (an Unproven re-login forgets once); the non-force LinkedTo snapshot's
-    // bytes are the store's own, so nothing is forgotten.
-    let plan = if remove_anchor {
+    // A disk-read login proves no uuid by itself: an account its entry looked
+    // up before this hold (the identity memo, keyed by this exact token, so a
+    // login that moved since proves nothing) anchors it, and anything else
+    // moves an anchored profile's identity (an unproven re-login forgets
+    // once). The non-force LinkedTo snapshot's bytes are the store's own, so
+    // nothing is forgotten.
+    let proven = remove_anchor
+        .then(|| credentials.access_token())
+        .flatten()
+        .and_then(crate::usage::memoized_account);
+    // The install is unproven when the memo held no proof for the installed
+    // access token: a lookup that never ran, one still running, and one that
+    // failed all read the same here. The sink states no failure — the next
+    // usage check's `/profile` ride-along anchors the install (an unproven
+    // install reads lapsed and pulls).
+    let unproven = remove_anchor
+        && proven.is_none()
+        && credentials
+            .access_token()
+            .is_some_and(|t| !t.trim().is_empty());
+    let plan = remove_anchor.then(|| {
         let before = read_before_identities(active);
-        let after_oauth = OAuthIdentity::for_values(None, credentials.access_token());
+        let after_oauth = OAuthIdentity::for_values(proven.as_ref(), credentials.access_token());
         // A hybrid's delegates still run on the key, so its throughput record
         // survives; a pure OAuth spawn's record follows the login's identity.
         let after_throughput = throughput_identity(
@@ -9581,22 +9690,56 @@ fn snapshot_active_credentials_unchecked(
             ..ForgetPlan::default()
         };
         forget_disk_plan(active, plan);
-        crate::profile_cache::remove_profile_cache(
-            active,
-            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
-        );
+        // A proven same account keeps its anchor through the store write (the
+        // seed below rewrites it in place); every other install removes it
+        // first, and the error arm re-seeds a proven account once the store
+        // holds its login. A failed store write leaves the profile unanchored,
+        // never on the displaced account.
+        let same_account = proven
+            .as_ref()
+            .is_some_and(|uuid| before.oauth.anchor.as_deref() == Some(uuid.as_str()));
+        if !same_account {
+            crate::profile_cache::remove_profile_cache(
+                active,
+                crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+            );
+        }
         crate::oauth::retire_unreadable_spent_record(active);
-        Some(plan)
-    } else {
-        None
-    };
+        plan
+    });
     // The login lands on the profile re-read off disk: the caller's copy can
     // predate a peer's edit to any other field of this account, or predate the
     // account itself (a peer created and switched to it), which must not cost
     // the login.
-    let Some(stored) = update_profile_login(active, credentials, held)? else {
-        return Ok(false);
+    let landing_token = credentials.access_token().map(str::to_string);
+    let stored = match update_profile_login(active, credentials, held) {
+        Ok(stored) => stored,
+        Err(error) => {
+            // credentials.json is written before config.toml: a failure after
+            // the store write still installed this login.
+            if remove_anchor
+                && landing_token
+                    .as_deref()
+                    .is_some_and(|token| crate::profile::stored_token_matches(active, token))
+            {
+                *installed = crate::actions::InstallStatus {
+                    unproven,
+                    account: Some(active.clone()),
+                    failed: None,
+                };
+                if let Some(uuid) = &proven {
+                    crate::usage::seed_login_anchor(active, Some(uuid));
+                }
+            }
+            return Err(error);
+        }
     };
+    let Some(stored) = stored else {
+        return Ok(SnapshotOutcome::default());
+    };
+    if let Some(uuid) = &proven {
+        crate::usage::seed_login_anchor(active, Some(uuid));
+    }
     if let Some(profile) = config.find_mut(active) {
         profile.set_credentials(Some(stored), held);
     }
@@ -9612,7 +9755,10 @@ fn snapshot_active_credentials_unchecked(
     // the relink that follows: sync it into the store the login was just
     // captured into.
     sync_live_extra_into_install_source(active);
-    Ok(oauth_changed)
+    Ok(SnapshotOutcome {
+        oauth_changed,
+        unproven,
+    })
 }
 
 /// With `preserve_non_login_keys` on, sync the live file's non-login keys into
@@ -9635,16 +9781,22 @@ pub(crate) fn sync_live_extra_into_install_source(name: &ProfileName) {
 }
 
 /// Snapshot the live `.credentials.json` into the active profile unconditionally.
-/// Returns whether the OAuth half's stored identity changed, so a caller can
-/// expire the `/profile` clock only when it did.
-pub(crate) fn force_snapshot_active_credentials(config: &mut AppConfig) -> Result<bool> {
-    with_state_lock(|held| {
+pub(crate) fn force_snapshot_active_credentials(
+    config: &mut AppConfig,
+) -> Result<SnapshotOutcome, crate::actions::InstallFailed> {
+    let mut installed = crate::actions::InstallStatus::default();
+    let result = with_state_lock(|held| {
         let Some(active) = config.state.active_profile.as_ref().cloned() else {
-            return Ok(false);
+            return Ok(SnapshotOutcome::default());
         };
         // The snapshot reads the live login off disk, so its uuid is unproven:
-        // the shared sink removes the anchor before the store write.
-        snapshot_active_credentials_unchecked(config, &active, held, true)
+        // the shared sink keeps a memo-proven same account's anchor through
+        // the store write and removes only an unproven install's.
+        snapshot_active_credentials_unchecked(config, &active, held, true, &mut installed)
+    });
+    result.map_err(|error| crate::actions::InstallFailed {
+        error,
+        install: installed,
     })
 }
 

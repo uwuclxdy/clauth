@@ -744,15 +744,16 @@ fn credentials_from_token(token: crate::oauth::TokenResponse) -> ClaudeCredentia
 }
 
 /// A completed interactive login: the minted credentials plus the account uuid
-/// the verification probe saw them authenticate as. `account_uuid` is `None` when
-/// the probe failed or the body carried no usable uuid — the login still stands,
-/// and the anchor is simply left to the hourly ride-along backfill. `plan` is the
-/// probe body's own plan (`None` when the probe failed), the seed a commit writes
-/// into `usage_cache.json` so the tier shows at once.
+/// the verification probe saw them authenticate as. `account` is the failure
+/// when the probe failed or the body carried no usable uuid — the login still
+/// stands, the install says so, and the anchor is left to the next usage
+/// check's `/profile` read. `plan` is the probe body's own plan (`None` when
+/// the probe failed), the seed a commit writes into `usage_cache.json` so the
+/// tier shows at once.
 #[derive(Debug, Clone)]
 pub(crate) struct LoginOutcome {
     pub(crate) credentials: ClaudeCredentials,
-    pub(crate) account_uuid: Option<AccountId>,
+    pub(crate) account: std::result::Result<AccountId, crate::usage::AccountLookupFailed>,
     pub(crate) plan: Option<PlanInfo>,
 }
 
@@ -857,23 +858,29 @@ fn finish_login(
     // credits-only, and a login block without it reads as untiered), and carry
     // out the account uuid so the caller can anchor the profile without a
     // second identical request. Best-effort: a probe failure never fails the login
-    // — clauth's usage poll re-derives the tier within a cycle and the anchor
-    // backfills on the hourly ride-along.
-    let mut account_uuid = None;
+    // — clauth's usage poll re-derives the tier within a cycle and the next
+    // usage check's `/profile` read anchors it — but the failure rides the
+    // outcome, so the install says so.
+    let mut account = Err(crate::usage::AccountLookupFailed::untyped());
     let mut plan = None;
-    if let Some(oauth) = creds.claude_ai_oauth.as_mut()
-        && let Ok(probe) = crate::usage::probe_login_profile(&oauth.access_token)
-    {
-        oauth.subscription_type = probe.subscription_type;
-        if let Some(tier) = probe.rate_limit_tier {
-            oauth.set_rate_limit_tier(tier);
+    if let Some(oauth) = creds.claude_ai_oauth.as_mut() {
+        match crate::usage::probe_login_profile(&oauth.access_token) {
+            Ok(probe) => {
+                oauth.subscription_type = probe.subscription_type;
+                if let Some(tier) = probe.rate_limit_tier {
+                    oauth.set_rate_limit_tier(tier);
+                }
+                account = probe
+                    .account_uuid
+                    .ok_or_else(crate::usage::AccountLookupFailed::untyped);
+                plan = Some(probe.plan);
+            }
+            Err(e) => account = Err(crate::usage::AccountLookupFailed::of(&e)),
         }
-        account_uuid = probe.account_uuid;
-        plan = Some(probe.plan);
     }
     Ok(LoginOutcome {
         credentials: creds,
-        account_uuid,
+        account,
         plan,
     })
 }

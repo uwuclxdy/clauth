@@ -348,6 +348,7 @@ fn session_id_completion_offers_only_the_sids_switch_takes() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,

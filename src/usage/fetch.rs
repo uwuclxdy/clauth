@@ -202,6 +202,20 @@ pub(crate) fn await_request_slot(host: &str) {
     }
 }
 
+/// The wait a request to `host` faces right now behind its reserved spacing
+/// slot, without reserving one: the read a deadline-gated caller (the daemon
+/// tick's pre-hold `/profile` lookup) makes to skip rather than sleep past its
+/// bound. The reservation itself happens later in [`await_request_slot`], so a
+/// fan-out landing between this read and that reserve can still add queue.
+pub(crate) fn request_slot_wait_ms(host: &str) -> u64 {
+    let now = now_ms();
+    NEXT_REQUEST_SLOT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(host)
+        .map_or(0, |slot| slot.saturating_sub(now))
+}
+
 /// When a fan-out worker last left, or is booked to leave, its host's request
 /// queue: the instant its tick's fetch deadline counts from. Starts at the
 /// worker's spawn; every [`await_request_slot`] the worker's thread makes moves
@@ -266,6 +280,22 @@ pub(crate) fn reserved_request_slot(host: &str) -> Option<u64> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(host)
         .copied()
+}
+
+/// Reserve `count` spacing slots for `host` without sleeping: a test posing a
+/// queued fan-out ahead of a request books the queue directly instead of
+/// parking `count` threads through their [`REQUEST_SPACING_MS`] waits.
+#[cfg(test)]
+pub(crate) fn book_request_slots(host: &str, count: u64) {
+    let now = now_ms();
+    let mut slots = NEXT_REQUEST_SLOT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let slot = slots.entry(host.to_string()).or_insert(0);
+    for _ in 0..count {
+        let (next, _) = reserve_slot(*slot, now);
+        *slot = next;
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2463,6 +2493,49 @@ impl std::fmt::Display for ProfileUnauthorized {
 }
 
 impl std::error::Error for ProfileUnauthorized {}
+
+/// A newly installed login's account lookup that named no account. `cause` is
+/// the crate's own text for the failure ([`profile_fetch_error`]'s, never a
+/// response body), so the log may carry it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AccountLookupFailed {
+    cause: String,
+}
+
+impl AccountLookupFailed {
+    /// A failed `/profile` call's own error.
+    pub(crate) fn of(e: &anyhow::Error) -> Self {
+        Self {
+            cause: format!("{e:#}"),
+        }
+    }
+
+    /// A failure with no typed form: a body naming no uuid, a lookup whose
+    /// cause did not travel.
+    pub(crate) fn untyped() -> Self {
+        Self {
+            cause: "the lookup failed".to_string(),
+        }
+    }
+
+    /// An access token past its own `expiresAt`, refused unsent: `/profile`
+    /// answers 401 for it for good, so no request went out. The note and
+    /// toast still say so (the account cannot be looked up through that
+    /// token); the log's cause names what happened.
+    pub(crate) fn expired() -> Self {
+        Self {
+            cause: "its access token had expired".to_string(),
+        }
+    }
+
+    /// The log line for the profile `name` the login was installed into.
+    pub(crate) fn log(&self, name: &str) {
+        logline!(
+            "clauth: {name}: could not look up its account ({})",
+            self.cause
+        );
+    }
+}
 
 /// The user-facing cause of a failed `/profile` request.
 fn profile_fetch_error(e: FetchError) -> anyhow::Error {

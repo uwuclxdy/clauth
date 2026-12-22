@@ -25,15 +25,13 @@ use ratatui::text::Span;
 use crate::actions::{
     CaptureOwner, CaptureSnapshot, ChainEditRefusal, ChainRefusal, EnvKeyCollision,
     RenamedButNotRelinked, UnsavedLiveLogin, UnsavedLoginAnswer, UnsavedLoginOp,
-    capture_into_profile, capture_live_file_snapshot, capture_needs_item_read, capture_owner,
-    capture_snapshot, classify_env_key, clear_profile_api_key, clear_profile_credentials,
-    create_blank_profile, create_profile_from_login, delete_profile_taking_config,
-    duplicate_profile, edit_profile_effort, edit_profile_endpoint, edit_profile_env,
-    edit_profile_model, edit_profile_preset, find_matching_oauth_profile,
-    overwrite_captured_profile, rename_profile, reorder_profile, rotation_guard_for_mutation,
-    set_chain_order, set_member_threshold, set_wrap_off, snapshot_is_empty, switch_off,
-    switch_profile_gated, validate_foreign_harness_free, validate_name_chars,
-    validate_profile_name,
+    capture_live_file_snapshot, capture_needs_item_read, capture_owner, capture_snapshot,
+    classify_env_key, clear_profile_api_key, clear_profile_credentials, create_blank_profile,
+    delete_profile_taking_config, duplicate_profile, edit_profile_effort, edit_profile_endpoint,
+    edit_profile_env, edit_profile_model, edit_profile_preset, find_matching_oauth_profile,
+    rename_profile, reorder_profile, rotation_guard_for_mutation, set_chain_order,
+    set_member_threshold, set_wrap_off, snapshot_is_empty, switch_off, switch_profile_gated_commit,
+    validate_foreign_harness_free, validate_name_chars, validate_profile_name,
 };
 use crate::claude::{
     LinkState, adopt_first_login, classify_credentials_link, claude_settings_env_keys,
@@ -2614,10 +2612,14 @@ enum BareItemOutcome {
     /// `replace`, the permit to replace one it cannot read.
     Replace(BareItemGrant),
     /// `save` found no profile cached with the login's account: a new one
-    /// takes it, under a name the user types.
+    /// takes it, under a name the user types. The lookup ran on the worker
+    /// that found this (a memo miss), so `Some(Err(..))` is a failure that
+    /// ran; `None` is a login with no OAuth block to look up.
     NameNeeded {
         login: crate::profile::ClaudeCredentials,
-        account: Option<crate::profile::AccountId>,
+        found: Option<
+            std::result::Result<crate::profile::AccountId, crate::usage::AccountLookupFailed>,
+        >,
     },
     /// `save` found two profiles cached with the login's account: the user
     /// picks which one takes it. Carries the account each name held when
@@ -7057,6 +7059,12 @@ pub(crate) struct App {
     /// The delete or log out a `save it to another account…` answer holds
     /// until its save lands; dropped once the save's flow ends without one.
     unsaved_login_resume: Option<UnsavedLoginResume>,
+    /// The anchor worker's failed lookups ([`spawn_install_anchor`]): the
+    /// profile of an install whose lookup ran and failed, drained in
+    /// `on_tick` like [`drain_capture_probe`]; the worker wrote its log line
+    /// already, so the drain owes only the toast.
+    install_anchor_rx: std::sync::mpsc::Receiver<ProfileName>,
+    install_anchor_tx: std::sync::mpsc::Sender<ProfileName>,
     /// The login [`NamePromptAction::SaveBareItem`]'s prompt names a new
     /// profile for, the account its lookup proved, and the write it holds.
     pub(crate) bare_item_naming: Option<BareItemNaming>,
@@ -7066,7 +7074,11 @@ pub(crate) struct App {
 #[derive(Debug)]
 pub(crate) struct BareItemNaming {
     pub(crate) login: crate::profile::ClaudeCredentials,
-    pub(crate) account: Option<crate::profile::AccountId>,
+    /// The save worker's own lookup of the login's account: `Some(Err(..))`
+    /// is a failure that ran and is toasted at the commit; the save anchors
+    /// only a `Some(Ok(..))`.
+    pub(crate) found:
+        Option<std::result::Result<crate::profile::AccountId, crate::usage::AccountLookupFailed>>,
     pub(crate) write: BareItemWrite,
 }
 
@@ -7438,6 +7450,7 @@ impl App {
         let (capture_login_tx, capture_login_rx) = std::sync::mpsc::channel();
         let (capture_probe_tx, capture_probe_rx) = std::sync::mpsc::channel();
         let (unsaved_login_probe_tx, unsaved_login_probe_rx) = std::sync::mpsc::channel();
+        let (install_anchor_tx, install_anchor_rx) = std::sync::mpsc::channel();
         let (codex_login_url_tx, codex_login_url_rx) = std::sync::mpsc::channel();
         let (codex_login_result_tx, codex_login_result_rx) = std::sync::mpsc::channel();
         let (codex_new_login_result_tx, codex_new_login_result_rx) = std::sync::mpsc::channel();
@@ -7826,6 +7839,8 @@ impl App {
             unsaved_login_probe_tx,
             unsaved_login_probe: 0,
             unsaved_login_resume: None,
+            install_anchor_rx,
+            install_anchor_tx,
             bare_item_naming: None,
         };
         // A dead login survives a restart: the live mirror starts from the
@@ -8520,11 +8535,25 @@ impl App {
                     &self.kick_blocks,
                 ) {
                     Ok(switched) => switched,
-                    Err(e) => {
+                    Err(failed) => {
                         // A sink refusal in the gap between the boot settle
                         // and this write must not vanish: the scheduler's
                         // next decision re-settles it.
-                        crate::logline::logline!("clauth: the startup auto-switch skipped: {e:#}");
+                        crate::logline::logline!(
+                            "clauth: the startup auto-switch skipped: {:#}",
+                            failed.error
+                        );
+                        // An install the error left behind unproven still gets
+                        // its lookup after the hold, in the account the hold
+                        // installed into: the worker the clean path spawns.
+                        if let Some(account) = failed
+                            .install
+                            .account
+                            .as_ref()
+                            .filter(|_| failed.install.unproven)
+                        {
+                            spawn_install_anchor(self, account);
+                        }
                         None
                     }
                 }
@@ -8536,6 +8565,7 @@ impl App {
             Some(StartupSwitch {
                 action: SwitchAction::To(target),
                 left,
+                unproven,
             }) => {
                 // Destination-based, as in the pending-switch drain: landing on
                 // the home account reads as a return whether the return pass or
@@ -8550,10 +8580,16 @@ impl App {
                 };
                 log_auto_switch(self, left.as_ref(), &target);
                 self.toast(ToastKind::Warning, msg);
+                if unproven && let Some(departed) = left.as_ref() {
+                    // The one-shot's dispatch held the state flock: the anchor
+                    // worker spawns only after that hold returned.
+                    spawn_install_anchor(self, departed);
+                }
             }
             Some(StartupSwitch {
                 action: SwitchAction::Off,
                 left,
+                unproven,
             }) => {
                 log_switch_off(self, left.as_ref());
                 self.refresh_tokens();
@@ -8561,6 +8597,9 @@ impl App {
                     ToastKind::Warning,
                     "all accounts spent\nswitched off to halt usage".to_string(),
                 );
+                if unproven && let Some(departed) = left.as_ref() {
+                    spawn_install_anchor(self, departed);
+                }
             }
             None => {}
         }
@@ -10233,7 +10272,7 @@ fn seed_startup_stores(app: &App) {
 /// names a first-login adoption the unread Keychain item refused on the event
 /// line: the adopt's own label and the question's first line, with nothing
 /// switched and no command to rerun.
-fn log_refused_adoption(snapshot: Result<()>) {
+fn log_refused_adoption<T>(snapshot: Result<T>) {
     if let Err(e) = snapshot
         && crate::claude::is_bare_item_unread_refusal(&e)
     {
@@ -10269,7 +10308,7 @@ pub(super) fn reconcile_startup(app: &mut App) {
 
     if matches!(verdict, DivergenceVerdict::Clean) {
         let mut cfg = app.config();
-        log_refused_adoption(snapshot_active_credentials(&mut cfg));
+        log_refused_adoption(snapshot_active_credentials(&mut cfg).map_err(|failed| failed.error));
         // Drop the config guard before seeding: the stores rank BELOW config,
         // so seeding under the guard would invert the lock order.
         drop(cfg);
@@ -20480,6 +20519,9 @@ fn prompt_divergence(app: &mut App, active: String, verb: &str) {
 /// lead the menu. The active profile owning its own newer login is NOT a
 /// sibling (that is the adopt path's self-healing domain).
 fn open_divergence_modal(app: &mut App, active: &str) {
+    // An Overwrite answer commits on the UI thread and reads the identity memo
+    // under its hold; this lookup runs while the prompt waits.
+    spawn_live_login_lookup();
     let sibling = {
         let cfg = app.config();
         crate::actions::identify_live_login_owner(&cfg).filter(|owner| owner != active)
@@ -21114,10 +21156,10 @@ fn land_bare_item_outcome(app: &mut App, write: BareItemWrite, outcome: BareItem
             );
         }
         BareItemOutcome::Replace(grant) => resume_bare_item_write(app, write, grant),
-        BareItemOutcome::NameNeeded { login, account } => {
+        BareItemOutcome::NameNeeded { login, found } => {
             app.bare_item_naming = Some(BareItemNaming {
                 login,
-                account,
+                found,
                 write,
             });
             app.open_modal(Modal::NamePrompt(NamePromptForm {
@@ -21450,7 +21492,16 @@ fn answer_bare_item(
                             }
                         }
                         crate::claude::BareItemSave::NewProfile { login, account } => {
-                            answer.send(BareItemOutcome::NameNeeded { login, account });
+                            // A login the settle's memo holds no account for
+                            // (an expired item token is never probed) is
+                            // looked up here, on this worker, the CLI prompt's
+                            // shape: the name prompt then toasts only a
+                            // carried `Err`, never a lookup that never ran.
+                            let found = match account {
+                                Some(account) => Some(Ok(account)),
+                                None => crate::actions::lookup_login_account(&login),
+                            };
+                            answer.send(BareItemOutcome::NameNeeded { login, found });
                             return;
                         }
                     },
@@ -21608,6 +21659,10 @@ fn finalize_switch(
     // file, stranding the fresh `/login` chain. Raise the Divergence modal so
     // the user cleans up first; first-login adoption stays a clean switch.
     let outgoing = Option::clone(&app.config().state.active_profile);
+    // Test seam: a race test plants the peer write here, between the pre-hold
+    // read above and the switch's hold below.
+    #[cfg(test)]
+    crate::testutil::switch_race_seam::run();
     // An account whose config is unclassifiable gets no prompt: no answer
     // can tell whether the live login belongs in it.
     if let Err(e) = crate::actions::refuse_switch_off_unclassifiable(outgoing.as_ref(), name) {
@@ -21627,9 +21682,13 @@ fn finalize_switch(
         return;
     }
     let _placed = enter_bare_item_placement(grant);
-    let result = switch_profile_gated(&app.config, name, gated);
+    let result = switch_profile_gated_commit(&app.config, name, gated);
     clear_activity(&app.activity, name);
     match result {
+        // An unproven first-login adopt prints nothing: no lookup ran on this
+        // thread, and the anchor worker looks the adopted login up after the
+        // hold. The adopt lands in the OUTGOING profile — the one the switch's
+        // own hold found active, which the snapshot just left.
         Ok(outcome) => {
             app.refresh_tokens();
             // The forgets land before the line, as they do in the daemon: a
@@ -21645,17 +21704,42 @@ fn finalize_switch(
             }
             app.refresh_unsaved_live_login();
             app.toast(ToastKind::Success, format!("switched to '{name}'"));
+            if outcome.unproven
+                && let Some(left) = outcome.left.as_ref()
+            {
+                spawn_install_anchor(app, left);
+            }
         }
-        Err(e) if !gated && e.downcast_ref::<crate::actions::GateNeeded>().is_some() => {
+        Err(e)
+            if !gated
+                && e.error
+                    .downcast_ref::<crate::actions::GateNeeded>()
+                    .is_some() =>
+        {
             spawn_switch_gate(app, name.clone(), oauth::refresh_result, queued);
         }
-        Err(e) => match chain_held_skipped("switch", &e) {
-            Some(skipped) => app.toast(ToastKind::Warning, skipped),
-            None => app.toast(
-                ToastKind::Danger,
-                format!("switch failed\n{}", escape_control(&error_toast_detail(&e))),
-            ),
-        },
+        Err(e) => {
+            // The sink may have adopted the outgoing's first login before the
+            // relink or the finish errored: the store then holds an unproven
+            // install — anchor it like the Ok arm does, in the account the
+            // hold installed into. The spawn asks what THIS switch's sink did,
+            // never whether a profile read before the hold is unanchored: a
+            // switch that failed before the sink ran (or whose sink installed
+            // nothing) owes no lookup, whatever that account's earlier state.
+            if let Some(account) = e.install.account.as_ref().filter(|_| e.install.unproven) {
+                spawn_install_anchor(app, account);
+            }
+            match chain_held_skipped("switch", &e.error) {
+                Some(skipped) => app.toast(ToastKind::Warning, skipped),
+                None => app.toast(
+                    ToastKind::Danger,
+                    format!(
+                        "switch failed\n{}",
+                        escape_control(&error_toast_detail(&e.error))
+                    ),
+                ),
+            }
+        }
     }
 }
 
@@ -21747,6 +21831,10 @@ fn perform_switch_off_flagged(app: &mut App, unattended: bool) {
     let Some(active) = Option::clone(&app.config().state.active_profile) else {
         return;
     };
+    // Test seam: a race test plants the peer write here, between the pre-hold
+    // read above and the switch-off's hold below.
+    #[cfg(test)]
+    crate::testutil::switch_race_seam::run();
     if active_diverged_unsaved(&active) {
         prompt_divergence(app, active.to_string(), "switching off");
         return;
@@ -21756,7 +21844,10 @@ fn perform_switch_off_flagged(app: &mut App, unattended: bool) {
     };
     let result = switch_off(&app.config);
     match result {
-        Ok(departed) => {
+        // An unproven first-login adopt prints nothing: no lookup ran on this
+        // thread, and the anchor worker looks the adopted login up after the
+        // hold. The adopt lands in the account the hold departed.
+        Ok((departed, outcome)) => {
             app.refresh_tokens();
             // The forgets land before the line, as they do in the daemon: a
             // pending forget says the account's stored identity moved, so its
@@ -21768,14 +21859,28 @@ fn perform_switch_off_flagged(app: &mut App, unattended: bool) {
                 ToastKind::Warning,
                 "all accounts spent\nswitched off to halt usage".to_string(),
             );
+            if outcome.unproven
+                && let Some(departed) = departed.as_ref()
+            {
+                spawn_install_anchor(app, departed);
+            }
         }
         Err(e) => {
-            if !crate::actions::switch_off_hold_said(&e) {
+            // The sink may have adopted the outgoing's first login before the
+            // relink or the finish errored: the store then holds an unproven
+            // install — anchor it like the Ok arm does, in the account the
+            // hold departed. The spawn asks what THIS sign-off's sink did,
+            // never whether a profile read before the hold is unanchored: a
+            // sign-off that installed nothing owes no lookup.
+            if let Some(account) = e.install.account.as_ref().filter(|_| e.install.unproven) {
+                spawn_install_anchor(app, account);
+            }
+            if !crate::actions::switch_off_hold_said(&e.error) {
                 app.toast(
                     ToastKind::Danger,
                     format!(
                         "switch-off failed\n{}",
-                        escape_control(&error_toast_detail(&e))
+                        escape_control(&error_toast_detail(&e.error))
                     ),
                 );
             }
@@ -21913,13 +22018,19 @@ fn spawn_capture_probe(
         // unwind before the send still drops it, while a sent answer is
         // counted down by the drain that receives it, never early.
         let mut counted = CaptureProbeGuard::new(pending);
-        let uuid = crate::usage::fetch_account_uuid(&access_token);
+        // The memoized probe keeps the answer for the commit that installs
+        // this login, so a capture the user confirms anchors it without a
+        // second request. A failure names its cause and rides the snapshot.
+        let found = match crate::usage::probe_account_uuid_memoized(&access_token) {
+            Ok(uuid) => Some(Ok(uuid)),
+            Err(e) => Some(Err(crate::usage::AccountLookupFailed::of(&e))),
+        };
         let sent = tx.send(CaptureProbeAnswer {
             matched,
             profile,
             snapshot: Box::new(snapshot),
             origin,
-            uuid,
+            found,
         });
         if sent.is_ok() {
             counted.disarm();
@@ -21992,27 +22103,41 @@ pub(crate) fn drain_capture_probe(app: &mut App) {
 }
 
 fn land_capture_probe(app: &mut App, answer: CaptureProbeAnswer) {
-    if crate::actions::probe_keeps_match(&answer.matched, answer.uuid.as_ref()) {
-        open_capture_owner(
-            app,
-            answer.matched,
-            answer.profile,
-            *answer.snapshot,
-            answer.origin,
-        );
+    // The probe ran for this login: a uuid it proved rides the snapshot as
+    // the anchor the commit writes, and a failed probe rides as the failure
+    // the commit says so about — either way the user's capture is never
+    // anchored to an account the probe did not name.
+    let snapshot = match answer.found {
+        Some(Ok(uuid)) => CaptureSnapshot {
+            anchor: crate::actions::AnchorAction::Proven(uuid),
+            ..*answer.snapshot
+        },
+        Some(Err(failed)) => CaptureSnapshot {
+            anchor: crate::actions::AnchorAction::LookupFailed(failed),
+            ..*answer.snapshot
+        },
+        None => *answer.snapshot,
+    };
+    let proven = match &snapshot.anchor {
+        crate::actions::AnchorAction::Proven(uuid) => Some(uuid),
+        _ => None,
+    };
+    if crate::actions::probe_keeps_match(&answer.matched, proven) {
+        open_capture_owner(app, answer.matched, answer.profile, snapshot, answer.origin);
     } else {
-        continue_capture_as_new(app, *answer.snapshot, answer.origin);
+        continue_capture_as_new(app, snapshot, answer.origin);
     }
 }
 
 /// What the capture probe worker posts back: the question's context plus the
-/// `/profile` answer.
+/// `/profile` answer, as a typed result so a failure keeps its cause.
 struct CaptureProbeAnswer {
     matched: crate::actions::AccountIdMatch,
     profile: ProfileId,
     snapshot: Box<CaptureSnapshot>,
     origin: CaptureOrigin,
-    uuid: Option<crate::profile::AccountId>,
+    found:
+        Option<std::result::Result<crate::profile::AccountId, crate::usage::AccountLookupFailed>>,
 }
 
 /// `capture as a new account`: the flow an unowned login takes from `origin`.
@@ -22112,6 +22237,14 @@ fn handle_capture_owner_key(app: &mut App, key: KeyEvent) {
 /// Stash an unowned captured login into the open `+ new` draft, confirming
 /// before it replaces a stashed mint.
 fn stash_captured_login(app: &mut App, snapshot: CaptureSnapshot) {
+    // The commit reads the identity memo under its hold; this lookup runs on
+    // a worker while the user fills the form, so the committed capture
+    // anchors the account its own token proved. A snapshot whose anchor
+    // already names the account (a probe that proved it, or a carried
+    // failure) needs no warm.
+    if snapshot.anchor == crate::actions::AnchorAction::Unproven {
+        spawn_snapshot_lookup(&snapshot);
+    }
     let mint_stashed = app.config_draft.as_ref().is_some_and(|d| {
         d.editing_name.is_none() && matches!(d.captured_login, Some(DraftLogin::Mint(_)))
     });
@@ -22178,6 +22311,13 @@ fn begin_capture(app: &mut App, from_divergence: Option<String>, seen: Option<u6
 
 /// The name prompt a capture of `snapshot` saves under.
 fn open_capture_name(app: &mut App, snapshot: CaptureSnapshot, from_divergence: Option<String>) {
+    // The commit reads the identity memo under its hold; this lookup runs
+    // while the user types the name. A snapshot whose anchor already names the
+    // account (a probe that proved it, or a carried failure) needs no warm —
+    // the same gate `stash_captured_login` applies.
+    if snapshot.anchor == crate::actions::AnchorAction::Unproven {
+        spawn_snapshot_lookup(&snapshot);
+    }
     app.open_modal(Modal::CaptureName(CaptureNameForm {
         snapshot: Box::new(snapshot),
         input: InputState::new(""),
@@ -30030,11 +30170,22 @@ fn commit_new_account(app: &mut App) {
     // flipped the form to API mode (login row hidden), so the mint is dropped.
     // The live-login stash commits in BOTH modes — a live setup can be an
     // endpoint — and the snapshot's own endpoint wins over anything typed.
+    // Proved from the identity memo the capture-row workers filled (no
+    // request on the UI thread): a hit anchors the created profile, and a
+    // miss stays silent — the anchor worker looks the created login up after
+    // the hold and the drain says so only when that lookup fails.
     let captured = match d.captured_login.clone() {
-        live @ Some(DraftLogin::LiveLogin(_)) => live,
+        Some(DraftLogin::LiveLogin(snapshot)) => Some(DraftLogin::LiveLogin(Box::new(
+            crate::actions::prove_snapshot_account_memoized(*snapshot),
+        ))),
         mint @ Some(DraftLogin::Mint(_)) if base_url.is_none() => mint,
         _ => None,
     };
+    let unproven = matches!(
+        &captured,
+        Some(DraftLogin::LiveLogin(snapshot))
+            if snapshot.anchor == crate::actions::AnchorAction::Unproven
+    );
     let mint_discarded =
         base_url.is_some() && matches!(d.captured_login, Some(DraftLogin::Mint(_)));
     let endpoint_overridden =
@@ -30121,26 +30272,46 @@ fn commit_new_account(app: &mut App) {
     } else {
         None
     };
-    let result = {
+    let lookup_failed = match &captured {
+        Some(DraftLogin::Mint(login)) => login.account.as_ref().err().cloned(),
+        Some(DraftLogin::LiveLogin(snapshot)) => snapshot.anchor.lookup_failure().cloned(),
+        Some(DraftLogin::CodexMint(_) | DraftLogin::CodexCapture) | None => None,
+    };
+    let mut install = crate::actions::InstallStatus::default();
+    let result: anyhow::Result<()> = {
         let mut cfg = app.config();
         match captured {
             // Both stashes parked the login's uuid until this moment fixed the
             // name; the commit functions anchor it on the create.
             Some(DraftLogin::LiveLogin(snapshot)) => {
-                capture_into_profile(&mut cfg, name.clone(), models, effort, *snapshot)
+                crate::actions::capture_into_profile_reporting(
+                    &mut cfg,
+                    name.clone(),
+                    models,
+                    effort,
+                    *snapshot,
+                )
+                .map_err(|failed| {
+                    install = failed.install;
+                    failed.error
+                })
             }
             // The draft parked the login's uuid until this moment fixed the
             // name; `create_profile_from_login` anchors it and seeds the probe's
             // plan on the commit.
-            Some(DraftLogin::Mint(login)) => create_profile_from_login(
+            Some(DraftLogin::Mint(login)) => crate::actions::create_profile_from_login_reporting(
                 &mut cfg,
                 name.clone(),
                 models,
                 effort,
                 login.credentials,
-                login.account_uuid,
+                login.account.as_ref().ok(),
                 login.plan,
-            ),
+            )
+            .map_err(|failed| {
+                install = failed.install;
+                failed.error
+            }),
             // Unreachable: the `captured` filter above maps a codex stash to
             // `None` — this claude-only path never consumes one.
             Some(DraftLogin::CodexMint(_) | DraftLogin::CodexCapture) => {
@@ -30174,6 +30345,12 @@ fn commit_new_account(app: &mut App) {
             }
             finish_created_profile(app, &name);
             app.toast(ToastKind::Success, format!("created '{name}'"));
+            if let Some(failed) = &lookup_failed {
+                toast_lookup_failed(app, &name, failed);
+            }
+            if unproven {
+                spawn_install_anchor(app, &ProfileName::from(name.as_str()));
+            }
             // A require-flow mint runs the require (or marks the card waiting
             // for the restart) only once the profile landed — a failed create
             // rolls the token back, so requiring before it could leave the
@@ -30192,16 +30369,19 @@ fn commit_new_account(app: &mut App) {
             // failure after it (the first account's live settings write) closes
             // onto the created profile, else `create failed` leaves the pane
             // editing a profile that already exists.
-            let landed = app
-                .config()
-                .find(&crate::profile::ProfileName::from(name.as_str()))
-                .is_some();
-            if landed {
+            let profile = crate::profile::ProfileName::from(name.as_str());
+            // The create's own store write is the landed event: a refusal over a
+            // peer's profile of this name carries no install, even when that
+            // peer's store sits on disk under the name.
+            let landed = install.account.is_some();
+            let in_memory = app.config().find(&profile).is_some();
+            if landed && in_memory {
                 finish_created_profile(app, &name);
                 app.toast(
                     ToastKind::Danger,
                     format!("create failed\n{}", escape_control(&error_toast_detail(&e))),
                 );
+                land_failed_install(app, &profile, unproven, lookup_failed.as_ref());
                 return;
             }
             let Some((mint, _token)) = minted else {
@@ -30211,6 +30391,9 @@ fn commit_new_account(app: &mut App) {
                         ToastKind::Danger,
                         format!("create failed\n{}", escape_control(&error_toast_detail(&e))),
                     ),
+                }
+                if landed {
+                    land_failed_install(app, &profile, unproven, lookup_failed.as_ref());
                 }
                 return;
             };
@@ -30236,6 +30419,9 @@ fn commit_new_account(app: &mut App) {
                         ),
                     );
                 }
+            }
+            if landed {
+                land_failed_install(app, &profile, unproven, lookup_failed.as_ref());
             }
         }
     }
@@ -31407,7 +31593,10 @@ fn handle_name_prompt_key(app: &mut App, key: KeyEvent) {
                             &mut cfg,
                             &name,
                             naming.login.clone(),
-                            naming.account.clone(),
+                            naming
+                                .found
+                                .as_ref()
+                                .and_then(|found| found.as_ref().ok().cloned()),
                         )
                     };
                     if let Err(e) = result {
@@ -31424,6 +31613,13 @@ fn handle_name_prompt_key(app: &mut App, key: KeyEvent) {
                     app.apply_forgets();
                     app.refresh_unsaved_live_login();
                     app.toast(ToastKind::Success, format!("captured '{name}'"));
+                    // Only a carried failure says so — the save worker's own
+                    // lookup ran and failed. A memo miss that outran its
+                    // lookup (never possible here: the worker looks up before
+                    // it answers) would stay silent, the CLI twin's shape.
+                    if let Some(Err(failed)) = &naming.found {
+                        toast_lookup_failed(app, name.trim(), failed);
+                    }
                     // The login is saved: settle again before the held write.
                     spawn_bare_item_settle(app, write, false);
                 }
@@ -33330,6 +33526,15 @@ fn run_capture_overwrite(
     {
         return;
     }
+    // The commit runs on the UI thread, so the account is proved from the
+    // identity memo the prompt-open worker filled: a hit anchors the
+    // overwritten login, and a miss stays silent — the anchor worker looks
+    // the installed login up after the hold. `Kept`, `Proven` and
+    // `LookupFailed` pass through unchanged, so a login worker's carried
+    // result (a re-login, a `save into` an owner) keeps its copy and spawns
+    // nothing.
+    let snapshot = Box::new(crate::actions::prove_snapshot_account_memoized(*snapshot));
+    let unproven = snapshot.anchor == crate::actions::AnchorAction::Unproven;
     // The overwrite relinks the live slot when the profile is or
     // becomes the active one, a divergence's capture always (it
     // deactivates the prior one first). Settled before that detach,
@@ -33382,6 +33587,12 @@ fn run_capture_overwrite(
     // confirm stood open. A divergence capture's detach and active
     // clear wait until that refusal passed, and only a confirmed
     // overwrite reaches them (a cancel pops without calling this).
+    // A login worker's failed lookup rides the snapshot's anchor; a memo
+    // miss proves nothing and stays silent (the memoized proof above).
+    let lookup_failed = snapshot.anchor.lookup_failure().cloned();
+    // Whether the overwrite's store write landed, recorded there so the Err
+    // arm can tell a landed install from a refusal that wrote nothing.
+    let mut store_moved: Option<bool> = None;
     let result = {
         let mut cfg = app.config();
         match &from_divergence {
@@ -33392,7 +33603,12 @@ fn run_capture_overwrite(
                 |cfg, snapshot| {
                     refuse_disabled_on_disk(&name)?;
                     crate::actions::overwrite_captured_profile_held(
-                        cfg, &name, &account, snapshot, true,
+                        cfg,
+                        &name,
+                        &account,
+                        snapshot,
+                        true,
+                        &mut store_moved,
                     )
                 },
             )
@@ -33406,7 +33622,12 @@ fn run_capture_overwrite(
                 })
             }),
             None => crate::actions::overwrite_captured_profile_with(
-                &mut cfg, &name, &account, *snapshot, false,
+                &mut cfg,
+                &name,
+                &account,
+                *snapshot,
+                false,
+                &mut store_moved,
             )
             .map(Ok),
         }
@@ -33428,19 +33649,33 @@ fn run_capture_overwrite(
                 app.refresh_unsaved_live_login();
             }
             app.toast(ToastKind::Success, copy.success(&name));
+            if let Some(failed) = &lookup_failed {
+                toast_lookup_failed(app, &name, failed);
+            }
+            if unproven {
+                spawn_install_anchor(app, &name);
+            }
             resume_after_unsaved_login_save(app, from_divergence.as_deref());
         }
-        Err(e) => match chain_held_skipped(copy.verb(), &e) {
-            Some(skipped) => app.toast(ToastKind::Warning, skipped),
-            None => app.toast(
-                ToastKind::Danger,
-                format!(
-                    "{} failed\n{}",
-                    copy.verb(),
-                    escape_control(&error_toast_detail(&e))
+        Err(e) => {
+            match chain_held_skipped(copy.verb(), &e) {
+                Some(skipped) => app.toast(ToastKind::Warning, skipped),
+                None => app.toast(
+                    ToastKind::Danger,
+                    format!(
+                        "{} failed\n{}",
+                        copy.verb(),
+                        escape_control(&error_toast_detail(&e))
+                    ),
                 ),
-            ),
-        },
+            }
+            // The overwrite's store write may have landed before the later
+            // step errored: say its failed lookup and spawn its worker as the
+            // clean path does, after the outcome toast.
+            if store_moved.is_some() {
+                land_failed_install(app, &name, unproven, lookup_failed.as_ref());
+            }
+        }
     }
 }
 
@@ -33535,6 +33770,13 @@ fn run_confirm_action(app: &mut App, action: ConfirmAction) {
             if refuse_disabled_target(app, &ProfileName::from(name.as_str()), "save") {
                 return;
             }
+            // Proved from the identity memo the confirm-open lookup filled (no
+            // request on the UI thread): a hit anchors the target through the
+            // overwrite. A miss proves nothing and the commit stays silent —
+            // the anchor worker looks the installed login up after the hold.
+            let snapshot = crate::actions::prove_snapshot_account_memoized(*snapshot);
+            let unproven = snapshot.anchor == crate::actions::AnchorAction::Unproven;
+            let lookup_failed = snapshot.anchor.lookup_failure().cloned();
             // `name` is never the active profile (the picker lists only others),
             // so `overwrite_captured_profile` just rewrites its stored creds and
             // skips its own guarded relink. Then force the live link onto it and
@@ -33543,7 +33785,7 @@ fn run_confirm_action(app: &mut App, action: ConfirmAction) {
             let Some(_placed) = bare_item_gate(
                 app,
                 BareItemWrite::AdoptDivergence {
-                    snapshot: snapshot.clone(),
+                    snapshot: Box::new(snapshot.clone()),
                     name: name.clone(),
                     account: account.clone(),
                     from: from.clone(),
@@ -33555,6 +33797,10 @@ fn run_confirm_action(app: &mut App, action: ConfirmAction) {
             #[cfg(test)]
             run_before_adopt_hold_hook();
             let name = ProfileName::from(name);
+            // Whether the overwrite's store write landed, recorded there so the
+            // failed-save anchor arm below can tell a landed install from a
+            // refusal that wrote nothing.
+            let mut store_moved: Option<bool> = None;
             // The store, the activation and the relink share one hold with the
             // check that the divergence the prompt showed still stands.
             let result = {
@@ -33562,7 +33808,7 @@ fn run_confirm_action(app: &mut App, action: ConfirmAction) {
                 while_divergence_stands(
                     &mut cfg,
                     &ProfileName::from(from.as_str()),
-                    *snapshot,
+                    snapshot,
                     |cfg, snapshot| {
                         refuse_disabled_on_disk(&name)?;
                         // Captured before the activation replaces the marker,
@@ -33575,7 +33821,12 @@ fn run_confirm_action(app: &mut App, action: ConfirmAction) {
                         // account it names active.
                         let keys = crate::actions::outgoing_env_keys_now(cfg)?;
                         let plan_read_due = crate::actions::overwrite_captured_profile_held(
-                            cfg, &name, &account, snapshot, false,
+                            cfg,
+                            &name,
+                            &account,
+                            snapshot,
+                            false,
+                            &mut store_moved,
                         )??;
                         // This arm activates OUTSIDE `overwrite_captured_profile`,
                         // so the settings write its own activate arms make has
@@ -33624,12 +33875,31 @@ fn run_confirm_action(app: &mut App, action: ConfirmAction) {
                         ToastKind::Success,
                         format!("saved the login into '{name}', now active"),
                     );
+                    if let Some(failed) = &lookup_failed {
+                        toast_lookup_failed(app, name.as_ref(), failed);
+                    }
+                    if unproven {
+                        spawn_install_anchor(app, &name);
+                    }
                     resume_after_unsaved_login_save(app, Some(from.as_str()));
                 }
-                Err(e) => app.toast(
-                    ToastKind::Danger,
-                    format!("save failed\n{}", escape_control(&error_toast_detail(&e))),
-                ),
+                Err(e) => {
+                    // The overwrite, or the activation/relink/settings write
+                    // that follows it in the hold, may have landed before the
+                    // error: the store then holds the adopted login, and the
+                    // anchor worker is owed like on the clean path. The spawn
+                    // asks whether THIS save's overwrite landed its store write
+                    // (recorded inside the hold): a refusal that wrote nothing,
+                    // or a failure before the overwrite, owes no lookup
+                    // whatever the target's earlier state.
+                    if unproven && store_moved.is_some() {
+                        spawn_install_anchor(app, &name);
+                    }
+                    app.toast(
+                        ToastKind::Danger,
+                        format!("save failed\n{}", escape_control(&error_toast_detail(&e))),
+                    );
+                }
             }
         }
         ConfirmAction::Switch(name) => {
@@ -34081,6 +34351,9 @@ fn handle_divergence_key(app: &mut App, key: KeyEvent) {
                     let Some(account) = claim_or_toast(app, &owner, "save failed") else {
                         return;
                     };
+                    // The confirm's commit reads the identity memo under its
+                    // hold; this lookup runs while the confirm waits.
+                    spawn_snapshot_lookup(&snapshot);
                     app.open_modal(Modal::Confirm(ConfirmState {
                         message: format!("switch to '{owner}'? the live login is its account."),
                         detail: Some(format!(
@@ -34154,6 +34427,9 @@ fn run_divergence_answer(
             // The capture and the relink share one hold with the check that
             // disk still names the modal's account active and the live login
             // is still the one the modal read.
+            // The sink's post-install facts: an error after the capture still
+            // owes the install its lookup worker.
+            let mut installed = crate::actions::InstallStatus::default();
             let outcome = {
                 let mut cfg = app.config();
                 crate::actions::while_disk_names_active(&mut cfg, &name, |cfg| {
@@ -34163,20 +34439,19 @@ fn run_divergence_answer(
                     // A login another account already stores is saved: the
                     // answer captures nothing and only relinks `active`.
                     let owner = crate::claude::live_login_owner_elsewhere(&name);
-                    let oauth_moved = if owner.is_some() {
-                        false
+                    let captured = if owner.is_some() {
+                        None
                     } else {
                         crate::actions::refuse_capture_into_unclassifiable(&name)?;
-                        crate::actions::force_capture_live_login(cfg)?
+                        Some(crate::actions::force_capture_live_login(
+                            cfg,
+                            &mut installed,
+                        )?)
                     };
-                    Ok(Ok((
-                        oauth_moved,
-                        owner,
-                        force_link_profile_credentials(&name),
-                    )))
+                    Ok(Ok((captured, owner, force_link_profile_credentials(&name))))
                 })
             };
-            let (oauth_moved, saved_in, relinked) = match outcome {
+            let (captured, saved_in, relinked) = match outcome {
                 Ok(Some(Ok(Ok(captured)))) => captured,
                 Ok(None) => {
                     app.toast(
@@ -34194,6 +34469,13 @@ fn run_divergence_answer(
                     return;
                 }
                 Ok(Some(Err(e))) | Err(e) => {
+                    // The capture may have landed before the later step
+                    // errored: anchor the login it installed as the clean path
+                    // does.
+                    if let Some(account) = installed.account.as_ref().filter(|_| installed.unproven)
+                    {
+                        spawn_install_anchor(app, account);
+                    }
                     match chain_held_skipped("overwrite", &e) {
                         Some(skipped) => app.toast(ToastKind::Warning, skipped),
                         None => app.toast(
@@ -34207,6 +34489,10 @@ fn run_divergence_answer(
                     return;
                 }
             };
+            let (oauth_moved, unproven) = match &captured {
+                Some(outcome) => (outcome.oauth_changed, outcome.unproven),
+                None => (false, false),
+            };
             if oauth_moved {
                 // A force snapshot removes the anchor, so an anchored profile
                 // forgets once and its `/profile` clock expires; only an
@@ -34218,6 +34504,11 @@ fn run_divergence_answer(
                     ToastKind::Danger,
                     format!("relink failed\n{}", escape_control(&error_toast_detail(&e))),
                 );
+                // The capture landed before the relink failed: anchor the login
+                // it installed, as the clean path does.
+                if let Some(account) = installed.account.as_ref().filter(|_| installed.unproven) {
+                    spawn_install_anchor(app, account);
+                }
                 return;
             }
             // Resolved: the banner must not paint until the next poll
@@ -34250,6 +34541,14 @@ fn run_divergence_answer(
                 ToastKind::Success,
                 format!("saved live credentials into '{active}'"),
             );
+            // An unproven install prints nothing at the commit: the sink
+            // states no failure, and the anchor worker looks the installed
+            // login up after the hold — this route's modal-open worker may
+            // not have run at all (the default Overwrite arms), so the worker
+            // is the install's own lookup.
+            if unproven {
+                spawn_install_anchor(app, &name);
+            }
         }
         DivergenceChoice::NewProfile => open_divergence_target_picker(app, active, seen),
         DivergenceChoice::Discard => {
@@ -34547,6 +34846,9 @@ fn handle_divergence_target_key(app: &mut App, key: KeyEvent) {
             let Some(account) = claim_or_toast(app, &target, "save failed") else {
                 return;
             };
+            // The confirm's commit reads the identity memo under its hold;
+            // this lookup runs while the confirm waits.
+            spawn_snapshot_lookup(&snapshot);
             // Names no surviving endpoint, unlike the browser-login confirm:
             // this snapshot is a LIVE read (`capture_snapshot` reads the live
             // settings' endpoint), so what it carries describes the OUTGOING
@@ -34740,6 +35042,13 @@ fn commit_capture_name(
     snapshot: Box<CaptureSnapshot>,
     from_divergence: Option<String>,
 ) {
+    // Proved from the identity memo the prompt-open lookup filled (no request
+    // on the UI thread): a hit anchors the new profile through the commit. A
+    // miss proves nothing and the commit stays silent — the anchor worker
+    // looks the created login up after the hold.
+    let snapshot = crate::actions::prove_snapshot_account_memoized(*snapshot);
+    let unproven = snapshot.anchor == crate::actions::AnchorAction::Unproven;
+    let lookup_failed = snapshot.anchor.lookup_failure().cloned();
     // The new profile becomes the active one, linking the live slot over the
     // bare item, when none is active or a divergence deactivates the prior
     // one. Settled before that detach, so a held capture has changed nothing.
@@ -34749,7 +35058,7 @@ fn commit_capture_name(
             app,
             BareItemWrite::CaptureName {
                 name: name.clone(),
-                snapshot: snapshot.clone(),
+                snapshot: Box::new(snapshot.clone()),
                 from_divergence: from_divergence.clone(),
             },
             false,
@@ -34765,7 +35074,11 @@ fn commit_capture_name(
     // and links the new one. On Esc this never runs. One hold, the name
     // check first: a name taken meanwhile refuses with nothing detached; a
     // divergence that no longer stands captures and detaches nothing.
-    let capture = |cfg: &mut AppConfig, snapshot: CaptureSnapshot, detach: bool| {
+    let mut installed = crate::actions::InstallStatus::default();
+    let capture = |cfg: &mut AppConfig,
+                   snapshot: CaptureSnapshot,
+                   detach: bool,
+                   installed: &mut crate::actions::InstallStatus| {
         with_state_lock(|held| {
             // The create's settings-build refusals, the torn-record one
             // included, before the detach: a refused capture leaves the active
@@ -34793,7 +35106,17 @@ fn commit_capture_name(
                     cfg.state = saved;
                 }
             }
-            capture_into_profile(cfg, name.clone(), Default::default(), None, snapshot)
+            crate::actions::capture_into_profile_reporting(
+                cfg,
+                name.clone(),
+                ModelSettings::default(),
+                None,
+                snapshot,
+            )
+            .map_err(|failed| {
+                *installed = failed.install;
+                failed.error
+            })
         })
     };
     let result = {
@@ -34802,10 +35125,10 @@ fn commit_capture_name(
             Some(from) => while_divergence_stands(
                 &mut cfg,
                 &ProfileName::from(from.as_str()),
-                *snapshot,
-                |cfg, snapshot| capture(cfg, snapshot, true),
+                snapshot,
+                |cfg, snapshot| capture(cfg, snapshot, true, &mut installed),
             ),
-            None => capture(&mut cfg, *snapshot, false).map(Ok),
+            None => capture(&mut cfg, snapshot, false, &mut installed).map(Ok),
         }
     };
     match result {
@@ -34818,18 +35141,33 @@ fn commit_capture_name(
             app.apply_forgets();
             app.refresh_unsaved_live_login();
             app.toast(ToastKind::Success, format!("captured '{name}'"));
+            if let Some(failed) = &lookup_failed {
+                toast_lookup_failed(app, &name, failed);
+            }
+            if unproven {
+                spawn_install_anchor(app, &ProfileName::from(name.as_str()));
+            }
             resume_after_unsaved_login_save(app, from_divergence.as_deref());
         }
-        Err(e) => match chain_held_skipped("capture", &e) {
-            Some(skipped) => app.toast(ToastKind::Warning, skipped),
-            None => app.toast(
-                ToastKind::Danger,
-                format!(
-                    "capture failed\n{}",
-                    escape_control(&error_toast_detail(&e))
+        Err(e) => {
+            match chain_held_skipped("capture", &e) {
+                Some(skipped) => app.toast(ToastKind::Warning, skipped),
+                None => app.toast(
+                    ToastKind::Danger,
+                    format!(
+                        "capture failed\n{}",
+                        escape_control(&error_toast_detail(&e))
+                    ),
                 ),
-            ),
-        },
+            }
+            // A create that landed before its later step failed still owes its
+            // login the copy and the worker the clean path would have seen,
+            // after the outcome toast.
+            if installed.account.is_some() {
+                let profile = ProfileName::from(name.as_str());
+                land_failed_install(app, &profile, unproven, lookup_failed.as_ref());
+            }
+        }
     }
 }
 
@@ -35238,6 +35576,164 @@ fn apply_login(app: &mut App, session: LoginSession, outcome: crate::oauth_login
     apply_login_snapshot(app, session.name, account, snapshot);
 }
 
+/// Say so in the TUI that the login just installed into `name` is unanchored:
+/// the log line, then the warning toast. A disabled account is never polled,
+/// so its toast's second line names the enable instead of the next usage check.
+fn toast_lookup_failed(app: &mut App, name: &str, failed: &crate::usage::AccountLookupFailed) {
+    let disabled =
+        crate::profile::read_profile(&ProfileName::from(name)).is_ok_and(|p| p.is_disabled());
+    failed.log(name);
+    app.toast(
+        ToastKind::Warning,
+        crate::format::account_lookup_failed_toast(name, disabled),
+    );
+}
+
+/// The copy and the worker a commit that LANDED still owes a login whose
+/// lookup failed or that installed unproven: said exactly as the clean path
+/// says them, once a later step's error refused the commit.
+fn land_failed_install(
+    app: &mut App,
+    name: &ProfileName,
+    unproven: bool,
+    failed: Option<&crate::usage::AccountLookupFailed>,
+) {
+    if let Some(failed) = failed {
+        toast_lookup_failed(app, name.as_str(), failed);
+    }
+    if unproven {
+        spawn_install_anchor(app, name);
+    }
+}
+
+/// Fill the identity memo for `snapshot`'s OAuth login on a worker (no HTTP
+/// on the UI thread): the commit that installs the login reads the memo under
+/// its hold, so a prompt the user parks on gives the lookup time to land. A
+/// lookup still running at commit time misses the memo and the commit stays
+/// silent: the worker only warms the memo, and the commit's anchor worker
+/// ([`spawn_install_anchor`]) looks the installed login up after the hold.
+fn spawn_snapshot_lookup(snapshot: &crate::actions::CaptureSnapshot) {
+    let Some(credentials) = snapshot.credentials.clone() else {
+        return;
+    };
+    spawn_worker(move || {
+        drop(crate::actions::lookup_login_account(&credentials));
+    });
+}
+
+/// [`spawn_snapshot_lookup`] for the live login the divergence prompt reads.
+fn spawn_live_login_lookup() {
+    spawn_worker(|| {
+        drop(crate::actions::prove_live_login());
+    });
+}
+
+/// Anchor an install whose commit outran its lookup: spawned after every
+/// commit that installed an OAuth login with no proof for it (a memo miss),
+/// so the profile ends anchored even when the commit could not wait for the
+/// lookup. The worker reads the profile's STORED login (never the snapshot
+/// the commit held) and looks it up — the warmed identity memo answers with
+/// no request, so a prompt-open warmer usually lands first and this costs
+/// nothing; a real request runs here, off the UI thread. A uuid the lookup
+/// proved anchors the profile only while the store still holds the token the
+/// lookup sent (the `/profile` ride-along's own guard, so a re-login or a
+/// concurrent rotation between the read and the hold anchors nothing); a
+/// failed lookup writes its log line HERE and then reaches
+/// [`drain_install_anchor`], which shows the lookup-failure toast once it
+/// lands, and says nothing once the store no longer holds the login the
+/// lookup judged — the log and the toast are owed whatever a modal or the
+/// exit does, and the commit itself stayed silent (a lookup that never ran
+/// reports nothing). No HTTP runs on the UI thread or under any state-flock
+/// hold: the request fires before the flock is taken.
+fn spawn_install_anchor(app: &mut App, name: &ProfileName) {
+    let name = name.clone();
+    let tx = app.install_anchor_tx.clone();
+    // Test seam: a capture installed on the spawning thread is handed to the
+    // worker, so a test can read the line this thread raises. Production
+    // installs nothing.
+    #[cfg(test)]
+    let capture = crate::logline::thread_capture();
+    spawn_worker(move || {
+        #[cfg(test)]
+        let _capture = capture.map(|capture| capture.capture_here());
+        let Some(credentials) = crate::profile::stored_credentials(&name) else {
+            return;
+        };
+        let token = credentials
+            .claude_ai_oauth
+            .as_ref()
+            .map_or_default(|oauth| oauth.access_token.clone());
+        // Test seam: lets a race test move the store between this read and
+        // the lookup, so the token-match guard under the hold is what it
+        // proves rather than a sleep.
+        #[cfg(test)]
+        crate::testutil::install_anchor_seam::run();
+        let Some(found) = crate::actions::lookup_login_account(&credentials) else {
+            return;
+        };
+        match found {
+            Ok(uuid) => {
+                // A state-flock failure is logged, never swallowed: the
+                // install stays unanchored and the next usage check's
+                // ride-along retries, but the operator's log says why.
+                if let Err(e) = with_state_lock(|held| {
+                    if !crate::profile::stored_token_matches(&name, &token) {
+                        return Ok(());
+                    }
+                    crate::usage::reconcile_identity_anchor_to_held(&name, &uuid, held);
+                    Ok::<(), anyhow::Error>(())
+                }) {
+                    crate::logline::logline!(
+                        "clauth: {name}: identity anchor reconcile failed: {e:#}"
+                    );
+                }
+            }
+            Err(failed) => {
+                // The failure is about the login the worker read: once the
+                // store holds another token (a rotation, a re-login), it says
+                // nothing — a toast about a login the profile no longer holds
+                // would be false.
+                if crate::profile::stored_token_matches(&name, &token) {
+                    failed.log(name.as_ref());
+                    drop(tx.send(name));
+                }
+            }
+        }
+    });
+}
+
+/// Land the anchor worker's failed lookups ([`spawn_install_anchor`]): the
+/// worker wrote the log line on its own thread, so the lookup-failure warning
+/// toast is all that is owed here — a beat after the commit's own success
+/// toast, and its second line names the enable when the account is disabled.
+/// The same drain shape as [`drain_capture_probe`]: waits while a blocking
+/// modal is open, joins the workers under test, and drops answers once the
+/// exit wait is up.
+pub(crate) fn drain_install_anchor(app: &mut App) {
+    if blocking_modal_open(app) && !app.exit_wait {
+        return;
+    }
+    #[cfg(test)]
+    if join_test_workers_within(std::time::Duration::from_secs(60)).is_err() {
+        return;
+    }
+    loop {
+        if blocking_modal_open(app) && !app.exit_wait {
+            return;
+        }
+        let Ok(name) = app.install_anchor_rx.try_recv() else {
+            return;
+        };
+        if !app.exit_wait {
+            let disabled = crate::profile::read_profile(&name).is_ok_and(|p| p.is_disabled());
+            app.toast(
+                ToastKind::Warning,
+                crate::format::account_lookup_failed_toast(name.as_ref(), disabled),
+            );
+        }
+    }
+}
+
 /// Overwrite profile `name` with a finished login's `snapshot`, no confirm,
 /// while `name` still holds `account`.
 fn apply_login_snapshot(
@@ -35268,14 +35764,23 @@ fn apply_login_snapshot(
     } else {
         None
     };
+    let lookup_failed = snapshot.anchor.lookup_failure().cloned();
+    let unproven = snapshot.anchor == crate::actions::AnchorAction::Unproven;
+    let mut store_moved = None;
     let result = {
         let mut cfg = app.config();
-        overwrite_captured_profile(
+        match crate::actions::overwrite_captured_profile_with(
             &mut cfg,
             &ProfileName::from(name.clone()),
             &account,
             snapshot,
-        )
+            false,
+            &mut store_moved,
+        ) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(refusal)) => Err(refusal),
+            Err(e) => Err(e),
+        }
     };
     match result {
         Ok(()) => {
@@ -35284,11 +35789,27 @@ fn apply_login_snapshot(
             app.refresh_unsaved_live_login();
             app.toast(ToastKind::Success, format!("logged in '{name}'"));
             app.cue_mascot(mascot::Cue::LoginGained);
+            if let Some(failed) = &lookup_failed {
+                toast_lookup_failed(app, &name, failed);
+            }
         }
-        Err(e) => app.toast(
-            ToastKind::Danger,
-            format!("login failed\n{}", escape_control(&error_toast_detail(&e))),
-        ),
+        Err(e) => {
+            app.toast(
+                ToastKind::Danger,
+                format!("login failed\n{}", escape_control(&error_toast_detail(&e))),
+            );
+            // The overwrite's store write may have landed before the later
+            // step errored: say its failed lookup as the clean path would,
+            // after the outcome toast.
+            if store_moved.is_some() {
+                land_failed_install(
+                    app,
+                    &ProfileName::from(name.clone()),
+                    unproven,
+                    lookup_failed.as_ref(),
+                );
+            }
+        }
     }
 }
 
@@ -35418,6 +35939,7 @@ pub(crate) fn on_tick(app: &mut App) {
     drain_capture_probe(app);
     drain_unsaved_login_probe(app);
     drop_ended_unsaved_login_resume(app);
+    drain_install_anchor(app);
 
     refresh_shunt_mark(app);
     if app.reload_if_state_changed() {
@@ -36878,8 +37400,14 @@ fn reconcile_decision(app: &mut App, active: &ProfileName) -> DivergenceVerdict 
         // poll over such an account takes no flock, and again in the adopt's
         // hold, which a record landing after this read cannot get past.
         let result = match crate::claude::proxy_claim_skipping_adopt(active) {
-            Some(claim) => Ok(Some(claim)),
+            Some(claim) => Ok((crate::claude::SnapshotOutcome::default(), Some(claim))),
             None => {
+                // The adopt's sink reads the identity memo under its hold; the
+                // poll adopts in the tick that detects the login, so no warmer
+                // can land before the commit — a warmer spawned here would
+                // always lose and double the `/profile` cost with the anchor
+                // worker. The commit stays silent and the anchor worker looks
+                // the adopted login up after the hold.
                 #[cfg(test)]
                 crate::testutil::switch_race_seam::run();
                 let mut cfg = app.config();
@@ -36887,7 +37415,7 @@ fn reconcile_decision(app: &mut App, active: &ProfileName) -> DivergenceVerdict 
             }
         };
         match result {
-            Ok(Some(claim)) => {
+            Ok((_outcome, Some(claim))) => {
                 app.divergence_pending = None;
                 if let Some(warning) = crate::claude::unsaved_proxy_login_warning(
                     active,
@@ -36897,7 +37425,7 @@ fn reconcile_decision(app: &mut App, active: &ProfileName) -> DivergenceVerdict 
                     app.toast(ToastKind::Warning, format!("login not saved\n{warning}"));
                 }
             }
-            Ok(None) => {
+            Ok((outcome, None)) => {
                 app.refresh_tokens();
                 // AUTH-1: an adopted first login is a fresh login — lift a
                 // standing auth_broken quarantine like the sibling fresh-login
@@ -36907,14 +37435,28 @@ fn reconcile_decision(app: &mut App, active: &ProfileName) -> DivergenceVerdict 
                 app.refresh_unsaved_live_login();
                 app.toast(ToastKind::Success, format!("saved login into '{active}'"));
                 app.cue_mascot(mascot::Cue::LoginGained);
+                if outcome.unproven {
+                    spawn_install_anchor(app, active);
+                }
             }
             Err(e) if crate::claude::is_bare_item_unread_refusal(&e) => {
                 refuse_unattended(app, active.as_str(), "adopt failed");
             }
-            Err(e) => app.toast(
-                ToastKind::Danger,
-                format!("adopt failed\n{}", escape_control(&error_toast_detail(&e))),
-            ),
+            Err(e) => {
+                // The adopt's sink may have captured the live login before the
+                // relink or its check failed: anchor it as the clean path does,
+                // in the account the hold installed into.
+                if let Some(account) = e.install.account.as_ref().filter(|_| e.install.unproven) {
+                    spawn_install_anchor(app, account);
+                }
+                app.toast(
+                    ToastKind::Danger,
+                    format!(
+                        "adopt failed\n{}",
+                        escape_control(&error_toast_detail(&e.error))
+                    ),
+                );
+            }
         }
         return DivergenceVerdict::Clean;
     }
@@ -37351,7 +37893,9 @@ impl Shutdown {
         }
         {
             let mut cfg = App::lock_config(&self.config);
-            log_refused_adoption(snapshot_active_credentials(&mut cfg));
+            log_refused_adoption(
+                snapshot_active_credentials(&mut cfg).map_err(|failed| failed.error),
+            );
         }
         let _ = detach_credentials_link();
     }

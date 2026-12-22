@@ -574,6 +574,41 @@ fn the_carry_saves_a_later_login_into_the_store() {
     assert_eq!(read_json(&store("b")), item);
 }
 
+/// A bare-item carry that copied the item's login into the owner's store
+/// spawns the copy-back anchor worker: the carried login has no other anchor
+/// site, so the worker looks it up after the hold and anchors while the store
+/// still holds it.
+#[test]
+fn a_bare_item_carry_anchors_the_login_it_copied() {
+    let home = HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-item"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    profile_holding("b", &pair("b-acc", "b-ref", 1000), None);
+    let item = pair("succ-acc", "succ-ref", 2000);
+    assert_eq!(carry("b", &item).expect("carry"), BareItemCarry::Saved);
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the carry's only request: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("b"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-item"),
+        "the copy-back anchor worker anchors the login the carry copied"
+    );
+}
+
 /// The item is whatever account's Claude Code last wrote it, so the keys
 /// beside its login (MCP logins, identity keys) may be another account's:
 /// the carry takes the login and keeps the store's own keys.

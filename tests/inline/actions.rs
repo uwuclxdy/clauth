@@ -1132,6 +1132,7 @@ impl OneShotStores {
             &self.third_party_streaks,
             &self.kick_blocks,
         )
+        .map_err(|failed| failed.error)
         .map(|taken| taken.map(|taken| taken.action))
     }
 }
@@ -3570,6 +3571,20 @@ fn inactive_config(profile: Profile) -> AppConfig {
 // seeding — no call site does, and none can forget to.
 
 /// Read the on-disk identity anchor for `name`.
+/// A `/profile` stub answering every account lookup the path under test makes
+/// with `uuid`, pointed at for as long as the pair lives.
+fn answer_account_lookups<'h>(
+    home: &'h HomeSandbox,
+    uuid: &str,
+) -> (
+    crate::testutil::EndpointSandbox<'h>,
+    std::thread::JoinHandle<Vec<String>>,
+) {
+    let body = format!(r#"{{"account":{{"uuid":"{uuid}"}}}}"#);
+    let (base, server) = crate::testutil::serve_endpoints(4, move |_, _| (200, body.clone()));
+    (crate::testutil::EndpointSandbox::new(home, &base), server)
+}
+
 fn anchor_of(name: &str) -> Option<String> {
     crate::profile_cache::load_profile_cache::<String>(
         &crate::profile::ProfileName::from(name),
@@ -3598,6 +3613,46 @@ fn login_snapshot(refresh: &str, account_uuid: Option<&str>) -> CaptureSnapshot 
             .unwrap_or(AnchorAction::Unproven),
         plan: None,
     }
+}
+
+/// A `LookupFailed` install over an anchored profile removes the displaced
+/// account's anchor: a failed lookup is no proof about the login it installed,
+/// so the old uuid must not keep vouching for it.
+#[test]
+fn a_failed_lookup_overwrite_removes_the_displaced_anchor() {
+    let _home = HomeSandbox::new();
+    let target = Profile::new("swap".to_string(), None, None);
+    save_profile(&target).expect("save target");
+    let mut config = inactive_config(target);
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    crate::usage::seed_login_anchor(
+        &crate::profile::ProfileName::from("swap"),
+        Some(&crate::profile::AccountId::from(
+            "uuid-old-account".to_string(),
+        )),
+    );
+
+    let mut snapshot = login_snapshot("new", None);
+    snapshot.anchor = AnchorAction::LookupFailed(crate::usage::AccountLookupFailed::untyped());
+
+    overwrite_captured_profile(
+        &mut config,
+        &crate::profile::ProfileName::from("swap"),
+        &crate::testutil::profile_id("swap"),
+        snapshot,
+    )
+    .expect("overwrite in place");
+
+    assert_eq!(
+        store_refresh("swap").as_deref(),
+        Some("new"),
+        "precondition: the overwrite installed the login"
+    );
+    assert_eq!(
+        anchor_of("swap"),
+        None,
+        "a failed lookup's install carries no proof, so the displaced anchor goes"
+    );
 }
 
 #[test]
@@ -3834,11 +3889,14 @@ fn first_create_from_login_over_a_foreign_live_login_refuses_and_rolls_back() {
 /// clauth's own link.
 #[test]
 fn capture_current_login_saves_a_foreign_live_login_as_the_first_account() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
     let live = foreign_plain_live_login();
     let mut config = empty_config();
+    let _lookups = answer_account_lookups(&home, "uuid-work");
 
-    let became_active = capture_current_login(&mut config, "work", false).expect("capture");
+    let became_active = capture_current_login(&mut config, "work", false)
+        .expect("capture")
+        .active;
 
     assert!(became_active, "the first profile auto-activates");
     assert_eq!(config.state.active_profile.as_deref(), Some("work"));
@@ -3851,6 +3909,60 @@ fn capture_current_login_saves_a_foreign_live_login_as_the_first_account() {
         crate::claude::classify_credentials_link(&ProfileName::from("work")).expect("classify"),
         crate::claude::LinkState::LinkedTo,
         "the account the login was saved under owns the live slot"
+    );
+}
+
+/// A capture proves the account it saved through one `/profile` call on
+/// the captured login, so the profile is anchored before `capture` returns.
+/// The anchor is what names the owner once a bare `claude` refreshes that
+/// login elsewhere: the refresh kills the stored access token, so the settle
+/// can no longer look the profile's account up through it.
+#[test]
+fn a_capture_anchors_its_account_before_it_returns() {
+    let home = HomeSandbox::new();
+    foreign_plain_live_login();
+    let mut config = empty_config();
+    let (base, _server) = crate::testutil::serve_endpoints(3, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-work"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    capture_current_login(&mut config, "work", false).expect("capture");
+
+    assert_eq!(
+        anchor_of("work").as_deref(),
+        Some("uuid-work"),
+        "the capture anchored the account its own login proved"
+    );
+
+    // Claude Code refreshed the saved login outside clauth: only the item's
+    // new access token answers `/profile`, the stored one is dead.
+    let item = serde_json::json!({
+        "claudeAiOauth": {
+            "accessToken": "refreshed-access",
+            "refreshToken": "refreshed-refresh",
+            "expiresAt": 4_000_000_000_000_i64,
+        }
+    });
+    let settled = crate::claude::settle_bare_item_before_write(
+        &item,
+        crate::claude::BareItemWriter::Switch,
+        |access| {
+            if access == "refreshed-access" {
+                Ok(crate::profile::AccountId::from("uuid-work".to_string()))
+            } else {
+                Err(anyhow::anyhow!("401: the stored access token is dead"))
+            }
+        },
+    )
+    .expect("settle");
+    let crate::claude::BareItemSettle::Settled(settled) = settled else {
+        panic!("the refreshed login must place into its owner, got {settled:?}");
+    };
+    assert_eq!(
+        settled.saved_into,
+        Some(ProfileName::from("work")),
+        "the refreshed login is saved into the profile the capture anchored"
     );
 }
 
@@ -3900,7 +4012,8 @@ fn capture_current_login_refuses_an_existing_name_pointing_at_login() {
 /// is refused by the ownership gate, not captured.
 #[test]
 fn capture_beside_an_active_account_leaves_the_active_alone() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _lookups = answer_account_lookups(&home, "uuid-work");
     // A live re-login no profile owns yet: the CC-side `/login` the active
     // account must not consume just because another capture happened.
     let live = crate::profile::claude_dir()
@@ -3939,7 +4052,9 @@ fn capture_beside_an_active_account_leaves_the_active_alone() {
     config.state.active_profile = Some(ProfileName::from("first"));
     crate::profile::save_app_state(&config.state).expect("persist state");
 
-    let became_active = capture_current_login(&mut config, "work", false).expect("capture");
+    let became_active = capture_current_login(&mut config, "work", false)
+        .expect("capture")
+        .active;
 
     assert!(!became_active, "a later profile needs an explicit switch");
     assert_eq!(config.state.active_profile.as_deref(), Some("first"));
@@ -4263,7 +4378,9 @@ fn capture_into_the_active_owner_relinks_the_live_slot() {
     );
 
     assert!(
-        capture_current_login(&mut config, "b", false).expect("save into b"),
+        capture_current_login(&mut config, "b", false)
+            .expect("save into b")
+            .active,
         "b stays the active account"
     );
 
@@ -4388,9 +4505,10 @@ fn a_live_pair_not_newer_than_the_owners_is_not_offered_the_owner() {
         (None, Some(STORED_EXPIRES)),
         (Some(STORED_EXPIRES + 1_000), None),
     ] {
-        let _home = HomeSandbox::new();
+        let home = HomeSandbox::new();
         let (mut config, _live) =
             id_matched_login_with(Some("cc-own-refresh"), live_expires, stored_expires);
+        let _lookups = answer_account_lookups(&home, "uuid-c");
 
         assert_not_offered_to_the_owner(&mut config);
     }
@@ -4442,6 +4560,50 @@ fn a_live_login_profile_names_as_another_account_is_not_offered_the_owner() {
     assert!(
         paths.iter().any(|p| p.contains("profile")),
         "the account was asked for: {paths:?}"
+    );
+}
+
+/// A NEW-name capture of a login that looks like `b`'s but whose probe proves
+/// another account proceeds: the probe's proof outranks the heuristic match,
+/// so the looks-like refusal (and its `--new` escape) never fires and the
+/// login lands as the new profile, anchored to the account the probe proved.
+#[test]
+fn a_new_name_capture_whose_probe_proves_another_account_proceeds() {
+    let home = HomeSandbox::new();
+    // A LIVE pair (the offer fixtures below expire by design, which would
+    // refuse the lookup unsent): the probe must reach the stub.
+    let (mut config, _live) = id_matched_login_with(
+        Some("cc-own-refresh"),
+        Some(crate::usage::now_ms() as i64 + 60_000),
+        Some(STORED_EXPIRES),
+    );
+    let (base, server) = crate::testutil::serve_endpoints(3, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-z"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    crate::usage::reset_identity_memo();
+
+    let captured =
+        capture_current_login(&mut config, "fresh", false).expect("new-name capture proceeds");
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<crate::profile::AccountId>(
+            &ProfileName::from("fresh"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-z"),
+        "the capture anchors the account the probe proved"
+    );
+    assert!(
+        captured.lookup_failed.is_none(),
+        "the lookup proved the login, so nothing is owed"
+    );
+    drop(endpoints);
+    let paths = server.join().expect("stub");
+    assert_eq!(
+        paths.iter().filter(|p| p.contains("profile")).count(),
+        1,
+        "the inline probe is the only `/profile` call: {paths:?}"
     );
 }
 
@@ -5583,6 +5745,7 @@ fn deleting_an_account_a_dead_launchers_claude_still_runs_on_is_refused() {
         credit_leave: false,
         credit_leave_aware: false,
         current_member: None,
+        member_claude_account: None,
         last_swap_at: None,
         launch_store: None,
         boot_transport: None,
@@ -16649,7 +16812,8 @@ fn a_failed_capture_into_a_new_profile_names_the_save() {
 /// made while the prompts were open both survive it.
 #[test]
 fn the_prompts_new_profile_save_keeps_what_landed_during_the_prompts() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _lookups = answer_account_lookups(&home, "uuid-fresh");
     let work = Profile::new("work".to_string(), None, None);
     save_profile(&work).expect("save work");
     let mut stale = empty_config();
@@ -17360,8 +17524,9 @@ fn a_cover_landed_from_switched_off_comes_back_on_switch_away() {
     assert!(switch_profile_locked(&mut config, &a).is_ok());
     seed_user_endpoint();
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     edit_profile_env(&mut config, &b, |e| {
@@ -17530,8 +17695,9 @@ fn deleting_a_switched_off_coverer_gives_the_user_value_back() {
     .expect("edit active a");
     assert_eq!(live_endpoint().as_deref(), Some("mine"), "a covers");
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     let rotation = crate::actions::rotation_guard_for_mutation(&a).expect("rotation guard");
@@ -17624,8 +17790,9 @@ fn a_switch_from_off_keeps_a_user_key_no_account_ever_applied() {
     })
     .expect("edit inactive b");
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     assert!(switch_profile_locked(&mut config, &a).expect("switch to a"));
@@ -17820,8 +17987,9 @@ fn two_accounts_covering_one_key_in_turn_give_the_users_value_back() {
     assert!(switch_profile_locked(&mut config, &a).is_ok());
     seed_user_endpoint();
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     for (name, value) in [(&a, "a-value"), (&b, "b-value")] {
@@ -18001,8 +18169,9 @@ fn an_unrelated_unreadable_account_never_takes_the_users_key_from_off() {
     })
     .expect("edit inactive b");
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     std::fs::write(
@@ -18053,8 +18222,9 @@ fn a_switch_from_off_onto_an_account_holding_the_users_value_keeps_it() {
     })
     .expect("edit inactive b");
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     assert!(switch_profile_locked(&mut config, &b).expect("switch to b"));
@@ -18110,8 +18280,9 @@ fn switching_off_gives_the_users_value_back() {
     .expect("edit active a");
     assert_eq!(live_endpoint().as_deref(), Some("mine"), "a covers");
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     assert_eq!(live_endpoint().as_deref(), Some("user"));
@@ -18222,8 +18393,9 @@ fn switching_off_drops_an_env_key_a_profile_field_sets() {
         "control: a's token is live"
     );
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     assert_eq!(live_settings()["env"].get("ANTHROPIC_AUTH_TOKEN"), None);
@@ -18294,8 +18466,9 @@ fn a_torn_record_never_keeps_an_account_active_through_a_switch_off() {
     );
     std::fs::write(base_env_path(), "{ torn").expect("tear the record");
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("the switch-off lands")
+            .0
             .is_some()
     );
     assert_switched_off();
@@ -18323,8 +18496,9 @@ fn a_malformed_settings_file_never_keeps_an_account_active_through_a_switch_off(
     let path = crate::claude::claude_settings_path().expect("settings path");
     std::fs::write(&path, "{ \"env\": { \"ENDPOINT\": \"mine\", } }").expect("break settings");
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("the switch-off lands")
+            .0
             .is_some()
     );
     assert_switched_off();
@@ -18363,8 +18537,9 @@ fn a_switch_off_that_cannot_put_back_the_values_logs_one_line() {
     let lines = crate::logline::LogLines::new();
     let _capture = lines.capture_here();
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("the switch-off lands")
+            .0
             .is_some()
     );
     assert_eq!(
@@ -18396,8 +18571,9 @@ fn the_next_switch_puts_back_what_a_failed_switch_off_could_not() {
     let good = std::fs::read(&path).expect("read settings");
     std::fs::write(&path, "{ broken").expect("break settings");
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("the switch-off lands")
+            .0
             .is_some()
     );
     assert_switched_off();
@@ -18427,7 +18603,7 @@ fn a_switch_off_whose_marker_save_fails_puts_nothing_back() {
     .expect("edit active a");
     let _fail = crate::profile::FailAppStateSave::new(&home);
     assert!(
-        switch_off_locked(&mut config).is_err(),
+        switch_off_locked(&mut config, &mut false).is_err(),
         "the marker save fails"
     );
     assert!(
@@ -18457,7 +18633,7 @@ fn a_switch_off_whose_credential_clear_fails_puts_nothing_back() {
     std::fs::remove_file(&link).expect("remove the live link");
     std::fs::create_dir_all(link.join("x")).expect("a directory the clear cannot remove");
     assert!(
-        switch_off_locked(&mut config).is_err(),
+        switch_off_locked(&mut config, &mut false).is_err(),
         "the credential clear fails"
     );
     assert_eq!(live_endpoint().as_deref(), Some("mine"));
@@ -18592,6 +18768,7 @@ fn the_detaching_capture_never_reads_as_an_older_clauths_switch() {
         &crate::testutil::profile_id("a"),
         login_snapshot("a-again", None),
         true,
+        &mut None,
     )
     .expect("detaching capture of a")
     .expect("a is no proxy account");
@@ -18916,6 +19093,7 @@ fn a_detaching_capture_after_an_older_clauths_cover_never_leaves_its_value_as_th
         &crate::testutil::profile_id("b"),
         login_snapshot("b-again", None),
         true,
+        &mut None,
     )
     .expect("detaching capture of b")
     .expect("b is no proxy account");
@@ -19237,8 +19415,9 @@ fn a_switch_off_clears_an_account_a_peer_switched_on_meanwhile() {
     let (_a, b) = seed_two_captured();
     let mut peer = crate::profile::load_config().expect("peer read");
     assert!(
-        switch_off_locked(&mut peer)
+        switch_off_locked(&mut peer, &mut false)
             .expect("peer switch-off")
+            .0
             .is_some()
     );
     let mut stale = crate::profile::load_config().expect("stale read");
@@ -19249,7 +19428,10 @@ fn a_switch_off_clears_an_account_a_peer_switched_on_meanwhile() {
     let mut peer = crate::profile::load_config().expect("peer read");
     assert!(switch_profile_locked(&mut peer, &b).expect("peer switch on"));
     assert!(
-        switch_off_locked(&mut stale).expect("switch off").is_some(),
+        switch_off_locked(&mut stale, &mut false)
+            .expect("switch off")
+            .0
+            .is_some(),
         "the switch-off runs"
     );
     assert_eq!(
@@ -19502,7 +19684,9 @@ fn a_forced_snapshot_over_a_stale_active_captures_nothing() {
     peer_switches_to(&b);
     assert_eq!(stale.state.active_profile.as_ref(), Some(&a), "fixture");
     assert!(
-        !crate::claude::force_snapshot_active_credentials(&mut stale).expect("snapshot"),
+        !crate::claude::force_snapshot_active_credentials(&mut stale)
+            .expect("snapshot")
+            .oauth_changed,
         "nothing captured"
     );
     assert_eq!(
@@ -20024,9 +20208,9 @@ fn every_save_new_profile_call_is_one_of_the_five_creates() {
     assert_eq!(
         sites,
         [
-            "capture_into_profile",
+            "capture_into_profile_recording",
             "create_blank_profile",
-            "create_profile_from_login",
+            "create_profile_from_login_recording",
             "create_proxy_profile",
             "duplicate_profile",
         ]
@@ -20349,6 +20533,468 @@ fn a_clear_refuses_a_profile_deleted_meanwhile() {
     );
 }
 
+/// A profile that vanished before the overwrite drives the fresh-roster gate:
+/// it keeps its error and reports no install. The `update_profile` `Ok(None)`
+/// arm has no seam — under the same hold both roster reads see the same
+/// `profiles.toml`, so only a non-clauth writer inside the hold reaches it.
+#[test]
+fn a_vanished_profile_overwrite_reports_no_login() {
+    let _home = HomeSandbox::new();
+    let name = crate::profile::ProfileName::from("vanished");
+    let mut profile = Profile::new(name.to_string(), None, None);
+    profile.credentials = Some(rotating_login("rt-old", "at-old"));
+    save_profile(&profile).expect("save profile");
+    let account = crate::testutil::profile_id("vanished");
+    let mut config = inactive_config(profile);
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    crate::lock::with_state_lock(|held| {
+        let mut state = crate::profile::load_app_state()?;
+        state.remove(&name, held);
+        crate::profile::save_app_state(&state)
+    })
+    .expect("peer roster delete");
+    let mut oauth_moved = None;
+    let err = overwrite_captured_profile_with(
+        &mut config,
+        &name,
+        &account,
+        login_snapshot("a2", None),
+        false,
+        &mut oauth_moved,
+    )
+    .expect_err("the vanished profile refuses");
+    assert_eq!(
+        err.to_string(),
+        "profile 'vanished' vanished before overwrite"
+    );
+    assert_eq!(oauth_moved, None, "a vanished profile reports no install");
+}
+
+/// An api re-key installs no login: its config.toml write failing reports no
+/// install, though the store still holds the chain the re-key kept.
+#[test]
+fn a_config_refused_api_rekey_reports_no_login() {
+    let _home = HomeSandbox::new();
+    let name = crate::profile::ProfileName::from("apirekey");
+    let mut profile = Profile::new(name.to_string(), None, None);
+    profile.credentials = Some(rotating_login("rt-keep", "at-keep"));
+    save_profile(&profile).expect("save profile");
+    let account = crate::testutil::profile_id("apirekey");
+    let mut config = inactive_config(profile);
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    let cfg_path = crate::profile::profile_dir(&name)
+        .expect("dir")
+        .join("config.toml");
+    crate::actions::set_seed_order_hook(
+        "apirekey",
+        std::sync::Arc::new(move |_| {
+            std::fs::write(&cfg_path, "this is = = not toml").expect("break config.toml");
+        }),
+    );
+    let snapshot = CaptureSnapshot {
+        credentials: None,
+        base_url: Some("https://api.deepseek.com/anthropic".to_string()),
+        api_key: Some("sk-rekey".to_string()),
+        anchor: AnchorAction::Unchanged,
+        plan: None,
+    };
+    let mut oauth_moved = None;
+    let err = overwrite_captured_profile_with(
+        &mut config,
+        &name,
+        &account,
+        snapshot,
+        false,
+        &mut oauth_moved,
+    )
+    .expect_err("the config write fails");
+    assert!(
+        err.to_string().contains("config.toml"),
+        "the failure is the config.toml write: {err:#}"
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&name).as_deref(),
+        Some("at-keep"),
+        "the store keeps the chain the re-key kept"
+    );
+    assert_eq!(
+        oauth_moved, None,
+        "an api re-key installs no login and reports none"
+    );
+}
+
+/// A credentials.json write that fails (the store never landed) reports no
+/// install: there is no landed login for a caller to look up or name.
+#[test]
+fn a_credentials_write_that_fails_reports_no_login() {
+    let _home = HomeSandbox::new();
+    let name = crate::profile::ProfileName::from("credrefused");
+    let mut profile = Profile::new(name.to_string(), None, None);
+    profile.credentials = Some(rotating_login("rt-old", "at-old"));
+    save_profile(&profile).expect("save profile");
+    let account = crate::testutil::profile_id("credrefused");
+    let mut config = inactive_config(profile);
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    let snapshot = CaptureSnapshot {
+        credentials: Some(rotating_login("rt-new", "at-new")),
+        base_url: None,
+        api_key: None,
+        anchor: AnchorAction::LookupFailed(crate::usage::AccountLookupFailed::untyped()),
+        plan: None,
+    };
+    let dir = crate::profile::profile_dir(&name).expect("dir");
+    let _unwritable = crate::testutil::UnwritableDir::new(&dir);
+    let mut oauth_moved = None;
+    let err = overwrite_captured_profile_with(
+        &mut config,
+        &name,
+        &account,
+        snapshot,
+        false,
+        &mut oauth_moved,
+    )
+    .expect_err("the credentials write fails");
+    assert!(
+        err.to_string().contains("failed to write credentials.json"),
+        "the failure is the store write: {err:#}"
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&name).as_deref(),
+        Some("at-old"),
+        "precondition: the store write did not land"
+    );
+    assert_eq!(
+        oauth_moved, None,
+        "a store write that never landed reports no install"
+    );
+}
+
+/// A credentials.json write that fails (the store never landed) seeds no
+/// proven anchor: the snapshot's proved account is anchored only once the
+/// store holds its login.
+#[test]
+fn a_credentials_write_that_fails_seeds_no_proven_anchor() {
+    crate::profile::sync_in_tests();
+    let _home = HomeSandbox::new();
+    let name = crate::profile::ProfileName::from("credrefused");
+    let mut profile = Profile::new(name.to_string(), None, None);
+    profile.credentials = Some(rotating_login("rt-old", "at-old"));
+    save_profile(&profile).expect("save profile");
+    let account = crate::testutil::profile_id("credrefused");
+    let mut config = inactive_config(profile);
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    let snapshot = CaptureSnapshot {
+        credentials: Some(rotating_login("rt-new", "at-new")),
+        base_url: None,
+        api_key: None,
+        anchor: AnchorAction::Proven(AccountId::from("uuid-new")),
+        plan: None,
+    };
+    let cred_path =
+        crate::profile::profile_subpath(&name, "credentials.json").expect("credentials path");
+    crate::profile::fail_next_sync(&cred_path);
+    let mut oauth_moved = None;
+    let err = overwrite_captured_profile_with(
+        &mut config,
+        &name,
+        &account,
+        snapshot,
+        false,
+        &mut oauth_moved,
+    )
+    .expect_err("the credentials write fails");
+    assert!(
+        err.to_string().contains("failed to write credentials.json"),
+        "the failure is the store write: {err:#}"
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&name).as_deref(),
+        Some("at-old"),
+        "precondition: the store write did not land"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &name,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a store write that never landed seeds no proven anchor"
+    );
+}
+
+/// An overwrite whose credentials.json write landed and whose config.toml
+/// write then failed reports the install as landed, so its caller still owes
+/// the lookup and the failure copy.
+#[test]
+fn a_config_refused_overwrite_whose_store_landed_reports_the_login() {
+    let _home = HomeSandbox::new();
+    let name = crate::profile::ProfileName::from("cfgrefused");
+    let mut profile = Profile::new(name.to_string(), None, None);
+    profile.credentials = Some(rotating_login("rt-old", "at-old"));
+    save_profile(&profile).expect("save profile");
+    let account = crate::testutil::profile_id("cfgrefused");
+    let mut config = inactive_config(profile);
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    let cfg_path = crate::profile::profile_dir(&name)
+        .expect("dir")
+        .join("config.toml");
+    crate::actions::set_seed_order_hook(
+        "cfgrefused",
+        std::sync::Arc::new(move |_| {
+            std::fs::write(&cfg_path, "this is = = not toml").expect("break config.toml");
+        }),
+    );
+    let snapshot = CaptureSnapshot {
+        credentials: Some(rotating_login("rt-new", "at-new")),
+        base_url: None,
+        api_key: None,
+        anchor: AnchorAction::Unproven,
+        plan: None,
+    };
+    let mut oauth_moved = None;
+    let err = overwrite_captured_profile_with(
+        &mut config,
+        &name,
+        &account,
+        snapshot,
+        false,
+        &mut oauth_moved,
+    )
+    .expect_err("the config write fails");
+    assert!(
+        err.to_string().contains("config.toml"),
+        "the failure is the config.toml write: {err:#}"
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&name).as_deref(),
+        Some("at-new"),
+        "precondition: the store write landed before config.toml failed"
+    );
+    assert_eq!(
+        oauth_moved,
+        Some(true),
+        "the landed install is reported so the caller owes its lookup"
+    );
+}
+
+/// A profile with an older login and anchor, ready for an overwrite that holds
+/// a replacement login for the proved account `uuid-new`.
+fn overwrite_later_step_fixture(
+    active: bool,
+) -> (
+    HomeSandbox,
+    AppConfig,
+    crate::profile::ProfileName,
+    crate::profile::ProfileId,
+) {
+    let home = HomeSandbox::new();
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir .claude");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let name = crate::profile::ProfileName::from("work");
+    let mut profile = Profile::new("work".to_string(), None, None);
+    profile.credentials = Some(rotating_login("rt-old", "at-old"));
+    save_profile(&profile).expect("save");
+    let state = AppState {
+        profiles: vec![name.clone()],
+        active_profile: active.then(|| name.clone()),
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("state");
+    if active {
+        crate::claude::link_profile_credentials(&name).expect("link");
+    }
+    crate::usage::seed_login_anchor(&name, Some(&crate::profile::AccountId::from("uuid-old")));
+    let account = crate::testutil::profile_id("work");
+    let config = AppConfig {
+        state,
+        profiles: vec![profile],
+    };
+    (home, config, name, account)
+}
+
+fn proven_overwrite_snapshot() -> CaptureSnapshot {
+    let mut snapshot = login_snapshot("rt-new", Some("uuid-new"));
+    snapshot.credentials = Some(rotating_login("rt-new", "at-new"));
+    snapshot
+}
+
+fn run_proven_overwrite(
+    config: &mut AppConfig,
+    name: &crate::profile::ProfileName,
+    account: &crate::profile::ProfileId,
+) -> (String, Option<String>, Option<String>, Option<bool>) {
+    let mut moved = None;
+    let err = overwrite_captured_profile_with(
+        config,
+        name,
+        account,
+        proven_overwrite_snapshot(),
+        false,
+        &mut moved,
+    )
+    .expect_err("the overwrite fails after its store write");
+    (
+        format!("{err:#}"),
+        crate::profile::stored_access_token(name),
+        anchor_of("work"),
+        moved,
+    )
+}
+
+#[test]
+fn a_first_account_overwrite_refused_by_a_torn_settings_file_keeps_its_proven_anchor() {
+    let (_home, mut config, name, account) = overwrite_later_step_fixture(false);
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir .claude");
+    std::fs::write(&settings, "{ torn").expect("settings.json");
+    let (err, stored, anchor, moved) = run_proven_overwrite(&mut config, &name, &account);
+    assert!(err.contains("failed to parse"), "control: {err}");
+    assert_eq!(
+        stored.as_deref(),
+        Some("at-new"),
+        "the store holds the replacement login"
+    );
+    assert_eq!(
+        anchor.as_deref(),
+        Some("uuid-new"),
+        "the refused first-account activation keeps the proven anchor"
+    );
+    assert_eq!(moved, Some(true), "the landed install is reported");
+}
+
+#[test]
+fn a_first_account_overwrite_whose_link_refuses_keeps_its_proven_anchor() {
+    let (_home, mut config, name, account) = overwrite_later_step_fixture(false);
+    let live = live_credentials_path();
+    std::fs::create_dir_all(live.parent().expect("parent")).expect("mkdir .claude");
+    let body = serde_json::to_string(&rotating_login("rt-foreign", "at-foreign")).expect("json");
+    std::fs::write(&live, body).expect("foreign live login");
+    let (err, stored, anchor, moved) = run_proven_overwrite(&mut config, &name, &account);
+    assert!(err.contains("live file differs"), "control: {err}");
+    assert_eq!(
+        stored.as_deref(),
+        Some("at-new"),
+        "the store holds the replacement login"
+    );
+    assert_eq!(
+        anchor.as_deref(),
+        Some("uuid-new"),
+        "the refused first-account link keeps the proven anchor"
+    );
+    assert_eq!(moved, Some(true), "the landed install is reported");
+}
+
+#[test]
+fn a_first_account_overwrite_whose_settings_write_fails_keeps_its_proven_anchor() {
+    let (home, mut config, name, account) = overwrite_later_step_fixture(false);
+    give_every_model_row(&name, "w");
+    let _fault = crate::claude::FailLiveSettingsWrite::new(&home);
+    let (err, stored, anchor, moved) = run_proven_overwrite(&mut config, &name, &account);
+    assert!(
+        err.contains("failed to write settings.json"),
+        "control: {err}"
+    );
+    assert_eq!(
+        stored.as_deref(),
+        Some("at-new"),
+        "the store holds the replacement login"
+    );
+    assert_eq!(
+        anchor.as_deref(),
+        Some("uuid-new"),
+        "the failed first-account settings write keeps the proven anchor"
+    );
+    assert_eq!(moved, Some(true), "the landed install is reported");
+}
+
+#[test]
+fn an_active_overwrite_refused_by_a_torn_settings_file_keeps_its_proven_anchor() {
+    let (_home, mut config, name, account) = overwrite_later_step_fixture(true);
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir .claude");
+    std::fs::write(&settings, "{ torn").expect("settings.json");
+    let (err, stored, anchor, moved) = run_proven_overwrite(&mut config, &name, &account);
+    assert!(err.contains("failed to parse"), "control: {err}");
+    assert_eq!(
+        stored.as_deref(),
+        Some("at-new"),
+        "the store holds the replacement login"
+    );
+    assert_eq!(
+        anchor.as_deref(),
+        Some("uuid-new"),
+        "the refused active settings build keeps the proven anchor"
+    );
+    assert_eq!(moved, Some(true), "the landed install is reported");
+}
+
+#[test]
+fn an_active_overwrite_whose_relink_fails_keeps_its_proven_anchor() {
+    let (_home, mut config, name, account) = overwrite_later_step_fixture(true);
+    let live = live_credentials_path();
+    std::fs::remove_file(&live).expect("remove the live link");
+    std::fs::create_dir_all(live.join("x")).expect("a directory in the live slot");
+    let (err, stored, anchor, moved) = run_proven_overwrite(&mut config, &name, &account);
+    assert!(err.contains(".credentials.json"), "control: {err}");
+    assert_eq!(
+        stored.as_deref(),
+        Some("at-new"),
+        "the store holds the replacement login"
+    );
+    assert_eq!(
+        anchor.as_deref(),
+        Some("uuid-new"),
+        "the failed relink keeps the proven anchor"
+    );
+    assert_eq!(moved, Some(true), "the landed install is reported");
+}
+
+#[test]
+fn an_active_overwrite_whose_settings_write_fails_keeps_its_proven_anchor() {
+    let (home, mut config, name, account) = overwrite_later_step_fixture(true);
+    give_every_model_row(&name, "w");
+    let _fault = crate::claude::FailLiveSettingsWrite::new(&home);
+    let (err, stored, anchor, moved) = run_proven_overwrite(&mut config, &name, &account);
+    assert!(
+        err.contains("failed to write settings.json"),
+        "control: {err}"
+    );
+    assert_eq!(
+        stored.as_deref(),
+        Some("at-new"),
+        "the store holds the replacement login"
+    );
+    assert_eq!(
+        anchor.as_deref(),
+        Some("uuid-new"),
+        "the failed active settings write keeps the proven anchor"
+    );
+    assert_eq!(moved, Some(true), "the landed install is reported");
+}
+
+#[test]
+fn an_active_overwrite_whose_state_save_fails_keeps_its_proven_anchor() {
+    let (home, mut config, name, account) = overwrite_later_step_fixture(true);
+    let _fail = crate::profile::FailAppStateSave::new(&home);
+    let (err, stored, anchor, moved) = run_proven_overwrite(&mut config, &name, &account);
+    assert!(
+        err.contains("failed to write profiles.toml"),
+        "control: {err}"
+    );
+    assert_eq!(
+        stored.as_deref(),
+        Some("at-new"),
+        "the store holds the replacement login"
+    );
+    assert_eq!(
+        anchor.as_deref(),
+        Some("uuid-new"),
+        "the failed state save keeps the proven anchor"
+    );
+    assert_eq!(moved, Some(true), "the landed install is reported");
+}
+
 /// A reorder whose roster another process changed meanwhile moves the SELECTED
 /// row by name, never by the caller's now-stale index.
 #[test]
@@ -20552,7 +21198,8 @@ fn a_rename_over_a_stale_config_keeps_the_live_slot_on_the_switched_to_profile()
 /// account from an empty marker meanwhile must not read as this capture.
 #[test]
 fn capture_current_login_decides_activation_off_the_fresh_marker() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _lookups = answer_account_lookups(&home, "uuid-work");
     foreign_plain_live_login();
     let first = Profile::new("first".to_string(), None, None);
     save_profile(&first).expect("save first");
@@ -20563,7 +21210,9 @@ fn capture_current_login_decides_activation_off_the_fresh_marker() {
     };
     crate::profile::save_app_state(&peer).expect("peer activation");
     let mut config = empty_config();
-    let became_active = capture_current_login(&mut config, "work", false).expect("capture");
+    let became_active = capture_current_login(&mut config, "work", false)
+        .expect("capture")
+        .active;
     assert!(
         !became_active,
         "the peer-activated account is active, not this capture"
@@ -20658,7 +21307,7 @@ fn every_save_app_state_call_under_src_is_a_known_site() {
 ///   the capture's detach and the adoption's activation.
 ///
 /// A put-back follows, and owes no pre-check:
-/// - the switch-off (`actions.rs` `switch_off_locked`: `clear_claude_credentials`,
+/// - the switch-off (`actions.rs` `switch_off_locked_reporting`: `clear_claude_credentials`,
 ///   `set_active` twice, `mirror_active_on_disk`): `release_saved_base_env`
 ///   runs after them, writes no model key (it filters every model env key
 ///   out), and logs its own torn-record refusal instead of returning it, so
@@ -20874,9 +21523,9 @@ actions.rs::relink_login_saved_elsewhere::force_link_profile_credentials 1
 actions.rs::rename_profile::link_profile_credentials 1
 actions.rs::repoint_link_into_moved_dir::publish_credential_link 1
 actions.rs::switch_codex_profile_from::set_active 1
-actions.rs::switch_off_locked::clear_claude_credentials 1
-actions.rs::switch_off_locked::mirror_active_on_disk 1
-actions.rs::switch_off_locked::set_active 2
+actions.rs::switch_off_locked_reporting::clear_claude_credentials 1
+actions.rs::switch_off_locked_reporting::mirror_active_on_disk 1
+actions.rs::switch_off_locked_reporting::set_active 2
 actions.rs::switch_profile_cli::mirror_active_on_disk 2
 actions.rs::switch_profile_discard_gated::force_link_profile_credentials 1
 actions.rs::switch_profile_discard_gated::mirror_active_on_disk 1
@@ -21306,8 +21955,11 @@ fn a_capture_whose_sink_cannot_land_refuses_as_unsaved() {
     );
     peer_switches_to(&b);
     relogin_live("y5");
-    let err = crate::actions::force_capture_live_login(&mut stale)
-        .expect_err("the capture refuses rather than report success");
+    let err = crate::actions::force_capture_live_login(
+        &mut stale,
+        &mut crate::actions::InstallStatus::default(),
+    )
+    .expect_err("the capture refuses rather than report success");
     assert_eq!(
         err.to_string(),
         "'a' has a login clauth hasn't saved, resolve the divergence in the `clauth` TUI"
@@ -21446,8 +22098,9 @@ fn departed_account_keys_fixture() -> AppConfig {
     peer_switches_to(&b);
     let mut peer = crate::profile::load_config().expect("peer read");
     assert!(
-        switch_off_locked(&mut peer)
+        switch_off_locked(&mut peer, &mut false)
             .expect("peer switch-off")
+            .0
             .is_some()
     );
     // The switch-off of a clauth that predates the record left b's key live.
@@ -22023,7 +22676,8 @@ fn a_closed_stdin_on_the_re_ask_captures_nothing() {
 /// there, saves it on a yes, relinks, and says it saved rather than switched.
 #[test]
 fn a_switch_onto_the_active_account_saves_its_unsaved_login() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _lookups = answer_account_lookups(&home, "uuid-a");
     let (a, _b) = seed_two_captured();
     relogin_live("a-new");
     let stale = crate::profile::load_config().expect("stale read");
@@ -22062,6 +22716,289 @@ fn a_switch_onto_the_active_account_saves_its_unsaved_login() {
         Some(a),
         "a stays active"
     );
+}
+
+/// Saving the active account's own newer login into it keeps its anchor: the
+/// answered login is looked up through `/profile` before the reconcile's hold,
+/// and the capture sink anchors the account that lookup proved instead of
+/// removing a correct anchor.
+#[test]
+fn a_saved_relogin_of_the_active_account_keeps_its_anchor() {
+    let home = HomeSandbox::new();
+    let (a, _b) = seed_two_captured();
+    crate::usage::seed_login_anchor(&a, Some(&crate::profile::AccountId::from("uuid-a")));
+    assert_eq!(anchor_of("a").as_deref(), Some("uuid-a"), "precondition");
+    let _lookups = answer_account_lookups(&home, "uuid-a");
+    relogin_live("a-new");
+    let stale = crate::profile::load_config().expect("stale read");
+    let stdin = ScriptedStdin::new(vec![(Box::new(|| {}), "y\n")]);
+    let out = crate::out::OutCapture::new();
+    {
+        let _capture = out.capture_here();
+        switch_profile_cli(stale, &a, stdin).expect("the save");
+    }
+    assert_eq!(store_refresh("a").as_deref(), Some("refresh-a-new"));
+    assert_eq!(
+        anchor_of("a").as_deref(),
+        Some("uuid-a"),
+        "the saved login's own lookup keeps the anchor"
+    );
+}
+
+/// A switch away from an account with no login of its own adopts the first
+/// login live into it, anchored to the account a `/profile` lookup of that
+/// login proved before the switch's hold.
+#[test]
+fn a_switch_anchors_the_first_login_it_adopts() {
+    let home = HomeSandbox::new();
+    let (_a, b) = seed_two_captured();
+    save_profile(&Profile::new("p".to_string(), None, None)).expect("save p");
+    crate::profile::update_app_state(|s, held| {
+        s.profiles.push(ProfileName::from("p"));
+        s.set_active(Some(ProfileName::from("p")), held);
+    })
+    .expect("p active");
+    relogin_live("p-own");
+    let _lookups = answer_account_lookups(&home, "uuid-p");
+    let stale = crate::profile::load_config().expect("stale read");
+    let out = crate::out::OutCapture::new();
+    {
+        let _capture = out.capture_here();
+        switch_profile_cli(stale, &b, ScriptedStdin::new(vec![])).expect("the switch");
+    }
+    assert_eq!(
+        store_refresh("p").as_deref(),
+        Some("refresh-p-own"),
+        "precondition: the switch adopted p's first login"
+    );
+    assert_eq!(
+        anchor_of("p").as_deref(),
+        Some("uuid-p"),
+        "the adopted login's own lookup anchors p"
+    );
+}
+
+/// The CLI prompt's new-profile save of a bare item whose settle memo holds no
+/// account looks the login up once and anchors the new profile.
+#[test]
+fn the_prompts_new_profile_save_looks_up_an_account_the_memo_lacks() {
+    let home = HomeSandbox::new();
+    let work = Profile::new("work".to_string(), None, None);
+    save_profile(&work).expect("save work");
+    let mut stale = empty_config();
+    stale.add(work);
+    stale.state.profiles = vec![ProfileName::from("work")];
+    stale.state.active_profile = Some(ProfileName::from("work"));
+    crate::profile::save_app_state(&stale.state).expect("persist state");
+    let _lookups = answer_account_lookups(&home, "uuid-item");
+    let login: crate::profile::ClaudeCredentials = serde_json::from_value(serde_json::json!({
+        "claudeAiOauth": { "accessToken": "item-acc", "refreshToken": "item-ref" }
+    }))
+    .expect("login");
+
+    save_bare_item_as_profile_fresh(&mut stale, " fresh\n", login, None).expect("saved");
+
+    assert_eq!(
+        anchor_of("fresh").as_deref(),
+        Some("uuid-item"),
+        "the save's own lookup anchors the new profile"
+    );
+}
+
+/// A bare-item save of a login with no token to send runs no lookup and says
+/// nothing: the install stays unanchored and silent, the TUI twin's
+/// `NameNeeded { found: None }`, never a fabricated failure.
+#[test]
+fn the_prompts_new_profile_save_says_nothing_for_a_token_less_item() {
+    let home = HomeSandbox::new();
+    let work = Profile::new("work".to_string(), None, None);
+    save_profile(&work).expect("save work");
+    let mut stale = empty_config();
+    stale.add(work);
+    stale.state.profiles = vec![ProfileName::from("work")];
+    stale.state.active_profile = Some(ProfileName::from("work"));
+    crate::profile::save_app_state(&stale.state).expect("persist state");
+    // No OAuth block, so no token to send: `lookup_login_account` answers
+    // `None` rather than a failure.
+    let login: crate::profile::ClaudeCredentials =
+        serde_json::from_value(serde_json::json!({})).expect("login");
+    let (listener, base) = crate::testutil::deaf_listener();
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let err = crate::out::ErrCapture::new();
+    let log = crate::logline::LogLines::new();
+    {
+        let _err = err.capture_here();
+        let _log = log.capture_here();
+        save_bare_item_as_profile_fresh(&mut stale, "fresh", login, None).expect("saved");
+    }
+
+    assert_eq!(
+        anchor_of("fresh"),
+        None,
+        "no lookup ran, so the install stays unanchored"
+    );
+    assert_eq!(
+        log.snapshot(),
+        Vec::<String>::new(),
+        "no log line for a lookup that never ran"
+    );
+    assert_eq!(
+        String::from_utf8(err.snapshot()).expect("utf-8 stderr"),
+        "",
+        "no note either"
+    );
+    crate::testutil::assert_nothing_sent(&listener);
+}
+
+/// Switching off with a first login in the departing account's live slot
+/// adopts it unproven: no lookup runs on this path (its only production
+/// caller is the TUI's UI thread), so nothing anchors the adopt and nothing
+/// is said — the next usage check's `/profile` ride-along anchors it. No
+/// `EndpointSandbox` here: any lookup would panic the test-build guard, so a
+/// green run is the no-lookup pin.
+#[test]
+fn a_switch_off_adopts_a_first_login_unproven_and_runs_no_lookup() {
+    let _home = HomeSandbox::new();
+    // A captured pair first, so the live slot exists to re-login over.
+    let (_a, _b) = seed_two_captured();
+    let work = Profile::new("p".to_string(), None, None);
+    save_profile(&work).expect("save p");
+    crate::profile::update_app_state(|s, held| {
+        s.profiles.push(ProfileName::from("p"));
+        s.set_active(Some(ProfileName::from("p")), held);
+    })
+    .expect("p active");
+    relogin_live("p-own");
+    let stale = crate::profile::load_config().expect("stale read");
+    let (_, off) = through_handle(stale, crate::actions::switch_off);
+    off.expect("off");
+
+    assert_eq!(
+        store_refresh("p").as_deref(),
+        Some("refresh-p-own"),
+        "precondition: the switch-off adopted p's first login"
+    );
+    assert_eq!(
+        anchor_of("p").as_deref(),
+        None,
+        "the adopt is unproven: the next usage check anchors it"
+    );
+}
+
+/// The headless switch (the MCP `switch_profile` tool, the REST switch)
+/// anchors the live login its Overwrite answer captures: the login is looked
+/// up before any hold, like the CLI switch's reconcile.
+#[test]
+fn the_headless_switch_anchors_the_live_login_it_captures() {
+    fn no_network(
+        _rt: &str,
+        _scopes: Option<&str>,
+    ) -> std::result::Result<crate::oauth::TokenResponse, crate::oauth::RefreshError> {
+        Err(crate::oauth::RefreshError::Transient(
+            crate::oauth::TokenFailure::Transport,
+        ))
+    }
+    let home = HomeSandbox::new();
+    let (_, b) = seed_two_captured();
+    relogin_live("a-new");
+    let _lookups = answer_account_lookups(&home, "uuid-a-new");
+    let stale = crate::profile::load_config().expect("stale read");
+    let (_, out) = through_handle(stale, |h| {
+        switch_profile_noninteractive(
+            h,
+            &b,
+            Some(crate::profile::DivergenceChoice::Overwrite),
+            no_network,
+            None,
+        )
+    });
+    out.expect("the switch");
+    assert_eq!(
+        store_refresh("a").as_deref(),
+        Some("refresh-a-new"),
+        "precondition: the switch captured a's re-login"
+    );
+    assert_eq!(
+        anchor_of("a").as_deref(),
+        Some("uuid-a-new"),
+        "the captured login's own lookup anchors a"
+    );
+}
+
+/// The CLI switch's note keys on what the sink actually captured, never on
+/// the pre-hold lookup alone: a lookup that failed says so once the sink
+/// installed the unproven login, and a capture that wrote nothing (a peer
+/// saved the live login elsewhere between the lookup and the hold) prints
+/// nothing.
+#[test]
+fn the_cli_switch_notes_a_failed_lookup_only_over_a_capture_that_ran() {
+    for peer_save in [false, true] {
+        let home = HomeSandbox::new();
+        // The pre-hold lookup fails: 401 with no uuid.
+        let (base, _server) = crate::testutil::serve_endpoints(4, |_, _| (401, "{}".to_string()));
+        let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+        let (_, b) = seed_two_captured();
+        let mut c = Profile::new("c".to_string(), None, None);
+        c.credentials = Some(ClaudeCredentials {
+            claude_ai_oauth: Some(crate::profile::OAuthToken {
+                access_token: "acc-c".to_string(),
+                refresh_token: Some("c".to_string()),
+                expires_at: None,
+                scopes: None,
+                subscription_type: None,
+                ..crate::profile::OAuthToken::default_extra()
+            }),
+        });
+        save_profile(&c).expect("save c");
+        let mut state = crate::profile::load_app_state().expect("state");
+        state.profiles.push(ProfileName::from("c"));
+        crate::profile::save_app_state(&state).expect("persist state");
+        // The live login the peer's save copies: a fresh login a's store does
+        // not hold, so the prompt asks and the pre-hold lookup runs on its
+        // token.
+        let live = live_credentials_path();
+        std::fs::remove_file(&live).expect("unlink");
+        std::fs::write(&live, serde_json::to_vec(&cli_unsaved_live()).expect("ser"))
+            .expect("write live");
+        if peer_save {
+            crate::testutil::switch_race_seam::plant(peer_saves_the_unsaved_live_into_c);
+        }
+        let stale = crate::profile::load_config().expect("stale read");
+        let stdin = ScriptedStdin::new(vec![(Box::new(|| {}), "y\n")]);
+        let out = crate::out::OutCapture::new();
+        let err = crate::out::ErrCapture::new();
+        let log = crate::logline::LogLines::new();
+        {
+            let _out = out.capture_here();
+            let _err = err.capture_here();
+            let _log = log.capture_here();
+            switch_profile_cli(stale, &b, stdin).expect("the switch");
+        }
+        crate::testutil::switch_race_seam::assert_empty();
+        assert_eq!(
+            String::from_utf8(out.snapshot()).expect("utf8"),
+            "clauth: 'a' has a newer login in ~/.claude. save it into 'a' and switch to 'b'? \
+             [Y/n] clauth: switched to 'b'\n"
+        );
+        let stderr = String::from_utf8(err.snapshot()).expect("utf-8 stderr");
+        let log = log.snapshot();
+        if peer_save {
+            assert_eq!(stderr, "", "a capture that wrote nothing prints no note");
+            assert_eq!(log, Vec::<String>::new(), "nor does it log one");
+        } else {
+            assert_eq!(
+                stderr,
+                "note: could not look up a's account; clauth tries again at its next usage check\n",
+                "a captured login left unproven says so"
+            );
+            assert_eq!(
+                log,
+                vec![
+                    "clauth: a: could not look up its account (profile endpoint returned HTTP 401)"
+                ]
+            );
+        }
+    }
 }
 
 /// An outgoing account running on a long-lived token cannot hold an OAuth
@@ -22307,7 +23244,8 @@ fn another_relogin_during_the_prompt_re_asks_about_the_live_login() {
 /// neither.
 #[test]
 fn a_save_a_peer_made_first_claims_no_switch() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _lookups = answer_account_lookups(&home, "uuid-a");
     let (a, _b) = seed_two_captured();
     relogin_live("a-new");
     let stale = crate::profile::load_config().expect("stale read");
@@ -22712,7 +23650,11 @@ fn a_relogin_during_the_gates_refresh_is_never_captured_on_the_prompts_answer() 
         crate::profile::write_profile_credentials(&c, Some(&expiring), held)
     })
     .expect("c expiring");
-    let (base, _server) = crate::testutil::serve_endpoints(1, |_, _| {
+    let (base, _server) = crate::testutil::serve_endpoints(2, |path, _| {
+        // The answered login's account lookup, before the gate's refresh.
+        if path.contains("/api/oauth/profile") {
+            return (200, r#"{"account":{"uuid":"uuid-a"}}"#.to_string());
+        }
         relogin_live("other");
         (
             200,
@@ -22870,12 +23812,15 @@ fn a_switch_onto_the_active_account_with_nothing_to_save_prints_nothing() {
 /// stays in `d`, `a`'s own login is relinked, and the CLI says it switched.
 #[test]
 fn the_cli_onto_the_active_account_over_a_login_another_account_stores_relinks_its_own() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _lookups = answer_account_lookups(&home, "uuid-d");
     let (a, _b) = seed_two_captured();
     relogin_live("x15");
     let mut capturing = crate::profile::load_config().expect("read");
     assert!(
-        !capture_current_login(&mut capturing, "d", false).expect("the capture"),
+        !capture_current_login(&mut capturing, "d", false)
+            .expect("the capture")
+            .active,
         "d is captured beside the active a"
     );
     let stale = crate::profile::load_config().expect("stale read");
@@ -22917,7 +23862,8 @@ fn the_cli_onto_the_active_account_over_a_login_another_account_stores_relinks_i
 /// stays in `d`, `a`'s own login is relinked, and the CLI says it switched.
 #[test]
 fn the_cli_save_answer_after_a_peer_saved_the_login_elsewhere_relinks_the_active_account() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _lookups = answer_account_lookups(&home, "uuid-a");
     let (a, _b) = seed_two_captured();
     relogin_live("x15");
     let stale = crate::profile::load_config().expect("stale read");
@@ -23478,7 +24424,8 @@ fn peer_moves_disk_active_to_b() {
 #[test]
 fn the_cli_gates_a_flagged_active_switch_after_an_answered_prompt_and_a_peer_saves_the_live_login_elsewhere()
  {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _lookups = answer_account_lookups(&home, "uuid-a");
     let (a, _b) = flagged_dead_a_with_own_login_live();
     let live = live_credentials_path();
     std::fs::remove_file(&live).expect("unlink");
@@ -23544,7 +24491,8 @@ fn the_cli_gates_a_flagged_active_switch_after_an_answered_prompt_and_a_peer_sav
 /// target no longer active on disk and the retry runs the gate it skipped.
 #[test]
 fn the_cli_gates_a_flagged_active_switch_after_an_answered_prompt_and_a_peer_switches_away() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _lookups = answer_account_lookups(&home, "uuid-a");
     let (a, b) = flagged_dead_a_with_own_login_live();
     let live = live_credentials_path();
     std::fs::remove_file(&live).expect("unlink");
@@ -24388,7 +25336,12 @@ fn a_failed_first_removal_after_the_upgrade_still_removes_on_the_retry() {
 
 /// Leave the active account the way a switch-off does.
 fn switch_off_now(config: &mut AppConfig) {
-    assert!(switch_off_locked(config).expect("switch off").is_some());
+    assert!(
+        switch_off_locked(config, &mut false)
+            .expect("switch off")
+            .0
+            .is_some()
+    );
 }
 
 /// Leave the active account for the account given, or for none.
@@ -25019,8 +25972,9 @@ fn a_switch_off_first_after_the_upgrade_leaves_the_departed_rows_to_the_next_swi
         let _home = HomeSandbox::new();
         let (mut config, _a, b) = as_of_the_upgrade_with_a_pick_of_cs(forget);
         assert!(
-            switch_off_locked(&mut config)
+            switch_off_locked(&mut config, &mut false)
                 .expect("switch off")
+                .0
                 .is_some(),
             "{label}"
         );
@@ -25046,8 +26000,9 @@ fn a_first_account_create_after_a_switch_off_first_after_the_upgrade_removes_the
         let _home = HomeSandbox::new();
         let (mut config, ..) = as_of_the_upgrade_with_a_pick_of_cs(forget);
         assert!(
-            switch_off_locked(&mut config)
+            switch_off_locked(&mut config, &mut false)
                 .expect("switch off")
+                .0
                 .is_some(),
             "{label}"
         );
@@ -25123,8 +26078,9 @@ fn a_login_that_activates_after_a_switch_off_first_after_the_upgrade_removes_the
         let _home = HomeSandbox::new();
         let (mut config, _a, b) = as_of_the_upgrade_with_a_pick_of_cs(forget);
         assert!(
-            switch_off_locked(&mut config)
+            switch_off_locked(&mut config, &mut false)
                 .expect("switch off")
+                .0
                 .is_some(),
             "{label}"
         );
@@ -25158,8 +26114,9 @@ fn renaming_the_active_account_first_after_the_upgrade_keeps_its_rows_clauths() 
         let renamed = crate::profile::ProfileName::from("a2");
         rename_profile(&mut config, &a, &renamed, &rotation_guard("a")).expect("rename a");
         assert!(
-            switch_off_locked(&mut config)
+            switch_off_locked(&mut config, &mut false)
                 .expect("switch off")
+                .0
                 .is_some(),
             "{label}"
         );
@@ -25330,8 +26287,9 @@ fn a_switch_off_keeps_an_env_carried_model_key_until_the_next_apply_judges_it() 
     land_on_rows(&mut config, &a, &b);
     set_live_model("CLAUDE_CODE_SUBAGENT_MODEL", "mine");
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     let live = live_models();
@@ -26007,6 +26965,7 @@ fn a_refused_divergence_capture_leaves_the_live_link_and_marker() {
         &crate::testutil::profile_id("b"),
         login_snapshot("b", None),
         true,
+        &mut None,
     )
     .expect_err("the capture refuses");
     assert_eq!(err.to_string(), base_env_refusal());
@@ -26064,6 +27023,7 @@ fn a_failed_marker_clear_still_refuses_the_torn_record_capture() {
             &id_b,
             login_snapshot("b", None),
             true,
+            &mut None,
         )
         .expect("the capture lands");
         assert!(landed.is_ok(), "no settings refusal: {landed:?}");
@@ -26099,6 +27059,7 @@ fn a_failed_marker_clear_still_refuses_the_torn_record_capture() {
             &id_b,
             login_snapshot("b", None),
             true,
+            &mut None,
         )
         .expect_err("the capture refuses");
         assert_eq!(err.to_string(), base_env_refusal());
@@ -26227,16 +27188,18 @@ fn a_switch_off_after_a_marker_moved_behind_the_records_back_claims_the_foreign_
     let mut config = crate::profile::load_config().expect("read");
     land_on_rows(&mut config, &a, &b);
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some(),
         "control: a was active"
     );
     old_clauth_switches(&mut config, &c, None);
     set_every_live_model("c");
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off again")
+            .0
             .is_some(),
         "the older clauth's account is active"
     );
@@ -27005,8 +27968,9 @@ fn a_switch_off_puts_back_only_a_model_picker_clauth_replaced() {
     let mine = one_row_picker("mine");
     hand_set_model_picker(&mine);
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     assert_eq!(
@@ -27024,8 +27988,9 @@ fn a_switch_off_puts_back_only_a_model_picker_clauth_replaced() {
     assert!(switch_profile_locked(&mut config, &a).expect("switch to a"));
     assert_eq!(live_model_picker(), Some(one_row_picker("a-model")));
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     assert_eq!(
@@ -27049,8 +28014,9 @@ fn a_switch_off_puts_back_only_a_model_picker_clauth_replaced() {
     hand_remove_model_picker();
     assert!(switch_profile_locked(&mut config, &a).expect("switch to a"));
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     assert_eq!(
@@ -27066,8 +28032,9 @@ fn a_switch_off_puts_back_only_a_model_picker_clauth_replaced() {
     let edited = serde_json::json!({"options": [{"model": "a-model", "label": "Mine"}]});
     hand_set_model_picker(&edited);
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     assert_eq!(
@@ -27103,8 +28070,9 @@ fn a_switch_off_retires_the_recorded_picker_entry_over_a_deleted_picker() {
     assert!(switch_profile_locked(&mut config, &a).expect("switch to a"));
     hand_remove_model_picker();
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     assert_eq!(live_model_picker(), None, "the user's deletion stands");
@@ -27136,8 +28104,9 @@ fn a_switch_off_retires_a_no_base_entry_over_a_user_owned_picker() {
     let edited = serde_json::json!({"options": [{"model": "a-model", "label": "Mine"}]});
     hand_set_model_picker(&edited);
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     assert_eq!(
@@ -27163,8 +28132,9 @@ fn a_switch_off_retires_a_no_base_entry_over_a_user_owned_picker() {
     assert!(switch_profile_locked(&mut config, &a).expect("switch to a"));
     hand_remove_model_picker();
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("switch off")
+            .0
             .is_some()
     );
     assert_eq!(live_model_picker(), None, "the deletion stands");
@@ -27200,8 +28170,9 @@ fn a_switch_off_over_an_unreadable_record_with_a_live_picker_says_so() {
     let lines = crate::logline::LogLines::new();
     let _capture = lines.capture_here();
     assert!(
-        switch_off_locked(&mut config)
+        switch_off_locked(&mut config, &mut false)
             .expect("the switch-off lands")
+            .0
             .is_some()
     );
     assert_eq!(
@@ -27701,4 +28672,694 @@ fn an_unreadable_live_login_is_never_removed() {
         .expect_err("a read error refuses");
         assert_eq!(err.to_string(), "failed to stat .credentials.json");
     }
+}
+
+/// An access token the identity memo already resolved answers from the memo
+/// whether or not it is past its `expiresAt`: a token's account never changes,
+/// so the lookup must not report a failure — and skip the anchor — for a
+/// login the process already proved.
+#[test]
+fn a_memoized_login_answers_past_its_expiry() {
+    let home = HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-memo"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    crate::usage::reset_identity_memo();
+    let oauth = |expires_at: Option<i64>| ClaudeCredentials {
+        claude_ai_oauth: Some(crate::profile::OAuthToken {
+            access_token: "acc-memo".to_string(),
+            refresh_token: Some("rt-memo".to_string()),
+            expires_at,
+            ..crate::profile::OAuthToken::default_extra()
+        }),
+    };
+    // The warm probe fills the memo; the expired copy carries the same token.
+    assert!(
+        lookup_login_account(&oauth(None)).is_some_and(|found| found.is_ok()),
+        "precondition: the warm probe proves the token"
+    );
+    assert_eq!(
+        lookup_login_account(&oauth(Some(1))),
+        Some(Ok(crate::profile::AccountId::from("uuid-memo"))),
+        "a memo hit answers an expired token instead of reporting a failure"
+    );
+    drop(endpoints);
+    assert_eq!(
+        server.join().expect("listener").len(),
+        1,
+        "one request only: the warm probe; the memo answers the second"
+    );
+}
+
+/// A token whose `expiresAt` equals the millisecond the lookup runs in is
+/// already expired: refused unsent, never sent to `/profile`, pinning the
+/// equal boundary of the expiry comparison.
+#[test]
+fn a_token_at_its_expiry_is_refused_unsent() {
+    let home = HomeSandbox::new();
+    let (listener, base) = crate::testutil::deaf_listener();
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    crate::usage::reset_identity_memo();
+    let oauth = |expires_at: i64| ClaudeCredentials {
+        claude_ai_oauth: Some(crate::profile::OAuthToken {
+            access_token: "acc-boundary".to_string(),
+            refresh_token: Some("rt-boundary".to_string()),
+            expires_at: Some(expires_at),
+            ..crate::profile::OAuthToken::default_extra()
+        }),
+    };
+    // Repeated so a call lands in the same millisecond as the `expiresAt` it
+    // read, pinning the equal case a single call could drift past.
+    for _ in 0..64 {
+        let now = i64::try_from(crate::usage::now_ms()).expect("epoch ms fits i64");
+        assert_eq!(
+            lookup_login_account(&oauth(now)),
+            Some(Err(crate::usage::AccountLookupFailed::expired())),
+            "a token whose expiresAt equals now is refused as expired"
+        );
+    }
+    crate::testutil::assert_nothing_sent(&listener);
+}
+
+/// The CLI switch's fixture: a credential-less active `a` (no store, so the
+/// live login is its first), a `b` with a stored login to switch to, and a
+/// credential-less `gamma` a peer switch can move onto.
+fn cli_switch_fixture() -> ProfileName {
+    let a = Profile::new("a".to_string(), None, None);
+    let mut b = Profile::new("b".to_string(), None, None);
+    b.credentials = Some(ClaudeCredentials {
+        claude_ai_oauth: Some(crate::profile::OAuthToken {
+            access_token: "acc-b".to_string(),
+            refresh_token: Some("b".to_string()),
+            expires_at: None,
+            scopes: None,
+            subscription_type: None,
+            ..crate::profile::OAuthToken::default_extra()
+        }),
+    });
+    let gamma = Profile::new("gamma".to_string(), None, None);
+    for profile in [&a, &b, &gamma] {
+        crate::profile::save_profile(profile).expect("save profile");
+    }
+    crate::testutil::register_names(&["a", "b", "gamma"]);
+    crate::profile::save_app_state(&AppState {
+        active_profile: Some("a".into()),
+        profiles: vec!["a".into(), "b".into(), "gamma".into()],
+        ..AppState::default()
+    })
+    .expect("save state");
+    ProfileName::from("b")
+}
+
+/// A CLI switch whose install landed but whose later settings write failed
+/// still prints the failed-lookup note — for the account the hold
+/// installed into, which a peer switch inside the window moved from the
+/// pre-hold read's.
+#[test]
+fn a_failed_cli_switch_notes_the_lookup_for_the_hold_active() {
+    let home = HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(6, |_, _| (401, "{}".to_string()));
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let b_name = cli_switch_fixture();
+    // The live login is nobody's stored one: a's first login (a stores
+    // nothing yet), so the switch's sink adopts it into the hold's active.
+    crate::testutil::write_live_creds(&cli_unsaved_live());
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    crate::usage::reset_identity_memo();
+    let _fault = crate::claude::FailLiveSettingsWrite::new(&home);
+    crate::testutil::switch_race_seam::plant(|| {
+        crate::testutil::peer_switches_active_to(Some("gamma"));
+    });
+    let stale = crate::profile::load_config().expect("stale read");
+    let out = crate::out::OutCapture::new();
+    let stderr = crate::out::ErrCapture::new();
+    let log = crate::logline::LogLines::new();
+    let result = {
+        let _out = out.capture_here();
+        let _err = stderr.capture_here();
+        let _log = log.capture_here();
+        switch_profile_cli(stale, &b_name, std::io::empty())
+    };
+    crate::testutil::switch_race_seam::assert_empty();
+    result.expect_err("the settings write fails the switch");
+    assert_eq!(
+        String::from_utf8(stderr.snapshot()).expect("utf-8 stderr"),
+        "note: could not look up gamma's account; clauth tries again at its next usage check\n",
+        "the note names the account the hold installed into"
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: gamma: could not look up its account (profile endpoint returned HTTP 401)"],
+        "the log line names the same account"
+    );
+}
+
+/// A CLI switch whose adopt landed unproven says the failed lookup for the
+/// account the hold installed into, never the account read before the hold.
+#[test]
+fn a_clean_cli_switch_notes_the_lookup_for_the_hold_active() {
+    let home = HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(6, |_, _| (401, "{}".to_string()));
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let b_name = cli_switch_fixture();
+    crate::testutil::write_live_creds(&cli_unsaved_live());
+    crate::usage::reset_identity_memo();
+    crate::testutil::switch_race_seam::plant(|| {
+        crate::testutil::peer_switches_active_to(Some("gamma"));
+    });
+    let stale = crate::profile::load_config().expect("stale read");
+    let out = crate::out::OutCapture::new();
+    let stderr = crate::out::ErrCapture::new();
+    let log = crate::logline::LogLines::new();
+    {
+        let _out = out.capture_here();
+        let _err = stderr.capture_here();
+        let _log = log.capture_here();
+        switch_profile_cli(stale, &b_name, std::io::empty()).expect("the switch lands");
+    }
+    crate::testutil::switch_race_seam::assert_empty();
+    assert_eq!(
+        String::from_utf8(stderr.snapshot()).expect("utf-8 stderr"),
+        "note: could not look up gamma's account; clauth tries again at its next usage check\n",
+        "the note names the account the hold installed into"
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: gamma: could not look up its account (profile endpoint returned HTTP 401)"],
+        "the log line names the same account"
+    );
+}
+
+/// A create refused over a peer's profile of the same name never landed: its
+/// error carries no install, so the CLI says no failed-lookup note.
+#[test]
+fn a_capture_refused_over_a_peer_profile_reports_no_install() {
+    let _home = HomeSandbox::new();
+    let mut peer = crate::profile::Profile::new("work".to_string(), None, None);
+    peer.credentials = login_snapshot("rt-peer", None).credentials;
+    crate::profile::save_profile(&peer).expect("save peer");
+    crate::testutil::register_names(&["work"]);
+    let mut config = empty_config();
+    let mut snapshot = login_snapshot("rt-new", None);
+    snapshot.anchor = AnchorAction::LookupFailed(crate::usage::AccountLookupFailed::untyped());
+    let failed = capture_into_profile_reporting(
+        &mut config,
+        "work".to_string(),
+        ModelSettings::default(),
+        None,
+        snapshot,
+    )
+    .expect_err("a peer's profile refuses the create");
+    assert!(
+        failed.to_string().contains("already exists"),
+        "control: the refusal is the peer-name refusal: {failed:#}"
+    );
+    assert_eq!(
+        failed.install,
+        InstallStatus::default(),
+        "a create that never landed carries no install"
+    );
+}
+
+/// The minted-login twin: a peer's profile of the name refuses the create and
+/// the error carries no install.
+#[test]
+fn a_minted_create_refused_over_a_peer_profile_reports_no_install() {
+    let _home = HomeSandbox::new();
+    let mut peer = crate::profile::Profile::new("work".to_string(), None, None);
+    peer.credentials = login_snapshot("rt-peer", None).credentials;
+    crate::profile::save_profile(&peer).expect("save peer");
+    crate::testutil::register_names(&["work"]);
+    let mut config = empty_config();
+    let credentials = login_snapshot("rt-new", Some("u-new"))
+        .credentials
+        .expect("the snapshot carries credentials");
+    let failed = create_profile_from_login_reporting(
+        &mut config,
+        "work".to_string(),
+        ModelSettings::default(),
+        None,
+        credentials,
+        Some(&crate::profile::AccountId::from("u-new")),
+        None,
+    )
+    .expect_err("a peer's profile refuses the minted create");
+    assert!(
+        failed.to_string().contains("already exists"),
+        "control: the refusal is the peer-name refusal: {failed:#}"
+    );
+    assert_eq!(
+        failed.install,
+        InstallStatus::default(),
+        "a create that never landed carries no install"
+    );
+}
+
+/// A first-account create that lands an endpoint-only live capture (no stored
+/// credentials) and then fails its live settings write reports the install its
+/// roster row and store landed: an account now exists under that name.
+#[test]
+fn a_landed_endpoint_only_create_reports_its_install() {
+    let home = HomeSandbox::new();
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir .claude");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let mut config = empty_config();
+    let _fail = crate::claude::FailLiveSettingsWrite::new(&home);
+    let failed = capture_into_profile_reporting(
+        &mut config,
+        "work".to_string(),
+        ModelSettings::default(),
+        None,
+        CaptureSnapshot {
+            credentials: None,
+            base_url: Some("https://api.example.com".to_string()),
+            api_key: Some("k".to_string()),
+            anchor: AnchorAction::Unproven,
+            plan: None,
+        },
+    )
+    .expect_err("the live settings write fails the landed create");
+    assert!(
+        failed.to_string().contains("failed to write settings.json"),
+        "control: the failure is the live settings write: {failed:#}"
+    );
+    assert_eq!(
+        failed.install,
+        InstallStatus {
+            unproven: true,
+            account: Some(crate::profile::ProfileName::from("work")),
+            failed: None,
+        },
+        "a landed credential-less create reports its install"
+    );
+}
+
+/// A create whose roster write failed and whose undo could not remove the
+/// directory it made leaves an off-roster dir holding the store its write
+/// landed: the profile never registered, so the error carries no install.
+#[test]
+fn a_failed_undo_off_roster_dir_reports_no_install() {
+    let home = HomeSandbox::new();
+    let mut config = empty_config();
+    let _fail = crate::profile::FailAppStateSave::new(&home);
+    let _stuck = crate::actions::FailCreateUndo::new(&home);
+    let failed = capture_into_profile_reporting(
+        &mut config,
+        "work".to_string(),
+        ModelSettings::default(),
+        None,
+        login_snapshot("rt-work", None),
+    )
+    .expect_err("the state write fails the create");
+    assert!(
+        failed
+            .downcast_ref::<crate::actions::CreateUndoIncomplete>()
+            .is_some(),
+        "control: the undo left the directory behind: {failed:#}"
+    );
+    assert!(
+        crate::profile::read_profile(&crate::profile::ProfileName::from("work")).is_ok(),
+        "fixture: the off-roster dir still holds the create's profile files"
+    );
+    assert_eq!(
+        failed.install,
+        InstallStatus::default(),
+        "an off-roster dir left by a failed undo never landed"
+    );
+}
+
+/// The minted twin: a login create that landed its roster row and store and
+/// then failed its live settings write reports the install it landed.
+#[test]
+fn a_minted_landed_create_reports_its_install() {
+    let home = HomeSandbox::new();
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir .claude");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let mut config = empty_config();
+    let _fail = crate::claude::FailLiveSettingsWrite::new(&home);
+    let credentials = login_snapshot("rt-work", Some("u-work"))
+        .credentials
+        .expect("the snapshot carries credentials");
+    let failed = create_profile_from_login_reporting(
+        &mut config,
+        "work".to_string(),
+        ModelSettings::default(),
+        None,
+        credentials,
+        Some(&crate::profile::AccountId::from("u-work")),
+        None,
+    )
+    .expect_err("the live settings write fails the landed create");
+    assert!(
+        failed.to_string().contains("failed to write settings.json"),
+        "control: the failure is the live settings write: {failed:#}"
+    );
+    assert_eq!(
+        failed.install,
+        InstallStatus {
+            unproven: false,
+            account: Some(crate::profile::ProfileName::from("work")),
+            failed: None,
+        },
+        "a landed minted create reports its install"
+    );
+}
+
+fn torn_live_settings() {
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir .claude");
+    std::fs::write(&settings, "{ torn").expect("settings.json");
+}
+
+/// A proven first capture whose live settings build refuses stays registered
+/// with its login stored and its proved account id anchored.
+#[test]
+fn a_refused_first_capture_keeps_its_proven_account_anchored() {
+    let _home = HomeSandbox::new();
+    torn_live_settings();
+    let mut config = empty_config();
+    let failed = capture_into_profile_reporting(
+        &mut config,
+        "work".to_string(),
+        ModelSettings::default(),
+        None,
+        login_snapshot("rt-work", Some("u-work")),
+    )
+    .expect_err("the torn settings refuse the first-account activation");
+    assert!(
+        failed.to_string().contains("failed to parse"),
+        "control: {failed:#}"
+    );
+    let work = crate::profile::ProfileName::from("work");
+    assert!(
+        crate::profile::is_configured(&work).expect("roster"),
+        "the refused create stays registered"
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&work).as_deref(),
+        Some("acc"),
+        "the refused create keeps its stored login"
+    );
+    assert_eq!(
+        anchor_of("work").as_deref(),
+        Some("u-work"),
+        "the refused create anchors its proven account"
+    );
+    assert_eq!(
+        failed.install,
+        InstallStatus {
+            unproven: false,
+            account: Some(work),
+            failed: None,
+        },
+        "the refused create reports the account it kept"
+    );
+}
+
+/// An unproven first capture refused by the same settings build stays
+/// registered and unanchored.
+#[test]
+fn a_refused_first_capture_with_an_unproven_login_keeps_its_row_unanchored() {
+    let _home = HomeSandbox::new();
+    torn_live_settings();
+    let mut config = empty_config();
+    let failed = capture_into_profile_reporting(
+        &mut config,
+        "work".to_string(),
+        ModelSettings::default(),
+        None,
+        login_snapshot("rt-work", None),
+    )
+    .expect_err("the torn settings refuse the first-account activation");
+    assert!(
+        failed.to_string().contains("failed to parse"),
+        "control: {failed:#}"
+    );
+    let work = crate::profile::ProfileName::from("work");
+    assert!(
+        crate::profile::is_configured(&work).expect("roster"),
+        "the refused create stays registered"
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&work).as_deref(),
+        Some("acc"),
+        "the refused create keeps its stored login"
+    );
+    assert_eq!(
+        anchor_of("work"),
+        None,
+        "an unproven refused create keeps its row unanchored"
+    );
+    assert_eq!(
+        failed.install,
+        InstallStatus {
+            unproven: true,
+            account: Some(work),
+            failed: None,
+        },
+        "the refused create reports its landed unproven login"
+    );
+}
+
+/// A proven minted login create refused by the live settings build stays
+/// registered with its proved account id anchored.
+#[test]
+fn a_refused_first_minted_login_create_keeps_its_proven_account_anchored() {
+    let _home = HomeSandbox::new();
+    torn_live_settings();
+    let mut config = empty_config();
+    let credentials = login_snapshot("rt-work", Some("u-work"))
+        .credentials
+        .expect("credentials");
+    let failed = create_profile_from_login_reporting(
+        &mut config,
+        "work".to_string(),
+        ModelSettings::default(),
+        None,
+        credentials,
+        Some(&crate::profile::AccountId::from("u-work")),
+        None,
+    )
+    .expect_err("the torn settings refuse the first-account activation");
+    assert!(
+        failed.to_string().contains("failed to parse"),
+        "control: {failed:#}"
+    );
+    let work = crate::profile::ProfileName::from("work");
+    assert!(
+        crate::profile::is_configured(&work).expect("roster"),
+        "the refused create stays registered"
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&work).as_deref(),
+        Some("acc"),
+        "the refused create keeps its stored login"
+    );
+    assert_eq!(
+        anchor_of("work").as_deref(),
+        Some("u-work"),
+        "the refused create anchors its proven account"
+    );
+    assert_eq!(
+        failed.install,
+        InstallStatus {
+            unproven: false,
+            account: Some(work),
+            failed: None,
+        },
+        "the refused create reports the account it kept"
+    );
+}
+
+/// A proven first capture rolled back by its refused live link leaves no
+/// anchor and reports no install.
+#[test]
+fn a_rolled_back_first_capture_leaves_no_proven_anchor() {
+    let _home = HomeSandbox::new();
+    let live = foreign_plain_live_login();
+    save_app_state(&AppState::default()).expect("persist the empty state");
+    let mut config = empty_config();
+    let err = capture_into_profile_reporting(
+        &mut config,
+        "work".to_string(),
+        ModelSettings::default(),
+        None,
+        login_snapshot("rt-work", Some("u-work")),
+    )
+    .expect_err("the foreign live login rolls the create back");
+    assert!(err.to_string().contains("rolled back"), "control: {err:#}");
+    let work = crate::profile::ProfileName::from("work");
+    assert!(
+        !crate::profile::is_configured(&work).expect("roster"),
+        "the rolled-back create is not on the roster"
+    );
+    assert!(
+        !crate::profile::profile_dir(&work).expect("dir").exists(),
+        "the rolled-back profile dir is gone"
+    );
+    assert_eq!(
+        anchor_of("work"),
+        None,
+        "a rolled-back create leaves no anchor"
+    );
+    assert_eq!(
+        err.install,
+        InstallStatus::default(),
+        "a rolled-back create reports no install"
+    );
+    assert!(
+        live.symlink_metadata()
+            .is_ok_and(|m| !m.file_type().is_symlink()),
+        "the foreign live file is untouched"
+    );
+}
+
+/// A proven minted login create undone by its failed roster write leaves no
+/// anchor and reports no install.
+#[test]
+fn a_proven_login_create_undone_by_a_failed_state_save_leaves_no_anchor() {
+    let home = HomeSandbox::new();
+    let mut config = empty_config();
+    let _fail = crate::profile::FailAppStateSave::new(&home);
+    let credentials = login_snapshot("rt-work", Some("u-work"))
+        .credentials
+        .expect("credentials");
+    let failed = create_profile_from_login_reporting(
+        &mut config,
+        "work".to_string(),
+        ModelSettings::default(),
+        None,
+        credentials,
+        Some(&crate::profile::AccountId::from("u-work")),
+        None,
+    )
+    .expect_err("the failed roster write undoes the create");
+    assert!(
+        failed.to_string().contains("failed to write profiles.toml"),
+        "control: {failed:#}"
+    );
+    let work = crate::profile::ProfileName::from("work");
+    assert!(
+        !crate::profile::is_configured(&work).expect("roster"),
+        "the undone create never registered"
+    );
+    assert!(
+        !crate::profile::profile_dir(&work).expect("dir").exists(),
+        "the undo removed the profile dir"
+    );
+    assert_eq!(
+        anchor_of("work"),
+        None,
+        "the undone create leaves no anchor"
+    );
+    assert_eq!(
+        failed.install,
+        InstallStatus::default(),
+        "the undone create reports no install"
+    );
+}
+
+/// A proven first capture whose landed live settings write fails keeps its
+/// proved account id anchored.
+#[test]
+fn a_proven_capture_whose_live_settings_write_fails_keeps_its_anchor() {
+    let home = HomeSandbox::new();
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir .claude");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let mut config = empty_config();
+    let _fail = crate::claude::FailLiveSettingsWrite::new(&home);
+    let failed = capture_into_profile_reporting(
+        &mut config,
+        "work".to_string(),
+        ModelSettings::default(),
+        None,
+        login_snapshot("rt-work", Some("u-work")),
+    )
+    .expect_err("the live settings write fails the landed create");
+    assert!(
+        failed.to_string().contains("failed to write settings.json"),
+        "control: {failed:#}"
+    );
+    let work = crate::profile::ProfileName::from("work");
+    assert!(
+        crate::profile::is_configured(&work).expect("roster"),
+        "the create landed"
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&work).as_deref(),
+        Some("acc"),
+        "the create stored its login"
+    );
+    assert_eq!(
+        anchor_of("work").as_deref(),
+        Some("u-work"),
+        "the landed account keeps its proven anchor"
+    );
+    assert_eq!(
+        failed.install,
+        InstallStatus {
+            unproven: false,
+            account: Some(work),
+            failed: None,
+        },
+        "the landed create reports the account it kept"
+    );
+}
+
+/// A proven minted login create whose landed live settings write fails keeps
+/// its proved account id anchored.
+#[test]
+fn a_proven_login_create_whose_live_settings_write_fails_keeps_its_anchor() {
+    let home = HomeSandbox::new();
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir .claude");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let mut config = empty_config();
+    let _fail = crate::claude::FailLiveSettingsWrite::new(&home);
+    let credentials = login_snapshot("rt-work", Some("u-work"))
+        .credentials
+        .expect("credentials");
+    let failed = create_profile_from_login_reporting(
+        &mut config,
+        "work".to_string(),
+        ModelSettings::default(),
+        None,
+        credentials,
+        Some(&crate::profile::AccountId::from("u-work")),
+        None,
+    )
+    .expect_err("the live settings write fails the landed create");
+    assert!(
+        failed.to_string().contains("failed to write settings.json"),
+        "control: {failed:#}"
+    );
+    let work = crate::profile::ProfileName::from("work");
+    assert!(
+        crate::profile::is_configured(&work).expect("roster"),
+        "the create landed"
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&work).as_deref(),
+        Some("acc"),
+        "the create stored its login"
+    );
+    assert_eq!(
+        anchor_of("work").as_deref(),
+        Some("u-work"),
+        "the landed account keeps its proven anchor"
+    );
+    assert_eq!(
+        failed.install,
+        InstallStatus {
+            unproven: false,
+            account: Some(work),
+            failed: None,
+        },
+        "the landed create reports the account it kept"
+    );
 }

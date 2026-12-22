@@ -19,6 +19,23 @@ use crate::testutil::{
 const CREDS_V1: &[u8] = br#"{"claudeAiOauth":{"accessToken":"tok1","expiresAt":1000}}"#;
 const CREDS_V2: &[u8] = br#"{"claudeAiOauth":{"accessToken":"tok2","expiresAt":2000}}"#;
 
+/// A live-login credentials body whose token is unique to the caller, so the
+/// copy-back anchor worker's lookup never answers from another test's identity
+/// memo.
+fn live_relogin(access: &str) -> Vec<u8> {
+    serde_json::to_vec(&crate::profile::ClaudeCredentials {
+        claude_ai_oauth: Some(crate::profile::OAuthToken {
+            access_token: access.to_string(),
+            refresh_token: Some(format!("rt-{access}")),
+            expires_at: Some(4_102_444_800_000),
+            scopes: None,
+            subscription_type: None,
+            ..crate::profile::OAuthToken::default_extra()
+        }),
+    })
+    .expect("serialize credentials")
+}
+
 /// `starting` sets the delegate mark from the launcher at registration, so a
 /// `clauth start` row reads own and a delegate-spawn row reads a delegate —
 /// the carry that keeps a delegate from being tallied as own before its mark
@@ -58,7 +75,11 @@ fn sync_no_op_when_link_missing() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let canonical = tmp.path().join("canonical.json");
     let link_path = tmp.path().join(".credentials.json");
-    assert!(!sync_credentials_unlocked(&link_path, &canonical).expect("sync"));
+    assert!(
+        sync_credentials_unlocked(&link_path, &canonical, None)
+            .expect("sync")
+            .is_none()
+    );
     assert!(!canonical.exists());
 }
 
@@ -70,7 +91,11 @@ fn sync_no_op_when_link_is_symlink() {
     let link_path = tmp.path().join(".credentials.json");
     fs::write(&canonical, CREDS_V1).expect("write canonical");
     std::os::unix::fs::symlink(&canonical, &link_path).expect("symlink");
-    assert!(!sync_credentials_unlocked(&link_path, &canonical).expect("sync"));
+    assert!(
+        sync_credentials_unlocked(&link_path, &canonical, None)
+            .expect("sync")
+            .is_none()
+    );
     assert_eq!(fs::read(&canonical).expect("read"), CREDS_V1);
     assert!(
         link_path
@@ -88,7 +113,11 @@ fn sync_skips_invalid_json() {
     let link_path = tmp.path().join(".credentials.json");
     fs::write(&link_path, b"not json").expect("write link");
     fs::write(&canonical, CREDS_V1).expect("write canonical");
-    assert!(!sync_credentials_unlocked(&link_path, &canonical).expect("sync"));
+    assert!(
+        sync_credentials_unlocked(&link_path, &canonical, None)
+            .expect("sync")
+            .is_none()
+    );
     assert_eq!(fs::read(&canonical).expect("read"), CREDS_V1);
     // link stayed a regular file — waiting for CC's write to complete
     let meta = link_path.symlink_metadata().expect("meta");
@@ -103,7 +132,11 @@ fn sync_skips_empty_credentials() {
     // {} parses as ClaudeCredentials but carries no OAuth token — treat as partial
     fs::write(&link_path, b"{}").expect("write link");
     fs::write(&canonical, CREDS_V1).expect("write canonical");
-    assert!(!sync_credentials_unlocked(&link_path, &canonical).expect("sync"));
+    assert!(
+        sync_credentials_unlocked(&link_path, &canonical, None)
+            .expect("sync")
+            .is_none()
+    );
     assert_eq!(fs::read(&canonical).expect("read"), CREDS_V1);
 }
 
@@ -114,7 +147,11 @@ fn sync_relinks_when_content_matches_canonical() {
     let link_path = tmp.path().join(".credentials.json");
     fs::write(&link_path, CREDS_V1).expect("write link");
     fs::write(&canonical, CREDS_V1).expect("write canonical");
-    assert!(!sync_credentials_unlocked(&link_path, &canonical).expect("sync"));
+    assert!(
+        sync_credentials_unlocked(&link_path, &canonical, None)
+            .expect("sync")
+            .is_none()
+    );
     assert_eq!(fs::read(&canonical).expect("read"), CREDS_V1);
     #[cfg(unix)]
     assert!(
@@ -136,7 +173,11 @@ fn sync_writes_canonical_when_differs() {
     let base = SystemTime::now(); // runtime is newer → wins mtime tie-break
     set_mtime(&canonical, base);
     set_mtime(&link_path, base + Duration::from_secs(5));
-    assert!(sync_credentials_unlocked(&link_path, &canonical).expect("sync"));
+    assert!(
+        sync_credentials_unlocked(&link_path, &canonical, None)
+            .expect("sync")
+            .is_some()
+    );
     assert_eq!(fs::read(&canonical).expect("read"), CREDS_V2);
     #[cfg(unix)]
     assert!(
@@ -154,7 +195,11 @@ fn sync_creates_canonical_when_missing() {
     let canonical = tmp.path().join("nested").join("canonical.json");
     let link_path = tmp.path().join(".credentials.json");
     fs::write(&link_path, CREDS_V1).expect("write link");
-    assert!(sync_credentials_unlocked(&link_path, &canonical).expect("sync"));
+    assert!(
+        sync_credentials_unlocked(&link_path, &canonical, None)
+            .expect("sync")
+            .is_some()
+    );
     assert_eq!(fs::read(&canonical).expect("read"), CREDS_V1);
     #[cfg(unix)]
     assert!(
@@ -176,8 +221,8 @@ fn sync_no_write_when_bytes_identical() {
     fs::write(&link_path, CREDS_V1).expect("write link");
     fs::write(&canonical, CREDS_V1).expect("write canonical");
 
-    let written = sync_credentials_unlocked(&link_path, &canonical).expect("sync");
-    assert!(!written, "no write when bytes identical");
+    let written = sync_credentials_unlocked(&link_path, &canonical, None).expect("sync");
+    assert!(written.is_none(), "no write when bytes identical");
     assert_eq!(fs::read(&canonical).expect("read"), CREDS_V1);
 }
 
@@ -193,9 +238,9 @@ fn sync_canonical_wins_when_written_more_recently() {
     set_mtime(&link_path, base);
     set_mtime(&canonical, base + Duration::from_secs(5));
 
-    let written = sync_credentials_unlocked(&link_path, &canonical).expect("sync");
+    let written = sync_credentials_unlocked(&link_path, &canonical, None).expect("sync");
     assert!(
-        !written,
+        written.is_none(),
         "canonical must not be overwritten when it is the more recent write"
     );
     assert_eq!(fs::read(&canonical).expect("read canonical"), CREDS_V2);
@@ -222,9 +267,9 @@ fn sync_runtime_wins_when_written_more_recently() {
     set_mtime(&canonical, base);
     set_mtime(&link_path, base + Duration::from_secs(5));
 
-    let written = sync_credentials_unlocked(&link_path, &canonical).expect("sync");
+    let written = sync_credentials_unlocked(&link_path, &canonical, None).expect("sync");
     assert!(
-        written,
+        written.is_some(),
         "canonical must be overwritten when runtime is the more recent write"
     );
     assert_eq!(fs::read(&canonical).expect("read canonical"), CREDS_V2);
@@ -245,9 +290,9 @@ fn sync_runtime_wins_when_newer_mtime_despite_lower_expires_at() {
     set_mtime(&canonical, base);
     set_mtime(&link_path, base + Duration::from_secs(5));
 
-    let written = sync_credentials_unlocked(&link_path, &canonical).expect("sync");
+    let written = sync_credentials_unlocked(&link_path, &canonical, None).expect("sync");
     assert!(
-        written,
+        written.is_some(),
         "runtime re-login must win on newer mtime even with lower expires_at"
     );
     assert_eq!(
@@ -269,9 +314,9 @@ fn sync_falls_back_to_expires_at_on_equal_mtime() {
     set_mtime(&link_path, when);
     set_mtime(&canonical, when);
 
-    let written = sync_credentials_unlocked(&link_path, &canonical).expect("sync");
+    let written = sync_credentials_unlocked(&link_path, &canonical, None).expect("sync");
     assert!(
-        !written,
+        written.is_none(),
         "on equal mtime, higher expires_at (canonical) wins the fallback"
     );
     assert_eq!(fs::read(&canonical).expect("read canonical"), CREDS_V2);
@@ -319,9 +364,9 @@ fn sync_runtime_wins_when_canonical_missing_expires_at() {
     let link_path = tmp.path().join(".credentials.json");
     fs::write(&link_path, CREDS_V1).expect("write runtime");
 
-    let written = sync_credentials_unlocked(&link_path, &canonical).expect("sync");
+    let written = sync_credentials_unlocked(&link_path, &canonical, None).expect("sync");
     assert!(
-        written,
+        written.is_some(),
         "runtime must become canonical when canonical is absent"
     );
     assert_eq!(fs::read(&canonical).expect("read"), CREDS_V1);
@@ -336,8 +381,11 @@ fn sync_runtime_wins_when_canonical_unparseable() {
     fs::write(&link_path, CREDS_V1).expect("write runtime");
     fs::write(&canonical, b"corrupt json {{{").expect("write corrupt canonical");
 
-    let written = sync_credentials_unlocked(&link_path, &canonical).expect("sync");
-    assert!(written, "runtime must win when canonical is unparseable");
+    let written = sync_credentials_unlocked(&link_path, &canonical, None).expect("sync");
+    assert!(
+        written.is_some(),
+        "runtime must win when canonical is unparseable"
+    );
     assert_eq!(fs::read(&canonical).expect("read"), CREDS_V1);
 }
 
@@ -880,7 +928,7 @@ fn mirror_credentials_newer_runtime_wins() {
     set_mtime(&canonical, past);
     set_mtime(&runtime, now);
 
-    let _ = mirror_credentials(&runtime, &canonical).expect("mirror");
+    let _ = mirror_credentials(&runtime, &canonical, None).expect("mirror");
     assert_eq!(fs::read(&canonical).expect("read"), CREDS_V2);
 }
 
@@ -896,7 +944,7 @@ fn mirror_credentials_newer_canonical_wins() {
     set_mtime(&runtime, past);
     set_mtime(&canonical, now);
 
-    let _ = mirror_credentials(&runtime, &canonical).expect("mirror");
+    let _ = mirror_credentials(&runtime, &canonical, None).expect("mirror");
     assert_eq!(fs::read(&runtime).expect("read"), CREDS_V2);
 }
 
@@ -912,7 +960,7 @@ fn mirror_credentials_skips_invalid_json() {
     set_mtime(&canonical, past);
     set_mtime(&runtime, now);
 
-    let _ = mirror_credentials(&runtime, &canonical).expect("mirror");
+    let _ = mirror_credentials(&runtime, &canonical, None).expect("mirror");
     assert_eq!(fs::read(&canonical).expect("read"), CREDS_V1); // canonical untouched; partial JSON ignored
 }
 
@@ -929,7 +977,7 @@ fn mirror_credentials_skips_empty_credentials() {
     set_mtime(&canonical, past);
     set_mtime(&runtime, now);
 
-    let _ = mirror_credentials(&runtime, &canonical).expect("mirror");
+    let _ = mirror_credentials(&runtime, &canonical, None).expect("mirror");
     assert_eq!(fs::read(&canonical).expect("read"), CREDS_V1);
 }
 
@@ -940,7 +988,7 @@ fn mirror_credentials_seeds_missing_side() {
     let runtime = tmp.path().join(".credentials.json");
     fs::write(&runtime, CREDS_V1).expect("write runtime");
 
-    let _ = mirror_credentials(&runtime, &canonical).expect("mirror");
+    let _ = mirror_credentials(&runtime, &canonical, None).expect("mirror");
     assert_eq!(fs::read(&canonical).expect("read"), CREDS_V1);
 }
 
@@ -7299,7 +7347,7 @@ fn sync_credentials_unlocked_concurrent_same_link_consistent_end_state() {
     let lp1 = link_path.clone();
     let t1 = std::thread::spawn(move || {
         b1.wait();
-        sync_credentials_unlocked(&lp1, &ca1)
+        sync_credentials_unlocked(&lp1, &ca1, None)
     });
 
     let b2 = barrier.clone();
@@ -7307,7 +7355,7 @@ fn sync_credentials_unlocked_concurrent_same_link_consistent_end_state() {
     let lp2 = link_path.clone();
     let t2 = std::thread::spawn(move || {
         b2.wait();
-        sync_credentials_unlocked(&lp2, &ca2)
+        sync_credentials_unlocked(&lp2, &ca2, None)
     });
 
     // one or both may error (same-PID tmp collision); end state is what matters
@@ -8628,6 +8676,7 @@ fn gc_spares_a_dead_launchers_tree_while_its_claude_still_runs() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -8700,6 +8749,7 @@ fn gc_collects_a_dead_launchers_pair_when_its_recorded_pid_is_recycled() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -8748,6 +8798,7 @@ fn gc_collects_an_older_rows_dead_pair_that_records_only_a_pid() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -8936,6 +8987,7 @@ fn orphan_row(
         credit_leave: false,
         credit_leave_aware: false,
         current_member: None,
+        member_claude_account: None,
         last_swap_at: None,
         launch_store: None,
         boot_transport: None,
@@ -9168,6 +9220,7 @@ fn gc_spares_a_foreign_rows_pair_whatever_the_pid_says() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -9246,6 +9299,7 @@ fn gc_collects_a_foreign_rows_pair_once_it_goes_unwritten() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -9314,6 +9368,7 @@ fn a_fresh_write_by_another_session_in_the_shared_store_does_not_keep_a_foreign_
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -9385,6 +9440,7 @@ fn a_clauth_settings_json_touch_does_not_keep_a_foreign_pair() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -9447,6 +9503,7 @@ fn a_fresh_session_record_keeps_a_foreign_pair_whose_transcript_aged() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -9681,6 +9738,7 @@ fn a_tokened_row_whose_host_token_cannot_be_read_is_spared_whatever_the_pid_says
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -9748,6 +9806,7 @@ fn a_tokened_row_with_an_unreadable_own_token_still_ages_out() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -9829,6 +9888,7 @@ fn a_row_with_this_hosts_token_and_a_gone_child_collects_at_once() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -9888,6 +9948,7 @@ fn a_row_with_this_machine_id_in_another_pid_namespace_spares() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -9966,6 +10027,7 @@ fn a_row_with_another_machine_id_spares() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -10041,6 +10103,7 @@ fn a_foreign_tokened_row_with_no_recorded_start_spares_its_pair() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -10460,6 +10523,7 @@ fn an_unlistable_registry_spares_a_dead_pair() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -10512,6 +10576,7 @@ fn an_unlistable_registry_spares_every_spawn_settings_file() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -10566,6 +10631,7 @@ fn an_unlistable_registry_keeps_an_isolated_store_in_the_index() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -10646,6 +10712,7 @@ fn gc_spares_a_dead_launchers_tree_while_its_cmd_child_still_runs() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -13729,6 +13796,7 @@ fn gc_drops_a_registry_row_whose_marker_is_unlocked_and_keeps_a_held_one() {
             credit_leave: false,
             credit_leave_aware: false,
             current_member: None,
+            member_claude_account: None,
             last_swap_at: None,
             launch_store: None,
             boot_transport: None,
@@ -16074,7 +16142,7 @@ fn a_tick_drain_marks_the_profile_reading_stale() {
     set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
     cc_relogin(&swap.runtime, CREDS_V2, SystemTime::now());
 
-    tick(&claude_home, &swap).expect("tick");
+    tick(&claude_home, &swap, true).expect("tick");
 
     assert_eq!(
         fs::read(&store).expect("read store"),
@@ -16085,6 +16153,166 @@ fn a_tick_drain_marks_the_profile_reading_stale() {
         durable_stamp(&pname),
         None,
         "a tick drain that wrote the store marks the profile's /profile reading stale"
+    );
+}
+
+/// A watchdog tick drain that copied a session-side `/login` into the store
+/// spawns the copy-back anchor worker: the copied login is looked up off every
+/// lock and anchored while the store still holds it.
+#[test]
+fn a_tick_drain_anchors_the_login_it_copied() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-copied"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("tick-anchor");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("tick-anchor");
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-tick-anchor"),
+        SystemTime::now(),
+    );
+
+    tick(&claude_home, &swap, true).expect("tick");
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-copied"),
+        "the copy-back anchor worker anchors the drained login its lookup proved"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the worker's lookup is the drain's only request: {seen:?}"
+    );
+}
+
+/// A tick drain whose copied login cannot be looked up logs the lookup-failure line once
+/// and anchors nothing: no clauth surface faces the session, so the log line is
+/// the whole copy.
+#[test]
+fn a_tick_drain_whose_copied_login_fails_to_look_up_logs_once() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("tick-anchor-fail");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("tick-anchor-fail");
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-tick-anchor-fail"),
+        SystemTime::now(),
+    );
+
+    let lines = crate::logline::LogLines::new();
+    {
+        let _capture = lines.capture_here();
+        tick(&claude_home, &swap, true).expect("tick");
+        crate::testutil::join_background_tasks();
+    }
+    drop(endpoints);
+
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            "clauth: tick-anchor-fail: could not look up its account (profile endpoint returned \
+             HTTP 500)"
+        ],
+        "the failed lookup logs its lookup-failure line once"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a failed lookup anchors nothing"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the worker's lookup is the drain's only request: {seen:?}"
+    );
+}
+
+/// A copy-back anchor whose store moved between the worker's read and its
+/// state-flock hold anchors nothing: the token-match guard under the hold is
+/// what the proof rests on, not the timing of the read.
+#[test]
+fn a_copyback_anchor_whose_store_moved_anchors_nothing() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-copied"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("tick-anchor-moved");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("tick-anchor-moved");
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-tick-anchor-moved"),
+        SystemTime::now(),
+    );
+
+    // The seam runs on the worker thread between its store read and its
+    // lookup: move the store onto another login, so the guard under the hold
+    // must refuse the anchor the lookup still proves.
+    let moved_store = store;
+    let _seam = crate::testutil::install_anchor_seam::plant(move || {
+        std::fs::write(&moved_store, live_relogin("at-moved-away")).expect("move the store");
+    });
+
+    let lines = crate::logline::LogLines::new();
+    {
+        let _capture = lines.capture_here();
+        tick(&claude_home, &swap, true).expect("tick");
+        crate::testutil::join_background_tasks();
+    }
+    drop(endpoints);
+
+    assert_eq!(
+        lines.snapshot(),
+        Vec::<String>::new(),
+        "a lookup whose subject moved reports nothing"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the moved store is never anchored to the login the lookup proved"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the lookup still ran: {seen:?}"
     );
 }
 
@@ -16119,6 +16347,55 @@ fn a_swap_drain_marks_the_outgoing_profile_reading_stale() {
     );
 }
 
+/// The swap executor's drain anchors the login it copied into the outgoing
+/// store: the worker spawns after the hold and anchors while the store still
+/// holds the login.
+#[test]
+fn a_swap_drain_anchors_the_login_it_copied() {
+    let home = HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-copied"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("sw-anchor-a");
+    let intended = member("sw-anchor-b");
+    let launch_store = member_store(&launch);
+    let _intended_store = member_store(&intended);
+    let pname = crate::profile::ProfileName::from("sw-anchor-a");
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    set_mtime(&launch_store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-sw-anchor"),
+        SystemTime::now(),
+    );
+
+    assert_eq!(
+        swap.swap_to("sw-anchor-b").expect("swap"),
+        SwapOutcome::Swapped
+    );
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-copied"),
+        "the swap's copy-back anchor worker anchors the drained login its lookup proved"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the worker's lookup is the swap's only request: {seen:?}"
+    );
+}
+
 /// A converge (the poll onto an armed rolling sidecar, same member) that drained
 /// a session-side login marks the member's `/profile` reading stale.
 #[test]
@@ -16149,6 +16426,766 @@ fn a_converge_drain_marks_the_profile_reading_stale() {
         None,
         "the converge's drain marks the profile's /profile reading stale"
     );
+}
+
+/// The converge's drain anchors the login it copied into the store: the worker
+/// spawns after the drain hold and anchors while the store still holds it.
+#[test]
+fn a_converge_drain_anchors_the_login_it_copied() {
+    let home = HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-copied"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("conv-anchor");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("conv-anchor");
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-conv-anchor"),
+        SystemTime::now(),
+    );
+    // Arm the sidecar so the converge transition holds (current refreshable,
+    // selected refreshless).
+    let sidecar = crate::profile::profile_dir(&pname)
+        .expect("profile_dir")
+        .join("session-token.json");
+    write_creds(&sidecar, None);
+
+    swap.poll();
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-copied"),
+        "the converge's copy-back anchor worker anchors the drained login its lookup proved"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the worker's lookup is the converge's only request: {seen:?}"
+    );
+}
+
+/// A session `/login` to another account over a pre-anchored profile reads no
+/// stale anchor right after the drain, before the worker runs: the drain
+/// removes the anchor in its own state-flock hold, so the displaced account's
+/// id never vouches for the new login even while the worker's lookup is
+/// parked. The worker's success then anchors the new account.
+#[test]
+fn a_tick_drain_of_another_accounts_login_leaves_no_stale_anchor_before_the_worker_runs() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-copied"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("tick-displaced");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("tick-displaced");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from(
+            "uuid-displaced".to_string(),
+        )),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-other-account"),
+        SystemTime::now(),
+    );
+
+    // Park the worker between its store read and its lookup, so the anchor
+    // state right after `tick` is the drain's own doing, never the worker's.
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let _seam = crate::testutil::install_anchor_seam::plant(move || {
+        let _ = release_rx.recv();
+    });
+
+    tick(&claude_home, &swap, true).expect("tick");
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the drain removed the displaced anchor in its own hold, before the worker ran"
+    );
+    drop(release_tx);
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-copied"),
+        "the worker's success then anchors the new account"
+    );
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the worker's lookup is the drain's only request: {seen:?}"
+    );
+}
+
+/// A session `/login` to another account whose lookup fails reads no stale
+/// anchor after the failed lookup either: the drain removed the displaced
+/// anchor in its own hold, and the failure leaves the profile unanchored for
+/// the next usage check to anchor — the displaced account's id never stays on
+/// as the one vouching for the new login.
+#[test]
+fn a_tick_drain_whose_copied_login_fails_to_look_up_keeps_the_displaced_anchor_gone() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("tick-displaced-fail");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("tick-displaced-fail");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from(
+            "uuid-displaced".to_string(),
+        )),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-other-fail"),
+        SystemTime::now(),
+    );
+
+    let lines = crate::logline::LogLines::new();
+    {
+        let _capture = lines.capture_here();
+        tick(&claude_home, &swap, true).expect("tick");
+        crate::testutil::join_background_tasks();
+    }
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a failed lookup reads no stale anchor: the drain removed the displaced one"
+    );
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            "clauth: tick-displaced-fail: could not look up its account (profile endpoint \
+             returned HTTP 500)"
+        ],
+        "the failed lookup logs its lookup-failure line once"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the worker's lookup is the drain's only request: {seen:?}"
+    );
+}
+
+/// The fake-mode mirror's copy-back removes the displaced anchor in its own
+/// hold too: a session `/login` to another account whose lookup fails reads
+/// no stale anchor on the fake transport.
+#[test]
+fn a_fake_mode_drain_whose_copied_login_fails_to_look_up_keeps_the_displaced_anchor_gone() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("fake-displaced-fail");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("fake-displaced-fail");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from(
+            "uuid-displaced".to_string(),
+        )),
+    );
+    let (swap, _markers) = fake_session(&launch, Isolation::Shared);
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-fake-other"),
+        SystemTime::now(),
+    );
+
+    tick(&claude_home, &swap, true).expect("tick");
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a failed lookup on the fake transport reads no stale anchor either"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the worker's lookup is the mirror's only request: {seen:?}"
+    );
+}
+
+/// A copy-back landed at `clauth start`'s teardown (the runtime's final tick)
+/// spawns no detached anchor worker: teardown and the process's exit follow
+/// the tick, so a worker could die before its slot wait or HTTP lands. The
+/// final tick still drains the login, marks the `/profile` reading stale, and
+/// drops the displaced anchor in its own hold — the install stays unproven
+/// for the next usage check to anchor.
+#[test]
+fn a_copy_back_landed_at_the_final_tick_spawns_no_anchor_worker() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-copied"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("final-tick-anchor");
+    let store = member_store(&launch);
+    let pname = armed_durable_stamp("final-tick-anchor");
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    let paths = SessionPaths::resolve(&pname, Isolation::Shared, &swap.session, LinkMode::Real)
+        .expect("session paths");
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-final-tick"),
+        SystemTime::now(),
+    );
+    let runtime = ProfileRuntime {
+        swap,
+        pid_file: paths.pid_file.clone(),
+        claude_home,
+        sessions: paths.sessions.clone(),
+        store_notes: Vec::new(),
+        _pid_lock: std::fs::File::create(&paths.pid_file).expect("pid lock"),
+        watchdog_signal: None,
+        watchdog_handle: None,
+    };
+    drop(runtime);
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "an exiting path spawns no anchor worker: {seen:?}"
+    );
+    assert_eq!(
+        fs::read(&store).expect("read store"),
+        live_relogin("at-final-tick"),
+        "precondition: the final tick drained the session's login"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the drain dropped the displaced anchor in its own hold"
+    );
+    assert_eq!(
+        durable_stamp(&pname),
+        None,
+        "the final tick marked the /profile reading stale for the next usage check"
+    );
+}
+
+/// A fake-mode tick whose newer side is the STORE copies the store over the
+/// session's file and owes no copy-back work: the store's login never
+/// changed, so no anchor worker runs and the durable `/profile` stamp stays —
+/// the session never wrote a login for clauth to look up.
+#[test]
+fn a_fake_mode_tick_that_copies_the_store_over_the_session_file_spawns_no_anchor_worker() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-copied"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("fake-store-back");
+    let store = member_store(&launch);
+    let pname = armed_durable_stamp("fake-store-back");
+    let (swap, _markers) = fake_session(&launch, Isolation::Shared);
+    // The session's file holds a login written two minutes ago, while the
+    // store was rotated since (its write is the newer side): the mirror
+    // copies the store over the session's file, the store itself never
+    // moves.
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-session-copy"),
+        SystemTime::now() - Duration::from_secs(120),
+    );
+    fs::write(&store, live_relogin("at-store-rotated")).expect("the rotation's landing");
+
+    tick(&claude_home, &swap, true).expect("tick");
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "the store flowing back spawns no anchor worker: {seen:?}"
+    );
+    assert_eq!(
+        fs::read(&store).expect("read store"),
+        live_relogin("at-store-rotated"),
+        "the store kept the login clauth's rotation wrote"
+    );
+    assert!(
+        durable_stamp(&pname).is_some(),
+        "the store's login never changed, so its /profile reading stays fresh"
+    );
+}
+
+/// A watchdog tick drain whose copied login is the profile's own account (the
+/// session's `.claude.json` names the anchored account) keeps the anchor,
+/// spawns no anchor worker and sends no `/profile` lookup.
+#[test]
+fn a_same_account_refresh_copied_back_keeps_the_anchor_and_sends_no_lookup() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-same"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("tick-kept-anchor");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("tick-kept-anchor");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from("uuid-same".to_string())),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    fs::write(
+        swap.runtime.join(".claude.json"),
+        serde_json::json!({ "oauthAccount": { "accountUuid": "uuid-same" } }).to_string(),
+    )
+    .expect("the session's .claude.json names the anchored account");
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(&swap.runtime, &live_relogin("at-kept"), SystemTime::now());
+
+    tick(&claude_home, &swap, true).expect("tick");
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        fs::read(&store).expect("read store"),
+        live_relogin("at-kept"),
+        "precondition: the tick drained the session's refresh"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-same"),
+        "a refresh whose session .claude.json names the anchored account keeps the anchor"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "a kept-anchor copy-back sends no lookup: {seen:?}"
+    );
+}
+
+/// The fake-mode mirror's twin: a same-account refresh whose session
+/// `.claude.json` names the anchored account keeps the anchor and sends no
+/// `/profile` lookup on the fake transport.
+#[test]
+fn a_fake_mode_same_account_refresh_copied_back_keeps_the_anchor_and_sends_no_lookup() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-same"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("fake-kept-anchor");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("fake-kept-anchor");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from("uuid-same".to_string())),
+    );
+    let (swap, _markers) = fake_session(&launch, Isolation::Shared);
+    fs::write(
+        swap.runtime.join(".claude.json"),
+        serde_json::json!({ "oauthAccount": { "accountUuid": "uuid-same" } }).to_string(),
+    )
+    .expect("the session's .claude.json names the anchored account");
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-fake-kept"),
+        SystemTime::now(),
+    );
+
+    tick(&claude_home, &swap, true).expect("tick");
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        fs::read(&store).expect("read store"),
+        live_relogin("at-fake-kept"),
+        "precondition: the mirror drained the session's refresh"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-same"),
+        "the fake-mode mirror keeps the anchor for a same-account refresh"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "a kept-anchor fake-mode copy-back sends no lookup: {seen:?}"
+    );
+}
+
+/// A session `/login` to another account whose session `.claude.json` names
+/// THAT other account is a different-uuid copy-back: the displaced anchor
+/// goes in the drain's hold, and the failed lookup leaves it gone.
+#[test]
+fn a_tick_drain_of_another_accounts_login_with_the_sessions_claude_json_naming_it_drops_the_anchor()
+{
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("tick-other-named");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("tick-other-named");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from(
+            "uuid-displaced".to_string(),
+        )),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    fs::write(
+        swap.runtime.join(".claude.json"),
+        serde_json::json!({ "oauthAccount": { "accountUuid": "uuid-other" } }).to_string(),
+    )
+    .expect("the session's .claude.json names the other account");
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-other-named"),
+        SystemTime::now(),
+    );
+
+    let lines = crate::logline::LogLines::new();
+    {
+        let _capture = lines.capture_here();
+        tick(&claude_home, &swap, true).expect("tick");
+        crate::testutil::join_background_tasks();
+    }
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a session .claude.json naming another account is a different uuid: the anchor goes"
+    );
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            "clauth: tick-other-named: could not look up its account (profile endpoint returned \
+             HTTP 500)"
+        ],
+        "the failed lookup logs its lookup-failure line once"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the worker's lookup is the drain's only request: {seen:?}"
+    );
+}
+
+/// A kept-anchor copy-back still removes the durable `/profile` stamp: the
+/// expiry is the stale-hint bound — the next usage check pulls `/profile` and
+/// re-anchors from the body it gets.
+#[test]
+fn a_kept_anchor_copy_back_still_marks_the_profile_reading_stale() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-a"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("tick-kept-stale");
+    let store = member_store(&launch);
+    let pname = armed_durable_stamp("tick-kept-stale");
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    fs::write(
+        swap.runtime.join(".claude.json"),
+        serde_json::json!({ "oauthAccount": { "accountUuid": "uuid-a" } }).to_string(),
+    )
+    .expect("the session's .claude.json names the anchored account");
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-kept-stale"),
+        SystemTime::now(),
+    );
+
+    tick(&claude_home, &swap, true).expect("tick");
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-a"),
+        "the kept copy-back leaves the anchor"
+    );
+    assert_eq!(
+        durable_stamp(&pname),
+        None,
+        "a kept-anchor copy-back still marks the /profile reading stale"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "a kept-anchor copy-back sends no lookup: {seen:?}"
+    );
+}
+
+/// After a kept-anchor copy-back removed the stamp, the next usage check's
+/// `/profile` pull answers the account the session actually logged in as and
+/// re-anchors A→B: the stale `.claude.json` window closes on that cadence.
+#[test]
+fn a_stale_stamp_after_a_kept_anchor_copy_back_reanchors_from_the_profile_body() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-b"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("tick-reanchor");
+    let store = member_store(&launch);
+    let pname = armed_durable_stamp("tick-reanchor");
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    fs::write(
+        swap.runtime.join(".claude.json"),
+        serde_json::json!({ "oauthAccount": { "accountUuid": "uuid-a" } }).to_string(),
+    )
+    .expect("the stale session .claude.json still names the anchored account");
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-reanchor"),
+        SystemTime::now(),
+    );
+
+    tick(&claude_home, &swap, true).expect("tick");
+    crate::testutil::join_background_tasks();
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-a"),
+        "precondition: the stale .claude.json kept the anchor through the drain"
+    );
+    assert_eq!(
+        durable_stamp(&pname),
+        None,
+        "precondition: the kept copy-back removed the stamp"
+    );
+
+    let mut decision = crate::usage::ProfileFetchDecision::default();
+    crate::usage::fetch_profile_plan(&pname, "at-reanchor", false, None, &mut decision);
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the stale stamp's next usage check pulls /profile once: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-b"),
+        "the /profile body answering the other account re-anchors A->B"
+    );
+    assert!(
+        decision.reanchored,
+        "the ride-along reads the kept-anchor copy-back as a re-anchor, not a rotation"
+    );
+}
+
+/// A same-account refresh copied back reads as NOT changed in the stored
+/// OAuth identity (the anchor stays and the token rotates), so
+/// `reload_and_forget` runs no `forget_memory(OAuth)` for it.
+#[test]
+fn a_same_account_refresh_copied_back_changes_no_stored_oauth_identity() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-same"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("tick-identity-kept");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("tick-identity-kept");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from("uuid-same".to_string())),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    fs::write(
+        swap.runtime.join(".claude.json"),
+        serde_json::json!({ "oauthAccount": { "accountUuid": "uuid-same" } }).to_string(),
+    )
+    .expect("the session's .claude.json names the anchored account");
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-identity-kept"),
+        SystemTime::now(),
+    );
+    let (before, unreadable_before) = crate::usage::read_oauth_for_compare(&pname);
+    assert!(!unreadable_before, "precondition: the store reads");
+
+    tick(&claude_home, &swap, true).expect("tick");
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    let (after, unreadable_after) = crate::usage::read_oauth_for_compare(&pname);
+    assert!(!unreadable_after, "the drained store reads");
+    assert!(
+        !crate::usage::oauth_changed(&before, &after),
+        "a same-account refresh copy-back reads NOT changed: reload_and_forget runs no \
+         forget_memory(OAuth) for it"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-same"),
+        "the anchor is unchanged across the drain"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "a kept-anchor copy-back sends no lookup: {seen:?}"
+    );
+}
+
+/// The copy-back keep gate accepts only the anchored uuid: a missing,
+/// unreadable, `oauthAccount`-less or foreign session `.claude.json` drops
+/// the anchor, a naming one keeps it.
+#[test]
+fn the_copy_back_keep_gate_accepts_only_the_anchored_uuid() {
+    for (tag, claude_json, kept) in [
+        ("missing", None, false),
+        ("unreadable", Some(b"not json".as_slice()), false),
+        (
+            "no oauthAccount",
+            Some(br#"{"userId":"u1"}"#.as_slice()),
+            false,
+        ),
+        (
+            "foreign",
+            Some(br#"{"oauthAccount":{"accountUuid":"uuid-b"}}"#.as_slice()),
+            false,
+        ),
+        (
+            "matching",
+            Some(br#"{"oauthAccount":{"accountUuid":"uuid-a"}}"#.as_slice()),
+            true,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = tmp.path().join("credentials.json");
+        let anchor_path = store.with_file_name(crate::profile_cache::ACCOUNT_ID_CACHE_FILE);
+        fs::write(&anchor_path, "\"uuid-a\"").expect("the stored anchor");
+        let session = tmp.path().join("session");
+        fs::create_dir_all(&session).expect("mkdir the session config dir");
+        if let Some(bytes) = claude_json {
+            fs::write(session.join(".claude.json"), bytes).expect("the session's .claude.json");
+        }
+
+        let decision = crate::actions::settle_copyback_anchor(&store, Some(&session), None);
+
+        assert_eq!(
+            decision == crate::actions::CopybackAnchor::Kept,
+            kept,
+            "{tag}: the keep gate must accept only the anchored uuid"
+        );
+        assert_eq!(
+            anchor_path.exists(),
+            kept,
+            "{tag}: the anchor survives only the matching .claude.json"
+        );
+    }
 }
 
 /// The build-time drain (`reconcile_credentials`) marks the profile's `/profile`
@@ -16214,7 +17251,7 @@ fn a_non_login_rewrite_does_not_mark_the_reading_stale() {
         &serde_json::to_vec(&v).expect("ser"),
         SystemTime::now(),
     );
-    tick(&claude_home, &swap).expect("tick");
+    tick(&claude_home, &swap, true).expect("tick");
     let after: ClaudeCredentials =
         serde_json::from_slice(&fs::read(&store).expect("read store")).expect("parse store");
     assert_eq!(
@@ -16250,7 +17287,7 @@ fn a_fake_mode_non_login_rewrite_marks_nothing() {
         &serde_json::to_vec(&v).expect("ser"),
         SystemTime::now(),
     );
-    tick(&claude_home, &swap).expect("tick");
+    tick(&claude_home, &swap, true).expect("tick");
     let after: serde_json::Value =
         serde_json::from_slice(&fs::read(&store).expect("read store")).expect("parse store");
     assert_eq!(
@@ -16278,7 +17315,7 @@ fn a_fake_mode_tick_marks_the_reading_stale_only_on_a_store_copy() {
     set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
     cc_relogin(&swap.runtime, CREDS_V2, SystemTime::now());
 
-    tick(&claude_home, &swap).expect("tick");
+    tick(&claude_home, &swap, true).expect("tick");
 
     assert_eq!(
         fs::read(&store).expect("read store"),
@@ -16303,7 +17340,7 @@ fn a_fake_mode_tick_marks_the_reading_stale_only_on_a_store_copy() {
     fs::write(&store, serde_json::to_vec(&rotated).expect("rotated json"))
         .expect("rotate the store");
     set_mtime(&store, SystemTime::now());
-    tick(&claude_home, &swap).expect("tick");
+    tick(&claude_home, &swap, true).expect("tick");
     let runtime_now: ClaudeCredentials =
         serde_json::from_slice(&fs::read(&runtime_creds).expect("read runtime"))
             .expect("parse runtime");
@@ -16334,7 +17371,7 @@ fn a_fake_mode_isolated_tick_marks_the_reading_stale() {
     set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
     cc_relogin(&swap.runtime, CREDS_V2, SystemTime::now());
 
-    tick(&claude_home, &swap).expect("tick");
+    tick(&claude_home, &swap, true).expect("tick");
 
     assert_eq!(
         fs::read(&store).expect("read store"),
@@ -16345,6 +17382,873 @@ fn a_fake_mode_isolated_tick_marks_the_reading_stale() {
         durable_stamp(&pname),
         None,
         "the isolated tick marks the reading stale after a store copy"
+    );
+}
+
+/// Drop arm: the drain writes the session's `/login` into the store and
+/// settles the anchor BEFORE its relink runs, so a relink I/O fault (a read-only
+/// runtime dir) leaves the displaced anchor gone on every exit path — the failed
+/// tick, then a clean one, both read no anchor. The faulting drain reported no
+/// copy, so no worker spawns either: the drop waits for the next usage check.
+#[cfg(unix)]
+#[test]
+fn a_relink_fault_after_the_drain_write_still_leaves_the_displaced_anchor_gone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("tick-relink-fault");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("tick-relink-fault");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from(
+            "uuid-displaced".to_string(),
+        )),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    let relogin = live_relogin("at-relink-fault");
+    cc_relogin(&swap.runtime, &relogin, SystemTime::now());
+
+    // The relink the drain runs after its store write must fail: a 0555
+    // runtime dir refuses the credential-link republish with EACCES.
+    fs::set_permissions(&swap.runtime, fs::Permissions::from_mode(0o555))
+        .expect("chmod the runtime dir read-only");
+
+    tick(&claude_home, &swap, true).expect_err("the relink fault must fail the tick");
+    fs::set_permissions(&swap.runtime, fs::Permissions::from_mode(0o755))
+        .expect("restore the runtime dir permissions");
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        fs::read(&store).expect("read store"),
+        relogin,
+        "precondition: the drain wrote the relogin into the store before the relink faulted"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the drain settled the drop before the relink fault: the displaced anchor never vouches for the new login"
+    );
+    // A clean tick after the fault reads store == runtime file and settles
+    // nothing: the anchor the faulting drain dropped stays gone.
+    tick(&claude_home, &swap, true).expect("the clean tick after the fault");
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the clean tick settles nothing and leaves the dropped anchor gone"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "a drain that faulted before reporting the copy spawns no worker: {seen:?}"
+    );
+}
+
+/// Keep arm: the same relink fault after the write keeps a same-account
+/// anchor — the session's `.claude.json` names the anchored account, so the
+/// faulting drain settles KEPT and nothing looks the login up.
+#[cfg(unix)]
+#[test]
+fn a_relink_fault_after_the_drain_write_keeps_a_same_account_anchor() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-same"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("tick-relink-kept");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("tick-relink-kept");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from("uuid-same".to_string())),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    fs::write(
+        swap.runtime.join(".claude.json"),
+        serde_json::json!({ "oauthAccount": { "accountUuid": "uuid-same" } }).to_string(),
+    )
+    .expect("the session's .claude.json names the anchored account");
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    let relogin = live_relogin("at-relink-kept");
+    cc_relogin(&swap.runtime, &relogin, SystemTime::now());
+
+    fs::set_permissions(&swap.runtime, fs::Permissions::from_mode(0o555))
+        .expect("chmod the runtime dir read-only");
+
+    tick(&claude_home, &swap, true).expect_err("the relink fault must fail the tick");
+    fs::set_permissions(&swap.runtime, fs::Permissions::from_mode(0o755))
+        .expect("restore the runtime dir permissions");
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        fs::read(&store).expect("read store"),
+        relogin,
+        "precondition: the drain wrote the refresh into the store before the relink faulted"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-same"),
+        "a same-account refresh keeps its anchor even when the relink after the write faults"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "a kept-anchor copy-back sends no lookup, fault or not: {seen:?}"
+    );
+}
+
+/// An error in a later step of the swap's own hold (the session-row
+/// rewrite, refused by a read-only live-sessions registry) still spawns the
+/// copy-back anchor worker for the drop the drain reported before that step
+/// could fail — the worker's lookup then anchors the store's login.
+#[cfg(unix)]
+#[test]
+fn a_swap_hold_failure_after_a_drop_still_spawns_the_copy_back_anchor_worker() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-copied"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("sw-row-fault-a");
+    let intended = member("sw-row-fault-b");
+    let launch_store = member_store(&launch);
+    let _intended_store = member_store(&intended);
+    let pname = crate::profile::ProfileName::from("sw-row-fault-a");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from(
+            "uuid-displaced".to_string(),
+        )),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    set_mtime(&launch_store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-sw-row-fault"),
+        SystemTime::now(),
+    );
+
+    // A later step in the swap's hold fails after the drain: the session-row
+    // rewrite cannot land in a read-only live-sessions registry.
+    let registry = home.home().join(".clauth").join("live_sessions");
+    fs::set_permissions(&registry, fs::Permissions::from_mode(0o555))
+        .expect("chmod the live-sessions registry read-only");
+
+    let err = swap
+        .swap_to("sw-row-fault-b")
+        .expect_err("the row fault must fail the swap");
+    fs::set_permissions(&registry, fs::Permissions::from_mode(0o755))
+        .expect("restore the registry permissions");
+    assert!(
+        err.to_string().contains("live_sessions"),
+        "the failure is the session-row rewrite: {err:#}"
+    );
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-copied"),
+        "the drop the drain reported is owed its worker even when the hold's own outcome is an error"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the worker's lookup is the swap's only request: {seen:?}"
+    );
+}
+
+/// The swap executor's drain removes the displaced anchor in its own
+/// hold, before the worker runs — a failed lookup (HTTP 500) then reads no
+/// stale anchor vouching for the new login.
+#[test]
+fn a_swap_to_copy_back_drops_the_displaced_anchor_in_its_own_hold() {
+    let home = HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("sw-drop-a");
+    let intended = member("sw-drop-b");
+    let launch_store = member_store(&launch);
+    let _intended_store = member_store(&intended);
+    let pname = crate::profile::ProfileName::from("sw-drop-a");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from(
+            "uuid-displaced".to_string(),
+        )),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    set_mtime(&launch_store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-sw-drop"),
+        SystemTime::now(),
+    );
+
+    assert_eq!(
+        swap.swap_to("sw-drop-b").expect("swap"),
+        SwapOutcome::Swapped
+    );
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the swap's drain removed the displaced anchor in its own hold; the failed lookup leaves it gone"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the worker's lookup is the swap's only request: {seen:?}"
+    );
+}
+
+/// The converge's drain removes the displaced anchor in its own hold,
+/// before the worker runs — a failed lookup (HTTP 500) then reads no stale
+/// anchor vouching for the new login.
+#[test]
+fn a_converge_copy_back_drops_the_displaced_anchor_in_its_own_hold() {
+    let home = HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("conv-drop");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("conv-drop");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from(
+            "uuid-displaced".to_string(),
+        )),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-conv-drop"),
+        SystemTime::now(),
+    );
+    // Arm the sidecar so the converge transition holds (current refreshable,
+    // selected refreshless).
+    let sidecar = crate::profile::profile_dir(&pname)
+        .expect("profile_dir")
+        .join("session-token.json");
+    write_creds(&sidecar, None);
+
+    swap.poll();
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the converge's drain removed the displaced anchor in its own hold; the failed lookup leaves it gone"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the worker's lookup is the converge's only request: {seen:?}"
+    );
+}
+
+/// The build-time drain (`reconcile_credentials`) removes the displaced
+/// anchor in its own hold and returns the store for the caller's worker.
+#[test]
+fn a_build_drain_copy_back_drops_the_displaced_anchor_in_its_own_hold() {
+    let _home = HomeSandbox::new();
+    let launch = member("build-drop");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("build-drop");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from(
+            "uuid-displaced".to_string(),
+        )),
+    );
+    let runtime = crate::profile::profile_subpath(&pname, "runtime").expect("runtime path");
+    fs::create_dir_all(&runtime).expect("mkdir runtime");
+    let runtime_creds = runtime.join(".credentials.json");
+    fs::write(&runtime_creds, CREDS_V2).expect("session relogin");
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    set_mtime(&runtime_creds, SystemTime::now());
+
+    let copied = reconcile_credentials(&runtime_creds, &store, LinkMode::Real).expect("reconcile");
+
+    assert_eq!(
+        copied.as_deref(),
+        Some(store.as_path()),
+        "the dropped copy-back names the store for the caller's worker"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the build drain removed the displaced anchor in its own hold"
+    );
+}
+
+/// A session the multi-session fallback swapped A -> B keeps B's anchor
+/// when a same-account refresh of B is copied back — the swap recorded the
+/// incoming member and the account the session's `.claude.json` named when it
+/// ran, and the file still names that account. Driven through the swap
+/// executor's own entry (`swap_to`) plus the tick, never through the gate
+/// alone.
+#[test]
+fn a_swap_onto_a_new_member_keeps_that_members_anchor_for_a_same_account_refresh() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-b"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("r42-swap-a");
+    let intended = member("r42-swap-b");
+    member_store(&launch);
+    let b_store = member_store(&intended);
+    let b_pname = crate::profile::ProfileName::from("r42-swap-b");
+    crate::usage::seed_login_anchor(
+        &b_pname,
+        Some(&crate::profile::AccountId::from("uuid-b".to_string())),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    fs::write(
+        swap.runtime.join(".claude.json"),
+        serde_json::json!({ "oauthAccount": { "accountUuid": "uuid-a" } }).to_string(),
+    )
+    .expect("the session's .claude.json names the account it booted as");
+    assert_eq!(
+        swap.swap_to("r42-swap-b").expect("swap"),
+        SwapOutcome::Swapped
+    );
+    // The swap's touch moves the incoming store's mtime; age it only after.
+    set_mtime(&b_store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-r42-b-refresh"),
+        SystemTime::now(),
+    );
+
+    tick(&claude_home, &swap, true).expect("tick");
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &b_pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-b"),
+        "a same-account refresh of the swap's incoming member keeps its anchor"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "a kept-anchor copy-back sends no lookup: {seen:?}"
+    );
+}
+
+/// Guard: after the swap, a `/login` elsewhere rewrites the session's
+/// `.claude.json` `oauthAccount`, and the login copied back into the incoming
+/// member's store must then drop its anchor — the recorded account no longer
+/// matches, whatever the store. Driven through `swap_to` plus the tick.
+#[test]
+fn a_login_elsewhere_after_the_swap_drops_the_incoming_members_anchor_when_copied_back() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("r42-login-a");
+    let intended = member("r42-login-b");
+    member_store(&launch);
+    let b_store = member_store(&intended);
+    let b_pname = crate::profile::ProfileName::from("r42-login-b");
+    crate::usage::seed_login_anchor(
+        &b_pname,
+        Some(&crate::profile::AccountId::from("uuid-b".to_string())),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    fs::write(
+        swap.runtime.join(".claude.json"),
+        serde_json::json!({ "oauthAccount": { "accountUuid": "uuid-a" } }).to_string(),
+    )
+    .expect("the session's .claude.json names the account it booted as");
+    assert_eq!(
+        swap.swap_to("r42-login-b").expect("swap"),
+        SwapOutcome::Swapped
+    );
+    // The `/login` elsewhere: Claude Code rewrites oauthAccount to the account
+    // it just signed in as.
+    fs::write(
+        swap.runtime.join(".claude.json"),
+        serde_json::json!({ "oauthAccount": { "accountUuid": "uuid-c" } }).to_string(),
+    )
+    .expect("the login rewrote the session's .claude.json");
+    set_mtime(&b_store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-r42-c-login"),
+        SystemTime::now(),
+    );
+
+    tick(&claude_home, &swap, true).expect("tick");
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &b_pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the other account's login copied back drops the anchor; the failed lookup leaves it gone"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the dropped copy-back's worker is the only request: {seen:?}"
+    );
+}
+
+/// Fresh-tree arm: the launch registration records the account the
+/// seed left (none, on a fresh tree), and a refresh copied back before Claude
+/// Code's first identity write keeps the launch anchor.
+#[test]
+fn a_fresh_launch_trees_refresh_before_the_first_identity_write_keeps_the_launch_anchor() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("r42-fresh");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("r42-fresh");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from("uuid-fresh".to_string())),
+    );
+    let rt = ProfileRuntime::acquire(&launch, Isolation::Shared, &[], false, Launcher::Own)
+        .expect("acquire");
+    // The seed strips oauthAccount, so the session's .claude.json holds none.
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &rt.swap().runtime,
+        &live_relogin("at-r42-fresh"),
+        SystemTime::now(),
+    );
+
+    tick(&claude_home, rt.swap(), true).expect("tick");
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-fresh"),
+        "a refresh before the first identity write keeps the launch anchor"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "a kept-anchor copy-back sends no lookup: {seen:?}"
+    );
+}
+
+/// Upgrade gate: a row written by an older clauth records nothing, so
+/// today's keep arm decides alone — a matching `.claude.json` keeps, any
+/// other drops — even though the row exists and the drained store is the
+/// launch member's own.
+#[test]
+fn an_older_row_without_a_record_keeps_todays_keep_gate() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    // Keep direction: the matching .claude.json keeps the anchor.
+    let launch = member("r42-old-keep");
+    let store = member_store(&launch);
+    let keep_pname = crate::profile::ProfileName::from("r42-old-keep");
+    crate::usage::seed_login_anchor(
+        &keep_pname,
+        Some(&crate::profile::AccountId::from("uuid-old".to_string())),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    fs::write(
+        swap.runtime.join(".claude.json"),
+        serde_json::json!({ "oauthAccount": { "accountUuid": "uuid-old" } }).to_string(),
+    )
+    .expect("the session's .claude.json names the anchored account");
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-r42-old-keep"),
+        SystemTime::now(),
+    );
+    tick(&claude_home, &swap, true).expect("tick");
+
+    // Drop direction: a foreign .claude.json drops the anchor and owes a
+    // lookup.
+    let launch = member("r42-old-drop");
+    let store = member_store(&launch);
+    let drop_pname = crate::profile::ProfileName::from("r42-old-drop");
+    crate::usage::seed_login_anchor(
+        &drop_pname,
+        Some(&crate::profile::AccountId::from("uuid-old-2".to_string())),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    fs::write(
+        swap.runtime.join(".claude.json"),
+        serde_json::json!({ "oauthAccount": { "accountUuid": "uuid-foreign" } }).to_string(),
+    )
+    .expect("the session's .claude.json names another account");
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-r42-old-drop"),
+        SystemTime::now(),
+    );
+    tick(&claude_home, &swap, true).expect("tick");
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &keep_pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-old"),
+        "an unrecorded row keeps the matching-.claude.json arm"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &drop_pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "an unrecorded row drops on a foreign .claude.json; the failed lookup leaves it gone"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the drop direction's worker is the only request: {seen:?}"
+    );
+}
+
+/// At the swap executor's own drain: the outgoing member's copy-back
+/// keeps the outgoing anchor when the row recorded that member and the
+/// session's `.claude.json` still names the recorded account.
+#[test]
+fn a_swaps_outgoing_drain_keeps_the_anchor_of_the_member_the_row_recorded() {
+    let home = HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("r42-out-a");
+    let a_store = member_store(&launch);
+    member_store(&member("r42-out-x"));
+    member_store(&member("r42-out-b"));
+    let a_pname = crate::profile::ProfileName::from("r42-out-a");
+    crate::usage::seed_login_anchor(
+        &a_pname,
+        Some(&crate::profile::AccountId::from("uuid-out-a".to_string())),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    fs::write(
+        swap.runtime.join(".claude.json"),
+        serde_json::json!({ "oauthAccount": { "accountUuid": "uuid-x" } }).to_string(),
+    )
+    .expect("the session's .claude.json names the account it booted as");
+    assert_eq!(
+        swap.swap_to("r42-out-x").expect("swap"),
+        SwapOutcome::Swapped
+    );
+    assert_eq!(
+        swap.swap_to("r42-out-a").expect("swap"),
+        SwapOutcome::Swapped
+    );
+    set_mtime(&a_store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-r42-out-a-refresh"),
+        SystemTime::now(),
+    );
+    assert_eq!(
+        swap.swap_to("r42-out-b").expect("swap"),
+        SwapOutcome::Swapped
+    );
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &a_pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-out-a"),
+        "the outgoing drain kept the recorded member's anchor"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "a kept-anchor outgoing drain spawns no worker: {seen:?}"
+    );
+}
+
+/// At the converge drain: the same-member move onto the armed sidecar
+/// keeps the outgoing store's anchor when the row recorded that member and
+/// the session's `.claude.json` still names the recorded account.
+#[test]
+fn a_converge_drain_keeps_the_anchor_of_the_member_the_row_recorded() {
+    let home = HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("r42-conv-a");
+    let store = member_store(&launch);
+    member_store(&member("r42-conv-x"));
+    let pname = crate::profile::ProfileName::from("r42-conv-a");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from("uuid-conv-a".to_string())),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    fs::write(
+        swap.runtime.join(".claude.json"),
+        serde_json::json!({ "oauthAccount": { "accountUuid": "uuid-x" } }).to_string(),
+    )
+    .expect("the session's .claude.json names the account it booted as");
+    assert_eq!(
+        swap.swap_to("r42-conv-x").expect("swap"),
+        SwapOutcome::Swapped
+    );
+    assert_eq!(
+        swap.swap_to("r42-conv-a").expect("swap"),
+        SwapOutcome::Swapped
+    );
+    // Arm the sidecar so the converge transition holds, then leave the
+    // session a refresh to drain.
+    let sidecar = crate::profile::profile_dir(&pname)
+        .expect("profile_dir")
+        .join("session-token.json");
+    write_creds(&sidecar, None);
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-r42-conv-a-refresh"),
+        SystemTime::now(),
+    );
+
+    swap.poll();
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-conv-a"),
+        "the converge drain kept the recorded member's anchor"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "a kept-anchor converge drain spawns no worker: {seen:?}"
+    );
+}
+
+/// Write-order guard: the swap's member-and-account pair lands in the
+/// SECOND row update, whose failure is logged, not raised. A session whose
+/// member write failed keeps the PREVIOUS pair, and a copy-back must then not
+/// keep the anchor the stale member would keep it for — the drained store is
+/// the new member's, the row still names the old one.
+#[test]
+fn a_swap_whose_member_write_failed_cannot_keep_the_anchor_for_the_wrong_member() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("r42-stale-a");
+    member_store(&launch);
+    member_store(&member("r42-stale-x"));
+    let intended = member("r42-stale-b");
+    let b_store = member_store(&intended);
+    let b_pname = crate::profile::ProfileName::from("r42-stale-b");
+    crate::usage::seed_login_anchor(
+        &b_pname,
+        Some(&crate::profile::AccountId::from("uuid-stale-b".to_string())),
+    );
+    let (swap, _markers) = lone_session(&launch, Isolation::Shared);
+    fs::write(
+        swap.runtime.join(".claude.json"),
+        serde_json::json!({ "oauthAccount": { "accountUuid": "uuid-a" } }).to_string(),
+    )
+    .expect("the session's .claude.json names the account it booted as");
+    assert_eq!(
+        swap.swap_to("r42-stale-x").expect("swap"),
+        SwapOutcome::Swapped
+    );
+    assert_eq!(
+        swap.swap_to("r42-stale-b").expect("swap"),
+        SwapOutcome::Swapped
+    );
+    // The X -> B swap's second row update (the member write) failed: the row
+    // keeps the X swap's pair while the session runs B. No seam poses a
+    // mid-hold row-write failure, so the test replays the failure's residue
+    // through the row's own writers — the member back to X, the account back
+    // to what the X swap recorded, the visit history keeping B (the first,
+    // raising update landed).
+    crate::live_sessions::update_as_session(swap.session.as_str(), |fields| {
+        fields.set_current_member("r42-stale-x");
+        fields.record_member_claude_account(Some(crate::profile::AccountId::from(
+            "uuid-a".to_string(),
+        )));
+    })
+    .expect("rewrite the row to the failed-write residue");
+    set_mtime(&b_store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-r42-stale-b-refresh"),
+        SystemTime::now(),
+    );
+
+    tick(&claude_home, &swap, true).expect("tick");
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &b_pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the stale member record must not keep the new member's anchor; the failed lookup leaves it gone"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the dropped copy-back's worker is the only request: {seen:?}"
+    );
+}
+
+/// The tick's isolated fake-mode mirror removes the displaced anchor in
+/// its own hold — a failed lookup (HTTP 500) then reads no stale anchor
+/// vouching for the new login on the fake transport.
+#[test]
+fn a_fake_mode_isolated_tick_copy_back_drops_the_displaced_anchor_in_its_own_hold() {
+    let home = HomeSandbox::new();
+    let claude_home = fake_claude_home(home.home());
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let launch = member("fake-iso-drop");
+    let store = member_store(&launch);
+    let pname = crate::profile::ProfileName::from("fake-iso-drop");
+    crate::usage::seed_login_anchor(
+        &pname,
+        Some(&crate::profile::AccountId::from(
+            "uuid-displaced".to_string(),
+        )),
+    );
+    let (swap, _markers) = fake_session(&launch, Isolation::Isolated);
+    set_mtime(&store, SystemTime::now() - Duration::from_secs(60));
+    cc_relogin(
+        &swap.runtime,
+        &live_relogin("at-fake-iso-drop"),
+        SystemTime::now(),
+    );
+
+    tick(&claude_home, &swap, true).expect("tick");
+    crate::testutil::join_background_tasks();
+    drop(endpoints);
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &pname,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the isolated fake-mode mirror removed the displaced anchor in its own hold; the failed lookup leaves it gone"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the worker's lookup is the mirror's only request: {seen:?}"
     );
 }
 
@@ -16401,7 +18305,7 @@ fn the_tick_after_a_swap_drains_into_the_intended_store() {
         set_mtime(&intended_store, SystemTime::now() - Duration::from_secs(60));
         let link = cc_relogin(&swap.runtime, CREDS_V2, SystemTime::now());
 
-        tick(&claude_home, &swap).expect("tick");
+        tick(&claude_home, &swap, true).expect("tick");
 
         assert_eq!(
             fs::read(&intended_store).expect("read intended store"),
@@ -16896,7 +18800,7 @@ fn a_failed_repoint_leaves_the_session_on_the_member_its_link_resolves_to() {
         let intended_before = fs::read(&intended_store).expect("read intended");
         set_mtime(&launch_store, SystemTime::now() - Duration::from_secs(60));
         cc_relogin(&swap.runtime, CREDS_V2, SystemTime::now());
-        tick(&claude_home, &swap).expect("tick");
+        tick(&claude_home, &swap, true).expect("tick");
 
         assert_eq!(
             fs::read(&launch_store).expect("read launch"),
@@ -16980,9 +18884,10 @@ fn a_bare_store_stamp_does_not_beat_a_sibling_sessions_relogin() {
         fs::create_dir_all(&sibling).expect("mkdir sibling runtime");
         let sibling_link = cc_relogin(&sibling, CREDS_V1, now - Duration::from_secs(5));
 
-        let written = sync_credentials_unlocked(&sibling_link, &intended_store).expect("sync");
+        let written =
+            sync_credentials_unlocked(&sibling_link, &intended_store, None).expect("sync");
         assert!(
-            written,
+            written.is_some(),
             "an interactive re-login must survive a swap that only stamped the store"
         );
         assert_eq!(
@@ -17168,9 +19073,10 @@ fn a_real_write_after_a_stamp_still_keeps_canonical() {
         fs::create_dir_all(&sibling).expect("mkdir sibling runtime");
         let sibling_link = cc_relogin(&sibling, CREDS_V1, now - Duration::from_secs(5));
 
-        let written = sync_credentials_unlocked(&sibling_link, &intended_store).expect("sync");
+        let written =
+            sync_credentials_unlocked(&sibling_link, &intended_store, None).expect("sync");
         assert!(
-            !written,
+            written.is_none(),
             "a store written after the stamp is a real commit and must keep canonical"
         );
         assert_eq!(
@@ -18495,6 +20401,7 @@ fn register_row(profile: &str, sid: &str, launch_store: Option<std::path::PathBu
         credit_leave: false,
         credit_leave_aware: false,
         current_member: None,
+        member_claude_account: None,
         last_swap_at: None,
         launch_store,
         boot_transport: None,
@@ -25924,7 +27831,11 @@ fn the_watchdog_keeps_what_a_session_saved_beside_a_static_token() {
     )
     .expect("write runtime file");
 
-    assert!(!sync_credentials_unlocked(&link_path, &canonical).expect("sync"));
+    assert!(
+        sync_credentials_unlocked(&link_path, &canonical, None)
+            .expect("sync")
+            .is_none()
+    );
 
     let sidecar: serde_json::Value =
         serde_json::from_slice(&fs::read(&canonical).expect("read")).expect("parse");
@@ -25943,7 +27854,11 @@ fn the_watchdog_keeps_what_a_session_saved_beside_a_static_token() {
         br#"{"claudeAiOauth":{"accessToken":"relogin","refreshToken":"r"},"designOauth":{"accessToken":"design-2"}}"#,
     )
     .expect("write re-login");
-    assert!(!sync_credentials_unlocked(&link_path, &canonical).expect("sync"));
+    assert!(
+        sync_credentials_unlocked(&link_path, &canonical, None)
+            .expect("sync")
+            .is_none()
+    );
     assert_eq!(
         fs::read(&canonical).expect("read"),
         token.to_vec(),
@@ -25979,9 +27894,9 @@ fn the_fake_mode_mirror_never_copies_a_spent_runtime_login_over_canonical() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let (canonical, runtime) = chain_rewind_fixture(tmp.path());
 
-    let wrote = mirror_credentials(&runtime, &canonical).expect("mirror");
+    let wrote = mirror_credentials(&runtime, &canonical, None).expect("mirror");
 
-    assert!(!wrote, "nothing was copied into the store");
+    assert!(wrote.is_none(), "nothing was copied into the store");
     assert_eq!(fs::read(&canonical).expect("read"), CHAIN_P2);
     assert_eq!(fs::read(&runtime).expect("read"), CHAIN_P2);
 }
@@ -25993,9 +27908,9 @@ fn the_real_mode_drain_never_copies_a_spent_runtime_login_over_canonical() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let (canonical, runtime) = chain_rewind_fixture(tmp.path());
 
-    let wrote = sync_credentials_unlocked(&runtime, &canonical).expect("drain");
+    let wrote = sync_credentials_unlocked(&runtime, &canonical, None).expect("drain");
 
-    assert!(!wrote);
+    assert!(wrote.is_none());
     assert_eq!(fs::read(&canonical).expect("read"), CHAIN_P2);
     assert!(
         runtime
@@ -26025,9 +27940,9 @@ fn the_real_mode_drain_keeps_both_sides_when_the_record_is_unreadable() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let (canonical, runtime) = chain_unknown_fixture(tmp.path());
 
-    let wrote = sync_credentials_unlocked(&runtime, &canonical).expect("drain");
+    let wrote = sync_credentials_unlocked(&runtime, &canonical, None).expect("drain");
 
-    assert!(!wrote);
+    assert!(wrote.is_none());
     assert_eq!(fs::read(&canonical).expect("read"), CHAIN_P2);
     assert!(
         !runtime
@@ -26046,9 +27961,9 @@ fn the_fake_mode_mirror_keeps_both_sides_when_the_record_is_unreadable() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let (canonical, runtime) = chain_unknown_fixture(tmp.path());
 
-    let wrote = mirror_credentials(&runtime, &canonical).expect("mirror");
+    let wrote = mirror_credentials(&runtime, &canonical, None).expect("mirror");
 
-    assert!(!wrote);
+    assert!(wrote.is_none());
     assert_eq!(fs::read(&canonical).expect("read"), CHAIN_P2);
     assert_eq!(fs::read(&runtime).expect("read"), CHAIN_P1);
 }
@@ -27412,10 +29327,11 @@ fn assert_each_store_keeps_its_own_chain() {
 fn the_drain_never_copies_a_chain_another_store_holds() {
     let _home = HomeSandbox::new();
     let (_tree, session_file, b_store) = a_session_file_holding_as_chain_beside_bs_older_store();
-    let drained =
-        crate::lock::with_state_lock(|_held| sync_credentials_unlocked(&session_file, &b_store))
-            .expect("the drain");
-    assert!(!drained, "no login reached the store");
+    let drained = crate::lock::with_state_lock(|_held| {
+        sync_credentials_unlocked(&session_file, &b_store, None)
+    })
+    .expect("the drain");
+    assert!(drained.is_none(), "no login reached the store");
     assert_each_store_keeps_its_own_chain();
     assert_eq!(
         fs::read_link(&session_file).expect("relinked"),
@@ -27431,9 +29347,10 @@ fn the_drain_never_copies_a_chain_another_store_holds() {
 fn the_mirror_never_copies_a_chain_another_store_holds() {
     let _home = HomeSandbox::new();
     let (_tree, session_file, b_store) = a_session_file_holding_as_chain_beside_bs_older_store();
-    let wrote = crate::lock::with_state_lock(|_held| mirror_credentials(&session_file, &b_store))
-        .expect("the mirror");
-    assert!(!wrote, "no login reached the store");
+    let wrote =
+        crate::lock::with_state_lock(|_held| mirror_credentials(&session_file, &b_store, None))
+            .expect("the mirror");
+    assert!(wrote.is_none(), "no login reached the store");
     assert_each_store_keeps_its_own_chain();
     let session: crate::profile::ClaudeCredentials =
         serde_json::from_slice(&fs::read(&session_file).expect("session file")).expect("parse");
@@ -27973,6 +29890,7 @@ fn copy_row(start: &str, launch_store: Option<&str>) -> crate::live_sessions::Li
         credit_leave: false,
         credit_leave_aware: false,
         current_member: None,
+        member_claude_account: None,
         last_swap_at: None,
         launch_store: launch_store.map(PathBuf::from),
         boot_transport: None,
@@ -28927,7 +30845,7 @@ fn a_drain_after_a_pending_session_file_never_reads_as_a_sign_out() {
     .expect("the session's own file");
 
     sync_mcp_logins_once();
-    sync_credentials_unlocked(&session_file, &store("mithra")).expect("drain");
+    sync_credentials_unlocked(&session_file, &store("mithra"), None).expect("drain");
     assert!(
         session_file
             .symlink_metadata()
@@ -29686,7 +31604,7 @@ fn a_sync_write_never_outranks_a_newer_login_in_the_sessions_own_file() {
         "precondition: the sync wrote the store after the session's save"
     );
 
-    sync_credentials_unlocked(&session_file, mithra).expect("drain");
+    sync_credentials_unlocked(&session_file, mithra, None).expect("drain");
 
     let value: serde_json::Value =
         serde_json::from_slice(&fs::read(mithra).expect("read store")).expect("json");
@@ -31347,7 +33265,7 @@ fn a_session_login_on_a_proxy_account_stays_out_of_its_store() {
         .expect("Claude Code's own login");
         // The drain the watchdog runs, run here: once it returns, a copy into
         // the store is on disk, with no deadline to wait out on fixed code.
-        tick(&session.claude_home, &session.swap).expect("the session's drain");
+        tick(&session.claude_home, &session.swap, true).expect("the session's drain");
         let landed = fs::read(&store)
             .ok()
             .map(|b| String::from_utf8_lossy(&b).contains("rt-cc-own"));
@@ -31432,7 +33350,7 @@ fn a_proxy_account_session_drain_keeps_the_login_and_warns_once_per_account() {
             ("uuid-r19-drain-b", "at-r19-drain-3"),
         ] {
             session_sign_in(&config_dir, account, access);
-            drains.push(drain_session_login(&link, &store).expect("drain"));
+            drains.push(drain_session_login(&link, &store, None).expect("drain"));
         }
 
         let line = "clauth: Claude Code signed in while proxy account 'px' was active; clauth did \
@@ -31482,7 +33400,7 @@ fn a_fake_mode_session_on_a_proxy_account_keeps_its_login_through_teardown() {
             let login = br#"{"claudeAiOauth":{"accessToken":"at-r19-fake","refreshToken":"rt-r19-fake","expiresAt":4102444800000}}"#;
             fs::write(&live, login).expect("Claude Code's own login");
 
-            tick(&session.claude_home, &session.swap).expect("the session's mirror");
+            tick(&session.claude_home, &session.swap, true).expect("the session's mirror");
             let after_tick = (store.exists(), fs::read(&live).ok() == Some(login.to_vec()));
             drop(session);
 
@@ -31514,7 +33432,7 @@ fn an_unreadable_proxy_claim_keeps_the_session_login_off_its_store() {
         let link = config_dir.join(".credentials.json");
         session_sign_in(&config_dir, "uuid-r20-unread", "at-r20-unread");
 
-        let drained = drain_session_login(&link, &store).expect("drain");
+        let drained = drain_session_login(&link, &store, None).expect("drain");
 
         assert_eq!(
             (
@@ -31567,7 +33485,7 @@ fn an_unclassifiable_config_keeps_the_session_login_off_its_store() {
                 let before = listing();
                 session_sign_in(&config_dir, "uuid-r29l-drain", "at-r29l-drain");
 
-                let drained = drain_session_login(&link, &store).map_err(|e| e.to_string());
+                let drained = drain_session_login(&link, &store, None).map_err(|e| e.to_string());
 
                 (
                     drained,
@@ -31632,7 +33550,7 @@ fn the_session_drain_says_clauth_cannot_read_an_unclassifiable_config() {
                 let lines = crate::logline::LogLines::new();
                 let capture = lines.capture_here();
 
-                let drained = drain_session_login(&link, &store).map_err(|e| e.to_string());
+                let drained = drain_session_login(&link, &store, None).map_err(|e| e.to_string());
 
                 drop(capture);
                 (drained, lines.snapshot(), store.exists())
@@ -31677,11 +33595,11 @@ fn a_logged_out_shell_in_a_proxy_sessions_file_raises_no_line() {
         let _capture = lines.capture_here();
 
         session_sign_in(&config_dir, "uuid-r20-shell", "at-r20-shell");
-        let signed_in = drain_session_login(&link, &store).expect("drain the login");
+        let signed_in = drain_session_login(&link, &store, None).expect("drain the login");
         fs::write(config_dir.join(".claude.json"), "{}").expect("the signed-out .claude.json");
         let shell = br#"{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}"#;
         fs::write(&link, shell).expect("Claude Code's logged-out shell");
-        let signed_out = drain_session_login(&link, &store).expect("drain the shell");
+        let signed_out = drain_session_login(&link, &store, None).expect("drain the shell");
 
         let line = "clauth: Claude Code signed in while proxy account 'px' was active; clauth did \
                     not save that login into 'px'. To keep it as an account, run `clauth login \
@@ -32296,7 +34214,7 @@ fn a_resumed_id_keeps_the_tail_an_acquire_rescue_landed_through_the_first_tick()
                 f.write_all(resumed.as_bytes())
                     .expect("the resume's append");
             }
-            tick(&rt.claude_home, &rt.swap).expect("the first mirror tick");
+            tick(&rt.claude_home, &rt.swap, true).expect("the first mirror tick");
 
             assert_eq!(
                 fs::read_to_string(&global_copy).ok().as_deref(),

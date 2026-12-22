@@ -278,6 +278,15 @@ impl LogLines {
     }
 }
 
+/// The capture installed on the calling thread, for a test seam that hands it
+/// to a worker the product spawns (`tui::app::spawn_install_anchor`): the
+/// emitter unit is the thread a test names, and this is how a test names a
+/// worker its own body did not spawn.
+#[cfg(test)]
+pub(crate) fn thread_capture() -> Option<LogLines> {
+    CAPTURE.with(|c| c.borrow().clone())
+}
+
 /// RAII half of [`LogLines::capture_here`]: restores the thread's real sink on
 /// drop, panic included.
 ///

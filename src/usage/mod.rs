@@ -53,17 +53,18 @@ pub(crate) use codex::{codex_usage_url_owned, fetch_codex_usage_at};
 pub(crate) use codex::map_usage as map_codex_usage;
 #[allow(unused_imports)]
 pub(crate) use fetch::{
-    ANTHROPIC_ORIGIN, AccountEmail, ExtraPeriod, ExtraUsage, LABEL_5H, LABEL_7D, LABEL_30D,
-    LimitResets, LoginProfile, ORG_REFUSED_STATUS, PlanInfo, PlanTier, ProfileFetchDecision,
-    ProfileUnauthorized, ScopedWindow, SpendInfo, USAGE_HTTP_DEADLINES, UsageInfo, UsageWindow,
-    WindowDollars, await_request_slot, cli_user_agent, correct_cached_plan, decide_profile_fetch,
-    epoch_secs_to_iso, expire_profile_ttl, fetch_account_uuid, fetch_profile_plan, five_hour_live,
-    forget_profile_memo, http_agent, humanize_duration, ideal_pace_pct, iso_to_epoch_secs,
-    long_window_live, mark_profile_read_stale, ms_to_iso, no_five_hour_limit_cached,
-    note_profile_memo, now_epoch_secs, now_ms, parse_retry_after, parse_retry_after_at,
-    probe_account_uuid, probe_login_profile, reconcile_identity_anchor_to_held, seed_login_anchor,
-    seed_plan_cache, spent_resume_in_secs, stamp_profile_fetch, window_avg_pace_per_day,
-    window_duration_secs, windows_maxed,
+    ANTHROPIC_ORIGIN, AccountEmail, AccountLookupFailed, ExtraPeriod, ExtraUsage, LABEL_5H,
+    LABEL_7D, LABEL_30D, LimitResets, LoginProfile, ORG_REFUSED_STATUS, PlanInfo, PlanTier,
+    ProfileFetchDecision, ProfileUnauthorized, ScopedWindow, SpendInfo, USAGE_HTTP_DEADLINES,
+    UsageInfo, UsageWindow, WindowDollars, await_request_slot, cli_user_agent, correct_cached_plan,
+    decide_profile_fetch, epoch_secs_to_iso, expire_profile_ttl, fetch_account_uuid,
+    fetch_profile_plan, five_hour_live, forget_profile_memo, http_agent, humanize_duration,
+    ideal_pace_pct, iso_to_epoch_secs, long_window_live, mark_profile_read_stale, ms_to_iso,
+    no_five_hour_limit_cached, note_profile_memo, now_epoch_secs, now_ms, parse_retry_after,
+    parse_retry_after_at, probe_account_uuid, probe_login_profile,
+    reconcile_identity_anchor_to_held, request_slot_wait_ms, seed_login_anchor, seed_plan_cache,
+    spent_resume_in_secs, stamp_profile_fetch, window_avg_pace_per_day, window_duration_secs,
+    windows_maxed,
 };
 pub(crate) use scheduler::{
     ActivityStore, ClaudeResetsMemoLock, CodexResetsMemoLock, DeadLoginStats, FetchLeg,
@@ -80,15 +81,16 @@ pub(crate) use scheduler::{
     current_key_rejected_names, dead_login_fingerprint, dead_login_is_setup_token,
     decision_fresh_any, display_activity, end_rotation, fill_chain_snapshot_stores, is_idle,
     is_stuck_rate_limited, is_stuck_streak, kick_block_switch_grade, mark_activity,
-    mark_fetch_activity, new_claude_resets_memo, new_codex_resets_memo,
+    mark_fetch_activity, memoized_account, new_claude_resets_memo, new_codex_resets_memo,
     note_isolated_credit_refusal, oauth_cache_leg_admits, oauth_without_pair,
-    polled_third_party_names, probes_switched_off, profile_credential_fingerprint,
-    queued_switch_away_is_stale, raise_refreshing_unless_shutting_down, read_skipped_unreadable,
-    reading_is_polled, reseed_keeping_cadence, seed_dead_logins, selected_activity,
-    selected_next_refresh, spawn_refresher, spending_account, switch_gate_in_flight,
-    switch_grade_kick_blocked_from_cache, switch_grade_kick_lifts, sync_dead_logins,
-    third_party_credentialed, tick_fetch_deadline, token_spend_in_flight, usage_cache_clock_of,
-    usage_interval_ms, usage_poll_pair, usage_probe_admits,
+    polled_third_party_names, probe_account_uuid_memoized, probes_switched_off,
+    profile_credential_fingerprint, queued_switch_away_is_stale,
+    raise_refreshing_unless_shutting_down, read_skipped_unreadable, reading_is_polled,
+    reseed_keeping_cadence, seed_dead_logins, selected_activity, selected_next_refresh,
+    spawn_refresher, spending_account, switch_gate_in_flight, switch_grade_kick_blocked_from_cache,
+    switch_grade_kick_lifts, sync_dead_logins, third_party_credentialed, tick_fetch_deadline,
+    token_spend_in_flight, usage_cache_clock_of, usage_interval_ms, usage_poll_pair,
+    usage_probe_admits,
 };
 // The queue's history-pair classifier stays module-private — reached by
 // `usage::auto_start_queue`'s own tests through `super::` — while the gap arithmetic is
@@ -135,7 +137,7 @@ pub(crate) use scheduler::{SeedPhase, set_seed_hook};
 // `fetch` itself.
 #[cfg(test)]
 pub(crate) use fetch::{
-    REQUEST_SPACING_MS, USAGE_HTTP_RECV_HEADERS_SECS, reserved_request_slot,
+    REQUEST_SPACING_MS, USAGE_HTTP_RECV_HEADERS_SECS, book_request_slots, reserved_request_slot,
     reset_profile_fetched_for_test, reset_request_slots, set_compare_hook,
 };
 // Test-only: the adopt's token → uuid memo outlives a call now, so it also

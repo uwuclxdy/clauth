@@ -9,9 +9,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crate::actions::{GateNeeded, switch_off_locked, switch_profile_locked_gated};
+use crate::actions::{GateNeeded, switch_off_locked_reporting, switch_profile_locked_gated};
 use crate::logline::logline;
 use crate::profile::{ProfileName, load_config, reload_fingerprint};
 use crate::usage::{
@@ -56,6 +56,7 @@ impl super::Daemon {
         // heartbeat in time. The gates below skip the next drain once the
         // window or this deadline is spent.
         let deadline = Instant::now() + super::WATCHDOG_DEADLINE.saturating_sub(super::TICK);
+        self.tick_deadline = deadline;
         // Safety net: a forget noted without an immediate drain still lands
         // before this tick's status write; the per-site drains keep this a
         // no-op.
@@ -358,10 +359,13 @@ impl super::Daemon {
             Err(e) => {
                 // The load failed, so the token list cannot rebuild. Still run
                 // the compare against the still-current config: it applies this
-                // process's pending forgets. An anchored copy-back leaves its
-                // stale entry (the identity compare reads clean because the
-                // anchor did not move), so that entry keeps fetching with its
-                // old token until a reload succeeds.
+                // process's pending forgets. A copy-back that kept the anchor
+                // (the session's own `.claude.json` names the anchored account)
+                // leaves its stale entry — the identity compare reads clean
+                // because the anchor did not move — so that entry keeps
+                // fetching with its old token until a reload succeeds. One
+                // that dropped the anchor compares as changed and is forgotten
+                // here.
                 let profile_names: Vec<ProfileName> = self
                     .config
                     .lock()
@@ -400,6 +404,10 @@ impl super::Daemon {
     /// switch entry point does: the switch installs nothing, and the gate would
     /// refresh a stored token Claude Code may already have spent through the
     /// live slot, quarantining a healthy login.
+    ///
+    /// The tick's watchdog deadline bounds a pre-hold `/profile` lookup: one
+    /// the remaining time cannot cover is skipped (see
+    /// [`lookup_fits_before`]).
     pub(super) fn drain_pending_switch(&mut self) {
         // The generation this drain started under: the gate's ticket is built
         // from it, so a release landing anywhere after the guard — including
@@ -697,19 +705,51 @@ impl super::Daemon {
             }
         }
 
-        // Test seam: a race test plants the peer write here, between the gate
-        // decision above and the switch's hold below.
-        #[cfg(test)]
-        crate::testutil::switch_race_seam::run();
-
         // The config guard is taken FIRST (Config ranks outer of the state
         // flock — the order `lockorder` asserts), held across the switch, and
         // dropped before the republish below so its disk sweep runs under no
         // config guard.
+        // The switch's hold adopts the outgoing account's first login (the
+        // sink captures it): looked up here, on the tick thread, before the
+        // guard — never under it or the state flock. A first login whose
+        // lookup failed says so only when the sink then reports the install
+        // unproven.
+        let outgoing_before = self
+            .config
+            .lock()
+            .ok()
+            .and_then(|c| Option::clone(&c.state.active_profile));
+        // Skipped when the lookup cannot finish before the watchdog deadline:
+        // the AUTH-1 gate above can already have spent `TOKEN_HTTP_DEADLINES`,
+        // and a lookup past the deadline aborts the daemon mid-tick. The
+        // install then stays unproven and silent, and the next usage check's
+        // `/profile` ride-along anchors it.
+        let pre_lookup = (outgoing_before.as_ref().is_some_and(|out| {
+            *out != target
+                && !crate::claude::adopt_skips_proxy_account(out)
+                && crate::claude::is_first_login(out).unwrap_or(false)
+        }) && lookup_fits_before(self.tick_deadline))
+        .then(crate::actions::prove_live_login)
+        .flatten();
+        // The lookup above can run HTTP for seconds; a lease this instance
+        // lost while it ran must not execute the switch — the holder that took
+        // over decides. Re-checked here, as after the AUTH-1 gate.
+        if !self.fetch_lease.fetches_here() {
+            self.switch_backoff = None;
+            return;
+        }
+        // Test seam: a race test plants the peer write here, between the reads
+        // above and the switch's hold below.
+        #[cfg(test)]
+        crate::testutil::switch_race_seam::run();
         let broken_snapshot: HashMap<String, u64> =
             self.third_party_broken.lock().map_or_default(|m| m.clone());
         // The account the switch moves off, for its log line.
         let mut switched_from = None;
+        // The sink's post-install facts: on an error after the install the
+        // pre-hold lookup's failure is still said, in the account the hold
+        // installed into.
+        let mut installed = crate::actions::InstallStatus::default();
         let result = {
             #[expect(
                 clippy::expect_used,
@@ -751,7 +791,8 @@ impl super::Daemon {
                 // Ungated, the hold re-checks the exemption: a peer switch or
                 // login landing since the read above answers `GateNeeded`
                 // rather than install a stored login no gate vouched for.
-                let outcome = switch_profile_locked_gated(&mut cfg, &target, gated)?;
+                let outcome =
+                    switch_profile_locked_gated(&mut cfg, &target, gated, &mut installed)?;
                 // The account left is the one `profiles.toml` named under the
                 // switch's own hold, never this process's copy read before it:
                 // a peer switch can land between the two, and a profile it
@@ -760,11 +801,17 @@ impl super::Daemon {
                     let cached = outcome.left.as_ref().and_then(|f| cfg.find(f)).cloned();
                     switched_from = Some((outcome.left, cached, chain_weekly));
                 }
-                Ok((returning, outcome.changed))
+                Ok((returning, outcome.changed, outcome.unproven))
             })
         };
         match result {
-            Ok((returning, changed)) => {
+            Ok((returning, changed, _unproven)) => {
+                // The pre-hold lookup ran on the tick thread; its failure is
+                // said only for an install the switch's sink left unproven,
+                // in the account the hold installed into.
+                if let Some((account, failed)) = installed.failed_lookup(pre_lookup.as_ref()) {
+                    failed.log(account.as_str());
+                }
                 // Strip AFTER the flock: the strip try-onces the .claude.json
                 // sync lock, ranked OUTSIDE the state flock, so it must never
                 // run under the hold above, and a strip it cannot take is
@@ -808,6 +855,12 @@ impl super::Daemon {
                 self.requeue_quiet(&decision);
             }
             Err(e) => {
+                // The install may have landed before the error: say the
+                // pre-hold lookup's failure for it, in the account the hold
+                // installed into, whatever later fails the switch.
+                if let Some((account, failed)) = installed.failed_lookup(pre_lookup.as_ref()) {
+                    failed.log(account.as_str());
+                }
                 // Apply so a half-switched capture does not leave the old
                 // reading in the daemon's stores.
                 self.apply_forgets();
@@ -970,6 +1023,10 @@ impl super::Daemon {
         let Some(active) = active else {
             return; // already off
         };
+        // Test seam: a race test plants the peer write here, between the reads
+        // above and the switch-off's hold below.
+        #[cfg(test)]
+        crate::testutil::switch_race_seam::run();
         if active_diverged_unsaved(&active) {
             logline!(
                 "clauth daemon: skipping switch-off: active '{active}' has unsaved credentials"
@@ -998,9 +1055,25 @@ impl super::Daemon {
                 return;
             }
         };
+        // The switch-off's sink adopts the departing account's first login:
+        // looked up here, on the tick thread, before the guard — never under
+        // it or the state flock. A first login whose lookup failed says so
+        // only when the sink then reports the install unproven.
+        let pre_lookup = (!crate::claude::adopt_skips_proxy_account(&active)
+            && crate::claude::is_first_login(&active).unwrap_or(false)
+            && lookup_fits_before(self.tick_deadline))
+        .then(crate::actions::prove_live_login)
+        .flatten();
+        // The lookup above can run HTTP for seconds; a lease this instance
+        // lost while it ran must not execute the switch-off — the holder that
+        // took over decides. Re-checked here, as after the AUTH-1 gate.
+        if !self.fetch_lease.fetches_here() {
+            return;
+        }
         // Same guard-then-flock shape as `drain_pending_switch`: the guard is
         // taken first, held across the locked switch-off, and dropped before
         // the gated republish below.
+        let mut installed = crate::actions::InstallStatus::default();
         let result = {
             #[expect(
                 clippy::expect_used,
@@ -1011,14 +1084,25 @@ impl super::Daemon {
             // this process's copy read before it: a peer switch can land between
             // the two, and a profile it renamed or added since the last reload is
             // on disk alone.
-            switch_off_locked(&mut cfg).map(|left| {
+            switch_off_locked_reporting(&mut cfg, &mut installed).map(|(left, outcome)| {
                 let cached = left.as_ref().and_then(|a| cfg.find(a)).cloned();
-                (left, cached, cfg.state.weekly_switch_threshold_pct())
+                (
+                    left,
+                    cached,
+                    cfg.state.weekly_switch_threshold_pct(),
+                    outcome.unproven,
+                )
             })
         };
         match result {
-            Ok((left, cached, chain_weekly)) => {
+            Ok((left, cached, chain_weekly, _unproven)) => {
                 let changed = left.is_some();
+                // The pre-hold lookup ran on the tick thread; its failure is
+                // said only for an install the switch-off's sink left
+                // unproven, in the account the hold departed.
+                if let Some((account, failed)) = installed.failed_lookup(pre_lookup.as_ref()) {
+                    failed.log(account.as_str());
+                }
                 if changed {
                     crate::claude_json::strip_home_oauth_account();
                 }
@@ -1033,6 +1117,11 @@ impl super::Daemon {
                 }
             }
             Err(e) => {
+                // The adopt may have landed before the error: say the pre-hold
+                // lookup's failure for it, in the account the hold departed.
+                if let Some((account, failed)) = installed.failed_lookup(pre_lookup.as_ref()) {
+                    failed.log(account.as_str());
+                }
                 // Apply so the dropped login's reading does not survive in the
                 // daemon's stores.
                 self.apply_forgets();
@@ -1042,4 +1131,18 @@ impl super::Daemon {
             }
         }
     }
+}
+
+/// Whether a pre-hold `/profile` lookup fits between now and the tick's
+/// watchdog deadline. The lookup first waits out its per-host request-spacing
+/// slot — a queued fetch fan-out can have booked several ahead of it — so the
+/// gate covers that wait beside the lookup's own `USAGE_HTTP_DEADLINES`
+/// ceiling; one the remaining time cannot cover is skipped rather than run
+/// past the deadline that aborts the daemon.
+fn lookup_fits_before(deadline: Instant) -> bool {
+    let slot_wait = Duration::from_millis(crate::usage::request_slot_wait_ms(
+        crate::usage::ANTHROPIC_ORIGIN,
+    ));
+    deadline.saturating_duration_since(Instant::now())
+        >= slot_wait + crate::usage::USAGE_HTTP_DEADLINES
 }

@@ -632,6 +632,35 @@ pub(crate) fn unsaved_live_login(name: &str) -> String {
     format!("'{name}' has a login clauth hasn't saved, {RESOLVE_IN_TUI}")
 }
 
+/// The CLI's stderr note after a login was installed into `name` whose account
+/// lookup failed: the profile is unanchored until the next usage check's
+/// `/profile` read anchors it. Nothing polls a disabled account, so its note's
+/// second clause names the enable instead.
+pub(crate) fn account_lookup_failed_note(name: &str, disabled: bool) -> String {
+    format!(
+        "note: could not look up {name}'s account; {}",
+        lookup_failed_tail(disabled)
+    )
+}
+
+/// The TUI toast body for [`account_lookup_failed_note`]'s case.
+pub(crate) fn account_lookup_failed_toast(name: &str, disabled: bool) -> String {
+    format!(
+        "could not look up {name}'s account\n{}",
+        lookup_failed_tail(disabled)
+    )
+}
+
+/// The second clause of the lookup-failure copy: when the next try happens.
+/// A disabled account is never polled, so its clause names the enable.
+fn lookup_failed_tail(disabled: bool) -> &'static str {
+    if disabled {
+        "clauth tries again once you enable it"
+    } else {
+        "clauth tries again at its next usage check"
+    }
+}
+
 /// A switch over an unsaved live login whose outgoing account runs on a
 /// long-lived token: that account's store cannot take an OAuth login, so the
 /// CLI switch does not offer to save it there and the headless switch's

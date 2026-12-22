@@ -4915,7 +4915,12 @@ fn switch_forget_fixture() -> (
 /// the apply is what lands it, which this test pins.
 #[test]
 fn switch_overwrite_applies_the_displaced_reading_forget() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    // The switch's pre-hold lookup of the diverged live login.
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let (config, stores, usage, usage_status) = switch_forget_fixture();
 
     let ctx = ctx_with_stores(std::sync::Arc::clone(&config), stores);
@@ -4948,6 +4953,11 @@ fn switch_overwrite_applies_the_displaced_reading_forget() {
 #[test]
 fn a_failed_rest_switch_still_applies_the_displaced_reading_forget() {
     let home = HomeSandbox::new();
+    // The switch's pre-hold lookup of the diverged live login.
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let (config, stores, usage, usage_status) = switch_forget_fixture();
 
     // Fail the switch's live write after the reconcile snapshot noted the

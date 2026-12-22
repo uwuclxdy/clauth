@@ -5566,6 +5566,7 @@ fn session_row(session_id: &str, start_profile: &str) -> crate::live_sessions::L
         credit_leave: false,
         credit_leave_aware: false,
         current_member: None,
+        member_claude_account: None,
         last_swap_at: None,
         launch_store: None,
         boot_transport: None,

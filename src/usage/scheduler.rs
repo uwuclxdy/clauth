@@ -1479,6 +1479,32 @@ fn memoized_identity<'a>(
     }
 }
 
+/// The account [`IDENTITY_MEMO`] already resolved `access_token` to, sending
+/// nothing: a capture sink asks under the state flock, where no request may
+/// run, so a login its entry looked up before the hold anchors there.
+pub(crate) fn memoized_account(access_token: &str) -> Option<crate::profile::AccountId> {
+    let m = IDENTITY_MEMO.lock().ok()?;
+    m.get(&identity_key(access_token)).cloned()
+}
+
+/// [`crate::usage::probe_account_uuid`] through [`IDENTITY_MEMO`]: a resolved
+/// token answers without a request, and a found id is kept for
+/// [`memoized_account`]. A failure is never kept, as in [`memoized_identity`].
+pub(crate) fn probe_account_uuid_memoized(
+    access_token: &str,
+) -> anyhow::Result<crate::profile::AccountId> {
+    if let Some(hit) = memoized_account(access_token) {
+        return Ok(hit);
+    }
+    // No memo guard is held here: the probe reserves the per-host request
+    // slot, which ranks outside this leaf.
+    let uuid = crate::usage::probe_account_uuid(access_token)?;
+    if let Ok(mut m) = IDENTITY_MEMO.lock() {
+        m.insert(identity_key(access_token), uuid.clone());
+    }
+    Ok(uuid)
+}
+
 /// What the plain (pre-rotation) fetch result means for `fetch_with_rotation`.
 /// Produced by [`classify_pre_rotation`] — see its tests (`pre_rotation_*`) for
 /// the truth table live HTTP can't drive.

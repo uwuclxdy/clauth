@@ -1624,6 +1624,54 @@ fn settle_bare_item_for_cli(
     actions::bare_item_placement_for_cli(config, writer, settle, answer).map(Some)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test seam: the snapshot [`cmd_login`]'s browser door answers with,
+    /// standing in for the OAuth flow ([`run_oauth`]) a test cannot reach: the
+    /// loopback listener and the browser open are network doors with no
+    /// in-suite seam. Thread-local so a concurrent test's answer never reaches
+    /// this thread's command; cleared by the RAII guard below.
+    static LOGIN_BROWSER_ANSWER: std::cell::RefCell<Option<actions::CaptureSnapshot>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test-only RAII over [`LOGIN_BROWSER_ANSWER`], cleared on drop. Tied to the
+/// `HomeSandbox` so it cannot outlive the test's home, and `!Send` because the
+/// slot is this thread's — [`ClearConfirmAnswer`]'s shape.
+#[cfg(test)]
+pub(crate) struct LoginBrowserAnswer<'a>(
+    std::marker::PhantomData<(&'a crate::testutil::HomeSandbox, *const ())>,
+);
+
+#[cfg(test)]
+impl<'a> LoginBrowserAnswer<'a> {
+    pub(crate) fn set(
+        _home: &'a crate::testutil::HomeSandbox,
+        snapshot: actions::CaptureSnapshot,
+    ) -> Self {
+        LOGIN_BROWSER_ANSWER.with(|slot| *slot.borrow_mut() = Some(snapshot));
+        Self(std::marker::PhantomData)
+    }
+}
+
+#[cfg(test)]
+impl Drop for LoginBrowserAnswer<'_> {
+    fn drop(&mut self) {
+        LOGIN_BROWSER_ANSWER.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+/// The OAuth login flow's snapshot ([`run_oauth`]): in a test build the answer
+/// `LoginBrowserAnswer` staged, so the note wiring a failed lookup adds is
+/// reachable without the browser door.
+fn browser_login_snapshot(reauth: bool, target: &str) -> Result<actions::CaptureSnapshot> {
+    #[cfg(test)]
+    if let Some(snapshot) = LOGIN_BROWSER_ANSWER.with(|slot| slot.borrow().clone()) {
+        return Ok(snapshot);
+    }
+    run_oauth(reauth, target)
+}
+
 /// `clauth login <name> [--base-url <url>] [--api-key <key>] [--model <id>]` —
 /// add a new account or re-authenticate an existing one in place (#7). The auth
 /// method is flag-selected: bare (no `--base-url`/`--api-key`) runs the browser
@@ -1682,6 +1730,13 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
         actions::refuse_relogin_off_proxy(&target)?;
     }
     let is_api = args.is_api_mode();
+    // A browser login whose account lookup failed, said so after the login's
+    // own success line.
+    let mut lookup_failed = None;
+    let mut note_lookup = |snapshot: actions::CaptureSnapshot| -> actions::CaptureSnapshot {
+        lookup_failed = snapshot.anchor.lookup_failure().cloned();
+        snapshot
+    };
 
     // CLA-SPLIT capture flow: `--setup-token` writes the profile's
     // session-token sidecar and touches NOTHING else — the usage OAuth pair,
@@ -1721,7 +1776,7 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
         // read the account the login claimed, as it is now. On a reauth
         // `--model` is an explicit override; without it the profile's existing
         // model settings survive.
-        let landed = reauth_profile(
+        let landed = match reauth_profile(
             &target,
             args.model.as_deref(),
             |claimed| confirm_claimed_reauth(&target, claimed, is_api),
@@ -1770,10 +1825,18 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
                         std::io::stdin().is_terminal(),
                     )
                 } else {
-                    run_oauth(true, &target)
+                    browser_login_snapshot(true, &target).map(&mut note_lookup)
                 }
             },
-        )?;
+        ) {
+            Ok(landed) => landed,
+            Err(failed) => {
+                // A re-authentication whose overwrite landed before a later
+                // step failed still owes its login the failed-lookup note.
+                actions::note_carried_install_failure_cli(&failed.install);
+                return Err(failed.error);
+            }
+        };
         let Some(landed) = landed else {
             outln!("clauth: aborted. '{target}' left unchanged.");
             return Ok(());
@@ -1836,14 +1899,23 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
             .map_or(&[][..], claude::BareItemPlacement::created);
         #[cfg(not(target_os = "macos"))]
         let prompt_created: &[ProfileName] = &[];
-        let report = land_new_profile(
+        let report = match land_new_profile(
             &mut config,
             &target,
             prompt_created,
             args.model.as_deref(),
-            || run_oauth(false, &target),
-        )?;
+            || browser_login_snapshot(false, &target).map(&mut note_lookup),
+        ) {
+            Ok(report) => report,
+            Err(failed) => {
+                actions::note_carried_install_failure_cli(&failed.install);
+                return Err(failed.error);
+            }
+        };
         outln!("{report}");
+    }
+    if let Some(failed) = &lookup_failed {
+        actions::note_lookup_failed_cli(&target, failed);
     }
     // CLA-SPLIT: the sidecar outranks `credentials.json` at every switch. What
     // that costs depends on the kind, so the copy lives in one place with the
@@ -2520,8 +2592,19 @@ fn cmd_capture(profile: &str, as_new: bool) -> Result<()> {
     let name = config
         .canonical_name(typed)
         .unwrap_or_else(|| typed.to_string());
-    let became_active = actions::capture_current_login(&mut config, &name, as_new)?;
-    outln!("{}", capture_report(&name, became_active));
+    let captured = match actions::capture_current_login(&mut config, &name, as_new) {
+        Ok(captured) => captured,
+        Err(failed) => {
+            // A capture whose create landed before its later step failed still
+            // owes the login its failed-lookup note.
+            actions::note_carried_install_failure_cli(&failed.install);
+            return Err(failed.error);
+        }
+    };
+    outln!("{}", capture_report(&name, captured.active));
+    if let Some(failed) = &captured.lookup_failed {
+        actions::note_lookup_failed_cli(&name, failed);
+    }
     Ok(())
 }
 
@@ -2586,16 +2669,53 @@ fn reauth_profile(
     model: Option<&str>,
     confirm: impl FnOnce(&Profile) -> Result<bool>,
     collect: impl FnOnce(&Profile) -> Result<actions::CaptureSnapshot>,
-) -> Result<Option<AppConfig>> {
+) -> Result<Option<AppConfig>, actions::InstallFailed> {
     let account = actions::claim_off_proxy(target)??;
     if !confirm(&profile::read_claimed_profile(target, &account)?)? {
         return Ok(None);
     }
     let snapshot = collect(&profile::read_claimed_profile(target, &account)?)?;
+    let unproven = snapshot.anchor == actions::AnchorAction::Unproven;
+    let failed = snapshot.anchor.lookup_failure().cloned();
+    // Every step after the overwrite's store write reads the landed flag, so
+    // an error keeps the account the overwrite installed into and its own
+    // failed-lookup copy.
+    let install = |landed: bool| actions::InstallStatus {
+        unproven: landed && unproven,
+        account: landed.then(|| target.clone()),
+        failed: failed.clone(),
+    };
     let mut config = load_config()?;
-    actions::overwrite_captured_profile(&mut config, target, &account, snapshot)?;
+    let mut oauth_moved = None;
+    match actions::overwrite_captured_profile_with(
+        &mut config,
+        target,
+        &account,
+        snapshot,
+        false,
+        &mut oauth_moved,
+    ) {
+        Ok(Ok(())) => {}
+        Ok(Err(refusal)) => {
+            return Err(actions::InstallFailed {
+                error: refusal,
+                install: install(false),
+            });
+        }
+        Err(error) => {
+            return Err(actions::InstallFailed {
+                error,
+                install: install(oauth_moved.is_some()),
+            });
+        }
+    }
     if let Some(model) = model {
-        actions::set_profile_default_model(&mut config, target, &account, model)?;
+        actions::set_profile_default_model(&mut config, target, &account, model).map_err(
+            |error| actions::InstallFailed {
+                error,
+                install: install(true),
+            },
+        )?;
     }
     Ok(Some(config))
 }
@@ -2613,7 +2733,7 @@ fn land_new_profile(
     prompt_created: &[ProfileName],
     model: Option<&str>,
     collect: impl FnOnce() -> Result<actions::CaptureSnapshot>,
-) -> Result<String> {
+) -> Result<String, actions::InstallFailed> {
     let holder = config.canonical_name(target);
     if let Some(created) = prompt_created
         .iter()
@@ -2646,11 +2766,17 @@ fn capture_new_profile(
     target: &ProfileName,
     models: profile::ModelSettings,
     collect: impl FnOnce() -> Result<actions::CaptureSnapshot>,
-) -> Result<AppConfig> {
+) -> Result<AppConfig, actions::InstallFailed> {
     actions::refuse_leftover_login(target)?;
     let snapshot = collect()?;
     let mut config = load_config()?;
-    actions::capture_into_profile(&mut config, target.to_string(), models, None, snapshot)?;
+    actions::capture_into_profile_reporting(
+        &mut config,
+        target.to_string(),
+        models,
+        None,
+        snapshot,
+    )?;
     Ok(config)
 }
 

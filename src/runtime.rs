@@ -7536,9 +7536,21 @@ impl SessionSwap {
             Isolation::Shared => crate::settings_sync::written_record_path().ok(),
             Isolation::Isolated => None,
         };
-        // The drain may copy a session-side `/login` of a DIFFERENT account into
-        // the store: mark that account's `/profile` reading stale (no network
-        // call) inside the same hold that committed the store.
+        // The drain may copy a session-side `/login` into the store: it
+        // settles the anchor in its own hold, and the caller marks that
+        // account's `/profile` reading stale (no network call) inside the
+        // same hold that committed the store. A copy-back whose session
+        // `.claude.json` names the anchored account keeps the anchor and owes
+        // no lookup; any other drops the anchor in the hold, and its login is
+        // looked up and anchored by a worker spawned after the hold.
+        // The row the drain's keep gate judges the outgoing store against:
+        // read once, before this swap's own row updates land. The macOS carry
+        // shares the same snapshot — it runs after the hold, by which time
+        // the row names the incoming member.
+        let row = crate::live_sessions::get(self.session.as_str());
+        #[cfg(target_os = "macos")]
+        let carry_row = row.clone();
+        let mut copied_store: Option<std::path::PathBuf> = None;
         let outcome = with_state_lock(|_held| {
             let current = self.canonical();
             #[cfg(target_os = "macos")]
@@ -7555,9 +7567,19 @@ impl SessionSwap {
             // next tick would write those bytes into the new member's store and
             // its refresh token would be gone. A file the drain cannot judge
             // stays the session's: nothing below may repoint the link over it.
-            match drain_session_login(&link, &current)? {
+            match drain_session_login(&link, &current, row.as_ref())? {
                 Drain::Unchanged => {}
-                Drain::LoginCopied => crate::usage::mark_profile_read_stale(&current),
+                Drain::LoginCopied(anchor) => {
+                    // The drain settled the anchor in its own hold. The kept
+                    // path still marks the `/profile` reading stale — that
+                    // expiry is the stale-hint bound — but owes no worker;
+                    // only a dropped anchor's login is looked up after the
+                    // hold.
+                    crate::usage::mark_profile_read_stale(&current);
+                    if anchor == crate::actions::CopybackAnchor::Dropped {
+                        copied_store = Some(current.clone());
+                    }
+                }
                 Drain::Unjudged => return Ok(SwapOutcome::Refused(drain_unjudged(&self.member()))),
             }
 
@@ -7592,8 +7614,8 @@ impl SessionSwap {
             // — an account named but never linked stays live, the fail-closed
             // direction — and a row write that cannot land refuses the swap here,
             // while the tree is still on the outgoing member. `current_member`
-            // keeps its later write point, with the row write that names the
-            // link's new target.
+            // and the `.claude.json` account the swap saw keep their later
+            // write point, the row write that names the link's new target.
             crate::live_sessions::update_as_session(self.session.as_str(), |fields| {
                 fields.record_visited_member(plan.member.as_str());
             })?;
@@ -7610,6 +7632,13 @@ impl SessionSwap {
             if let Err(e) =
                 crate::live_sessions::update_as_session(self.session.as_str(), |fields| {
                     fields.set_current_member(plan.member.as_str());
+                    // The pair the copy-back keep gate reads beside the member:
+                    // the account the session's `.claude.json` names as this
+                    // swap ran, so the arm holds only while the file keeps
+                    // naming it.
+                    fields.record_member_claude_account(crate::claude_json::oauth_account_uuid_in(
+                        &self.runtime.join(".claude.json"),
+                    ));
                     // The swap stamp lands here on EVERY platform, the instant
                     // the row first names the incoming member, so a 429 the
                     // outgoing account served just before this hold ages out
@@ -7651,7 +7680,22 @@ impl SessionSwap {
                 self.write_effort_env(&plan.member, plan.effort.as_deref(), record.as_deref());
             }
             Ok(SwapOutcome::Swapped)
-        })?;
+        });
+        // A session-side `/login` the drain copied into the outgoing store
+        // whose anchor it dropped (the session's `.claude.json` named another
+        // or no account) is looked up after the hold (never under it), on a
+        // thread that may block; the worker anchors the store's login while
+        // the store still holds it. Spawned before the hold's outcome is
+        // judged: the drain wrote the store and settled the anchor before
+        // any later step could refuse, so a copy it reported is owed its
+        // worker even when the swap itself fails, and the worker's
+        // token-match guard anchors nothing if the store moved on. A drain
+        // that faulted before reporting the copy (its own relink failure)
+        // spawns nothing: the drop it settled waits for the next usage check.
+        if let Some(store) = &copied_store {
+            crate::actions::spawn_copyback_anchor(store);
+        }
+        let outcome = outcome?;
         // macOS: the session's Claude Code reads the NAMESPACED Keychain item
         // for this runtime dir (it sets `CLAUDE_CONFIG_DIR`, and CC resolves
         // the Keychain first), so the link repoint above moved only the file
@@ -7695,7 +7739,7 @@ impl SessionSwap {
                 effort: plan.effort.clone(),
             });
             let legs = match &target {
-                Some(target) => self.run_swap_item_legs(target),
+                Some(target) => self.run_swap_item_legs(target, carry_row.as_ref()),
                 None => Err(SwapItemFailure::Carry(anyhow::anyhow!(
                     "the outgoing member's install source is unknown"
                 ))),
@@ -7838,9 +7882,18 @@ impl SessionSwap {
         // writes the session's Keychain pair into. Captured inside the hold.
         #[cfg(target_os = "macos")]
         let mut previous_store: Option<std::path::PathBuf> = None;
-        // The drain may copy a session-side `/login` of a DIFFERENT account into
-        // the store: mark that account's `/profile` reading stale (no network
-        // call) inside the same hold that committed the store.
+        // The drain may copy a session-side `/login` into the store: it
+        // settles the anchor in its own hold, and the caller marks that
+        // account's `/profile` reading stale (no network call) inside the
+        // same hold that committed the store. A copy-back whose session
+        // `.claude.json` names the anchored account keeps the anchor and owes
+        // no lookup; any other drops the anchor in the hold, and its login is
+        // looked up and anchored by a worker spawned after the hold.
+        // The row the drain's keep gate judges the outgoing store against:
+        // the converge moves the member's STORE, never the member, so the row's
+        // recorded pair stays what it was and the carry shares the same read.
+        let row = crate::live_sessions::get(self.session.as_str());
+        let mut copied_store: Option<std::path::PathBuf> = None;
         let drained = with_state_lock(|_held| {
             let current = self.canonical();
             #[cfg(target_os = "macos")]
@@ -7852,12 +7905,33 @@ impl SessionSwap {
             // the next tick would write those bytes into the sidecar and the
             // refresh token would be gone. A file the drain cannot judge stays
             // the session's: the convergence stops with nothing moved.
-            let drained = drain_session_login(&link, &current)?;
-            if drained == Drain::LoginCopied {
+            let drained = drain_session_login(&link, &current, row.as_ref())?;
+            if let Drain::LoginCopied(anchor) = drained {
+                // The drain settled the anchor in its own hold. The kept
+                // path still marks the `/profile` reading stale — that
+                // expiry is the stale-hint bound — but owes no worker; only
+                // a dropped anchor's login is looked up after the hold.
                 crate::usage::mark_profile_read_stale(&current);
+                if anchor == crate::actions::CopybackAnchor::Dropped {
+                    copied_store = Some(current);
+                }
             }
             Ok(drained)
-        })?;
+        });
+        // A session-side `/login` the drain copied into the store whose anchor
+        // it dropped (the session's `.claude.json` named another or no
+        // account) is looked up after the hold (never under it), on a thread
+        // that may block; the worker anchors the store's login while the
+        // store still holds it. Spawned before the drain's outcome is judged,
+        // so a copy it reported is owed its worker on every later outcome,
+        // and the worker's token-match guard anchors nothing if the store
+        // moved on. A drain that faulted before reporting the copy (its own
+        // relink failure) spawns nothing: the drop it settled waits for the
+        // next usage check.
+        if let Some(store) = &copied_store {
+            crate::actions::spawn_copyback_anchor(store);
+        }
+        let drained = drained?;
         if drained == Drain::Unjudged {
             return Ok(SwapOutcome::Refused(drain_unjudged(&self.member())));
         }
@@ -7881,7 +7955,9 @@ impl SessionSwap {
                 .ok_or_else(|| {
                     anyhow::anyhow!("the rotating store this session converges off of is unknown")
                 })
-                .and_then(|store| crate::claude::carry_session_item_into(store, &self.runtime));
+                .and_then(|store| {
+                    crate::claude::carry_session_item_into(store, &self.runtime, row.as_ref())
+                });
             match carried {
                 Ok(()) => match converge_item_arm(
                     crate::profile::read_json_file::<crate::profile::ClaudeCredentials>(
@@ -8094,8 +8170,12 @@ impl SessionSwap {
     /// refreshless since the swap. The caller holds the incoming member's
     /// rotation guard and no state flock.
     #[cfg(target_os = "macos")]
-    fn run_swap_item_legs(&self, target: &SwapItemRetry) -> Result<(), SwapItemFailure> {
-        crate::claude::carry_session_item_into(&target.previous_store, &self.runtime)
+    fn run_swap_item_legs(
+        &self,
+        target: &SwapItemRetry,
+        carry_row: Option<&crate::live_sessions::LiveSession>,
+    ) -> Result<(), SwapItemFailure> {
+        crate::claude::carry_session_item_into(&target.previous_store, &self.runtime, carry_row)
             .map_err(SwapItemFailure::Carry)?;
         // The refreshless skip the start site carries, at the one site where
         // the item already exists: a rolling sidecar or static mint swapped in
@@ -8181,7 +8261,10 @@ impl SessionSwap {
     /// retry drops.
     #[cfg(target_os = "macos")]
     fn swap_item_retry_leg(&self, target: &SwapItemRetry) -> SwapItemLeg {
-        let failure = match self.run_swap_item_legs(target) {
+        let failure = match self.run_swap_item_legs(
+            target,
+            crate::live_sessions::get(self.session.as_str()).as_ref(),
+        ) {
             Ok(()) => return SwapItemLeg::Landed,
             Err(failure) => failure,
         };
@@ -8405,7 +8488,7 @@ impl crate::watchdog::Reconcile for WatchdogLegs {
         }
     }
     fn credentials(&self) {
-        if let Err(e) = tick(&self.claude_home, &self.swap) {
+        if let Err(e) = tick(&self.claude_home, &self.swap, true) {
             logline!("clauth: watchdog tick failed: {e}");
         }
         // After the file reconcile and outside every lock: the retry shells
@@ -9082,251 +9165,277 @@ impl ProfileRuntime {
             .map_err(|refused| anyhow::anyhow!("{}", refused.text_with_status()))?;
         pre_lock_done();
 
-        let (session, paths, pid_lock, mode, fresh, notes, dead) = with_state_lock(|_held| {
-            // Inside the hold, and ahead of every write this closure does — see
-            // `refuse_if_unconfigured` for which mechanism each half buys.
-            refuse_if_unconfigured(name)?;
-            // The record passed the gate; now re-read its FIELDS from disk,
-            // inside the same hold: `acquire_synced` carries only the name, so
-            // this is the one copy a base_url/api_key/env/models edit cannot
-            // slip past — the caller's profile predates the rotation-guard
-            // wait above, and an edit landing in that window must feed this
-            // session's tree from here.
-            //
-            // `load_profile` can WRITE under this hold: it adopts a legacy
-            // `credentials.json.pending` sidecar a pre-fix rotation left, and
-            // rewrites a semantically-drifted config.toml. Both are safe here —
-            // each re-enters the state flock on the designed reentrant path
-            // (`live_sessions::register` takes the same one below), and neither
-            // fires on an ordinary start, only on a crashed rotation's residue
-            // or a hand-edited config.
-            debug_assert!(
-                crate::lockorder::holds::<crate::lockorder::rank::State>(),
-                "the profile-field re-read must happen under the state flock, \
+        let (session, paths, pid_lock, mode, fresh, notes, dead, copied) =
+            with_state_lock(|_held| {
+                // Inside the hold, and ahead of every write this closure does — see
+                // `refuse_if_unconfigured` for which mechanism each half buys.
+                refuse_if_unconfigured(name)?;
+                // The record passed the gate; now re-read its FIELDS from disk,
+                // inside the same hold: `acquire_synced` carries only the name, so
+                // this is the one copy a base_url/api_key/env/models edit cannot
+                // slip past — the caller's profile predates the rotation-guard
+                // wait above, and an edit landing in that window must feed this
+                // session's tree from here.
+                //
+                // `load_profile` can WRITE under this hold: it adopts a legacy
+                // `credentials.json.pending` sidecar a pre-fix rotation left, and
+                // rewrites a semantically-drifted config.toml. Both are safe here —
+                // each re-enters the state flock on the designed reentrant path
+                // (`live_sessions::register` takes the same one below), and neither
+                // fires on an ordinary start, only on a crashed rotation's residue
+                // or a hand-edited config.
+                debug_assert!(
+                    crate::lockorder::holds::<crate::lockorder::rank::State>(),
+                    "the profile-field re-read must happen under the state flock, \
                  or a field edit serialized on that flock can land between the \
                  read and the tree it feeds"
-            );
-            let fresh = crate::profile::load_profile(name)?;
-            // The transport is probed FIRST: it picks link vs copy for the build
-            // and, for a SHARED session, whether the tree is the bare stem under
-            // `LinkMode::Fake` or keyed per session. The mode must be known
-            // before every path below.
-            // The profile dir is the probe site because it exists independently
-            // of the tree — created here rather than assumed, so nothing rests on
-            // `RotationGuard::acquire` having made it.
-            crate::profile::mkdir_700(&profile_root)
-                .with_context(|| format!("failed to create {}", profile_root.display()))?;
-            let mode = detect_link_mode(&profile_root)?;
-            // The floor under `start::admit`'s copy-host refusal: a `--bg`
-            // launcher is refused there before anything spawns, but the daemon
-            // reaches `acquire_background` directly, so it must refuse here too
-            // — under the state lock, on the SAME mode the build below consumes
-            // — or a copy host would claim a marker and build a fixed pair a
-            // background session would outlive (the copied tree cannot follow a
-            // rotation that relinks the credentials it holds). A probe that
-            // failed already propagated as the `?` above, so a copy host can
-            // never read as linkable (fail closed). The launcher arm reuses the
-            // approved copy-host refusal; the daemon arm is a TYPED refusal the
-            // daemon re-queues on its own schedule (once per job-set spell,
-            // never a backoff retry), not an adoption failure to retry.
-            if mode == LinkMode::Fake
-                && let SessionTree::Background(hold) = tree
-            {
-                match hold {
-                    BackgroundHold::Launcher => {
-                        let flag = flag.unwrap_or("--bg");
-                        anyhow::bail!("{}", copy_host_background_refusal(name.as_str(), flag));
-                    }
-                    BackgroundHold::Daemon => {
-                        return Err(anyhow::Error::new(CopyHostBackgroundRefusal));
-                    }
-                }
-            }
-            // A sid is a NAME, not a claim. `<pid>-<seq>` collides only when a
-            // second LIVE process minted the same pair, which needs a `~/.clauth`
-            // shared across pid namespaces, or an NFS home, and the collision
-            // lands on this session's OWN marker. Re-mint rather than wait: the
-            // claim below runs inside the state flock, so a blocking
-            // wait there wedges every other clauth process on this home, and
-            // `is_session_alive` reads every unknown as live, so an unreadable
-            // marker moves this session aside instead of parking it.
-            let mut session = SessionId::mint();
-            let mut paths = resolve_tree(name, isolation, tree, &session, mode)?;
-            // One bounded mint loop covers every reason to move off a path: the
-            // marker is claimed (`SID_COLLISION_REMINTS`' original shape), a
-            // supervisor stop is in flight for it, or it holds a live
-            // supervisor the wipe below must not delete. The Fake shared tree
-            // and the background pair keep one runtime path whatever the sid,
-            // so there the stop refuses and the wipe declines.
-            let fixed_runtime = matches!(tree, SessionTree::Background(_))
-                || (mode == LinkMode::Fake && isolation == Isolation::Shared);
-            for _ in 0..SID_COLLISION_REMINTS {
-                // A GC/teardown is between its decide and removal holds for this
-                // path; launching a session whose shared supervisor it is about
-                // to end would be stopped mid-flight.
-                if stop_in_flight(&paths.runtime)? {
-                    if fixed_runtime {
-                        anyhow::bail!(
-                            "{BACKGROUND_STOP_MARKER} {}; retry in a moment",
-                            paths.runtime.display()
-                        );
-                    }
-                    session = SessionId::mint();
-                    paths = resolve_tree(name, isolation, tree, &session, mode)?;
-                    continue;
-                }
-                if is_session_alive(&paths.pid_file) {
-                    session = SessionId::mint();
-                    paths = resolve_tree(name, isolation, tree, &session, mode)?;
-                    continue;
-                }
-                // A registry row outlives its pid once its session is handed
-                // off: a row already naming this id is the hand-off record,
-                // which a fresh acquire must never overwrite. Re-mint rather
-                // than wait, like the marker collision.
-                if crate::live_sessions::get(session.as_str()).is_some() {
-                    session = SessionId::mint();
-                    paths = resolve_tree(name, isolation, tree, &session, mode)?;
-                    continue;
-                }
-                // A live supervisor at this path must never be wiped; move off
-                // it (a fixed runtime path keeps its supervisor and the wipe
-                // below is declined).
-                if !fixed_runtime && supervisor_may_be_alive(&paths.runtime) {
-                    session = SessionId::mint();
-                    paths = resolve_tree(name, isolation, tree, &session, mode)?;
-                    continue;
-                }
-                break;
-            }
-            let SessionPaths {
-                runtime,
-                sessions,
-                pid_file,
-            } = &paths;
-
-            crate::profile::mkdir_700(sessions)
-                .with_context(|| format!("failed to create {}", sessions.display()))?;
-            // An unknown reads as live, so the wipe below is skipped rather than
-            // aimed at a tree this probe could not clear. The build is additive,
-            // so declining to wipe is always the recoverable direction, and an
-            // `sessions` dir this could not read still fails loudly at the
-            // `open_pid_file` + `lock` below.
-            let active = prune_stale_sessions(sessions).unwrap_or(1);
-            // Nothing live in this session's marker dir, yet a tree already sits
-            // at its path: a dead session's leftovers under a recycled pid, or —
-            // under the shared tree — a whole profile's worth nobody is using.
-            // The tree is cleared out of the path so stale symlinks/copies to
-            // entries that have since vanished from ~/.claude/ don't carry over
-            // into the build. A live sibling holds a marker here, so its tree is
-            // never the one cleared. A live `claude --bg` job names its tree here
-            // too (the marker flock never sees the session), so a tree the job
-            // store names — or one an unreadable store cannot clear — is skipped
-            // as well; the store read runs only when a stale tree sits at the
-            // path. A tree whose own supervisor may recreate it is never cleared
-            // here (no subprocess, no signal inside the flock) — the mint loop
-            // above moved sid-keyed layouts onto a fresh path, and a fixed
-            // runtime path keeps its supervisor via the additive build below.
-            //
-            // A dead tree can hold the only copy of its session's transcripts
-            // and sidecars (a recycled `<pid>-<seq>` lands on one no sweep has
-            // rescued yet), so it hands off any browser manifest naming it, then
-            // is renamed to its rescue tombstone — O(1) — and rescued once the
-            // hold drops, as GC
-            // does ([`retire_tree`]). A failed rename (a kept tombstone already
-            // holds the name, an open handle on Windows) keeps the tree and
-            // builds over it, never a wipe: the build is additive, and the
-            // tree's next teardown or sweep rescues it. A dead runtime path that
-            // is itself a link is unlinked; a link the checks above spare, or
-            // one that would not unlink, refuses the start, since the build
-            // would write through it.
-            let tombstone = if active == 0
-                && runtime.symlink_metadata().is_ok()
-                && !child_running_row_owns(runtime)
-                && !crate::claude_jobs::job_trees().spares(runtime)
-                && !supervisor_may_be_alive(runtime)
-            {
-                retire_tree(runtime)
-            } else {
-                None
-            };
-            if crate::sessions::is_symlink(runtime) {
-                anyhow::bail!(
-                    "{} is a link, not a runtime tree clauth made; remove it and start again",
-                    runtime.display()
                 );
-            }
-            crate::profile::mkdir_700(runtime)
-                .with_context(|| format!("failed to create {}", runtime.display()))?;
-            let store_notes = build_runtime_dir_with_active_env(
-                runtime,
-                &claude_home,
-                &fresh,
-                &canonical,
-                mode,
-                isolation,
-                stale_env_keys,
-            )?;
-            let file = open_pid_file(pid_file)
-                .with_context(|| format!("failed to open {}", pid_file.display()))?;
-            claim_session_marker(&file, pid_file)?;
+                let fresh = crate::profile::load_profile(name)?;
+                // The transport is probed FIRST: it picks link vs copy for the build
+                // and, for a SHARED session, whether the tree is the bare stem under
+                // `LinkMode::Fake` or keyed per session. The mode must be known
+                // before every path below.
+                // The profile dir is the probe site because it exists independently
+                // of the tree — created here rather than assumed, so nothing rests on
+                // `RotationGuard::acquire` having made it.
+                crate::profile::mkdir_700(&profile_root)
+                    .with_context(|| format!("failed to create {}", profile_root.display()))?;
+                let mode = detect_link_mode(&profile_root)?;
+                // The floor under `start::admit`'s copy-host refusal: a `--bg`
+                // launcher is refused there before anything spawns, but the daemon
+                // reaches `acquire_background` directly, so it must refuse here too
+                // — under the state lock, on the SAME mode the build below consumes
+                // — or a copy host would claim a marker and build a fixed pair a
+                // background session would outlive (the copied tree cannot follow a
+                // rotation that relinks the credentials it holds). A probe that
+                // failed already propagated as the `?` above, so a copy host can
+                // never read as linkable (fail closed). The launcher arm reuses the
+                // approved copy-host refusal; the daemon arm is a TYPED refusal the
+                // daemon re-queues on its own schedule (once per job-set spell,
+                // never a backoff retry), not an adoption failure to retry.
+                if mode == LinkMode::Fake
+                    && let SessionTree::Background(hold) = tree
+                {
+                    match hold {
+                        BackgroundHold::Launcher => {
+                            let flag = flag.unwrap_or("--bg");
+                            anyhow::bail!("{}", copy_host_background_refusal(name.as_str(), flag));
+                        }
+                        BackgroundHold::Daemon => {
+                            return Err(anyhow::Error::new(CopyHostBackgroundRefusal));
+                        }
+                    }
+                }
+                // A sid is a NAME, not a claim. `<pid>-<seq>` collides only when a
+                // second LIVE process minted the same pair, which needs a `~/.clauth`
+                // shared across pid namespaces, or an NFS home, and the collision
+                // lands on this session's OWN marker. Re-mint rather than wait: the
+                // claim below runs inside the state flock, so a blocking
+                // wait there wedges every other clauth process on this home, and
+                // `is_session_alive` reads every unknown as live, so an unreadable
+                // marker moves this session aside instead of parking it.
+                let mut session = SessionId::mint();
+                let mut paths = resolve_tree(name, isolation, tree, &session, mode)?;
+                // One bounded mint loop covers every reason to move off a path: the
+                // marker is claimed (`SID_COLLISION_REMINTS`' original shape), a
+                // supervisor stop is in flight for it, or it holds a live
+                // supervisor the wipe below must not delete. The Fake shared tree
+                // and the background pair keep one runtime path whatever the sid,
+                // so there the stop refuses and the wipe declines.
+                let fixed_runtime = matches!(tree, SessionTree::Background(_))
+                    || (mode == LinkMode::Fake && isolation == Isolation::Shared);
+                for _ in 0..SID_COLLISION_REMINTS {
+                    // A GC/teardown is between its decide and removal holds for this
+                    // path; launching a session whose shared supervisor it is about
+                    // to end would be stopped mid-flight.
+                    if stop_in_flight(&paths.runtime)? {
+                        if fixed_runtime {
+                            anyhow::bail!(
+                                "{BACKGROUND_STOP_MARKER} {}; retry in a moment",
+                                paths.runtime.display()
+                            );
+                        }
+                        session = SessionId::mint();
+                        paths = resolve_tree(name, isolation, tree, &session, mode)?;
+                        continue;
+                    }
+                    if is_session_alive(&paths.pid_file) {
+                        session = SessionId::mint();
+                        paths = resolve_tree(name, isolation, tree, &session, mode)?;
+                        continue;
+                    }
+                    // A registry row outlives its pid once its session is handed
+                    // off: a row already naming this id is the hand-off record,
+                    // which a fresh acquire must never overwrite. Re-mint rather
+                    // than wait, like the marker collision.
+                    if crate::live_sessions::get(session.as_str()).is_some() {
+                        session = SessionId::mint();
+                        paths = resolve_tree(name, isolation, tree, &session, mode)?;
+                        continue;
+                    }
+                    // A live supervisor at this path must never be wiped; move off
+                    // it (a fixed runtime path keeps its supervisor and the wipe
+                    // below is declined).
+                    if !fixed_runtime && supervisor_may_be_alive(&paths.runtime) {
+                        session = SessionId::mint();
+                        paths = resolve_tree(name, isolation, tree, &session, mode)?;
+                        continue;
+                    }
+                    break;
+                }
+                let SessionPaths {
+                    runtime,
+                    sessions,
+                    pid_file,
+                } = &paths;
 
-            // Register inside this same hold, once the marker is flock-held: the
-            // row can then never exist without a liveness signal for GC to test
-            // it by, and `register`'s own `with_state_lock` takes the reentrant
-            // path instead of a second 25s-bounded flock acquisition. A registry
-            // failure is reported and stepped over — the session itself is
-            // already sound, and failing here would trade a missing row for a
-            // dead session.
-            let opt_in = chain_opt_in_survives(follows_chain, isolation, mode);
-            // A clamp here means the opt-in asked for something this host's probed
-            // mode cannot support, so the session runs without the chain its caller
-            // asked for — the silent non-switch the flag exists to prevent. Say so
-            // rather than dropping it quietly.
-            if follows_chain && !opt_in {
-                logline!(
-                    "clauth: '{name}' cannot follow the fallback chain on this host; \
-                     the session stays on its launch account"
-                );
-            }
-            let mut row = crate::live_sessions::LiveSession::starting(
-                &session,
-                name,
-                crate::harness::Harness::Claude,
-                isolation == Isolation::Isolated,
-                opt_in,
-                launcher,
-                // The SAME value the runtime tree is built from below, so the
-                // row cannot disagree with what this session actually reads —
-                // on macOS, which is the only place it is consulted. Every
-                // later swap repoints it at the member the session lands on
-                // (`swap_to`'s row update; on macOS that waits for the
-                // keychain legs), so `live_session_holds_rotatable` reads the
-                // store of the member the session is ON, never the launch one.
+                crate::profile::mkdir_700(sessions)
+                    .with_context(|| format!("failed to create {}", sessions.display()))?;
+                // An unknown reads as live, so the wipe below is skipped rather than
+                // aimed at a tree this probe could not clear. The build is additive,
+                // so declining to wipe is always the recoverable direction, and an
+                // `sessions` dir this could not read still fails loudly at the
+                // `open_pid_file` + `lock` below.
+                let active = prune_stale_sessions(sessions).unwrap_or(1);
+                // Nothing live in this session's marker dir, yet a tree already sits
+                // at its path: a dead session's leftovers under a recycled pid, or —
+                // under the shared tree — a whole profile's worth nobody is using.
+                // The tree is cleared out of the path so stale symlinks/copies to
+                // entries that have since vanished from ~/.claude/ don't carry over
+                // into the build. A live sibling holds a marker here, so its tree is
+                // never the one cleared. A live `claude --bg` job names its tree here
+                // too (the marker flock never sees the session), so a tree the job
+                // store names — or one an unreadable store cannot clear — is skipped
+                // as well; the store read runs only when a stale tree sits at the
+                // path. A tree whose own supervisor may recreate it is never cleared
+                // here (no subprocess, no signal inside the flock) — the mint loop
+                // above moved sid-keyed layouts onto a fresh path, and a fixed
+                // runtime path keeps its supervisor via the additive build below.
                 //
-                // The daemon's background hold leaves it `None`: that hold is
-                // exempt from the rotation gate's marker term, and a store path
-                // would otherwise make it read as a live session sharing the
-                // account's rotating login in `sessions_holding_store`.
-                match tree {
-                    SessionTree::Background(BackgroundHold::Daemon) => None,
-                    _ => Some(canonical.clone()),
-                },
-                // The boot transport the executor snapshots from `fresh` below:
-                // the row's record is the SAME value, so the decision leg judges
-                // members against what the child actually runs.
-                Some(crate::runtime::LaunchTransport::of(&fresh)),
-            );
-            if let SessionTree::Background(hold) = tree {
-                row.background = true;
-                row.background_hold = hold == BackgroundHold::Daemon;
-            }
-            if let Err(e) = crate::live_sessions::register(&row) {
-                logline!("clauth: registering the live session failed: {e}");
-            }
-            stamp_window_closing(&paths, &session);
-            Ok::<_, anyhow::Error>((session, paths, file, mode, fresh, store_notes, tombstone))
-        })?;
+                // A dead tree can hold the only copy of its session's transcripts
+                // and sidecars (a recycled `<pid>-<seq>` lands on one no sweep has
+                // rescued yet), so it hands off any browser manifest naming it, then
+                // is renamed to its rescue tombstone — O(1) — and rescued once the
+                // hold drops, as GC
+                // does ([`retire_tree`]). A failed rename (a kept tombstone already
+                // holds the name, an open handle on Windows) keeps the tree and
+                // builds over it, never a wipe: the build is additive, and the
+                // tree's next teardown or sweep rescues it. A dead runtime path that
+                // is itself a link is unlinked; a link the checks above spare, or
+                // one that would not unlink, refuses the start, since the build
+                // would write through it.
+                let tombstone = if active == 0
+                    && runtime.symlink_metadata().is_ok()
+                    && !child_running_row_owns(runtime)
+                    && !crate::claude_jobs::job_trees().spares(runtime)
+                    && !supervisor_may_be_alive(runtime)
+                {
+                    retire_tree(runtime)
+                } else {
+                    None
+                };
+                if crate::sessions::is_symlink(runtime) {
+                    anyhow::bail!(
+                        "{} is a link, not a runtime tree clauth made; remove it and start again",
+                        runtime.display()
+                    );
+                }
+                crate::profile::mkdir_700(runtime)
+                    .with_context(|| format!("failed to create {}", runtime.display()))?;
+                let (store_notes, copied) = build_runtime_dir_with_active_env(
+                    runtime,
+                    &claude_home,
+                    &fresh,
+                    &canonical,
+                    mode,
+                    isolation,
+                    stale_env_keys,
+                )?;
+                let file = open_pid_file(pid_file)
+                    .with_context(|| format!("failed to open {}", pid_file.display()))?;
+                claim_session_marker(&file, pid_file)?;
+
+                // Register inside this same hold, once the marker is flock-held: the
+                // row can then never exist without a liveness signal for GC to test
+                // it by, and `register`'s own `with_state_lock` takes the reentrant
+                // path instead of a second 25s-bounded flock acquisition. A registry
+                // failure is reported and stepped over — the session itself is
+                // already sound, and failing here would trade a missing row for a
+                // dead session.
+                let opt_in = chain_opt_in_survives(follows_chain, isolation, mode);
+                // A clamp here means the opt-in asked for something this host's probed
+                // mode cannot support, so the session runs without the chain its caller
+                // asked for — the silent non-switch the flag exists to prevent. Say so
+                // rather than dropping it quietly.
+                if follows_chain && !opt_in {
+                    logline!(
+                        "clauth: '{name}' cannot follow the fallback chain on this host; \
+                     the session stays on its launch account"
+                    );
+                }
+                let mut row = crate::live_sessions::LiveSession::starting(
+                    &session,
+                    name,
+                    crate::harness::Harness::Claude,
+                    isolation == Isolation::Isolated,
+                    opt_in,
+                    launcher,
+                    // The SAME value the runtime tree is built from below, so the
+                    // row cannot disagree with what this session actually reads —
+                    // on macOS, which is the only place it is consulted. Every
+                    // later swap repoints it at the member the session lands on
+                    // (`swap_to`'s row update; on macOS that waits for the
+                    // keychain legs), so `live_session_holds_rotatable` reads the
+                    // store of the member the session is ON, never the launch one.
+                    //
+                    // The daemon's background hold leaves it `None`: that hold is
+                    // exempt from the rotation gate's marker term, and a store path
+                    // would otherwise make it read as a live session sharing the
+                    // account's rotating login in `sessions_holding_store`.
+                    match tree {
+                        SessionTree::Background(BackgroundHold::Daemon) => None,
+                        _ => Some(canonical.clone()),
+                    },
+                    // The boot transport the executor snapshots from `fresh` below:
+                    // the row's record is the SAME value, so the decision leg judges
+                    // members against what the child actually runs.
+                    Some(crate::runtime::LaunchTransport::of(&fresh)),
+                );
+                // The pair the copy-back keep gate reads beside the launch
+                // member: the account the session's `.claude.json` names as
+                // this registration runs. The seed that strips `oauthAccount`
+                // lands after this hold, so a fresh tree records a SEEN
+                // absence here — the gate's arm for a refresh that precedes
+                // Claude Code's first identity write.
+                row.record_member_claude_account(crate::claude_json::oauth_account_uuid_in(
+                    &paths.runtime.join(".claude.json"),
+                ));
+                if let SessionTree::Background(hold) = tree {
+                    row.background = true;
+                    row.background_hold = hold == BackgroundHold::Daemon;
+                }
+                if let Err(e) = crate::live_sessions::register(&row) {
+                    logline!("clauth: registering the live session failed: {e}");
+                }
+                stamp_window_closing(&paths, &session);
+                Ok::<_, anyhow::Error>((
+                    session,
+                    paths,
+                    file,
+                    mode,
+                    fresh,
+                    store_notes,
+                    tombstone,
+                    copied,
+                ))
+            })?;
+        // A session-side `/login` the build's drain copied into the store is
+        // looked up after the hold (never under it), on a thread that may
+        // block; the worker anchors the store's login while the store still
+        // holds it.
+        if let Some(store) = &copied {
+            crate::actions::spawn_copyback_anchor(store);
+        }
         // The `.claude.json` seed records its write under `JsonSyncLock`, whose
         // rank (480) sits OUTSIDE `State` (500): it cannot run inside the
         // state-flock hold above without a rank inversion. Seeding here — past
@@ -9632,7 +9741,12 @@ impl Drop for ProfileRuntime {
             let _ = h.join();
         }
 
-        let final_tick = tick(&self.claude_home, &self.swap);
+        // The final tick is an exiting path: teardown and the process's exit
+        // follow it, so a detached copy-back worker spawned here could die
+        // before its slot wait or HTTP lands. The drain still marks the
+        // store's `/profile` reading stale and drops the anchor in its own
+        // hold, leaving the install for the next usage check to anchor.
+        let final_tick = tick(&self.claude_home, &self.swap, false);
         if let Err(e) = &final_tick {
             logline!("clauth: final sync failed: {e}");
         }
@@ -12105,7 +12219,7 @@ fn build_runtime_dir_with_active_env(
     mode: LinkMode,
     isolation: Isolation,
     stale_env_keys: &[String],
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, Option<std::path::PathBuf>)> {
     // Drop any top-level symlink whose `~/.claude/` target has vanished before
     // the re-walk. A prior session's link can dangle once the operator moves the
     // source aside (the reported `runtime/CLAUDE.md` → moved memory case); the
@@ -12179,9 +12293,9 @@ fn build_runtime_dir_with_active_env(
     write_merged_settings(runtime, claude_home, profile, isolation, stale_env_keys)?;
 
     let creds_link = runtime.join(".credentials.json");
-    reconcile_credentials(&creds_link, canonical, mode)?;
+    let copied = reconcile_credentials(&creds_link, canonical, mode)?;
 
-    Ok(store_notes)
+    Ok((store_notes, copied))
 }
 
 /// Give a linking tree its own `stats-cache.json`. False when it could not, so
@@ -12296,7 +12410,7 @@ fn build_runtime_dir(
     mode: LinkMode,
     isolation: Isolation,
 ) -> Result<Vec<String>> {
-    let store_notes = build_runtime_dir_with_active_env(
+    let (store_notes, _copied) = build_runtime_dir_with_active_env(
         runtime,
         claude_home,
         profile,
@@ -14464,46 +14578,49 @@ fn seed_session_keychain_item(
         }
         SessionSeedArm::Skip => None,
         SessionSeedArm::Carry => {
-            let (what, consequence, e) =
-                match crate::claude::carry_session_item_into(canonical, runtime) {
-                    Ok(()) => {
-                        let write = owned_keychain_leg(
-                            SESSION_SEED_BUDGET,
-                            || namespaced_keychain_ledger::authorize_write(runtime, name, session),
-                            |owned| {
-                                crate::claude::keychain_mirror_source_for_config_dir(
-                                    canonical, runtime, owned,
-                                )
-                            },
-                        );
-                        match write {
-                            Ok(()) => {
-                                // A second live session now holds this rotating
-                                // login: warn, then return. The failed arm below
-                                // created no copy and must not reach the
-                                // success-shaped warning.
-                                if let Some(line) = fanout_warning(true, name, canonical, session) {
-                                    logline!("{line}");
-                                }
-                                return None;
+            let (what, consequence, e) = match crate::claude::carry_session_item_into(
+                canonical,
+                runtime,
+                crate::live_sessions::get(session.as_str()).as_ref(),
+            ) {
+                Ok(()) => {
+                    let write = owned_keychain_leg(
+                        SESSION_SEED_BUDGET,
+                        || namespaced_keychain_ledger::authorize_write(runtime, name, session),
+                        |owned| {
+                            crate::claude::keychain_mirror_source_for_config_dir(
+                                canonical, runtime, owned,
+                            )
+                        },
+                    );
+                    match write {
+                        Ok(()) => {
+                            // A second live session now holds this rotating
+                            // login: warn, then return. The failed arm below
+                            // created no copy and must not reach the
+                            // success-shaped warning.
+                            if let Some(line) = fanout_warning(true, name, canonical, session) {
+                                logline!("{line}");
                             }
-                            Err(e) => (
-                                "writing its per-session Keychain item",
-                                "Its Claude Code falls back to the runtime credentials file, where \
+                            return None;
+                        }
+                        Err(e) => (
+                            "writing its per-session Keychain item",
+                            "Its Claude Code falls back to the runtime credentials file, where \
                              its next token refresh migrates into the item and strands the stored \
                              refresh token; the next start on this tree re-runs the write",
-                                e,
-                            ),
-                        }
+                            e,
+                        ),
                     }
-                    Err(e) => (
-                        "carrying its per-session Keychain item's pair back into the store",
-                        "The item was left untouched, so the session's Claude Code reads whatever \
+                }
+                Err(e) => (
+                    "carrying its per-session Keychain item's pair back into the store",
+                    "The item was left untouched, so the session's Claude Code reads whatever \
                      login it holds and falls back to the runtime credentials file when it holds \
                      none",
-                        e,
-                    ),
-                };
+                    e,
+                ),
+            };
             seed_degraded(session, name, canonical, what, consequence, &e)
         }
     }
@@ -14569,7 +14686,11 @@ fn retry_seeded_keychain_item(swap: &SessionSwap, seed_retry: &std::sync::Mutex<
     if swap.canonical() != target {
         return;
     }
-    let failed = match crate::claude::carry_session_item_into(&target, &swap.runtime) {
+    let failed = match crate::claude::carry_session_item_into(
+        &target,
+        &swap.runtime,
+        crate::live_sessions::get(swap.session.as_str()).as_ref(),
+    ) {
         Ok(()) => owned_keychain_leg(
             SESSION_SEED_BUDGET,
             || {
@@ -14620,28 +14741,45 @@ fn retry_seeded_keychain_item(swap: &SessionSwap, seed_retry: &std::sync::Mutex<
     }
 }
 
-fn reconcile_credentials(runtime_path: &Path, canonical: &Path, mode: LinkMode) -> Result<()> {
-    let wrote = match mode {
+/// The store the build's credential reconcile copied a session-side login
+/// into whose anchor it dropped (`Some(store)`), for the caller to spawn the
+/// copy-back anchor after its hold. `None` when nothing was copied, or when
+/// the copy kept the anchor (the session's own `.claude.json` names the
+/// anchored account), which owes no lookup.
+fn reconcile_credentials(
+    runtime_path: &Path,
+    canonical: &Path,
+    mode: LinkMode,
+) -> Result<Option<std::path::PathBuf>> {
+    let copyback = match mode {
+        // No row: this drain runs during the tree build, before the session's
+        // row is registered, so the keep gate reads the session as not
+        // recorded and its first arm alone decides.
         LinkMode::Real => {
-            let wrote = sync_credentials_unlocked(runtime_path, canonical)?;
+            let copyback = sync_credentials_unlocked(runtime_path, canonical, None)?;
             let meta = runtime_path.symlink_metadata().ok();
             if !meta.is_some_and(|m| m.file_type().is_symlink() || m.is_file())
                 && canonical.exists()
             {
                 create_symlink(canonical, runtime_path)?;
             }
-            wrote
+            copyback
         }
-        LinkMode::Fake => mirror_credentials(runtime_path, canonical)?,
+        LinkMode::Fake => mirror_credentials(runtime_path, canonical, None)?,
     };
-    if wrote {
-        // The build drained a session-side `/login` into the store: mark the
-        // account's `/profile` reading stale (no network call). This runs inside
-        // `acquire_synced`'s hold, and the durable-stamp removal takes no ranked
-        // lock, so it is legal there.
+    if let Some(anchor) = copyback {
+        // The build drained a session-side `/login` into the store: the
+        // drain settled the anchor in the same hold that wrote it, and this
+        // marks the account's `/profile` reading stale (no network call) on
+        // both paths — the stamp expiry is the kept anchor's bound. This
+        // runs inside `acquire_synced`'s hold, and the durable-stamp removal
+        // takes no ranked lock, so it is legal there.
         crate::usage::mark_profile_read_stale(canonical);
+        if anchor == crate::actions::CopybackAnchor::Dropped {
+            return Ok(Some(canonical.to_path_buf()));
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Used in fake-symlink mode when the OS denies symlink creation rights.
@@ -14705,17 +14843,31 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
 /// cell inside the same `with_state_lock` hold that does the reconciling, so a
 /// session that moved member cannot be relinked back onto the one it launched on
 /// — nor have the new member's tokens written into the old member's store.
-fn tick(claude_home: &Path, swap: &SessionSwap) -> Result<()> {
+///
+/// `spawn_worker` tells the drain whether a detached copy-back anchor worker
+/// may run: the watchdog's tick (the session's process lives while the
+/// session runs) spawns it for a copy-back that dropped the anchor; an
+/// exiting path (`ProfileRuntime::drop`'s final tick, followed by teardown
+/// and the process's exit) must not — the exit can kill the worker before
+/// its slot wait or HTTP answers, and the drained install stays unproven
+/// (the drain dropped the anchor in its own hold) for the next usage check
+/// to anchor. A copy-back that kept the anchor (the session's own
+/// `.claude.json` names the anchored account) spawns no worker on either
+/// path: nothing is owed.
+fn tick(claude_home: &Path, swap: &SessionSwap, spawn_worker: bool) -> Result<()> {
     let runtime = swap.runtime.as_path();
     let link = runtime.join(".credentials.json");
     let canonical = swap.canonical();
-    let wrote = match swap.mode {
-        LinkMode::Real => with_state_lock(|_held| {
-            let wrote = sync_credentials_unlocked(&link, &canonical)?;
-            Ok::<_, anyhow::Error>(wrote)
-        })?,
+    // The row the copy-back keep gate reads for the recorded member-and-account
+    // pair: `None` when this session has no row, and "not recorded" on a row
+    // an older clauth wrote — both keep the unswapped arm alone.
+    let row = crate::live_sessions::get(swap.session.as_str());
+    let copyback = match swap.mode {
+        LinkMode::Real => {
+            with_state_lock(|_held| sync_credentials_unlocked(&link, &canonical, row.as_ref()))?
+        }
         LinkMode::Fake if swap.isolation == Isolation::Isolated => {
-            with_state_lock(|_held| mirror_credentials(&link, &canonical))?
+            with_state_lock(|_held| mirror_credentials(&link, &canonical, row.as_ref()))?
         }
         LinkMode::Fake => {
             // Bulk tree walk + copies run WITHOUT the state lock: on a large
@@ -14735,25 +14887,35 @@ fn tick(claude_home: &Path, swap: &SessionSwap) -> Result<()> {
             // interleave with acquire/switch credential writes) stays under the
             // lock.
             mirror_tree(claude_home, runtime)?;
-            with_state_lock(|_held| mirror_credentials(&link, &canonical))?
+            with_state_lock(|_held| mirror_credentials(&link, &canonical, row.as_ref()))?
         }
     };
-    if wrote {
-        // A session-side `/login` may have been copied into the store: mark the
-        // account's `/profile` reading stale (no network call); the next
-        // `/profile` read re-anchors from the body it gets.
+    if let Some(copyback) = copyback {
+        // A session-side `/login` was copied into the store, and the drain
+        // settled the anchor in its own hold. Mark the account's `/profile`
+        // reading stale (no network call) on both anchor paths — a kept
+        // anchor's bound is that expiry, the next `/profile` read re-anchors
+        // from the body it gets. A copy-back that dropped the anchor is
+        // looked up here, after the holds above, on a thread that may block,
+        // and anchored while the store still holds it — only on a long-lived
+        // caller (see `spawn_worker`), never on an exiting path whose process
+        // may die before the worker's HTTP lands.
         crate::usage::mark_profile_read_stale(&canonical);
+        if spawn_worker && copyback == crate::actions::CopybackAnchor::Dropped {
+            crate::actions::spawn_copyback_anchor(&canonical);
+        }
     }
     Ok(())
 }
 
 /// If Claude Code's internal refresh replaced `<runtime>/.credentials.json` with
 /// a regular file, copy its bytes into canonical creds and swap the file back to
-/// a symlink so canonical stays the single source of truth. Returns `true` when
-/// the copied claude OAuth login changed (access or refresh token), which is what
-/// the copy-back's `/profile`-stale mark keys on — a rewrite that touched only
-/// other keys (an MCP-server token) returns `false`. Real-symlink mode only —
-/// fake mode uses [`mirror_credentials`].
+/// a symlink so canonical stays the single source of truth. Returns
+/// `Some(anchor)` when the copied claude OAuth login changed (access or refresh
+/// token) — the copy-back anchor decision the drain settled in its own hold,
+/// which the caller's worker gate and `/profile`-stale mark key on — and `None`
+/// for no copy or a rewrite that touched only other keys (an MCP-server token).
+/// Real-symlink mode only — fake mode uses [`mirror_credentials`].
 ///
 /// Running this outside the state flock races the credential writes of a
 /// concurrent `acquire` or switch, which is what that flock exists to serialize.
@@ -14766,8 +14928,15 @@ fn tick(claude_home: &Path, swap: &SessionSwap) -> Result<()> {
 /// flock there would lock the operator's REAL `~/.clauth` and expose hermetic
 /// tests to the 25s state-lock timeout against a live daemon. Upgrade path: give
 /// those tests a `HomeSandbox`, then drop the `not(test)`.
-fn sync_credentials_unlocked(link_path: &Path, canonical: &Path) -> Result<bool> {
-    Ok(drain_session_login(link_path, canonical)? == Drain::LoginCopied)
+fn sync_credentials_unlocked(
+    link_path: &Path,
+    canonical: &Path,
+    row: Option<&crate::live_sessions::LiveSession>,
+) -> Result<Option<crate::actions::CopybackAnchor>> {
+    Ok(match drain_session_login(link_path, canonical, row)? {
+        Drain::LoginCopied(anchor) => Some(anchor),
+        Drain::Unchanged | Drain::Unjudged => None,
+    })
 }
 
 /// The refusal a swap answers when the drain cannot judge the session's own
@@ -14795,8 +14964,9 @@ enum Drain {
     /// a proxy account's store never takes and stays the session's.
     Unchanged,
     /// A session-side login of a changed account reached the store, and the
-    /// session was relinked.
-    LoginCopied,
+    /// session was relinked. Carries the copy-back anchor decision the drain
+    /// settled in its own hold, immediately after the write.
+    LoginCopied(crate::actions::CopybackAnchor),
     /// The spent record beside the store cannot judge the file's login: both
     /// sides are left as they are, and nothing may relink the session away
     /// from what may be the account's only live refresh token.
@@ -14806,7 +14976,11 @@ enum Drain {
 /// [`sync_credentials_unlocked`]'s body, telling a drain that could not judge
 /// the runtime login apart from one that settled it: the swap executor must
 /// not repoint the link over the first.
-fn drain_session_login(link_path: &Path, canonical: &Path) -> Result<Drain> {
+fn drain_session_login(
+    link_path: &Path,
+    canonical: &Path,
+    row: Option<&crate::live_sessions::LiveSession>,
+) -> Result<Drain> {
     debug_assert!(
         cfg!(test) || crate::lockorder::holds::<crate::lockorder::rank::State>(),
         "sync_credentials_unlocked without the state flock races acquire/switch \
@@ -14861,7 +15035,7 @@ fn drain_session_login(link_path: &Path, canonical: &Path) -> Result<Drain> {
         relink_to_canonical(link_path, canonical)?;
         return Ok(Drain::Unchanged);
     }
-    let mut wrote = false;
+    let mut anchor: Option<crate::actions::CopybackAnchor> = None;
     if differs {
         // Bytes differ. The keep-canonical-vs-adopt-runtime decision (write
         // recency primary, `expires_at` as the tie-break) lives in
@@ -14924,17 +15098,28 @@ fn drain_session_login(link_path: &Path, canonical: &Path) -> Result<Drain> {
             // drops nothing.
         } else {
             atomic_write_600(canonical, &runtime_bytes)?;
-            // Mark the `/profile` reading stale only when the copied LOGIN
-            // changed, never for a rewrite that touched only other keys (an
-            // MCP-server token refresh).
-            wrote = crate::profile::login_changed(canonical_creds.as_ref(), &runtime_creds);
+            // Settled here, in the same hold as this write and before the
+            // relink below can fail: a store that took the login never keeps
+            // a displaced anchor, whatever fails after the write.
+            // [`crate::actions::settle_copyback_anchor`] keeps the anchor
+            // only when the session's own `.claude.json` names the anchored
+            // account, or when the row's recorded member-and-account pair
+            // still holds; anything else drops it in this hold. Runs only
+            // when the copied LOGIN changed, never for a rewrite that
+            // touched only other keys (an MCP-server token refresh).
+            if crate::profile::login_changed(canonical_creds.as_ref(), &runtime_creds) {
+                anchor = Some(crate::actions::settle_copyback_anchor(
+                    canonical,
+                    link_path.parent(),
+                    row,
+                ));
+            }
         }
     }
     relink_to_canonical(link_path, canonical)?;
-    Ok(if wrote {
-        Drain::LoginCopied
-    } else {
-        Drain::Unchanged
+    Ok(match anchor {
+        Some(anchor) => Drain::LoginCopied(anchor),
+        None => Drain::Unchanged,
     })
 }
 
@@ -15205,10 +15390,15 @@ fn guard_relink_target(member: &ProfileName, store: &Path) -> Result<()> {
 
 /// Bidirectional mtime mirror between `runtime/.credentials.json` and canonical
 /// creds: "latest mtime wins", newer side copied over older. Skips partial
-/// writes (invalid JSON). Fake-symlink mode only. Returns `true` only for a
-/// session→store copy whose claude OAuth login changed; a store→session copy
-/// writes no store and returns `false`.
-fn mirror_credentials(runtime_path: &Path, canonical: &Path) -> Result<bool> {
+/// writes (invalid JSON). Fake-symlink mode only. Returns `Some(anchor)` only
+/// for a session→store copy whose claude OAuth login changed, carrying the
+/// anchor decision the mirror settled in its own hold; a store→session copy
+/// writes no store and returns `None`.
+fn mirror_credentials(
+    runtime_path: &Path,
+    canonical: &Path,
+    row: Option<&crate::live_sessions::LiveSession>,
+) -> Result<Option<crate::actions::CopybackAnchor>> {
     // Same flock requirement and same test ceiling as `sync_credentials_unlocked`.
     debug_assert!(
         cfg!(test) || crate::lockorder::holds::<crate::lockorder::rank::State>(),
@@ -15232,7 +15422,7 @@ fn mirror_credentials(runtime_path: &Path, canonical: &Path) -> Result<bool> {
                 && std::fs::read(canonical).ok().as_deref() != Some(bytes.as_slice())
                 && keeps_login_off_proxy_store(runtime_path.parent(), canonical, &runtime_creds)
             {
-                return Ok(false);
+                return Ok(None);
             }
             match crate::oauth::session_login_copy(canonical, &runtime_creds) {
                 crate::oauth::SessionLoginCopy::Copyable
@@ -15243,17 +15433,28 @@ fn mirror_credentials(runtime_path: &Path, canonical: &Path) -> Result<bool> {
                     if canonical.exists() {
                         copy_if_valid_creds(canonical, runtime_path)?;
                     }
-                    return Ok(false);
+                    return Ok(None);
                 }
-                crate::oauth::SessionLoginCopy::Unknown => return Ok(false),
+                crate::oauth::SessionLoginCopy::Unknown => return Ok(None),
             }
         }
         let wrote = copy_if_valid_creds(src, dst)?;
         if src == runtime_path {
-            return Ok(wrote);
+            // Settled here, in the same hold as this write, the fake-mode
+            // twin of the real drain: a store that took the login never
+            // keeps a displaced anchor. [`crate::actions::settle_copyback_anchor`]
+            // keeps it only when the session's own `.claude.json` names the
+            // anchored account, or when the row's recorded member-and-account
+            // pair still holds; anything else drops it. Runs only when the
+            // copied LOGIN changed. The store-flows-back direction below
+            // returns `None` — the store's login never moved, so nothing is
+            // settled, marked stale or looked up for it.
+            return Ok(wrote.then(|| {
+                crate::actions::settle_copyback_anchor(canonical, runtime_path.parent(), row)
+            }));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Resolve which credential side is newer or sole-present. Returns `(src, dst)`

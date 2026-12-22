@@ -10946,7 +10946,7 @@ fn the_cli_login_carrier_forwards_the_probe_plan() {
                 ..OAuthToken::default_extra()
             }),
         },
-        account_uuid: Some(AccountId::from("uuid-new")),
+        account: Ok(AccountId::from("uuid-new")),
         plan: Some(plan),
     };
 
@@ -11026,7 +11026,7 @@ mod a_cli_login_lands_on_its_own_account {
                     ..OAuthToken::default_extra()
                 }),
             },
-            account_uuid: None,
+            account: Err(crate::usage::AccountLookupFailed::untyped()),
             plan: None,
         })
     }
@@ -11254,7 +11254,13 @@ mod a_cli_login_lands_on_its_own_account {
 
     #[test]
     fn a_new_login_whose_prompt_saved_the_name_ends_on_that_account() {
-        let _home = HomeSandbox::new();
+        let home = HomeSandbox::new();
+        // The prompt's save runs the pre-hold `/profile` lookup on the login
+        // it saves.
+        let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+            (200, r#"{"account":{"uuid":"uuid-minted"}}"#.to_string())
+        });
+        let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
         let mut config = profile::load_config().expect("config");
         let target = ProfileName::from("work");
         let created = prompt_saves(&mut config, "work\n");
@@ -11283,7 +11289,13 @@ mod a_cli_login_lands_on_its_own_account {
 
     #[test]
     fn a_new_login_saved_beside_an_active_account_reports_the_switch() {
-        let _home = HomeSandbox::new();
+        let home = HomeSandbox::new();
+        // The prompt's save runs the pre-hold `/profile` lookup on the login
+        // it saves.
+        let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+            (200, r#"{"account":{"uuid":"uuid-minted"}}"#.to_string())
+        });
+        let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
         create("keyed", None);
         let mut state = profile::load_app_state().expect("state");
         state.active_profile = Some(ProfileName::from("keyed"));
@@ -11308,7 +11320,13 @@ mod a_cli_login_lands_on_its_own_account {
 
     #[test]
     fn a_new_login_leaves_a_peers_account_under_the_name_to_the_capture() {
-        let _home = HomeSandbox::new();
+        let home = HomeSandbox::new();
+        // The prompt's save runs the pre-hold `/profile` lookup on the login
+        // it saves.
+        let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+            (200, r#"{"account":{"uuid":"uuid-minted"}}"#.to_string())
+        });
+        let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
         create("work", None);
         let mut config = profile::load_config().expect("config");
         let created = prompt_saves(&mut config, "other\n");
@@ -11912,6 +11930,245 @@ mod a_cli_login_lands_on_its_own_account {
             "the re-key keeps the claimed account's own endpoint"
         );
     }
+
+    /// A re-auth whose credentials.json write landed and whose config.toml
+    /// write then refused still notes the failed lookup its snapshot carried
+    /// and logs it.
+    #[test]
+    fn a_config_refused_reauth_still_notes_the_failed_lookup_it_landed() {
+        let home = HomeSandbox::new();
+        let mut config = crate::profile::AppConfig {
+            state: crate::profile::AppState::default(),
+            profiles: Vec::new(),
+        };
+        seed_blank_profile(&mut config, "work");
+        config.state.active_profile = Some(ProfileName::from("work"));
+        crate::profile::save_app_state(&config.state).expect("persist state");
+        let snapshot = crate::actions::CaptureSnapshot {
+            credentials: Some(pair("rt-minted")),
+            base_url: None,
+            api_key: None,
+            anchor: crate::actions::AnchorAction::LookupFailed(
+                crate::usage::AccountLookupFailed::untyped(),
+            ),
+            plan: None,
+        };
+        let _answer = crate::LoginBrowserAnswer::set(&home, snapshot);
+        let cfg_path = crate::profile::profile_dir(&ProfileName::from("work"))
+            .expect("dir")
+            .join("config.toml");
+        crate::actions::set_seed_order_hook(
+            "work",
+            std::sync::Arc::new(move |_| {
+                std::fs::write(&cfg_path, "this is = = not toml").expect("break config.toml");
+            }),
+        );
+        let err_cap = crate::out::ErrCapture::new();
+        let log = crate::logline::LogLines::new();
+        let result = {
+            let _err = err_cap.capture_here();
+            let _log = log.capture_here();
+            crate::cmd_login(crate::cli::LoginArgs {
+                profile: "work".to_string(),
+                base_url: None,
+                api_key: None,
+                setup_token: false,
+                codex: false,
+                browser: false,
+                yes: false,
+                model: None,
+                proxy: None,
+            })
+        };
+        let Err(failure) = result else {
+            panic!("the config write must fail");
+        };
+        assert!(
+            failure.to_string().contains("config.toml"),
+            "the failure is the config.toml write: {failure:#}"
+        );
+        assert_eq!(
+            crate::profile::stored_access_token(&ProfileName::from("work")).as_deref(),
+            Some("at-rt-minted"),
+            "precondition: the store write landed before config.toml failed"
+        );
+        assert_eq!(
+            String::from_utf8(err_cap.snapshot()).expect("utf-8 stderr"),
+            "note: could not look up work's account; clauth tries again at its next usage check\n",
+            "the landed re-auth still says its failed lookup on stderr"
+        );
+        assert_eq!(
+            log.snapshot(),
+            vec!["clauth: work: could not look up its account (the lookup failed)"],
+            "and logs it for the account the overwrite installed into"
+        );
+    }
+
+    /// A re-auth whose probe proved its account and whose credentials.json
+    /// write landed before config.toml refused still anchors the proven
+    /// account: the anchor lands with the store write, so a later failure
+    /// keeps it.
+    #[test]
+    fn a_config_refused_reauth_still_anchors_its_proven_account() {
+        let home = HomeSandbox::new();
+        let mut config = crate::profile::AppConfig {
+            state: crate::profile::AppState::default(),
+            profiles: Vec::new(),
+        };
+        seed_blank_profile(&mut config, "work");
+        config.state.active_profile = Some(ProfileName::from("work"));
+        crate::profile::save_app_state(&config.state).expect("persist state");
+        let snapshot = crate::actions::CaptureSnapshot {
+            credentials: Some(pair("rt-minted")),
+            base_url: None,
+            api_key: None,
+            anchor: crate::actions::AnchorAction::Proven(crate::profile::AccountId::from(
+                "uuid-proven",
+            )),
+            plan: None,
+        };
+        let _answer = crate::LoginBrowserAnswer::set(&home, snapshot);
+        let cfg_path = crate::profile::profile_dir(&ProfileName::from("work"))
+            .expect("dir")
+            .join("config.toml");
+        crate::actions::set_seed_order_hook(
+            "work",
+            std::sync::Arc::new(move |_| {
+                std::fs::write(&cfg_path, "this is = = not toml").expect("break config.toml");
+            }),
+        );
+        let result = crate::cmd_login(crate::cli::LoginArgs {
+            profile: "work".to_string(),
+            base_url: None,
+            api_key: None,
+            setup_token: false,
+            codex: false,
+            browser: false,
+            yes: false,
+            model: None,
+            proxy: None,
+        });
+        let Err(failure) = result else {
+            panic!("the config write must fail");
+        };
+        assert!(
+            failure.to_string().contains("config.toml"),
+            "the failure is the config.toml write: {failure:#}"
+        );
+        assert_eq!(
+            crate::profile::stored_access_token(&ProfileName::from("work")).as_deref(),
+            Some("at-rt-minted"),
+            "precondition: the store write landed before config.toml failed"
+        );
+        assert_eq!(
+            crate::profile_cache::load_profile_cache::<String>(
+                &ProfileName::from("work"),
+                crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+            )
+            .as_deref(),
+            Some("uuid-proven"),
+            "the proven anchor lands with the store write and survives the config failure"
+        );
+    }
+
+    /// An api re-key whose config.toml write fails installs no login: the
+    /// error carries no landed install for a lookup note to name.
+    #[test]
+    fn a_config_refused_api_rekey_reports_no_landed_install() {
+        let _home = HomeSandbox::new();
+        create("work", None);
+        give_pair("work", "rt-keep");
+        let cfg_path = crate::profile::profile_dir(&ProfileName::from("work"))
+            .expect("dir")
+            .join("config.toml");
+        crate::actions::set_seed_order_hook(
+            "work",
+            std::sync::Arc::new(move |_| {
+                std::fs::write(&cfg_path, "this is = = not toml").expect("break config.toml");
+            }),
+        );
+        let err = reauth_profile(&ProfileName::from("work"), None, |_| Ok(true), api_rekey)
+            .err()
+            .expect("the config write fails");
+        assert!(
+            err.to_string().contains("config.toml"),
+            "the failure is the config.toml write: {err:#}"
+        );
+        assert_eq!(
+            err.install,
+            actions::InstallStatus::default(),
+            "an api re-key installs no login and reports no landed install"
+        );
+        assert_eq!(
+            crate::profile::stored_access_token(&ProfileName::from("work")).as_deref(),
+            Some("at-rt-keep"),
+            "the store keeps the chain the re-key kept"
+        );
+    }
+
+    /// A first-account browser login whose probe proved its account keeps that
+    /// account anchored when its live settings build refuses.
+    #[test]
+    fn a_refused_first_login_keeps_its_proven_account_anchored() {
+        let home = HomeSandbox::new();
+        let settings = crate::claude::claude_settings_path().expect("settings path");
+        std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir .claude");
+        std::fs::write(&settings, "{ torn").expect("settings.json");
+        let snapshot = crate::actions::CaptureSnapshot {
+            credentials: Some(ClaudeCredentials {
+                claude_ai_oauth: Some(OAuthToken {
+                    access_token: "at-first".to_string(),
+                    refresh_token: Some("rt-first".to_string()),
+                    expires_at: None,
+                    scopes: None,
+                    subscription_type: None,
+                    ..OAuthToken::default_extra()
+                }),
+            }),
+            base_url: None,
+            api_key: None,
+            anchor: crate::actions::AnchorAction::Proven(crate::profile::AccountId::from(
+                "uuid-first",
+            )),
+            plan: None,
+        };
+        let _answer = crate::LoginBrowserAnswer::set(&home, snapshot);
+        let err = crate::cmd_login(crate::cli::LoginArgs {
+            profile: "work".to_string(),
+            base_url: None,
+            api_key: None,
+            setup_token: false,
+            codex: false,
+            browser: false,
+            yes: false,
+            model: None,
+            proxy: None,
+        })
+        .expect_err("the torn settings refuse the first-account activation");
+        assert!(
+            err.to_string().contains("failed to parse"),
+            "control: {err:#}"
+        );
+        let work = ProfileName::from("work");
+        assert!(
+            crate::profile::is_configured(&work).expect("roster"),
+            "the refused login stays registered"
+        );
+        assert_eq!(
+            crate::profile::stored_access_token(&work).as_deref(),
+            Some("at-first"),
+            "the refused login keeps its stored login"
+        );
+        assert_eq!(
+            crate::profile_cache::load_profile_cache::<String>(
+                &work,
+                crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+            )
+            .as_deref(),
+            Some("uuid-first"),
+            "the refused login anchors its proven account"
+        );
+    }
 }
 
 /// While another run holds the account's limit-reset lock, a waiting run
@@ -12226,7 +12483,11 @@ fn an_existing_dash_led_account_still_loads_lists_and_switches() {
 /// reaches the account whatever it is called.
 #[test]
 fn a_capture_beside_an_active_account_prints_the_switch_command() {
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-work"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let mut config = crate::profile::AppConfig {
         state: crate::profile::AppState::default(),
         profiles: Vec::new(),
@@ -13025,4 +13286,283 @@ mod unsaved_login_delete_question {
         );
         assert!(account_kept("a"), "the account stays");
     }
+}
+
+/// A capture whose account lookup fails still saves the login, leaves the
+/// profile unanchored, and says so: the stderr note after the success line,
+/// and one log line naming the lookup's own cause.
+#[test]
+fn a_capture_whose_account_lookup_fails_says_so() {
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| (401, "{}".to_string()));
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let mut config = crate::profile::AppConfig {
+        state: crate::profile::AppState::default(),
+        profiles: Vec::new(),
+    };
+    seed_blank_profile(&mut config, "first");
+    config.state.active_profile = Some(ProfileName::from("first"));
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    crate::testutil::write_live_creds(&crate::testutil::oauth_pair("uncaptured"));
+
+    let out = crate::out::OutCapture::new();
+    let err = crate::out::ErrCapture::new();
+    let log = crate::logline::LogLines::new();
+    {
+        let _out = out.capture_here();
+        let _err = err.capture_here();
+        let _log = log.capture_here();
+        cmd_capture("work", false).expect("capture");
+    }
+    assert_eq!(
+        String::from_utf8(out.snapshot()).expect("utf-8 stdout"),
+        "clauth: captured into profile 'work'. Switch to it with:  clauth switch work\n"
+    );
+    assert_eq!(
+        String::from_utf8(err.snapshot()).expect("utf-8 stderr"),
+        "note: could not look up work's account; clauth tries again at its next usage check\n"
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: work: could not look up its account (profile endpoint returned HTTP 401)"]
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a failed lookup leaves the profile unanchored"
+    );
+}
+
+/// A capture of a live login whose access token is past its own `expiresAt`
+/// says so: the log's cause names the expiry (never a generic failure), the
+/// lookup-failure note rides stderr, and no request goes out — `/profile`
+/// would answer 401 for that token for good.
+#[test]
+fn a_capture_of_an_expired_login_logs_the_typed_cause() {
+    let home = crate::testutil::HomeSandbox::new();
+    let (listener, base) = crate::testutil::deaf_listener();
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let mut config = crate::profile::AppConfig {
+        state: crate::profile::AppState::default(),
+        profiles: Vec::new(),
+    };
+    seed_blank_profile(&mut config, "first");
+    config.state.active_profile = Some(ProfileName::from("first"));
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    crate::testutil::write_live_creds(&crate::profile::ClaudeCredentials {
+        claude_ai_oauth: Some(crate::profile::OAuthToken {
+            access_token: "at-expired".to_string(),
+            refresh_token: Some("rt-expired".to_string()),
+            expires_at: Some(crate::usage::now_ms() as i64 - 60_000),
+            scopes: None,
+            subscription_type: None,
+            ..crate::profile::OAuthToken::default_extra()
+        }),
+    });
+
+    let out = crate::out::OutCapture::new();
+    let err = crate::out::ErrCapture::new();
+    let log = crate::logline::LogLines::new();
+    {
+        let _out = out.capture_here();
+        let _err = err.capture_here();
+        let _log = log.capture_here();
+        cmd_capture("work", false).expect("capture");
+    }
+
+    assert_eq!(
+        String::from_utf8(err.snapshot()).expect("utf-8 stderr"),
+        "note: could not look up work's account; clauth tries again at its next usage check\n"
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: work: could not look up its account (its access token had expired)"],
+        "the log's cause names the expiry, not a generic failure"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a refused lookup leaves the profile unanchored"
+    );
+    crate::testutil::assert_nothing_sent(&listener);
+}
+
+/// The CLI login's post-login note: a browser login whose account lookup
+/// failed says so after the login's own success line — the log line naming
+/// the lookup's cause, then the stderr note. The browser door is answered by
+/// the [`crate::LoginBrowserAnswer`] seam, so the note wiring is reachable
+/// without the OAuth flow.
+#[test]
+fn the_cli_login_notes_a_failed_account_lookup() {
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| (401, "{}".to_string()));
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let mut config = crate::profile::AppConfig {
+        state: crate::profile::AppState::default(),
+        profiles: Vec::new(),
+    };
+    seed_blank_profile(&mut config, "first");
+    config.state.active_profile = Some(ProfileName::from("first"));
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    let snapshot = crate::actions::CaptureSnapshot {
+        credentials: Some(crate::testutil::oauth_pair("minted")),
+        base_url: None,
+        api_key: None,
+        anchor: crate::actions::AnchorAction::LookupFailed(crate::usage::AccountLookupFailed::of(
+            &anyhow::anyhow!("profile endpoint returned HTTP 401"),
+        )),
+        plan: None,
+    };
+    let _answer = crate::LoginBrowserAnswer::set(&home, snapshot);
+
+    let out = crate::out::OutCapture::new();
+    let err = crate::out::ErrCapture::new();
+    let log = crate::logline::LogLines::new();
+    {
+        let _out = out.capture_here();
+        let _err = err.capture_here();
+        let _log = log.capture_here();
+        crate::cmd_login(crate::cli::LoginArgs {
+            profile: "work".to_string(),
+            base_url: None,
+            api_key: None,
+            setup_token: false,
+            codex: false,
+            browser: false,
+            yes: false,
+            model: None,
+            proxy: None,
+        })
+        .expect("login");
+    }
+    assert_eq!(
+        String::from_utf8(out.snapshot()).expect("utf-8 stdout"),
+        "clauth: captured into profile 'work'. Switch to it with:  clauth switch work\n"
+    );
+    assert_eq!(
+        String::from_utf8(err.snapshot()).expect("utf-8 stderr"),
+        "note: could not look up work's account; clauth tries again at its next usage check\n"
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: work: could not look up its account (profile endpoint returned HTTP 401)"]
+    );
+}
+
+/// A disabled account's failed-lookup note names the enable instead of the
+/// next usage check: nothing polls a disabled name, so the ordinary second
+/// clause would promise a retry that waits until `clauth enable`. A login
+/// into a disabled account is the documented revoked-token recovery, so the
+/// lookup failure is reachable there.
+#[test]
+fn the_cli_login_notes_a_disabled_accounts_failed_lookup() {
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| (401, "{}".to_string()));
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let mut config = crate::profile::AppConfig {
+        state: crate::profile::AppState::default(),
+        profiles: Vec::new(),
+    };
+    seed_blank_profile(&mut config, "work");
+    config.state.active_profile = Some(ProfileName::from("work"));
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    let mut work = crate::profile::read_profile(&ProfileName::from("work")).expect("read work");
+    work.disabled = true;
+    crate::profile::save_profile(&work).expect("save the disabled profile");
+    let snapshot = crate::actions::CaptureSnapshot {
+        credentials: Some(crate::testutil::oauth_pair("minted")),
+        base_url: None,
+        api_key: None,
+        anchor: crate::actions::AnchorAction::LookupFailed(crate::usage::AccountLookupFailed::of(
+            &anyhow::anyhow!("profile endpoint returned HTTP 401"),
+        )),
+        plan: None,
+    };
+    let _answer = crate::LoginBrowserAnswer::set(&home, snapshot);
+
+    let err = crate::out::ErrCapture::new();
+    {
+        let _err = err.capture_here();
+        crate::cmd_login(crate::cli::LoginArgs {
+            profile: "work".to_string(),
+            base_url: None,
+            api_key: None,
+            setup_token: false,
+            codex: false,
+            browser: false,
+            yes: false,
+            model: None,
+            proxy: None,
+        })
+        .expect("login");
+    }
+    assert_eq!(
+        String::from_utf8(err.snapshot()).expect("utf-8 stderr"),
+        "note: could not look up work's account; clauth tries again once you enable it\n"
+    );
+}
+
+/// The reauth arm's wiring: a browser re-auth whose account lookup failed
+/// says so after the re-auth's own success line, through the same seam.
+#[test]
+fn the_cli_reauth_notes_a_failed_account_lookup() {
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| (401, "{}".to_string()));
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let mut config = crate::profile::AppConfig {
+        state: crate::profile::AppState::default(),
+        profiles: Vec::new(),
+    };
+    seed_blank_profile(&mut config, "work");
+    config.state.active_profile = Some(ProfileName::from("work"));
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    let snapshot = crate::actions::CaptureSnapshot {
+        credentials: Some(crate::testutil::oauth_pair("minted")),
+        base_url: None,
+        api_key: None,
+        anchor: crate::actions::AnchorAction::LookupFailed(crate::usage::AccountLookupFailed::of(
+            &anyhow::anyhow!("profile endpoint returned HTTP 401"),
+        )),
+        plan: None,
+    };
+    let _answer = crate::LoginBrowserAnswer::set(&home, snapshot);
+
+    let out = crate::out::OutCapture::new();
+    let err = crate::out::ErrCapture::new();
+    let log = crate::logline::LogLines::new();
+    {
+        let _out = out.capture_here();
+        let _err = err.capture_here();
+        let _log = log.capture_here();
+        crate::cmd_login(crate::cli::LoginArgs {
+            profile: "work".to_string(),
+            base_url: None,
+            api_key: None,
+            setup_token: false,
+            codex: false,
+            browser: false,
+            yes: false,
+            model: None,
+            proxy: None,
+        })
+        .expect("login");
+    }
+    assert_eq!(
+        String::from_utf8(out.snapshot()).expect("utf-8 stdout"),
+        "clauth: re-authenticated 'work'. Fresh tokens are in place.\n"
+    );
+    assert_eq!(
+        String::from_utf8(err.snapshot()).expect("utf-8 stderr"),
+        "note: could not look up work's account; clauth tries again at its next usage check\n"
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: work: could not look up its account (profile endpoint returned HTTP 401)"]
+    );
 }

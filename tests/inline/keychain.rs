@@ -27,7 +27,7 @@ use super::{
 };
 use crate::logline::LogLines;
 use crate::profile::{AppConfig, ClaudeCredentials, OAuthToken, ProfileName};
-use crate::testutil::{EnvPin, HomeSandbox};
+use crate::testutil::{EndpointSandbox, EnvPin, HomeSandbox};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -2281,17 +2281,36 @@ fn a_dropped_fake_keychain_disarms_and_gives_back_what_it_displaced() {
     assert!(!super::enabled(), "an unwind disarms too");
 }
 
+/// A `/profile` that answers the account lookup of a test about something
+/// else: a capture and a saved switch send one before they save.
+fn answered_lookups(home: &HomeSandbox) -> EndpointSandbox<'_> {
+    let (base, _server) = crate::testutil::serve_endpoints(4, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-item"}}"#.to_string())
+    });
+    EndpointSandbox::new(home, &base)
+}
+
 #[test]
 fn a_first_capture_saves_the_login_the_item_holds() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _endpoints = answered_lookups(&home);
     let keychain = FakeKeychain::arm(Some(&unsaved_item()));
     let mut config = crate::profile::load_config().expect("config");
 
-    let became_active =
+    let captured =
         crate::actions::capture_current_login(&mut config, "work", false).expect("capture");
 
-    assert!(became_active);
+    assert!(captured.active);
     assert_saved_and_active(&config, &["work"], &keychain);
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-item"),
+        "the capture keeps the account its login belongs to"
+    );
 }
 
 /// The item's `designOauth` block follows the login a first capture takes out
@@ -2299,7 +2318,8 @@ fn a_first_capture_saves_the_login_the_item_holds() {
 /// profile's store.
 #[test]
 fn a_first_capture_saves_the_items_design_login_into_the_new_store() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _endpoints = answered_lookups(&home);
     crate::profile::save_app_state(&crate::profile::AppState {
         preserve_non_login_keys: true,
         ..Default::default()
@@ -2315,10 +2335,10 @@ fn a_first_capture_saves_the_items_design_login_into_the_new_store() {
     let _keychain = FakeKeychain::arm(Some(&item));
     let mut config = crate::profile::load_config().expect("config");
 
-    let became_active =
+    let captured =
         crate::actions::capture_current_login(&mut config, "work", false).expect("capture");
 
-    assert!(became_active);
+    assert!(captured.active);
     let store = crate::profile::profile_dir(&ProfileName::from("work"))
         .expect("dir")
         .join("credentials.json");
@@ -2329,7 +2349,8 @@ fn a_first_capture_saves_the_items_design_login_into_the_new_store() {
 
 #[test]
 fn a_capture_beside_only_an_api_key_profile_saves_the_login_the_item_holds() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _endpoints = answered_lookups(&home);
     crate::profile::save_profile(&crate::profile::Profile::new(
         "keyed".to_string(),
         None,
@@ -2344,10 +2365,10 @@ fn a_capture_beside_only_an_api_key_profile_saves_the_login_the_item_holds() {
     let keychain = FakeKeychain::arm(Some(&unsaved_item()));
     let mut config = crate::profile::load_config().expect("config");
 
-    let became_active =
+    let captured =
         crate::actions::capture_current_login(&mut config, "work", false).expect("capture");
 
-    assert!(became_active);
+    assert!(captured.active);
     assert_saved_and_active(&config, &["keyed", "work"], &keychain);
 }
 
@@ -2471,7 +2492,8 @@ fn rotated_item() -> serde_json::Value {
 /// item is not even rewritten.
 #[test]
 fn a_null_key_capture_keeps_the_items_own_blocks() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _endpoints = answered_lookups(&home);
     let mut item = unsaved_item();
     item["claudeAiOauth"]["subscriptionType"] = serde_json::Value::Null;
     item["designOauth"] = serde_json::json!({ "accessToken": "d-acc", "refreshToken": "d-ref" });
@@ -2479,10 +2501,10 @@ fn a_null_key_capture_keeps_the_items_own_blocks() {
     let keychain = FakeKeychain::arm(Some(&item));
     let mut config = crate::profile::load_config().expect("config");
 
-    let became_active =
+    let captured =
         crate::actions::capture_current_login(&mut config, "work", false).expect("capture");
 
-    assert!(became_active);
+    assert!(captured.active);
     assert_eq!(
         keychain.bare_item(),
         Some(format!("{}\n", item)),
@@ -2496,7 +2518,8 @@ fn a_null_key_capture_keeps_the_items_own_blocks() {
 /// install's carry preserves the block and the skip sees no other change.
 #[test]
 fn a_null_key_capture_keeps_the_design_login_with_preserve_off() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _endpoints = answered_lookups(&home);
     crate::profile::save_app_state(&crate::profile::AppState {
         preserve_non_login_keys: false,
         ..Default::default()
@@ -2540,7 +2563,8 @@ fn plain_live_file(login: &ClaudeCredentials) -> PathBuf {
 /// file, and with the file gone the same capture succeeds.
 #[test]
 fn a_first_capture_beside_a_plain_file_with_another_login_names_the_file() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _endpoints = answered_lookups(&home);
     let keychain = FakeKeychain::arm(Some(&unsaved_item()));
     let live = plain_live_file(&sample_creds("file-acc", "file-ref"));
     let file_bytes = std::fs::read(&live).expect("live bytes");
@@ -2576,7 +2600,8 @@ fn a_first_capture_beside_a_plain_file_with_another_login_names_the_file() {
     std::fs::remove_file(&live).expect("move the file away");
     assert!(
         crate::actions::capture_current_login(&mut config, "work", false)
-            .expect("the capture the refusal promised"),
+            .expect("the capture the refusal promised")
+            .active,
         "the first account activates"
     );
 }
@@ -2798,7 +2823,8 @@ fn a_failed_item_read_captures_an_endpoint_with_no_login() {
 /// nothing replaces it unread.
 #[test]
 fn a_capture_whose_install_read_fails_refuses_as_a_capture() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _endpoints = answered_lookups(&home);
     let keychain = std::sync::Arc::new(FakeKeychain::arm(Some(&unsaved_item())));
     crate::actions::set_seed_order_hook("work", {
         let keychain = std::sync::Arc::clone(&keychain);
@@ -3015,6 +3041,7 @@ fn a_failed_item_read_keeps_the_capture_row_up_without_a_toast() {
 #[test]
 fn a_failed_first_roster_write_removes_the_link_and_retry_after_rotation_succeeds() {
     let home = HomeSandbox::new();
+    let _endpoints = answered_lookups(&home);
     let keychain = FakeKeychain::arm(Some(&unsaved_item()));
     let mut config = crate::profile::load_config().expect("config");
     {
@@ -3048,10 +3075,10 @@ fn a_failed_first_roster_write_removes_the_link_and_retry_after_rotation_succeed
     );
 
     put_blob_at(super::SERVICE, "fake-keychain-account", &rotated_item()).expect("rotate");
-    let became_active =
+    let captured =
         crate::actions::capture_current_login(&mut config, "work", false).expect("retry");
     assert!(
-        became_active,
+        captured.active,
         "the retried capture activates the first account"
     );
     assert!(
@@ -3069,6 +3096,7 @@ fn a_failed_first_roster_write_removes_the_link_and_retry_after_rotation_succeed
 #[test]
 fn a_live_file_that_predates_the_create_keeps_the_detach() {
     let home = HomeSandbox::new();
+    let _endpoints = answered_lookups(&home);
     let keychain = FakeKeychain::arm(Some(&unsaved_item()));
     let live = crate::profile::claude_dir()
         .expect("claude dir")
@@ -3658,7 +3686,7 @@ fn a_switch_onto_a_loginless_target_goes_on_over_exit_36() {
 /// `work` active and linked, `other` beside it, each with its own stored login,
 /// and an item reads fail on with a code of the test's.
 struct UnreadRoute {
-    _home: HomeSandbox,
+    home: HomeSandbox,
     keychain: FakeKeychain,
     live: PathBuf,
     bytes_before: Vec<Vec<u8>>,
@@ -3707,7 +3735,7 @@ impl UnreadRoute {
             .expect("claude dir")
             .join(".credentials.json");
         let mut rig = Self {
-            _home: home,
+            home,
             keychain,
             live,
             bytes_before: Vec::new(),
@@ -3845,6 +3873,7 @@ fn a_cli_switch_onto_the_active_account_with_nothing_to_write_asks_nothing() {
 #[test]
 fn a_cli_save_of_the_live_login_refuses_before_the_store_moves() {
     let route = UnreadRoute::new(36);
+    let _endpoints = answered_lookups(&route.home);
     std::fs::remove_file(&route.live).expect("drop the link");
     plain_live_file(&sample_creds("at-new", "rt-new"));
 
@@ -4578,7 +4607,8 @@ fn a_first_login_adoption_refuses_before_the_store_moves() {
 #[test]
 fn a_sign_out_over_exit_36_with_a_first_login_pending_asks() {
     use crate::profile::{AppState, Profile, save_app_state, save_profile};
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _endpoints = answered_lookups(&home);
     for name in ["work", "empty"] {
         save_profile(&Profile::new(name.to_string(), None, None)).expect("save profile");
     }

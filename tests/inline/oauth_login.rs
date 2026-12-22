@@ -795,7 +795,14 @@ fn pending_login_run_completes_the_paste_door_against_the_manual_redirect() {
         Some("default_claude_max_5x"),
         "rate-limit tier stamped from the same probe (#78)"
     );
-    assert_eq!(outcome.account_uuid.as_deref(), Some("uuid-manual"));
+    assert_eq!(
+        outcome
+            .account
+            .as_ref()
+            .ok()
+            .map(crate::profile::AccountId::as_str),
+        Some("uuid-manual")
+    );
     assert_eq!(
         outcome.plan.as_ref().map(|p| p.tier.clone()),
         Some(crate::usage::PlanTier::Max(Some(5))),
@@ -854,10 +861,7 @@ fn a_failed_probe_carries_no_plan_and_seeds_nothing() {
         "the probe was sent and answered 500"
     );
 
-    assert!(
-        outcome.account_uuid.is_none(),
-        "a failed probe proves no account"
-    );
+    assert!(outcome.account.is_err(), "a failed probe proves no account");
     assert!(
         outcome.plan.is_none(),
         "a failed probe carries no plan to seed"
@@ -978,7 +982,14 @@ fn pending_login_run_completes_the_loopback_door_against_its_redirect() {
 
     let oauth = outcome.credentials.claude_ai_oauth.expect("oauth block");
     assert_eq!(oauth.access_token, "at-loop");
-    assert_eq!(outcome.account_uuid.as_deref(), Some("uuid-loop"));
+    assert_eq!(
+        outcome
+            .account
+            .as_ref()
+            .ok()
+            .map(crate::profile::AccountId::as_str),
+        Some("uuid-loop")
+    );
     assert_eq!(
         *stages.lock().expect("stages"),
         vec![

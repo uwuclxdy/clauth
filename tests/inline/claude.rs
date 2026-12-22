@@ -1130,6 +1130,66 @@ fn force_snapshot_removes_a_stale_identity_anchor() {
     );
 }
 
+/// A proven same-account snapshot keeps its anchor through the store write —
+/// the removal step skips it, so a store write that fails AFTER the removal
+/// step leaves the anchor on disk, never a displaced account's or none.
+/// Without the keep guard the removal would leave the profile unanchored on
+/// the same failure.
+#[test]
+fn a_proven_same_account_snapshot_whose_store_write_fails_keeps_its_anchor() {
+    let home = HomeSandbox::new();
+    // The stored chain's anchor names uuid-a; the live login's access token
+    // is the one the memo proves as the SAME account, so the sink's keep arm
+    // applies.
+    let mut config = seed_relogin_scenario(
+        "a",
+        creds("stored-access", Some("stored-refresh")),
+        creds("at-live", Some("rt-live")),
+    );
+    crate::usage::seed_login_anchor(
+        &crate::profile::ProfileName::from("a"),
+        Some(&crate::profile::AccountId::from("uuid-a".to_string())),
+    );
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-a"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    assert_eq!(
+        crate::usage::probe_account_uuid_memoized("at-live").expect("probe"),
+        crate::profile::AccountId::from("uuid-a".to_string()),
+        "precondition: the memo proves the live token as a's account"
+    );
+    // Break the store write the sink runs AFTER its anchor removal step: a
+    // directory at config.toml fails the re-read with an io error (a parse
+    // failure would still write the store, by design).
+    let cfg_path = crate::profile::profile_dir(&crate::profile::ProfileName::from("a"))
+        .expect("dir")
+        .join("config.toml");
+    std::fs::remove_file(&cfg_path).expect("remove config.toml");
+    std::fs::create_dir_all(&cfg_path).expect("replace config.toml with a directory");
+
+    let err = force_snapshot_active_credentials(&mut config).expect_err("the store write fails");
+    assert!(
+        err.downcast_ref::<std::io::Error>().is_some(),
+        "the failure is the io error, reached past the removal step: {err:#}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &crate::profile::ProfileName::from("a"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE
+        )
+        .as_deref(),
+        Some("uuid-a"),
+        "a proven same-account install keeps its anchor through a failed store write"
+    );
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert!(
+        seen.iter().any(|p| p.starts_with("/api/oauth/profile")),
+        "the memo probe ran: {seen:?}"
+    );
+}
+
 /// With the anchor gone, the next `/profile` read cannot tell from it whose
 /// credit refusal is on record: the record carries the account it went on
 /// record for, and a read naming another one drops it. The control: a read
@@ -8964,7 +9024,7 @@ fn the_rotation_mirror_guards_the_item_and_login_settles_before_the_browser() {
         .0;
     let at = |needle: &str| -> Vec<usize> { login.match_indices(needle).map(|(i, _)| i).collect() };
     let settles = at("settle_bare_item_for_cli(");
-    let logins = at("run_oauth(");
+    let logins = at("browser_login_snapshot(");
     assert_eq!(
         (settles.len(), logins.len()),
         (2, 2),
@@ -11156,4 +11216,278 @@ fn a_blank_picker_alone_writes_no_settings() {
     let live = picker_profile(None, vec![picker_row("glm-5.3-uncensored")]);
     apply_profile_to_claude_settings(&live, &[]).expect("apply live");
     assert!(path.exists(), "a live picker does create settings.json");
+}
+
+fn switch_capture_fixture(
+    stored: ClaudeCredentials,
+    live: ClaudeCredentials,
+) -> (
+    crate::testutil::HomeSandbox,
+    AppConfig,
+    crate::profile::ProfileName,
+) {
+    let home = crate::testutil::HomeSandbox::new();
+    let name = crate::profile::ProfileName::from("work");
+    let config = seed_relogin_scenario("work", stored, live);
+    crate::usage::seed_login_anchor(&name, Some(&crate::profile::AccountId::from("uuid-old")));
+    (home, config, name)
+}
+
+/// A switch capture whose store write lands and whose config.toml write then
+/// fails keeps the account its memo proved anchored.
+#[test]
+fn a_switch_capture_that_lands_then_loses_its_config_write_keeps_the_proven_account_anchored() {
+    crate::usage::reset_identity_memo();
+    let (home, mut config, name) = switch_capture_fixture(
+        creds("at-old", Some("rt-old")),
+        creds("at-live", Some("rt-live")),
+    );
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    assert_eq!(
+        crate::usage::probe_account_uuid_memoized("at-live").expect("prove"),
+        crate::profile::AccountId::from("uuid-live"),
+        "precondition: the memo proves the live login's account"
+    );
+    let cfg_path = crate::profile::profile_dir(&name)
+        .expect("dir")
+        .join("config.toml");
+    crate::profile::sync_in_tests();
+    crate::profile::fail_next_sync(&cfg_path);
+    let failed = force_snapshot_active_credentials(&mut config)
+        .expect_err("the config.toml write fails after the store landed");
+    assert!(
+        failed.to_string().contains("failed to write config.toml"),
+        "control: the config.toml write failed: {failed:#}"
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&name).as_deref(),
+        Some("at-live"),
+        "precondition: the store write landed"
+    );
+    assert_eq!(
+        failed.install,
+        crate::actions::InstallStatus {
+            unproven: false,
+            account: Some(name.clone()),
+            failed: None,
+        },
+        "the landed capture reports the account it installed"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &name,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the proven account stays anchored through the failed config.toml write"
+    );
+}
+
+/// A switch capture whose store write lands and whose config.toml write then
+/// fails tells its caller the unproven login landed.
+#[test]
+fn a_switch_capture_that_lands_then_loses_its_config_write_reports_the_unproven_login() {
+    crate::usage::reset_identity_memo();
+    let (_home, mut config, name) = switch_capture_fixture(
+        creds("at-old", Some("rt-old")),
+        creds("at-live", Some("rt-live")),
+    );
+    let cfg_path = crate::profile::profile_dir(&name)
+        .expect("dir")
+        .join("config.toml");
+    crate::profile::sync_in_tests();
+    crate::profile::fail_next_sync(&cfg_path);
+    let failed = force_snapshot_active_credentials(&mut config)
+        .expect_err("the config.toml write fails after the store landed");
+    assert!(
+        failed.to_string().contains("failed to write config.toml"),
+        "control: the config.toml write failed: {failed:#}"
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&name).as_deref(),
+        Some("at-live"),
+        "precondition: the store write landed"
+    );
+    assert_eq!(
+        failed.install,
+        crate::actions::InstallStatus {
+            unproven: true,
+            account: Some(name.clone()),
+            failed: None,
+        },
+        "the landed capture tells its caller the unproven login landed"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &name,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE
+        ),
+        None,
+        "an unproven capture stays unanchored"
+    );
+}
+
+/// A switch capture whose store write never landed seeds no proven anchor and
+/// reports no install.
+#[test]
+fn a_switch_capture_whose_store_write_fails_seeds_no_proven_anchor() {
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    crate::usage::reset_identity_memo();
+    assert_eq!(
+        crate::usage::probe_account_uuid_memoized("at-live").expect("prove"),
+        crate::profile::AccountId::from("uuid-live"),
+        "precondition: the memo proves the live login's account"
+    );
+    let name = crate::profile::ProfileName::from("work");
+    let mut config = seed_relogin_scenario(
+        "work",
+        creds("at-old", Some("rt-old")),
+        creds("at-live", Some("rt-live")),
+    );
+    crate::usage::seed_login_anchor(&name, Some(&crate::profile::AccountId::from("uuid-old")));
+    let cred_path =
+        crate::profile::profile_subpath(&name, "credentials.json").expect("credentials path");
+    crate::profile::sync_in_tests();
+    crate::profile::fail_next_sync(&cred_path);
+    let failed = force_snapshot_active_credentials(&mut config)
+        .expect_err("the credentials.json write fails");
+    assert!(
+        failed
+            .to_string()
+            .contains("failed to write credentials.json"),
+        "control: the store write failed: {failed:#}"
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&name).as_deref(),
+        Some("at-old"),
+        "precondition: the store write did not land"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &name,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE
+        ),
+        None,
+        "a store write that never landed seeds no proven anchor"
+    );
+    assert_eq!(
+        failed.install,
+        crate::actions::InstallStatus::default(),
+        "a store write that never landed reports no install"
+    );
+}
+
+/// An unproven switch capture whose store write never landed reports no
+/// install and seeds nothing.
+#[test]
+fn a_switch_capture_whose_store_write_fails_reports_no_install() {
+    crate::usage::reset_identity_memo();
+    let (_home, mut config, name) = switch_capture_fixture(
+        creds("at-old", Some("rt-old")),
+        creds("at-live", Some("rt-live")),
+    );
+    let cred_path =
+        crate::profile::profile_subpath(&name, "credentials.json").expect("credentials path");
+    crate::profile::sync_in_tests();
+    crate::profile::fail_next_sync(&cred_path);
+    let failed = force_snapshot_active_credentials(&mut config)
+        .expect_err("the credentials.json write fails");
+    assert!(
+        failed
+            .to_string()
+            .contains("failed to write credentials.json"),
+        "control: the store write failed: {failed:#}"
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&name).as_deref(),
+        Some("at-old"),
+        "precondition: the store write did not land"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &name,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE
+        ),
+        None,
+        "a store write that never landed anchors nothing new"
+    );
+    assert_eq!(
+        failed.install,
+        crate::actions::InstallStatus::default(),
+        "a store write that never landed reports no install"
+    );
+}
+
+/// A first-login adopt whose store write lands and whose config.toml write
+/// then fails tells its caller the unproven login landed, so the caller's error
+/// path still runs the lookup.
+#[test]
+fn a_first_login_adopt_whose_config_write_fails_reports_its_unproven_install() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let name = crate::profile::ProfileName::from("work");
+    let work = crate::profile::Profile::new("work".to_string(), None, None);
+    crate::profile::save_profile(&work).expect("save the credential-less profile");
+    crate::profile::save_app_state(&crate::profile::AppState {
+        profiles: vec![name.clone()],
+        active_profile: Some(name.clone()),
+        ..crate::profile::AppState::default()
+    })
+    .expect("state");
+    let live_path = claude_credentials_path().expect("creds path");
+    std::fs::create_dir_all(live_path.parent().expect("parent")).expect("mkdir .claude");
+    std::fs::write(
+        &live_path,
+        serde_json::to_vec(&creds("at-live", Some("rt-live"))).expect("json"),
+    )
+    .expect("write live");
+    crate::usage::reset_identity_memo();
+    let mut config = AppConfig {
+        state: crate::profile::AppState {
+            profiles: vec![name.clone()],
+            active_profile: Some(name.clone()),
+            ..crate::profile::AppState::default()
+        },
+        profiles: vec![work],
+    };
+    let cfg_path = crate::profile::profile_dir(&name)
+        .expect("dir")
+        .join("config.toml");
+    crate::profile::sync_in_tests();
+    crate::profile::fail_next_sync(&cfg_path);
+    let failed = snapshot_active_credentials(&mut config)
+        .expect_err("the config.toml write fails after the store landed");
+    assert!(
+        failed.to_string().contains("failed to write config.toml"),
+        "control: the config.toml write failed: {failed:#}"
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&name).as_deref(),
+        Some("at-live"),
+        "precondition: the store write landed"
+    );
+    assert_eq!(
+        failed.install,
+        crate::actions::InstallStatus {
+            unproven: true,
+            account: Some(name.clone()),
+            failed: None,
+        },
+        "the adopt tells its caller the unproven login landed"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &name,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE
+        ),
+        None,
+        "the unproven adopted login stays unanchored"
+    );
 }

@@ -261,10 +261,12 @@ pub(crate) mod rank {
         CodexResets = 1156;
         RefetchQueue = 1200;
         /// Process-lifetime `access token digest → account uuid` memo behind the
-        /// adopt's identity gate (`usage::scheduler::memoized_identity`). A true
+        /// adopt's identity gate (`usage::scheduler::memoized_identity`) and the
+        /// capture sinks' anchor proofs (`memoized_account` /
+        /// `probe_account_uuid_memoized`). A true
         /// leaf: every acquisition is get-or-insert and releases before the
-        /// `/profile` probe runs, so nothing is acquired while it is held. Its
-        /// one holder is `Rotation`, and the probe it guards itself takes
+        /// `/profile` probe runs, so nothing is acquired while it is held. The
+        /// probe it guards itself takes
         /// `UsageThrottle` (150) — holding this across that probe inverts the
         /// order and asserts here rather than deadlocking in production.
         IdentityMemo = 1250;

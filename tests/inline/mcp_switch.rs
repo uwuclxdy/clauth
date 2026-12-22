@@ -113,7 +113,10 @@ fn seed_diverged(
 
 #[test]
 fn divergence_without_default_errors() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    // No lookup runs on this arm: a request would queue on the deaf listener.
+    let (listener, base) = crate::testutil::deaf_listener();
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let live = creds("relogin-a", "relogin-r");
     let config = handle(seed_diverged(
         "active",
@@ -134,11 +137,15 @@ fn divergence_without_default_errors() {
         err.is_err(),
         "diverged active with no default must error, never prompt"
     );
+    crate::testutil::assert_nothing_sent(&listener);
 }
 
 #[test]
 fn divergence_new_profile_default_errors() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    // No lookup runs on this arm: a request would queue on the deaf listener.
+    let (listener, base) = crate::testutil::deaf_listener();
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let live = creds("relogin-a", "relogin-r");
     let config = handle(seed_diverged(
         "active",
@@ -159,11 +166,17 @@ fn divergence_new_profile_default_errors() {
         err.is_err(),
         "'save as new profile' needs an interactive name prompt; headless must error",
     );
+    crate::testutil::assert_nothing_sent(&listener);
 }
 
 #[test]
 fn divergence_overwrite_captures_relogin_into_outgoing() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    // The switch's pre-hold lookup of the diverged live login.
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-relogin"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let live = creds("relogin-a", "relogin-r");
     let config = handle(seed_diverged(
         "active",
@@ -275,7 +288,11 @@ fn divergence_over_a_shell_switches_without_capturing() {
 
 #[test]
 fn divergence_discard_drops_relogin_and_relinks_target() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    // A Discard installs nothing, so no lookup runs: a request would queue on
+    // the deaf listener.
+    let (listener, base) = crate::testutil::deaf_listener();
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let live = creds("relogin-a", "relogin-r");
     let config = handle(seed_diverged(
         "active",
@@ -323,6 +340,114 @@ fn divergence_discard_drops_relogin_and_relinks_target() {
         Some("stored-r"),
         "discard must not capture the live login into the outgoing profile",
     );
+    crate::testutil::assert_nothing_sent(&listener);
+}
+
+/// A headless Overwrite switch whose pre-hold lookup failed logs the
+/// lookup-failure line once the install lands: the outgoing's captured
+/// re-login was left unproven, so the failure is a fact about it.
+#[test]
+fn an_overwrite_switch_whose_lookup_failed_logs_it() {
+    let home = HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let live = creds("relogin-a", "relogin-r");
+    let config = handle(seed_diverged(
+        "active",
+        creds("stored-a", "stored-r"),
+        &live,
+        "target",
+        Some(creds("target-a", "target-r")),
+    ));
+
+    let log = crate::logline::LogLines::new();
+    let switched;
+    {
+        let _log = log.capture_here();
+        switched = switch_profile_noninteractive(
+            &config,
+            &crate::profile::ProfileName::from("target"),
+            Some(DivergenceChoice::Overwrite),
+            no_network,
+            None,
+        );
+    }
+
+    switched.expect("overwrite switch");
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: active: could not look up its account (profile endpoint returned HTTP 500)"],
+        "the failed lookup says so once the install lands"
+    );
+}
+
+/// The GateNeeded retry's log names the OUTGOING account the RETRY read
+/// (`fresh_outgoing`), never the first read's: a peer write during the lookup
+/// can move the outgoing account, and the retry's sink captures the account
+/// disk names then. The peer write rides the stub's handler, which runs while
+/// the lookup's request is served.
+#[test]
+fn a_gate_needed_retry_whose_lookup_failed_logs_the_fresh_outgoing() {
+    let home = HomeSandbox::new();
+    // Active is the switch target itself with a diverged live login, so the
+    // first attempt runs ungated; the peer write in the stub's handler (which
+    // runs while the pre-hold lookup's request is served) moves the active to
+    // `peer` and leaves a fresh re-login live there, so the hold answers
+    // GateNeeded and the retry's fresh read sees `peer` diverged.
+    let live = creds("n4-live-a", "n4-live-r");
+    let config = handle(seed_diverged(
+        "target",
+        creds("n4-stored-a", "n4-stored-r"),
+        &live,
+        "peer",
+        Some(creds("n4-peer-a", "n4-peer-r")),
+    ));
+    let live_relogin = creds("n4-live-b", "n4-live-r");
+    let (base, server) = crate::testutil::serve_endpoints(2, move |_, _| {
+        let live_path = crate::profile::claude_dir()
+            .expect("claude dir")
+            .join(".credentials.json");
+        std::fs::write(
+            &live_path,
+            serde_json::to_vec(&live_relogin).expect("ser live"),
+        )
+        .expect("write the peer's fresh live login");
+        let mut state = crate::profile::load_app_state().expect("state");
+        state.active_profile = Some(crate::profile::ProfileName::from("peer"));
+        crate::profile::save_app_state(&state).expect("save state");
+        (500, "{}".to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    crate::usage::reset_identity_memo();
+
+    let log = crate::logline::LogLines::new();
+    let switched;
+    {
+        let _log = log.capture_here();
+        switched = switch_profile_noninteractive(
+            &config,
+            &crate::profile::ProfileName::from("target"),
+            Some(DivergenceChoice::Overwrite),
+            no_network,
+            None,
+        );
+    }
+
+    switched.expect("overwrite switch");
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: peer: could not look up its account (profile endpoint returned HTTP 500)"],
+        "the retry's log names the outgoing account the retry's fresh read saw"
+    );
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the pre-hold lookup is the only request: {seen:?}"
+    );
 }
 
 /// Diverged active + a vanished target through the Discard branch is the
@@ -331,7 +456,12 @@ fn divergence_discard_drops_relogin_and_relinks_target() {
 /// existence bail must fire before any side effect.
 #[test]
 fn divergence_discard_to_a_ghost_target_bails_before_side_effects() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    // The switch's pre-hold lookup of the diverged live login.
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-relogin"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let live = creds("relogin-a", "relogin-r");
     let config = handle(seed_diverged(
         "active",
@@ -381,7 +511,12 @@ fn divergence_discard_to_a_ghost_target_bails_before_side_effects() {
 /// a switch that then fails).
 #[test]
 fn divergence_overwrite_to_a_ghost_target_bails_before_capture() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    // The switch's pre-hold lookup of the diverged live login.
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-relogin"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let live = creds("relogin-a", "relogin-r");
     let config = handle(seed_diverged(
         "active",
@@ -1025,7 +1160,12 @@ fn a_peer_switch_inside_the_retry_gate_is_the_previous_the_reply_names() {
 /// stays live, unsaved and uncaptured.
 #[test]
 fn a_peer_switch_and_relogin_inside_the_gate_is_the_account_the_refusal_names() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    // The switch's pre-hold lookup of the diverged live login.
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-relogin"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let config = active_linked_with_a_peer_and_an_expiring_target();
     let err = switch_profile_noninteractive(
         &config,
@@ -1431,7 +1571,12 @@ fn peer_moves_disk_active_to_target() {
 /// re-reads the predicate and sends the switch back for the gate it skipped.
 #[test]
 fn a_discard_default_after_a_peer_switches_away_gates_the_flagged_active() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    // The switch's pre-hold lookup of the diverged live login.
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-relogin"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let config = active_flagged_with_an_unsaved_live_login();
     let gate_calls = std::cell::Cell::new(0);
     crate::testutil::switch_race_seam::plant(peer_moves_disk_active_to_target);
@@ -1481,7 +1626,12 @@ fn a_discard_default_after_a_peer_switches_away_gates_the_flagged_active() {
 /// re-reads the predicate and sends the switch back for the gate it skipped.
 #[test]
 fn an_overwrite_default_after_a_peer_switches_away_gates_the_flagged_active() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    // The switch's pre-hold lookup of the diverged live login.
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-relogin"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let config = active_flagged_with_an_unsaved_live_login();
     let gate_calls = std::cell::Cell::new(0);
     crate::testutil::switch_race_seam::plant(peer_moves_disk_active_to_target);

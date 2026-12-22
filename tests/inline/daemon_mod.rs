@@ -159,6 +159,21 @@ fn diverge_active(diff_access: &str) {
     std::fs::write(&live, bytes).expect("write live credentials");
 }
 
+/// [`diverge_active`] whose live access token is already past its own
+/// `expiresAt`: the pre-hold lookup refuses it unsent, while a warm identity
+/// memo still proves the login to the sink.
+fn diverge_active_expired(diff_access: &str) {
+    let dir = claude_dir().expect("claude dir");
+    std::fs::create_dir_all(&dir).expect("mkdir ~/.claude");
+    let live = dir.join(".credentials.json");
+    let mut creds = oauth_creds(diff_access);
+    if let Some(oauth) = creds.claude_ai_oauth.as_mut() {
+        oauth.expires_at = Some(now_ms() as i64 - 60_000);
+    }
+    let bytes = serde_json::to_vec(&creds).expect("serialize live");
+    std::fs::write(&live, bytes).expect("write live credentials");
+}
+
 fn active_of(d: &Daemon) -> Option<String> {
     d.config
         .lock()
@@ -2461,7 +2476,13 @@ fn tick_honours_a_pending_strip_with_no_wrapper_running() {
 /// drop, the same call the TUI makes.
 #[test]
 fn a_daemon_switch_adopt_forgets_the_displaced_reading() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    // The queued switch's pre-hold lookup proves the first login through
+    // `/profile`: one request, budget 2.
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let config = persist(
         vec![
             blank_profile(&crate::profile::ProfileName::from("alpha")),
@@ -2524,6 +2545,12 @@ fn a_daemon_switch_adopt_forgets_the_displaced_reading() {
 #[test]
 fn a_failed_daemon_switch_still_forgets_the_adopted_reading() {
     let home = HomeSandbox::new();
+    // The queued switch's pre-hold lookup proves the first login through
+    // `/profile`: one request, budget 2.
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let config = persist(
         vec![
             blank_profile(&crate::profile::ProfileName::from("alpha")),
@@ -2585,12 +2612,509 @@ fn a_failed_daemon_switch_still_forgets_the_adopted_reading() {
     );
 }
 
+/// The queued switch's pre-hold `/profile` lookup seeds the identity memo the
+/// sink's adopt reads: the outgoing profile ends anchored to the account its
+/// first login proved.
+#[test]
+fn a_daemon_switch_anchors_the_first_login_it_adopts() {
+    let home = HomeSandbox::new();
+    // The queued switch's pre-hold lookup proves the first login through
+    // `/profile`: one request, budget 2.
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let config = persist(
+        vec![
+            blank_profile(&crate::profile::ProfileName::from("alpha")),
+            profile_with_creds("beta", "at-beta"),
+        ],
+        Some("alpha"),
+        90_000,
+    );
+    diverge_active("at-live");
+    let mut daemon = daemon_for(config);
+
+    stage_switch(&daemon, "beta");
+    daemon.drain_pending_switch();
+
+    assert_eq!(
+        active_of(&daemon).as_deref(),
+        Some("beta"),
+        "precondition: the switch executed"
+    );
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the pre-hold lookup is the switch's only request: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &crate::profile::ProfileName::from("alpha"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the pre-hold lookup's proof anchors the adopted first login"
+    );
+}
+
+/// A wrap-off whose pre-hold lookup failed writes no failure line when the
+/// sink captured nothing unproven: an expired token the identity memo already
+/// proves anchors the departing login, so the failure is not a fact about the
+/// install the sink made.
+#[test]
+fn a_wrap_off_over_a_memo_proven_login_logs_no_failure() {
+    let home = HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    // Warm the identity memo for the token while it still looks live: the
+    // memo is keyed by the access token, so the expired copy below hits it.
+    let mut warm = oauth_creds("at-live");
+    if let Some(oauth) = warm.claude_ai_oauth.as_mut() {
+        oauth.expires_at = None;
+    }
+    assert!(
+        crate::actions::lookup_login_account(&warm).is_some_and(|found| found.is_ok()),
+        "precondition: the warm-up probe proves the token"
+    );
+    diverge_active_expired("at-live");
+    let config = persist(
+        vec![blank_profile(&crate::profile::ProfileName::from("alpha"))],
+        Some("alpha"),
+        90_000,
+    );
+    let mut daemon = daemon_for(config);
+
+    let lines = crate::logline::LogLines::new();
+    {
+        let _capture = lines.capture_here();
+        *daemon
+            .pending_switch_off
+            .lock()
+            .expect("pending_switch_off") = true;
+        daemon.drain_pending_switch_off();
+    }
+
+    assert_eq!(
+        active_of(&daemon),
+        None,
+        "precondition: the wrap-off landed"
+    );
+    assert_eq!(
+        lines.snapshot(),
+        vec!["clauth daemon: switched off: all accounts spent; 'alpha' read nothing"],
+        "the expired lookup's failure is not logged over a sink capture it did not leave unproven"
+    );
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the warm-up request alone: the expired pre-hold lookup is refused unsent: {seen:?}"
+    );
+}
+
+/// The tick's pre-hold lookup is skipped when what is left before the watchdog
+/// deadline cannot cover it: the switch still lands, the adopt stays unproven
+/// and silent, and no `/profile` request goes out.
+#[test]
+fn a_nearly_spent_tick_deadline_skips_the_queued_switches_lookup() {
+    let home = HomeSandbox::new();
+    let (listener, base) = crate::testutil::deaf_listener();
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let config = persist(
+        vec![
+            blank_profile(&crate::profile::ProfileName::from("alpha")),
+            profile_with_creds("beta", "at-beta"),
+        ],
+        Some("alpha"),
+        90_000,
+    );
+    diverge_active("at-live");
+    let mut daemon = daemon_for(config);
+
+    let lines = crate::logline::LogLines::new();
+    {
+        let _capture = lines.capture_here();
+        stage_switch(&daemon, "beta");
+        // Less than `USAGE_HTTP_DEADLINES` left: the lookup cannot finish
+        // before the deadline that aborts the daemon.
+        daemon.tick_deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        daemon.drain_pending_switch();
+    }
+
+    assert_eq!(
+        active_of(&daemon).as_deref(),
+        Some("beta"),
+        "precondition: the switch still executes"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &crate::profile::ProfileName::from("alpha"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the skipped lookup leaves the adopt unproven"
+    );
+    assert_eq!(
+        lines.snapshot(),
+        vec!["clauth daemon: auto-switched to 'beta' from 'alpha'; 'alpha' read nothing"],
+        "the switch line alone: no failure is owed for a lookup that never ran"
+    );
+    crate::testutil::assert_nothing_sent(&listener);
+}
+
+/// A queued fan-out's spacing slots can push the pre-hold lookup past the
+/// watchdog deadline even when the lookup's own HTTP deadline alone would fit:
+/// six booked slots (30 s of queue) against a 29 s deadline skips the lookup —
+/// the switch still lands, the tick finishes inside its deadline, and no
+/// `/profile` goes out. An empty queue under the same deadline still looks up.
+#[test]
+fn a_queued_slot_queue_skips_the_tick_lookup_inside_the_deadline() {
+    let home = HomeSandbox::new();
+    // Budget 2: the skipped drain sends nothing, the control's lookup sends one.
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let profiles = vec![
+        blank_profile(&crate::profile::ProfileName::from("alpha")),
+        profile_with_creds("beta", "at-beta"),
+    ];
+    let config = persist(profiles, Some("alpha"), 90_000);
+    diverge_active("at-live");
+
+    // Six booked spacing slots: the lookup would wait ~30 s behind them, and
+    // 30 s + `USAGE_HTTP_DEADLINES` cannot fit the 29 s left.
+    crate::usage::book_request_slots(crate::usage::ANTHROPIC_ORIGIN, 6);
+    let mut daemon = daemon_for(config);
+    stage_switch(&daemon, "beta");
+    daemon.tick_deadline = std::time::Instant::now() + std::time::Duration::from_secs(29);
+    let start = std::time::Instant::now();
+    daemon.drain_pending_switch();
+    let elapsed = start.elapsed();
+
+    assert_eq!(
+        active_of(&daemon).as_deref(),
+        Some("beta"),
+        "precondition: the switch still executes"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(29),
+        "the drain finishes inside its watchdog deadline despite the queue, took {elapsed:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &crate::profile::ProfileName::from("alpha"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the skipped lookup leaves the adopt unproven"
+    );
+
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "the skipped drain sent nothing: {seen:?}"
+    );
+}
+
+/// The control for the slot-queue skip: an EMPTY queue under the same 29 s
+/// deadline fits the lookup's own deadline, so the pre-hold lookup runs and
+/// anchors the adopted first login.
+#[test]
+fn an_empty_slot_queue_under_a_fitting_deadline_still_looks_up() {
+    let home = HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let config = persist(
+        vec![
+            blank_profile(&crate::profile::ProfileName::from("alpha")),
+            profile_with_creds("beta", "at-beta"),
+        ],
+        Some("alpha"),
+        90_000,
+    );
+    diverge_active("at-live");
+    crate::usage::reset_request_slots();
+    crate::usage::reset_identity_memo();
+    let mut daemon = daemon_for(config);
+    stage_switch(&daemon, "beta");
+    daemon.tick_deadline = std::time::Instant::now() + std::time::Duration::from_secs(29);
+    daemon.drain_pending_switch();
+
+    assert_eq!(
+        active_of(&daemon).as_deref(),
+        Some("beta"),
+        "precondition: the switch executes"
+    );
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the pre-hold lookup is the switch's only request: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &crate::profile::ProfileName::from("alpha"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the pre-hold lookup's proof anchors the adopted first login"
+    );
+}
+
+/// A watchdog lease release landing while the tick-thread pre-hold lookup is
+/// in flight stops the switch: the holder that took over decides. The release
+/// rides the stub's handler, which runs while the lookup's request is served.
+#[test]
+fn drain_pending_switch_applies_nothing_when_the_lease_dies_inside_its_lookup() {
+    let home = HomeSandbox::new();
+    let config = persist(
+        vec![
+            blank_profile(&crate::profile::ProfileName::from("alpha")),
+            profile_with_creds("beta", "at-beta"),
+        ],
+        Some("alpha"),
+        90_000,
+    );
+    diverge_active("at-live");
+    let mut daemon = daemon_for(config);
+    daemon
+        .fetch_lease
+        .acquire_ticket()
+        .expect("take the fetch lease");
+    let lease = std::sync::Arc::clone(&daemon.fetch_lease);
+    let (base, server) = crate::testutil::serve_endpoints(1, move |_, _| {
+        assert!(
+            lease.release_if_stale(
+                crate::usage::now_ms() + 2 * crate::daemon::LEASE_STALE_BOUND.as_millis() as u64,
+                crate::daemon::LEASE_STALE_BOUND,
+            ),
+            "the watchdog releases the holder while the lookup runs"
+        );
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    crate::usage::reset_identity_memo();
+    stage_switch(&daemon, "beta");
+    daemon.drain_pending_switch();
+    drop(endpoints);
+
+    assert_eq!(
+        active_of(&daemon).as_deref(),
+        Some("alpha"),
+        "a stood-down daemon must not execute the queued switch"
+    );
+    assert_eq!(
+        queued_targets(&daemon),
+        Vec::<String>::new(),
+        "the record clears with the skip"
+    );
+    assert!(
+        daemon.switch_backoff.is_none(),
+        "the skip clears the backoff a deferral staged"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the pre-hold lookup ran; its proof is dropped with the skip: {seen:?}"
+    );
+}
+
+/// The wrap-off's twin: a lease release while the wrap-off's pre-hold lookup is
+/// in flight stops the switch-off — the holder that took over decides.
+#[test]
+fn drain_pending_switch_off_applies_nothing_when_the_lease_dies_inside_its_lookup() {
+    let home = HomeSandbox::new();
+    let config = persist(
+        vec![blank_profile(&crate::profile::ProfileName::from("alpha"))],
+        Some("alpha"),
+        90_000,
+    );
+    diverge_active("at-live");
+    let mut daemon = daemon_for(config);
+    daemon
+        .fetch_lease
+        .acquire_ticket()
+        .expect("take the fetch lease");
+    let lease = std::sync::Arc::clone(&daemon.fetch_lease);
+    let (base, server) = crate::testutil::serve_endpoints(1, move |_, _| {
+        assert!(
+            lease.release_if_stale(
+                crate::usage::now_ms() + 2 * crate::daemon::LEASE_STALE_BOUND.as_millis() as u64,
+                crate::daemon::LEASE_STALE_BOUND,
+            ),
+            "the watchdog releases the holder while the wrap-off's lookup runs"
+        );
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    crate::usage::reset_identity_memo();
+    *daemon
+        .pending_switch_off
+        .lock()
+        .expect("pending_switch_off") = true;
+    daemon.drain_pending_switch_off();
+    drop(endpoints);
+
+    assert_eq!(
+        active_of(&daemon).as_deref(),
+        Some("alpha"),
+        "a stood-down daemon must not execute the queued switch-off"
+    );
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the wrap-off's pre-hold lookup ran; its proof is dropped with the skip: {seen:?}"
+    );
+}
+
+/// A wrap-off's pre-hold lookup anchors the first login the switch-off's sink
+/// adopts: one `/profile` on the live token, then the anchor.
+#[test]
+fn a_wrap_off_anchors_the_first_login_it_adopts() {
+    let home = HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let config = persist(
+        vec![blank_profile(&crate::profile::ProfileName::from("alpha"))],
+        Some("alpha"),
+        90_000,
+    );
+    diverge_active("at-live");
+    let mut daemon = daemon_for(config);
+    crate::usage::reset_identity_memo();
+
+    let lines = crate::logline::LogLines::new();
+    {
+        let _capture = lines.capture_here();
+        *daemon
+            .pending_switch_off
+            .lock()
+            .expect("pending_switch_off") = true;
+        daemon.drain_pending_switch_off();
+    }
+
+    assert_eq!(
+        active_of(&daemon),
+        None,
+        "precondition: the wrap-off landed"
+    );
+    assert_eq!(
+        lines.snapshot(),
+        vec!["clauth daemon: switched off: all accounts spent; 'alpha' read nothing"],
+        "a proven lookup leaves nothing to say"
+    );
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the pre-hold lookup is the wrap-off's only request: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &crate::profile::ProfileName::from("alpha"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the pre-hold lookup's proof anchors the adopted first login"
+    );
+}
+
+/// A wrap-off whose pre-hold lookup failed says so once the sink reports the
+/// install unproven: the log line alone (no note or toast faces the daemon).
+#[test]
+fn a_wrap_off_whose_lookup_failed_logs_it() {
+    let home = HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let config = persist(
+        vec![blank_profile(&crate::profile::ProfileName::from("alpha"))],
+        Some("alpha"),
+        90_000,
+    );
+    diverge_active("at-live");
+    let mut daemon = daemon_for(config);
+    crate::usage::reset_identity_memo();
+
+    let lines = crate::logline::LogLines::new();
+    {
+        let _capture = lines.capture_here();
+        *daemon
+            .pending_switch_off
+            .lock()
+            .expect("pending_switch_off") = true;
+        daemon.drain_pending_switch_off();
+    }
+
+    assert_eq!(
+        active_of(&daemon),
+        None,
+        "precondition: the wrap-off landed"
+    );
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            "clauth: alpha: could not look up its account (profile endpoint returned HTTP 500)",
+            "clauth daemon: switched off: all accounts spent; 'alpha' read nothing",
+        ],
+        "the failed lookup's log line fires for the unproven install the sink made"
+    );
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the pre-hold lookup is the wrap-off's only request: {seen:?}"
+    );
+}
+
 /// A daemon switch whose pre-check build cannot read `settings.json` fails
 /// whole, before the adopt: the live login, the outgoing account's store, the
 /// active marker, the live file and the record stay as they were.
 #[test]
 fn a_daemon_switch_over_an_unreadable_settings_json_fails_whole() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    // The queued switch's pre-hold `/profile` lookup runs before the
+    // settings.json pre-check that refuses this switch.
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let config = persist(
         vec![
             blank_profile(&crate::profile::ProfileName::from("alpha")),
@@ -14102,4 +14626,148 @@ fn a_tick_with_the_toggle_on_and_no_record_runs_its_pass() {
         format!("{HEADER}{CACHE_V1}{BLOCK}")
     );
     assert!(record_path(&clauth_dir().unwrap()).exists());
+}
+
+/// A queued switch whose sink adopted the outgoing's first login and whose
+/// later step failed still says the pre-hold lookup's failure — in the account
+/// the hold installed into, never the account read before it.
+#[test]
+fn a_failed_daemon_switch_says_the_lookup_for_the_hold_active() {
+    let home = HomeSandbox::new();
+    // The pre-hold lookup fails: 500 with no uuid.
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let config = persist(
+        vec![
+            blank_profile(&crate::profile::ProfileName::from("alpha")),
+            profile_with_creds("beta", "at-beta"),
+            blank_profile(&crate::profile::ProfileName::from("gamma")),
+        ],
+        Some("alpha"),
+        90_000,
+    );
+    diverge_active("at-live");
+    let mut daemon = daemon_for(config);
+    crate::usage::reset_identity_memo();
+    // Fail the switch's live settings write, after the adopt captured the
+    // live login into the account the hold finds active.
+    let settings = claude_dir().expect("claude dir").join("settings.json");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let _fault = crate::claude::FailLiveSettingsWrite::new(&home);
+    // A peer switches the active away between the drain's pre-hold reads and
+    // its hold: the sink installs into gamma, not alpha.
+    crate::testutil::switch_race_seam::plant(|| {
+        crate::testutil::peer_switches_active_to(Some("gamma"));
+    });
+    stage_switch(&daemon, "beta");
+    let lines = crate::logline::LogLines::new();
+    {
+        let _capture = lines.capture_here();
+        daemon.drain_pending_switch();
+    }
+    let lines = lines.snapshot();
+    assert!(
+        lines.iter().any(|line| line
+            == "clauth: gamma: could not look up its account (profile endpoint returned HTTP 500)"),
+        "the failed lookup is said for the account the hold installed into: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("alpha")),
+        "never the pre-hold read's account: {lines:?}"
+    );
+    assert_eq!(
+        active_of(&daemon).as_deref(),
+        Some("gamma"),
+        "the failed switch leaves the peer's active in place"
+    );
+}
+
+/// A queued switch whose clean-landing adopt is unproven says the pre-hold
+/// lookup's failure for the account the hold installed into, never an account
+/// read before the hold.
+#[test]
+fn a_clean_daemon_switch_says_the_lookup_for_the_hold_active() {
+    let home = HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let config = persist(
+        vec![
+            blank_profile(&crate::profile::ProfileName::from("alpha")),
+            profile_with_creds("beta", "at-beta"),
+            blank_profile(&crate::profile::ProfileName::from("gamma")),
+        ],
+        Some("alpha"),
+        90_000,
+    );
+    diverge_active("at-live");
+    let mut daemon = daemon_for(config);
+    crate::usage::reset_identity_memo();
+    crate::testutil::switch_race_seam::plant(|| {
+        crate::testutil::peer_switches_active_to(Some("gamma"));
+    });
+    stage_switch(&daemon, "beta");
+    let lines = crate::logline::LogLines::new();
+    {
+        let _capture = lines.capture_here();
+        daemon.drain_pending_switch();
+    }
+    assert_eq!(
+        lines.snapshot(),
+        vec![
+            "clauth: gamma: could not look up its account (profile endpoint returned HTTP 500)"
+                .to_string(),
+            "clauth daemon: auto-switched to 'beta' from 'gamma'; 'gamma' read nothing".to_string(),
+        ],
+        "the failure line and the switch line both name the account the hold installed into"
+    );
+}
+
+/// A wrap-off whose adopt landed before the live clear failed still says the
+/// pre-hold lookup's failure, in the account the hold departed, never an
+/// account read before the hold.
+#[cfg(unix)]
+#[test]
+fn a_failed_wrap_off_says_the_lookup_for_the_hold_departed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let config = persist(
+        vec![
+            blank_profile(&crate::profile::ProfileName::from("alpha")),
+            blank_profile(&crate::profile::ProfileName::from("gamma")),
+        ],
+        Some("alpha"),
+        90_000,
+    );
+    diverge_active("at-live");
+    let mut daemon = daemon_for(config);
+    crate::usage::reset_identity_memo();
+    crate::testutil::switch_race_seam::plant(|| {
+        crate::testutil::peer_switches_active_to(Some("gamma"));
+    });
+    // The clear after the sink fails: a read-only ~/.claude refuses the live
+    // file's removal, leaving the adopted login in the hold's store.
+    let dir = claude_dir().expect("claude dir");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).expect("read-only");
+    let lines = crate::logline::LogLines::new();
+    {
+        let _capture = lines.capture_here();
+        *daemon
+            .pending_switch_off
+            .lock()
+            .expect("pending_switch_off") = true;
+        daemon.drain_pending_switch_off();
+    }
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("writable");
+    let lines = lines.snapshot();
+    assert!(
+        lines.iter().any(|line| line
+            == "clauth: gamma: could not look up its account (profile endpoint returned HTTP 500)"),
+        "the failed lookup is said for the account the hold departed: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("alpha")),
+        "never the pre-hold read's account: {lines:?}"
+    );
 }

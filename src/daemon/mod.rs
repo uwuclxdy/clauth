@@ -3292,6 +3292,11 @@ struct Daemon {
     /// Count of ACTUAL failure-log emissions (post-dedup) — the observable proof a
     /// stuck switch isn't logging 1/tick. Read by tests.
     switch_failure_logs: u64,
+    /// The watchdog deadline of the tick in progress. The drains run their
+    /// pre-hold `/profile` lookup only inside what it leaves; a drain driven
+    /// outside [`Daemon::tick`] carries the tick's own bound set at
+    /// construction.
+    tick_deadline: Instant,
     /// The accounts whose spent usage-credit cap has already been logged,
     /// until it clears or the account leaves the credit gate (its own
     /// endpoint).
@@ -3457,6 +3462,7 @@ impl Daemon {
             heartbeat: Arc::new(AtomicU64::new(0)),
             switch_backoff: None,
             switch_failure_logs: 0,
+            tick_deadline: Instant::now() + WATCHDOG_DEADLINE.saturating_sub(TICK),
             day_claim_notices: Vec::new(),
             name_notices: Vec::new(),
             strip_list_failure: None,

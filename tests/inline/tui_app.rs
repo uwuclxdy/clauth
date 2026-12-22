@@ -4726,7 +4726,7 @@ fn a_tui_bare_item_save_never_swallows_another_accounts_copy_back() {
 
     app.bare_item_naming = Some(super::BareItemNaming {
         login: crate::testutil::creds("at-new"),
-        account: None,
+        found: None,
         write: super::BareItemWrite::CaptureName {
             name: "captured".to_string(),
             snapshot: Box::new(crate::actions::CaptureSnapshot {
@@ -6904,7 +6904,11 @@ fn a_divergence_overwrite_clears_the_stale_status_chrome() {
     use crate::usage::FetchStatus;
     use ratatui::crossterm::event::KeyCode;
 
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
 
     // Stored `rt-work` vs the live file's `rt-live`: a diverged active
     // profile, the state the resolver exists for.
@@ -6971,6 +6975,7 @@ fn a_divergence_overwrite_clears_the_stale_status_chrome() {
         None,
         "the next frame shows no stale chrome after a divergence overwrite"
     );
+    super::join_test_workers();
 }
 
 /// R5: the divergence resolver's Overwrite choice stores a fresh live OAuth
@@ -6989,7 +6994,11 @@ fn a_divergence_overwrite_lifts_the_auth_broken_quarantine() {
     use crate::tui::app::App;
     use ratatui::crossterm::event::KeyCode;
 
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
 
     // Stored `rt-work` vs the live file's `rt-live`: a diverged active
     // profile carrying a persisted quarantine row — the state the finding
@@ -7054,6 +7063,7 @@ fn a_divergence_overwrite_lifts_the_auth_broken_quarantine() {
         !persisted.auth_broken.iter().any(|n| n.as_str() == "work"),
         "the persisted quarantine row goes with the overwritten credential"
     );
+    super::join_test_workers();
 }
 
 /// R5: the first-login adopt stores a fresh live OAuth login the same way —
@@ -7068,7 +7078,11 @@ fn an_adopted_first_login_lifts_the_auth_broken_quarantine() {
     use crate::profile::{AppConfig, AppState, Profile, ProfileName, save_app_state, save_profile};
     use crate::tui::app::App;
 
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
 
     // A credential-less (blanked) active profile: no stored credentials.json,
     // a standing quarantine row, and a fresh live login CC just wrote.
@@ -7125,6 +7139,7 @@ fn an_adopted_first_login_lifts_the_auth_broken_quarantine() {
         !persisted.auth_broken.iter().any(|n| n.as_str() == "work"),
         "the persisted quarantine row goes with the adopted login"
     );
+    super::join_test_workers();
 }
 
 #[test]
@@ -8380,6 +8395,60 @@ fn save_elsewhere_saves_the_login_then_the_delete_goes_on() {
         crate::claude::live_creds_fingerprint(),
         asked,
         "the live login is the one saved"
+    );
+}
+
+/// The unsaved-login question comes before any account lookup lands: while it
+/// stands, and after `cancel`, no account holds an anchor for the live login;
+/// `save it to another account…` into a new account anchors that account to
+/// the live login's account, and the held delete then goes on.
+#[test]
+fn the_unsaved_login_question_comes_before_the_saved_accounts_anchor() {
+    use ratatui::crossterm::event::KeyCode;
+    let anchor = |name: &str| {
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from(name),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+    };
+
+    {
+        let home = crate::testutil::HomeSandbox::new();
+        let (mut app, _endpoints, _live, _before) = unsaved_live_login_app(&home);
+        super::perform_delete(&mut app, &ProfileName::from("a"));
+        assert!(unsaved_question_open(&app), "control: the question stands");
+        assert_eq!(anchor("a"), None, "nothing anchored while it stands");
+        press(&mut app, KeyCode::Esc);
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+        assert!(!has_profile(&app, "b"), "a cancel saves nothing");
+        assert_eq!(anchor("a"), None, "a cancel anchors nothing");
+        assert_eq!(anchor("b"), None, "a cancel anchors nothing");
+    }
+
+    let home = crate::testutil::HomeSandbox::new();
+    let (mut app, _endpoints, _live, _before) = unsaved_live_login_app(&home);
+    let other = crate::profile::Profile::new("c".to_string(), None, None);
+    crate::profile::save_profile(&other).expect("save c");
+    crate::testutil::register_names(&["c"]);
+    app.config().profiles.push(other);
+    super::perform_delete(&mut app, &ProfileName::from("a"));
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(app.modals.last(), Some(super::Modal::DivergenceTarget(_))),
+        "control: the picker opens"
+    );
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('b'));
+    press(&mut app, KeyCode::Enter);
+    drain_delete(&mut app);
+    super::join_test_workers();
+    super::drain_install_anchor(&mut app);
+    assert!(!has_profile(&app, "a"), "the delete went on");
+    assert_eq!(
+        anchor("b").as_deref(),
+        Some("u-live"),
+        "the saved account is anchored to the live login's account"
     );
 }
 
@@ -12592,7 +12661,9 @@ fn login_creds(refresh: &str) -> crate::profile::ClaudeCredentials {
 fn login_outcome(refresh: &str, uuid: Option<&str>) -> crate::oauth_login::LoginOutcome {
     crate::oauth_login::LoginOutcome {
         credentials: login_creds(refresh),
-        account_uuid: uuid.map(crate::profile::AccountId::from),
+        account: uuid
+            .map(crate::profile::AccountId::from)
+            .ok_or_else(crate::usage::AccountLookupFailed::untyped),
         plan: None,
     }
 }
@@ -12870,6 +12941,40 @@ fn login_result_with_the_form_closed_is_dropped_with_a_warning() {
     );
 }
 
+/// A draft mint whose `/profile` probe failed is created unanchored and says
+/// so on the create: one warning toast and one log line.
+#[test]
+fn a_created_mint_whose_lookup_failed_says_so() {
+    use super::{DraftLogin, build_draft_new, commit_new_account};
+    use crate::profile::{AppConfig, AppState};
+    let _home = crate::testutil::HomeSandbox::new();
+
+    let mut app = App::new(AppConfig {
+        state: AppState::default(),
+        profiles: vec![],
+    });
+    app.profile_cursor.set(0);
+    let mut draft = build_draft_new();
+    draft.name = InputState::new("fresh");
+    draft.captured_login = Some(DraftLogin::Mint(Box::new(login_outcome("minted", None))));
+    app.config_draft = Some(draft);
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        commit_new_account(&mut app);
+    }
+
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        vec!["could not look up fresh's account\nclauth tries again at its next usage check"]
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: fresh: could not look up its account (the lookup failed)"]
+    );
+}
+
 #[test]
 fn commit_new_account_consumes_the_draft_mint() {
     use super::{DraftLogin, build_draft_new, commit_new_account};
@@ -12980,7 +13085,11 @@ fn capture_row_stashes_and_create_account_commits() {
         ConfigFocus, ConfigRow, DraftLogin, ToastKind, build_draft_new, commit_new_account,
         config_rows, run_config_row,
     };
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     plain_live_login("live-refresh");
     let mut app = bare_app();
     app.refresh_unsaved_live_login();
@@ -13039,6 +13148,374 @@ fn capture_row_stashes_and_create_account_commits() {
     assert!(
         !app.unsaved_live_login,
         "the flag drops once the created account owns the login"
+    );
+    super::join_test_workers();
+}
+
+/// The `+ new` form's capture row anchors the profile it commits: the stash
+/// spawns a memo-warming lookup on a worker, and `create account` proves the
+/// draft-held snapshot through that memo before the commit — a hit anchors
+/// the created profile and prints nothing.
+#[test]
+fn the_capture_row_anchors_the_created_profile_through_its_own_lookup() {
+    use super::{ConfigFocus, ConfigRow, build_draft_new, commit_new_account, run_config_row};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    plain_live_login("live-refresh");
+    let mut app = bare_app();
+    app.refresh_unsaved_live_login();
+    app.profile_cursor.set(0); // the `+ new` form
+    let mut draft = build_draft_new();
+    draft.name = InputState::new("work");
+    app.config_draft = Some(draft);
+    app.config_focus = ConfigFocus::Actions;
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        run_config_row(&mut app, ConfigRow::CaptureLogin);
+        // The stash's lookup lands before the commit, as a user's typing time
+        // would let it.
+        super::join_test_workers();
+        commit_new_account(&mut app);
+    }
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert!(
+        seen.iter().any(|p| p.starts_with("/api/oauth/profile")),
+        "the capture row's lookup ran: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &crate::profile::ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the created profile is anchored to the account the capture's lookup proved"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a proven capture says nothing"
+    );
+    assert_eq!(log.snapshot(), Vec::<String>::new(), "no log line");
+}
+
+/// The `+ new` form's capture-row commit anchors the created profile AT the
+/// commit, never a worker-beat later: `create account` proves the draft-held
+/// snapshot through the memo the stash's lookup filled, so the anchor exists
+/// before any worker could write it. The planted seam parks an anchor worker,
+/// which never even spawns on this memo-hit path — the parked worker is the
+/// control that no worker masked the proof.
+#[test]
+fn the_capture_row_anchors_the_created_profile_at_the_commit() {
+    use super::{ConfigFocus, ConfigRow, build_draft_new, commit_new_account, run_config_row};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    plain_live_login("live-refresh");
+    crate::usage::reset_identity_memo();
+    let mut app = bare_app();
+    app.refresh_unsaved_live_login();
+    app.profile_cursor.set(0); // the `+ new` form
+    let mut draft = build_draft_new();
+    draft.name = InputState::new("work");
+    app.config_draft = Some(draft);
+    app.config_focus = ConfigFocus::Actions;
+
+    let (parked_tx, parked_rx) = std::sync::mpsc::channel();
+    let _seam = crate::testutil::install_anchor_seam::plant(move || {
+        let _ = parked_rx.recv();
+    });
+
+    run_config_row(&mut app, ConfigRow::CaptureLogin);
+    // The stash's lookup lands before the commit, as a user's typing time
+    // would let it.
+    super::join_test_workers();
+    commit_new_account(&mut app);
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &crate::profile::ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the commit itself anchors the created profile from the memo"
+    );
+    let _ = parked_tx.send(());
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the stash's lookup alone: no anchor worker ran on the memo-hit path: {seen:?}"
+    );
+}
+
+/// A `+ new` capture-row create committed before the stash's lookup answered
+/// stays silent at the commit — the still-running lookup counts as a memo
+/// miss — and the anchor worker the commit spawns anchors the created
+/// profile once its own lookup answers.
+#[test]
+fn the_capture_row_committed_before_its_lookup_answers_anchors_once_the_lookup_answers() {
+    use super::{ConfigFocus, ConfigRow, build_draft_new, commit_new_account, run_config_row};
+    let home = crate::testutil::HomeSandbox::new();
+    // The stub answers 500 ms in: the commit runs before the stash's worker
+    // completes, so the miss is the race, not the network. Three requests:
+    // the row's probe, the stash's warmer, and the anchor worker's own lookup
+    // (each runs while the memo is still cold).
+    let (base, server) = crate::testutil::serve_endpoints(3, |_, _| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    plain_live_login("live-refresh");
+    let mut app = bare_app();
+    app.refresh_unsaved_live_login();
+    app.profile_cursor.set(0); // the `+ new` form
+    let mut draft = build_draft_new();
+    draft.name = InputState::new("work");
+    app.config_draft = Some(draft);
+    app.config_focus = ConfigFocus::Actions;
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        run_config_row(&mut app, ConfigRow::CaptureLogin);
+        // No join: the commit outruns the stash's lookup.
+        commit_new_account(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            Vec::<String>::new(),
+            "the commit says nothing while the lookup is still running"
+        );
+        assert_eq!(
+            log.snapshot(),
+            Vec::<String>::new(),
+            "no log line at the commit"
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count()
+            >= 1,
+        "a lookup for the stored login ran: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &crate::profile::ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the anchor worker anchors the created profile its lookup proved"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a late success prints no failure"
+    );
+    assert_eq!(log.snapshot(), Vec::<String>::new(), "no log line either");
+}
+
+/// The 500-stub twin: a capture-row create whose stash lookup failed stays
+/// silent at the commit, and the anchor worker's own lookup fails too, so
+/// once it answers the lookup-failure toast and the typed log line fire and the
+/// profile stays unanchored.
+#[test]
+fn the_capture_row_whose_lookup_failed_says_so_once_the_lookup_answers() {
+    use super::{ConfigFocus, ConfigRow, build_draft_new, commit_new_account, run_config_row};
+    let home = crate::testutil::HomeSandbox::new();
+    // Three requests: the row's probe, the stash's warmer, and the anchor
+    // worker's own lookup (a failed lookup is never memoized, so each sends).
+    let (base, server) = crate::testutil::serve_endpoints(3, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    plain_live_login("live-refresh");
+    let mut app = bare_app();
+    app.refresh_unsaved_live_login();
+    app.profile_cursor.set(0); // the `+ new` form
+    let mut draft = build_draft_new();
+    draft.name = InputState::new("work");
+    app.config_draft = Some(draft);
+    app.config_focus = ConfigFocus::Actions;
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        run_config_row(&mut app, ConfigRow::CaptureLogin);
+        commit_new_account(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            Vec::<String>::new(),
+            "the commit says nothing about a lookup it never ran"
+        );
+        assert_eq!(
+            log.snapshot(),
+            Vec::<String>::new(),
+            "no log line at the commit"
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            vec!["could not look up work's account\nclauth tries again at its next usage check"],
+            "the anchor worker's failure says so once it answers"
+        );
+        assert_eq!(
+            log.snapshot(),
+            vec![
+                "clauth: work: could not look up its account (profile endpoint returned HTTP 500)"
+            ],
+            "one log line for the failed lookup"
+        );
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count()
+            >= 1,
+        "a lookup for the stored login ran and failed: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &crate::profile::ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a failed lookup anchors nothing"
+    );
+}
+
+/// The capture probe's answer that NAMES ANOTHER account breaks the
+/// account-id tier's match, and that uuid rides the snapshot as the anchor:
+/// the profile the user creates from it is anchored to the account the probe
+/// proved, never to the stale tier's.
+#[test]
+fn a_capture_probe_that_names_another_account_commits_that_uuid() {
+    use super::run_config_row;
+    let home = crate::testutil::HomeSandbox::new();
+    let mut app = id_matched_capture_app(&[], None);
+    // The probe answers with an account OTHER than b's: the tier lied, the
+    // login is unowned, and the proven uuid rides the stashed snapshot.
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-other"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    app.config_draft.as_mut().expect("the draft").name = InputState::new("fresh");
+
+    run_config_row(&mut app, super::ConfigRow::CaptureLogin);
+    super::drain_capture_probe(&mut app);
+    // A uuid that breaks the match continues as an unowned capture: no
+    // question opens, and the proven uuid rides the stashed snapshot.
+    assert!(
+        !matches!(app.modals.last(), Some(super::Modal::CaptureOwner(_))),
+        "a breaking probe asks no owner question: {:?}",
+        app.modals.last()
+    );
+    assert!(
+        matches!(
+            app.config_draft
+                .as_ref()
+                .and_then(|d| d.captured_login.as_ref()),
+            Some(super::DraftLogin::LiveLogin(snapshot))
+                if snapshot.anchor
+                    == crate::actions::AnchorAction::Proven(crate::profile::AccountId::from(
+                        "uuid-other".to_string()
+                    ))
+        ),
+        "the probe's uuid rides the stash as the anchor"
+    );
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        super::join_test_workers();
+        super::commit_new_account(&mut app);
+    }
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert!(
+        seen.iter().any(|p| p.starts_with("/api/oauth/profile")),
+        "the probe ran: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("fresh"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-other"),
+        "the created profile is anchored to the account the probe proved"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a proven capture says nothing"
+    );
+    assert_eq!(log.snapshot(), Vec::<String>::new(), "no log line");
+}
+
+/// The capture probe that FAILED rides the snapshot as the failure the create
+/// says so about: the lookup-failure toast and the typed log line, keyed on a lookup
+/// that ran, never a memo miss.
+#[test]
+fn a_capture_probe_that_failed_says_so_on_the_create() {
+    use super::{handle_capture_owner_key, run_config_row};
+    use crate::testutil::key;
+    use ratatui::crossterm::event::KeyCode;
+    let home = crate::testutil::HomeSandbox::new();
+    let mut app = id_matched_capture_app(&[], None);
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    app.config_draft.as_mut().expect("the draft").name = InputState::new("fresh");
+
+    run_config_row(&mut app, super::ConfigRow::CaptureLogin);
+    super::drain_capture_probe(&mut app);
+    let Some(super::Modal::CaptureOwner(form)) = app.modals.last_mut() else {
+        panic!(
+            "a failed probe still opens the question: {:?}",
+            app.modals.last()
+        );
+    };
+    form.cursor = 1; // capture as a new account
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        handle_capture_owner_key(&mut app, key(KeyCode::Enter));
+        super::join_test_workers();
+        super::commit_new_account(&mut app);
+    }
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert!(
+        seen.iter().any(|p| p.starts_with("/api/oauth/profile")),
+        "the probe ran and failed: {seen:?}"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        vec!["could not look up fresh's account\nclauth tries again at its next usage check"]
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: fresh: could not look up its account (profile endpoint returned HTTP 500)"]
     );
 }
 
@@ -13572,7 +14049,11 @@ fn two_capture_probes_in_flight_open_one_question() {
 /// newer pair of `b`'s: no question, the login stashes as an unowned one does.
 #[test]
 fn a_refresh_less_login_over_an_id_match_is_stashed_without_a_question() {
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let mut app = id_matched_capture_app(&[], None);
     let mut live = creds_ra("unused", "at-rolling");
     {
@@ -13599,6 +14080,7 @@ fn a_refresh_less_login_over_an_id_match_is_stashed_without_a_question() {
         "the login lands in the draft"
     );
     assert_eq!(stored_refresh_of("b").as_deref(), Some("rt-b"));
+    super::join_test_workers();
 }
 
 /// A claim that fails for any reason but the owner's absence toasts and goes
@@ -13845,7 +14327,11 @@ fn capture_row_over_a_stashed_mint_confirms_first() {
         ConfigFocus, ConfigRow, ConfirmAction, DraftLogin, Modal, build_draft_new, run_config_row,
         run_confirm_action,
     };
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     plain_live_login("live-refresh");
     let mut app = bare_app();
     app.refresh_unsaved_live_login();
@@ -13892,6 +14378,7 @@ fn capture_row_over_a_stashed_mint_confirms_first() {
         ),
         "confirming swaps the mint for the captured live login"
     );
+    super::join_test_workers();
 }
 
 /// The reverse direction of the same single stash slot: `+ login` over a
@@ -13994,6 +14481,101 @@ fn a_committed_relogin_anchors_the_profile_it_swapped_onto() {
         .as_deref(),
         Some("uuid-new-account"),
         "a committed re-login re-anchors to the account that just authenticated"
+    );
+}
+
+/// A re-login whose `/profile` probe failed still lands, unanchored, and says
+/// so: one warning toast and one log line naming the profile.
+#[test]
+fn a_committed_relogin_whose_lookup_failed_says_so() {
+    use super::apply_login;
+    use crate::profile::{AppConfig, AppState, DivergenceChoice, Profile};
+    let _home = crate::testutil::HomeSandbox::new();
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("old"));
+    let mut app = App::new(AppConfig {
+        state: AppState {
+            profiles: vec!["work".into()],
+            default_divergence: Some(DivergenceChoice::Overwrite),
+            ..AppState::default()
+        },
+        profiles: vec![work],
+    });
+    crate::testutil::register_names(&["work"]);
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        apply_login(
+            &mut app,
+            login_session("work", false, 1),
+            login_outcome("new", None),
+        );
+    }
+
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        vec!["could not look up work's account\nclauth tries again at its next usage check"]
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: work: could not look up its account (the lookup failed)"]
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &crate::profile::ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE
+        ),
+        None
+    );
+}
+
+/// The re-login a confirm parked says so once the confirm commits it: the
+/// failed lookup rides the parked snapshot.
+#[test]
+fn a_parked_relogin_whose_lookup_failed_says_so_on_commit() {
+    use super::{Modal, apply_login, run_confirm_action};
+    use crate::profile::{AppConfig, AppState, Profile};
+    let _home = crate::testutil::HomeSandbox::new();
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("old"));
+    let mut app = App::new(AppConfig {
+        state: AppState {
+            profiles: vec!["work".into()],
+            ..AppState::default()
+        },
+        profiles: vec![work],
+    });
+    crate::testutil::register_names(&["work"]);
+    crate::profile::save_app_state(&app.config().state).expect("persist state");
+
+    apply_login(
+        &mut app,
+        login_session("work", false, 1),
+        login_outcome("new", None),
+    );
+    assert!(
+        toast_bodies_of(&app, super::ToastKind::Warning).is_empty(),
+        "nothing is said before the commit"
+    );
+    let Some(Modal::Confirm(confirm)) = app.pop_modal() else {
+        panic!("the re-login parks in a confirm");
+    };
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        run_confirm_action(&mut app, confirm.on_confirm);
+    }
+
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        vec!["could not look up work's account\nclauth tries again at its next usage check"]
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: work: could not look up its account (the lookup failed)"]
     );
 }
 
@@ -14627,7 +15209,11 @@ fn divergence_flags_the_banner_and_never_blocks_the_tui() {
     use crate::profile::{AppConfig, AppState, Profile, save_profile};
     use crate::testutil::key;
     use ratatui::crossterm::event::KeyCode;
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
 
     let mut work = Profile::new("work".to_string(), None, None);
     work.credentials = Some(login_creds("rt-work"));
@@ -14678,6 +15264,7 @@ fn divergence_flags_the_banner_and_never_blocks_the_tui() {
     );
     handle_key(&mut app, key(KeyCode::Char('d')));
     assert!(app.modals.is_empty(), "d is a no-op with no divergence");
+    super::join_test_workers();
 }
 
 /// Claude Code's logged-out shell (both tokens blanked after its own refresh
@@ -14935,7 +15522,11 @@ fn divergence_identifies_a_sibling_owner_and_leads_with_switch_to_it() {
     use crate::profile::{AppConfig, AppState, DivergenceChoice, Profile, save_profile};
     use crate::testutil::key;
     use ratatui::crossterm::event::KeyCode;
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
 
     let mut work = Profile::new("work".to_string(), None, None);
     work.credentials = Some(login_creds("rt-work"));
@@ -14988,6 +15579,7 @@ fn divergence_identifies_a_sibling_owner_and_leads_with_switch_to_it() {
         "the confirm adopts the live login into its owner 'play'",
     );
     assert!(!confirm.choice, "the adopt confirm defaults to cancel");
+    super::join_test_workers();
 }
 
 /// A flagged divergence renders through the ONE system banner (`update_banner`),
@@ -15052,7 +15644,11 @@ fn divergence_picker_saves_the_login_into_a_chosen_profile() {
     use crate::profile::{AppConfig, AppState, DivergenceChoice, Profile, save_profile};
     use crate::testutil::key;
     use ratatui::crossterm::event::KeyCode;
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
 
     let mut work = Profile::new("work".to_string(), None, None);
     work.credentials = Some(login_creds("rt-work"));
@@ -15130,6 +15726,7 @@ fn divergence_picker_saves_the_login_into_a_chosen_profile() {
         Some("spare"),
         "the chosen profile becomes active so the divergence is resolved"
     );
+    super::join_test_workers();
 }
 
 /// Persist `profiles` and `state` (its profile list filled from them), each
@@ -15194,7 +15791,11 @@ fn a_startup_adoption_shows_none_of_the_displaced_logins_cached_bars() {
     use crate::profile::{AppState, DivergenceChoice, Profile, ProfileName};
     use crate::testutil::key;
     use ratatui::crossterm::event::KeyCode;
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
 
     let mut work = Profile::new("work".to_string(), None, None);
     work.credentials = Some(login_creds("rt-work"));
@@ -15241,6 +15842,7 @@ fn a_startup_adoption_shows_none_of_the_displaced_logins_cached_bars() {
             .contains_key(&crate::usage::FetchLeg::OAuth.key(ProfileName::from("spare"))),
         "no seeded stamp delays the adopted target's first fetch"
     );
+    super::join_test_workers();
 }
 
 /// After a startup verdict whose `default_divergence` acts (here an overwrite
@@ -15252,7 +15854,11 @@ fn a_startup_adoption_shows_none_of_the_displaced_logins_cached_bars() {
 fn the_acting_default_gate_seeds_a_disabled_provider_accounts_reading() {
     use crate::profile::{AppState, DivergenceChoice, Profile, ProfileName};
     use crate::usage::FetchStatus;
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
 
     let mut work = Profile::new("work".to_string(), None, None);
     work.credentials = Some(login_creds("rt-work"));
@@ -15317,6 +15923,7 @@ fn the_acting_default_gate_seeds_a_disabled_provider_accounts_reading() {
         (Some(47.0), Some(FetchStatus::Fresh)),
         "an enabled provider account gets its cached reading and a live status"
     );
+    super::join_test_workers();
 }
 
 /// cloudy's per-arm seed ruling: the `default_divergence = Overwrite` arm opens
@@ -15328,7 +15935,11 @@ fn the_acting_default_gate_seeds_a_disabled_provider_accounts_reading() {
 #[test]
 fn the_overwrite_arm_seeds_the_other_accounts_bars_before_the_worker_runs() {
     use crate::profile::{AppState, DivergenceChoice, Profile, ProfileName};
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
 
     let mut work = Profile::new("work".to_string(), None, None);
     work.credentials = Some(login_creds("rt-work"));
@@ -15470,7 +16081,11 @@ fn the_walk_ignores_a_keyless_provider_members_cached_reading() {
 fn adopting_a_divergence_writes_the_targets_endpoint_into_the_live_settings() {
     use super::{ConfirmAction, run_confirm_action};
     use crate::profile::{AppConfig, AppState, Profile, save_profile};
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
 
     let mut active = Profile::new("work".to_string(), None, None);
     active.credentials = Some(creds_ra("rt-work", "at-work"));
@@ -15540,6 +16155,7 @@ fn adopting_a_divergence_writes_the_targets_endpoint_into_the_live_settings() {
         "and the outgoing account's env entry goes with it, rather than sitting \
          in front of the incoming account's endpoint: {settings}"
     );
+    super::join_test_workers();
 }
 
 /// A configured `default_divergence` is owner-gated: it may only resolve a login
@@ -15551,7 +16167,11 @@ fn adopting_a_divergence_writes_the_targets_endpoint_into_the_live_settings() {
 fn divergence_default_never_captures_a_sibling_owned_login() {
     use super::{StartupSignal, drain_startup_signals};
     use crate::profile::{AppConfig, AppState, DivergenceChoice, Profile, save_profile};
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
 
     // work is active; the live file carries play's EXACT stored pair (the
     // half-landed-switch / sibling-re-login shape).
@@ -15668,6 +16288,7 @@ fn divergence_default_never_captures_a_sibling_owned_login() {
         "the resolved default leaves no banner behind"
     );
     assert!(app.modals.is_empty(), "an Overwrite default asks nothing");
+    super::join_test_workers();
 }
 
 /// A default acts once per live login: the prompt it opened stays dismissed
@@ -25067,6 +25688,7 @@ fn a_tick_re_tallies_live_sessions_that_appeared_after_startup() {
         credit_leave: false,
         credit_leave_aware: false,
         current_member: None,
+        member_claude_account: None,
         last_swap_at: None,
         launch_store: None,
         boot_transport: None,
@@ -45701,6 +46323,10 @@ fn capturing_a_login_in_the_minted_form_disarms_the_mint() {
     use crate::profile::Profile;
     use ratatui::crossterm::event::KeyCode;
     let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let _env = crate::testutil::no_shunt_env(&home);
     adopt_token_record(&home, TOKEN_CONFIG, "");
     plain_live_login("live-refresh");
@@ -45741,6 +46367,7 @@ fn capturing_a_login_in_the_minted_form_disarms_the_mint() {
             == "created from the captured current login\nthe typed endpoint fields were not used"),
         "the captured-login toast fires"
     );
+    super::join_test_workers();
 }
 
 /// Editing the base url to a non-gateway endpoint on an armed form disarms the
@@ -46119,7 +46746,7 @@ fn a_first_account_refusal_toasts_its_short_form_on_the_bare_item_prompt() {
     plain_live_login("live");
     app.bare_item_naming = Some(super::BareItemNaming {
         login: another_login(),
-        account: None,
+        found: None,
         write: super::BareItemWrite::NewAccount,
     });
     app.open_modal(super::Modal::NamePrompt(super::NamePromptForm {
@@ -48283,6 +48910,323 @@ fn bootstrap_one_shot_returns_home_to_a_clear_fresh_preferred() {
     );
 }
 
+/// The startup one-shot's switch adopts a first login the departed active
+/// never stored: the dispatch holds the state flock, so the anchor worker
+/// spawns only once that hold returned, and anchors the adopted login once
+/// its lookup answers. Nothing prints for a lookup that only ran late.
+#[test]
+fn the_startup_one_shot_anchors_the_first_login_its_switch_adopts() {
+    use crate::profile::{AppConfig, AppState, Profile, save_profile};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let worker = Profile::new("worker".to_string(), None, None);
+    save_profile(&worker).expect("save worker");
+    let mut home_profile = Profile::new("home".to_string(), None, None);
+    home_profile.credentials = Some(creds_ra("rt-home", "at-home"));
+    home_profile.preferred = true;
+    save_profile(&home_profile).expect("save home");
+    // The live slot holds a login the credential-less worker never stored: a
+    // first login the switch's snapshot adopts.
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    let config = AppConfig {
+        state: AppState {
+            active_profile: Some("worker".into()),
+            profiles: vec!["worker".into(), "home".into()],
+            fallback_chain: vec!["worker".into(), "home".into()],
+            ..AppState::default()
+        },
+        profiles: vec![worker, home_profile],
+    };
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    let mut app = App::new(config);
+    {
+        let mut store = app.usage_store.lock().expect("usage_store poisoned");
+        store.insert(
+            "worker".to_string(),
+            UsageInfo {
+                five_hour: Some(boot_window(40.0)),
+                ..UsageInfo::default()
+            },
+        );
+        store.insert(
+            "home".to_string(),
+            UsageInfo {
+                five_hour: Some(boot_window(10.0)),
+                ..UsageInfo::default()
+            },
+        );
+        let mut status = app.usage_status.lock().expect("usage_status poisoned");
+        status.insert("worker".to_string(), FetchStatus::Fresh);
+        status.insert("home".to_string(), FetchStatus::Fresh);
+    }
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        drive_startup_one_shot(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            vec!["returned to preferred account 'home'"],
+            "the switch toast alone: no lookup has answered"
+        );
+        assert_eq!(
+            log.snapshot(),
+            vec![
+                "clauth: returned to preferred account 'home' from 'worker'; 'worker' read 5h 40% (line 95%) at an unknown time"
+            ],
+            "the switch line alone at the commit: no failure line before the lookup answers"
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the one-shot's only request: {seen:?}"
+    );
+    assert_eq!(
+        app.config().state.active_profile.as_deref(),
+        Some("home"),
+        "precondition: the one-shot switched"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("worker"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the anchor worker anchors the adopted login its lookup proved"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        vec!["returned to preferred account 'home'"],
+        "a late success prints no failure"
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec![
+            "clauth: returned to preferred account 'home' from 'worker'; 'worker' read 5h 40% (line 95%) at an unknown time"
+        ],
+        "a late success logs no failure"
+    );
+}
+
+/// The 500-stub twin: a startup one-shot whose adopted first login's lookup
+/// failed says so once the anchor worker answers — the switch toast, then
+/// the lookup-failure toast, plus the typed log line — and the profile stays
+/// unanchored.
+#[test]
+fn the_startup_one_shot_whose_adopted_login_lookup_failed_says_so_once_it_answers() {
+    use crate::profile::{AppConfig, AppState, Profile, save_profile};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let worker = Profile::new("worker".to_string(), None, None);
+    save_profile(&worker).expect("save worker");
+    let mut home_profile = Profile::new("home".to_string(), None, None);
+    home_profile.credentials = Some(creds_ra("rt-home", "at-home"));
+    home_profile.preferred = true;
+    save_profile(&home_profile).expect("save home");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    let config = AppConfig {
+        state: AppState {
+            active_profile: Some("worker".into()),
+            profiles: vec!["worker".into(), "home".into()],
+            fallback_chain: vec!["worker".into(), "home".into()],
+            ..AppState::default()
+        },
+        profiles: vec![worker, home_profile],
+    };
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    let mut app = App::new(config);
+    {
+        let mut store = app.usage_store.lock().expect("usage_store poisoned");
+        store.insert(
+            "worker".to_string(),
+            UsageInfo {
+                five_hour: Some(boot_window(40.0)),
+                ..UsageInfo::default()
+            },
+        );
+        store.insert(
+            "home".to_string(),
+            UsageInfo {
+                five_hour: Some(boot_window(10.0)),
+                ..UsageInfo::default()
+            },
+        );
+        let mut status = app.usage_status.lock().expect("usage_status poisoned");
+        status.insert("worker".to_string(), FetchStatus::Fresh);
+        status.insert("home".to_string(), FetchStatus::Fresh);
+    }
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        drive_startup_one_shot(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            vec!["returned to preferred account 'home'"],
+            "the switch toast alone at the commit"
+        );
+        assert_eq!(
+            log.snapshot(),
+            vec![
+                "clauth: returned to preferred account 'home' from 'worker'; 'worker' read 5h 40% (line 95%) at an unknown time"
+            ],
+            "the switch line alone at the commit: no failure line before the lookup answers"
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            vec![
+                "returned to preferred account 'home'",
+                "could not look up worker's account\nclauth tries again at its next usage check",
+            ],
+            "the anchor worker's failure says so once it answers"
+        );
+        assert_eq!(
+            log.snapshot(),
+            vec![
+                "clauth: returned to preferred account 'home' from 'worker'; 'worker' read 5h 40% (line 95%) at an unknown time",
+                "clauth: worker: could not look up its account (profile endpoint returned HTTP 500)",
+            ],
+            "the switch line at the commit, then one failure line for the failed lookup"
+        );
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the one-shot's only request: {seen:?}"
+    );
+    assert_eq!(
+        app.config().state.active_profile.as_deref(),
+        Some("home"),
+        "precondition: the one-shot switched"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("worker"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a failed lookup anchors nothing"
+    );
+}
+
+/// The startup one-shot's Off arm anchors the first login its switch-off
+/// adopts: the dispatch holds the state flock, so the worker spawns only once
+/// that hold returned.
+#[test]
+fn the_startup_one_shot_anchors_the_first_login_its_switch_off_adopts() {
+    use crate::profile::{AppConfig, AppState, Profile, save_profile};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let worker = Profile::new("worker".to_string(), None, None);
+    save_profile(&worker).expect("save worker");
+    let mut spare = Profile::new("spare".to_string(), None, None);
+    spare.credentials = Some(creds_ra("rt-spare", "at-spare"));
+    save_profile(&spare).expect("save spare");
+    // The live slot holds a login the credential-less worker never stored: a
+    // first login the switch-off's snapshot adopts.
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    let config = AppConfig {
+        state: AppState {
+            active_profile: Some("worker".into()),
+            profiles: vec!["worker".into(), "spare".into()],
+            fallback_chain: vec!["worker".into(), "spare".into()],
+            switch_off_when_spent: true,
+            ..AppState::default()
+        },
+        profiles: vec![worker, spare],
+    };
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    let mut app = App::new(config);
+    {
+        let mut store = app.usage_store.lock().expect("usage_store poisoned");
+        for name in ["worker", "spare"] {
+            store.insert(
+                name.to_string(),
+                UsageInfo {
+                    five_hour: Some(boot_window(100.0)),
+                    ..UsageInfo::default()
+                },
+            );
+        }
+        let mut status = app.usage_status.lock().expect("usage_status poisoned");
+        status.insert("worker".to_string(), FetchStatus::Fresh);
+        status.insert("spare".to_string(), FetchStatus::Fresh);
+    }
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        drive_startup_one_shot(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            vec!["all accounts spent\nswitched off to halt usage"],
+            "the switch-off toast alone at the commit"
+        );
+        assert_eq!(
+            log.snapshot(),
+            vec![
+                "clauth: switched off: all accounts spent; 'worker' read 5h 100% (line 95%) at an unknown time"
+            ],
+            "the switch-off line alone at the commit: no failure line before the lookup answers"
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the switch-off's only request: {seen:?}"
+    );
+    assert_eq!(
+        app.config().state.active_profile,
+        None,
+        "precondition: the one-shot switched off"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("worker"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the Off arm anchors the adopted first login its lookup proved"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        vec!["all accounts spent\nswitched off to halt usage"],
+        "a late success prints no failure"
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec![
+            "clauth: switched off: all accounts spent; 'worker' read 5h 100% (line 95%) at an unknown time"
+        ],
+        "a late success logs no failure"
+    );
+}
+
 /// K4: a startup one-shot on a switch-grade kick-rejected active whose usage
 /// reads idle walks away — the kick-rejected bypass the deleted one-shot never
 /// had (it stayed put one cadence).
@@ -48944,7 +49888,11 @@ fn the_startup_confirm_does_not_hold_the_wrap_off_drain() {
 #[test]
 fn the_startup_confirm_lets_a_divergence_prompt_open_on_top() {
     use crate::profile::{AppState, ProfileName, save_app_state, save_profile};
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let mut work = deepseek_account("work", None);
     work.credentials = Some(login_creds("rt-work"));
     save_profile(&work).expect("profile");
@@ -48992,6 +49940,7 @@ fn the_startup_confirm_lets_a_divergence_prompt_open_on_top() {
         matches!(held.modals.last(), Some(Modal::Help)),
         "no prompt raised under a non-Rebind modal",
     );
+    super::join_test_workers();
 }
 
 /// `apply` with every offered row already changed (nothing moved) behaves like
@@ -49079,10 +50028,10 @@ fn rebind_failed_digest_store_toasts_and_leaves_memory_unset() {
     );
 }
 
-/// A failing account write toasts the moved rows BEFORE the ruled
+/// A failing account write toasts the moved rows BEFORE the
 /// `re-bind failed for '<account>'` danger toast naming the account.
 #[test]
-fn rebind_failed_account_write_toasts_the_ruled_copy() {
+fn rebind_failed_account_write_toasts_moved_rows_before_the_danger_toast() {
     use crate::profile::{ProfileName, save_app_state, save_profile};
     let _home = crate::testutil::HomeSandbox::new();
     for p in rebind_fixture() {
@@ -59864,7 +60813,11 @@ fn a_refused_relink_toast_on_short_names_shows_its_whole_cause() {
 #[cfg(unix)]
 #[test]
 fn a_refused_relink_raises_the_banner_whose_key_opens_the_resolver() {
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let mut app = rename_a_to_a2_over_another_login();
     assert!(
         app.config_draft.is_some(),
@@ -59887,6 +60840,7 @@ fn a_refused_relink_raises_the_banner_whose_key_opens_the_resolver() {
         matches!(app.modals.last(), Some(super::Modal::Divergence(_))),
         "`d` opens the resolver the banner names"
     );
+    super::join_test_workers();
 }
 
 /// A notice raised before the rename moves with the account, so neither the
@@ -59894,7 +60848,11 @@ fn a_refused_relink_raises_the_banner_whose_key_opens_the_resolver() {
 #[cfg(unix)]
 #[test]
 fn a_rename_carries_the_banner_already_up_to_the_new_name() {
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let mut app = active_a_over_another_login();
     app.last_divergence_check = None;
     super::poll_credentials_divergence(&mut app);
@@ -59922,6 +60880,7 @@ fn a_rename_carries_the_banner_already_up_to_the_new_name() {
         ),
         "`d` opens the resolver for the new name"
     );
+    super::join_test_workers();
 }
 
 /// A rename of the account that owns the live login moves the name the banner
@@ -65114,7 +66073,11 @@ fn a_save_elsewhere_confirm_lands_nothing_on_a_target_recreated_while_it_was_ope
     use crate::profile::{AppConfig, AppState, DivergenceChoice, Profile, save_profile};
     use crate::testutil::key;
     use ratatui::crossterm::event::KeyCode;
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
 
     let mut work = Profile::new("work".to_string(), None, None);
     work.credentials = Some(login_creds("rt-work"));
@@ -65159,6 +66122,7 @@ fn a_save_elsewhere_confirm_lands_nothing_on_a_target_recreated_while_it_was_ope
         app.toasts.back().map(|t| t.body.as_str()),
         Some("save failed\nprofile 'spare' no longer exists"),
     );
+    super::join_test_workers();
 }
 
 /// Link the live slot onto a file no account's store is, holding the login
@@ -65203,7 +66167,11 @@ fn a_refused_divergence_overwrite_keeps_the_active_account() {
     use crate::profile::{AppConfig, AppState, Profile, save_profile};
     use crate::testutil::key;
     use ratatui::crossterm::event::KeyCode;
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
 
     let mut work = Profile::new("work".to_string(), None, None);
     work.credentials = Some(login_creds("rt-work"));
@@ -65276,6 +66244,7 @@ fn a_refused_divergence_overwrite_keeps_the_active_account() {
         Some("work"),
         "the refusal left the saved marker on the active account"
     );
+    super::join_test_workers();
 }
 
 /// A re-login whose account was recreated, with a login of its own, before
@@ -65330,7 +66299,11 @@ fn a_refused_divergence_capture_keeps_the_active_link() {
     use crate::profile::{AppConfig, AppState, Profile, save_profile};
     use crate::testutil::key;
     use ratatui::crossterm::event::KeyCode;
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
 
     let mut work = Profile::new("work".to_string(), None, None);
     work.credentials = Some(login_creds("rt-work"));
@@ -65398,6 +66371,1949 @@ fn a_refused_divergence_capture_keeps_the_active_link() {
             .as_deref(),
         Some("work"),
         "the refused capture left the marker on the active account"
+    );
+    super::join_test_workers();
+}
+
+/// A capture into a new name anchors the profile to the account the
+/// prompt-open lookup resolved: a worker fills the identity memo while the
+/// name prompt waits, and the commit reads it for the login it installs.
+#[test]
+fn a_capture_into_a_new_name_anchors_the_account_its_prompt_looked_up() {
+    use super::{InputState, Modal, begin_capture, handle_key};
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    use crate::testutil::key;
+    use ratatui::crossterm::event::KeyCode;
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-work"));
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec![ProfileName::from("work")],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-fresh", "at-fresh"));
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+
+    begin_capture(&mut app, None, None);
+    let Some(Modal::CaptureName(form)) = app.modals.last_mut() else {
+        panic!("the capture asks for a name");
+    };
+    form.input = InputState::new("fresh");
+    // The prompt-open lookup lands before the commit, as a user's typing
+    // gives it time to.
+    super::join_test_workers();
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        handle_key(&mut app, key(KeyCode::Enter));
+    }
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("fresh"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the new profile is anchored to the account the prompt looked up"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a proven capture says nothing"
+    );
+    assert_eq!(log.snapshot(), Vec::<String>::new(), "no log line");
+}
+
+/// A capture committed before its prompt-open lookup answered stays silent
+/// at the commit — a lookup still running counts as a memo miss — and the
+/// anchor worker the commit spawns anchors the created profile once its own
+/// lookup answers: nothing prints for a lookup that only ran late.
+#[test]
+fn a_capture_committed_before_its_lookup_answers_anchors_once_the_lookup_answers() {
+    use super::{InputState, Modal, begin_capture, handle_key};
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    use crate::testutil::key;
+    use ratatui::crossterm::event::KeyCode;
+    let home = crate::testutil::HomeSandbox::new();
+    // The stub answers 500 ms in: the commit runs on the UI thread before the
+    // worker's request completes, so the miss is the race, not the network.
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-work"));
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec![ProfileName::from("work")],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-fresh", "at-fresh"));
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+
+    begin_capture(&mut app, None, None);
+    let Some(Modal::CaptureName(form)) = app.modals.last_mut() else {
+        panic!("the capture asks for a name");
+    };
+    form.input = InputState::new("fresh");
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        handle_key(&mut app, key(KeyCode::Enter));
+    }
+
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "the commit says nothing while the lookup is still running"
+    );
+    assert_eq!(
+        log.snapshot(),
+        Vec::<String>::new(),
+        "no log line at the commit"
+    );
+
+    super::join_test_workers();
+    super::drain_install_anchor(&mut app);
+    assert_eq!(
+        crate::usage::memoized_account("at-fresh"),
+        Some(crate::profile::AccountId::from("uuid-live")),
+        "the lookup's success fills the memo"
+    );
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count()
+            >= 1,
+        "a lookup for the stored login ran: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("fresh"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the anchor worker anchors the install its lookup proved"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a late success prints no failure"
+    );
+    assert_eq!(log.snapshot(), Vec::<String>::new(), "no log line either");
+}
+
+/// The 500-stub twin: a capture whose prompt-open lookup failed stays silent
+/// at the commit — nothing warms, nothing prints — and the anchor worker's
+/// own lookup fails too, so once it answers the lookup-failure toast and the typed
+/// log line fire, and the profile stays unanchored.
+#[test]
+fn a_capture_whose_lookup_failed_says_so_once_the_lookup_answers() {
+    use super::{InputState, Modal, begin_capture, handle_key};
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    use crate::testutil::key;
+    use ratatui::crossterm::event::KeyCode;
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-work"));
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec![ProfileName::from("work")],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-fresh", "at-fresh"));
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+
+    begin_capture(&mut app, None, None);
+    let Some(Modal::CaptureName(form)) = app.modals.last_mut() else {
+        panic!("the capture asks for a name");
+    };
+    form.input = InputState::new("fresh");
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        handle_key(&mut app, key(KeyCode::Enter));
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            Vec::<String>::new(),
+            "the commit says nothing about a lookup it never ran"
+        );
+        assert_eq!(
+            log.snapshot(),
+            Vec::<String>::new(),
+            "no log line at the commit"
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            vec!["could not look up fresh's account\nclauth tries again at its next usage check"],
+            "the anchor worker's failure says so once it answers"
+        );
+        assert_eq!(
+            log.snapshot(),
+            vec![
+                "clauth: fresh: could not look up its account (profile endpoint returned HTTP 500)"
+            ],
+            "one log line for the failed lookup"
+        );
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count()
+            >= 1,
+        "a lookup for the stored login ran and failed: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("fresh"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a failed lookup anchors nothing"
+    );
+}
+
+/// A store whose token moved between the anchor worker's read and its flock
+/// hold anchors nothing: the lookup succeeded for the installed login, but
+/// the login is no longer the stored one, so the anchor write is refused —
+/// an install is never anchored to a displaced account.
+#[test]
+fn a_capture_whose_store_moved_after_the_lookup_anchors_nothing() {
+    use super::{InputState, Modal, begin_capture, handle_key};
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    use crate::testutil::key;
+    use ratatui::crossterm::event::KeyCode;
+    let home = crate::testutil::HomeSandbox::new();
+    // The prompt-open warmer's request blocks until the commit has run, so the
+    // commit reads a cold memo and spawns the anchor worker. The worker's seam
+    // then swaps the store for a different login after its own read and before
+    // its lookup: the hold reads a store that no longer holds the token the
+    // lookup sent, with no sleep deciding which side of the race runs first.
+    let (warm_seen_tx, warm_seen_rx) = std::sync::mpsc::channel();
+    let (warm_go_tx, warm_go_rx) = std::sync::mpsc::channel::<()>();
+    let (base, server) = crate::testutil::serve_endpoints(2, move |_, i| {
+        if i == 0 {
+            warm_seen_tx.send(()).expect("signal the warm request");
+            warm_go_rx.recv().expect("wait for the commit");
+        }
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-work"));
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec![ProfileName::from("work")],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-fresh", "at-fresh"));
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+    let _seam = crate::testutil::install_anchor_seam::plant(|| {
+        let mut cfg = crate::profile::load_config().expect("load config");
+        crate::actions::overwrite_captured_profile(
+            &mut cfg,
+            &crate::profile::ProfileName::from("fresh"),
+            &crate::testutil::profile_id("fresh"),
+            crate::actions::CaptureSnapshot {
+                credentials: Some(login_creds("rt-displaced")),
+                base_url: None,
+                api_key: None,
+                anchor: crate::actions::AnchorAction::Unproven,
+                plan: None,
+            },
+        )
+        .expect("install the displaced login");
+    });
+
+    begin_capture(&mut app, None, None);
+    let Some(Modal::CaptureName(form)) = app.modals.last_mut() else {
+        panic!("the capture asks for a name");
+    };
+    form.input = InputState::new("fresh");
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        warm_seen_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the prompt-open lookup reached the stub");
+        handle_key(&mut app, key(KeyCode::Enter));
+        warm_go_tx.send(()).expect("release the warm request");
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+    }
+    // Read the memo BEFORE the endpoint sandbox drops: its drop clears the
+    // test identity memo.
+    assert_eq!(
+        crate::usage::memoized_account("at-fresh"),
+        Some(crate::profile::AccountId::from("uuid-live")),
+        "the lookup itself succeeded"
+    );
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count()
+            >= 1,
+        "the lookup ran and succeeded: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("fresh"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the store moved: the proven uuid must not anchor the displaced login"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a refused anchor write says nothing"
+    );
+    assert_eq!(log.snapshot(), Vec::<String>::new(), "no log line either");
+}
+
+/// The capture prompt's memo warmer runs only for an `Unproven` snapshot: one
+/// carrying a carried failure already names the lookup's answer, so the prompt
+/// spends no second failing request.
+#[test]
+fn the_capture_name_prompt_warms_no_snapshot_that_carries_its_lookup_answer() {
+    use crate::profile::{AppConfig, AppState};
+    let home = crate::testutil::HomeSandbox::new();
+    let (listener, base) = crate::testutil::deaf_listener();
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let mut app = App::new(AppConfig {
+        state: AppState::default(),
+        profiles: vec![],
+    });
+    let snapshot = crate::actions::CaptureSnapshot {
+        credentials: Some(login_creds("rt-failed")),
+        base_url: None,
+        api_key: None,
+        anchor: crate::actions::AnchorAction::LookupFailed(
+            crate::usage::AccountLookupFailed::untyped(),
+        ),
+        plan: None,
+    };
+
+    super::open_capture_name(&mut app, snapshot, None);
+    super::join_test_workers();
+
+    crate::testutil::assert_nothing_sent(&listener);
+}
+
+/// A capture committed over an existing name before its prompt-open lookup
+/// answered stays silent at the commit — the still-running lookup counts as
+/// a memo miss — and the anchor worker the commit spawns anchors the
+/// overwritten profile once its own lookup answers.
+#[test]
+fn a_capture_overwrite_committed_before_its_lookup_answers_anchors_once_the_lookup_answers() {
+    use super::{InputState, Modal, begin_capture, handle_key, run_confirm_action};
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    use crate::testutil::key;
+    use ratatui::crossterm::event::KeyCode;
+    let home = crate::testutil::HomeSandbox::new();
+    // The stub answers 500 ms in: the commit runs before the prompt-open
+    // worker completes, so the miss is the race, not the network.
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-work"));
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec![ProfileName::from("work")],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-fresh", "at-fresh"));
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+
+    begin_capture(&mut app, None, None);
+    let Some(Modal::CaptureName(form)) = app.modals.last_mut() else {
+        panic!("the capture asks for a name");
+    };
+    // An existing name: the commit routes through the overwrite confirm.
+    form.input = InputState::new("work");
+    handle_key(&mut app, key(KeyCode::Enter));
+    let Some(Modal::Confirm(confirm)) = app.modals.pop() else {
+        panic!("the collision asks before the overwrite");
+    };
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        // No join: the commit outruns the prompt-open lookup.
+        run_confirm_action(&mut app, confirm.on_confirm);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            Vec::<String>::new(),
+            "the commit says nothing while the lookup is still running"
+        );
+        assert_eq!(
+            log.snapshot(),
+            Vec::<String>::new(),
+            "no log line at the commit"
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count()
+            >= 1,
+        "a lookup for the stored login ran: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the anchor worker anchors the overwritten login its lookup proved"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a late success prints no failure"
+    );
+    assert_eq!(log.snapshot(), Vec::<String>::new(), "no log line either");
+}
+
+/// A divergence adoption into another profile anchors the target to the
+/// account the confirm-open lookup resolved: a worker fills the identity memo
+/// while the confirm waits, and the commit reads it for the login it
+/// installs. The divergence-picker state is pushed DIRECTLY, never through
+/// `open_divergence_modal` — that helper's own `spawn_live_login_lookup`
+/// fills the memo for the same token, so a test driving it stays green with
+/// the confirm-open spawn deleted (measured: the empty-body plant).
+#[test]
+fn a_divergence_adoption_anchors_the_account_its_confirm_looked_up() {
+    use super::{DivergenceForm, Modal, handle_key, run_confirm_action};
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    use crate::testutil::key;
+    use ratatui::crossterm::event::KeyCode;
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-work"));
+    crate::profile::save_profile(&work).expect("save work");
+    let mut spare = Profile::new("spare".to_string(), None, None);
+    spare.credentials = Some(login_creds("rt-fresh"));
+    crate::profile::save_profile(&spare).expect("save spare");
+    crate::testutil::register_names(&["work", "spare"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec![ProfileName::from("work"), ProfileName::from("spare")],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-fresh", "at-fresh"));
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work, spare],
+    });
+
+    // The live login is spare's own, so the picker's first action is "switch
+    // to it": the confirm that opens is the adoption's.
+    app.open_modal(Modal::Divergence(DivergenceForm {
+        active: "work".to_string(),
+        sibling: Some(ProfileName::from("spare")),
+        long_lived: false,
+        seen: super::live_creds_fingerprint(),
+        cursor: 0,
+        scroll: std::cell::Cell::new(0),
+        viewport: std::cell::Cell::new(0),
+        starts: std::cell::RefCell::new(Vec::new()),
+        block_ends: std::cell::RefCell::new(Vec::new()),
+        total: std::cell::Cell::new(0),
+    }));
+    handle_key(&mut app, key(KeyCode::Enter));
+    let Some(Modal::Confirm(confirm)) = app.modals.pop() else {
+        panic!("the adopt asks before the overwrite");
+    };
+    // The confirm-open lookup lands before the commit, as the confirm waits.
+    super::join_test_workers();
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        run_confirm_action(&mut app, confirm.on_confirm);
+    }
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("spare"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the adopted target is anchored to the account the confirm looked up"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a proven adoption says nothing"
+    );
+    assert_eq!(log.snapshot(), Vec::<String>::new(), "no log line");
+}
+
+/// A divergence adoption committed before its confirm-open lookup answered
+/// stays silent at the commit — the still-running lookup counts as a memo
+/// miss — and the anchor worker the commit spawns anchors the adopted target
+/// once its own lookup answers.
+#[test]
+fn a_divergence_adoption_committed_before_its_lookup_answers_anchors_once_the_lookup_answers() {
+    use super::{DivergenceForm, Modal, handle_key, run_confirm_action};
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    use crate::testutil::key;
+    use ratatui::crossterm::event::KeyCode;
+    let home = crate::testutil::HomeSandbox::new();
+    // The stub answers 500 ms in: the commit runs before the confirm-open
+    // worker completes, so the miss is the race, not the network.
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-work"));
+    crate::profile::save_profile(&work).expect("save work");
+    let mut spare = Profile::new("spare".to_string(), None, None);
+    spare.credentials = Some(login_creds("rt-fresh"));
+    crate::profile::save_profile(&spare).expect("save spare");
+    crate::testutil::register_names(&["work", "spare"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec![ProfileName::from("work"), ProfileName::from("spare")],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-fresh", "at-fresh"));
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work, spare],
+    });
+
+    // The live login is spare's own, so the picker's first action is "switch
+    // to it": the confirm that opens is the adoption's.
+    app.open_modal(Modal::Divergence(DivergenceForm {
+        active: "work".to_string(),
+        sibling: Some(ProfileName::from("spare")),
+        long_lived: false,
+        seen: super::live_creds_fingerprint(),
+        cursor: 0,
+        scroll: std::cell::Cell::new(0),
+        viewport: std::cell::Cell::new(0),
+        starts: std::cell::RefCell::new(Vec::new()),
+        block_ends: std::cell::RefCell::new(Vec::new()),
+        total: std::cell::Cell::new(0),
+    }));
+    handle_key(&mut app, key(KeyCode::Enter));
+    let Some(Modal::Confirm(confirm)) = app.modals.pop() else {
+        panic!("the adopt asks before the overwrite");
+    };
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        // No join: the commit outruns the confirm-open lookup.
+        run_confirm_action(&mut app, confirm.on_confirm);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            Vec::<String>::new(),
+            "the commit says nothing while the lookup is still running"
+        );
+        assert_eq!(
+            log.snapshot(),
+            Vec::<String>::new(),
+            "no log line at the commit"
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count()
+            >= 1,
+        "a lookup for the stored login ran: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("spare"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the anchor worker anchors the adopted target its lookup proved"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a late success prints no failure"
+    );
+    assert_eq!(log.snapshot(), Vec::<String>::new(), "no log line either");
+}
+
+/// A divergence overwrite into the active profile anchors it to the account
+/// the modal-open lookup resolved: a worker fills the identity memo while the
+/// prompt waits, and the commit's sink reads it for the live login it
+/// installs.
+#[test]
+fn a_divergence_overwrite_anchors_the_account_its_modal_looked_up() {
+    use super::handle_key;
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    use crate::testutil::key;
+    use ratatui::crossterm::event::KeyCode;
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-work"));
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec![ProfileName::from("work")],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-fresh", "at-fresh"));
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+
+    super::open_divergence_modal(&mut app, "work");
+    // The modal-open lookup lands before the answer, as the prompt waits.
+    super::join_test_workers();
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        handle_key(&mut app, key(KeyCode::Enter));
+    }
+
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the overwritten profile is anchored to the account the modal looked up"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a proven overwrite says nothing"
+    );
+    assert_eq!(log.snapshot(), Vec::<String>::new(), "no log line");
+}
+
+/// A configured `default_divergence = Overwrite` commits with no modal and
+/// therefore no modal-open worker: the commit's sink reads a cold memo and
+/// stays silent, and the anchor worker the commit spawns anchors the
+/// overwritten login once its own lookup answers.
+#[test]
+fn a_default_overwrite_anchors_through_its_own_lookup() {
+    use crate::profile::{AppConfig, AppState, DivergenceChoice, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-work"));
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec![ProfileName::from("work")],
+        default_divergence: Some(DivergenceChoice::Overwrite),
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-fresh", "at-fresh"));
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        force_poll(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            Vec::<String>::new(),
+            "the commit says nothing: no lookup has answered"
+        );
+        assert_eq!(
+            log.snapshot(),
+            Vec::<String>::new(),
+            "no log line at the commit"
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the route's only request: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the anchor worker anchors the overwritten login its lookup proved"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a late success prints no failure"
+    );
+    assert_eq!(log.snapshot(), Vec::<String>::new(), "no log line either");
+}
+
+/// The 500-stub twin: a default-Overwrite commit whose anchor worker's
+/// lookup failed says so once it answers — the lookup-failure toast, the typed log
+/// line — and the profile stays unanchored.
+#[test]
+fn a_default_overwrite_whose_lookup_fails_says_so_once_it_answers() {
+    use crate::profile::{AppConfig, AppState, DivergenceChoice, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-work"));
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec![ProfileName::from("work")],
+        default_divergence: Some(DivergenceChoice::Overwrite),
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-fresh", "at-fresh"));
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        force_poll(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            Vec::<String>::new(),
+            "the commit says nothing about a lookup it never ran"
+        );
+        assert_eq!(
+            log.snapshot(),
+            Vec::<String>::new(),
+            "no log line at the commit"
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            vec!["could not look up work's account\nclauth tries again at its next usage check"],
+            "the anchor worker's failure says so once it answers"
+        );
+        assert_eq!(
+            log.snapshot(),
+            vec![
+                "clauth: work: could not look up its account (profile endpoint returned HTTP 500)"
+            ],
+            "one log line for the failed lookup"
+        );
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the route's only request: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a failed lookup anchors nothing"
+    );
+}
+
+/// A first-login adoption stays silent at the commit — the poll adopts in the
+/// tick that detects the login, before any lookup can answer, so no warmer is
+/// spawned beside it (one would always lose and double the `/profile` cost) —
+/// and the anchor worker the commit spawns anchors the adopted login once its
+/// lookup answers, in that one request.
+#[test]
+fn a_first_login_adoption_whose_lookup_has_not_answered_anchors_once_the_lookup_answers() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let work = Profile::new("work".to_string(), None, None);
+    crate::profile::save_app_state(&AppState {
+        profiles: vec![ProfileName::from("work")],
+        active_profile: Some(ProfileName::from("work")),
+        ..AppState::default()
+    })
+    .expect("persist app state");
+    crate::profile::save_profile(&work).expect("save the profile");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    crate::usage::reset_identity_memo();
+    let mut app = App::new(AppConfig {
+        state: AppState {
+            active_profile: Some(ProfileName::from("work")),
+            profiles: vec![ProfileName::from("work")],
+            ..AppState::default()
+        },
+        profiles: vec![work],
+    });
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        force_poll(&mut app);
+    }
+
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "the commit says nothing while the lookup is still running"
+    );
+    assert_eq!(
+        log.snapshot(),
+        Vec::<String>::new(),
+        "no log line at the commit"
+    );
+
+    super::join_test_workers();
+    super::drain_install_anchor(&mut app);
+    assert_eq!(
+        crate::usage::memoized_account("at-live"),
+        Some(crate::profile::AccountId::from("uuid-live")),
+        "the lookup's success fills the memo"
+    );
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup alone: no warmer runs beside the poll's adopt: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile::load_profile(&ProfileName::from("work"))
+            .expect("profile")
+            .refresh_token()
+            .map(str::to_string),
+        Some("rt-live".to_string()),
+        "precondition: the poll adopted the first login"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the anchor worker anchors the adopted login its lookup proved"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a late success prints no failure"
+    );
+    assert_eq!(log.snapshot(), Vec::<String>::new(), "no log line either");
+}
+
+/// The 500-stub twin: a first-login adoption whose lookup failed stays silent
+/// at the commit — no warmer runs beside the poll's adopt, nothing prints —
+/// and the anchor worker's own lookup fails too, so once it answers the
+/// lookup-failure toast and the typed log line fire, and the profile stays
+/// unanchored.
+#[test]
+fn a_first_login_adoption_whose_lookup_failed_says_so_once_the_lookup_answers() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let work = Profile::new("work".to_string(), None, None);
+    crate::profile::save_app_state(&AppState {
+        profiles: vec![ProfileName::from("work")],
+        active_profile: Some(ProfileName::from("work")),
+        ..AppState::default()
+    })
+    .expect("persist app state");
+    crate::profile::save_profile(&work).expect("save the profile");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    crate::usage::reset_identity_memo();
+    let mut app = App::new(AppConfig {
+        state: AppState {
+            active_profile: Some(ProfileName::from("work")),
+            profiles: vec![ProfileName::from("work")],
+            ..AppState::default()
+        },
+        profiles: vec![work],
+    });
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        force_poll(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            Vec::<String>::new(),
+            "the commit says nothing about a lookup it never ran"
+        );
+        assert_eq!(
+            log.snapshot(),
+            Vec::<String>::new(),
+            "no log line at the commit"
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            vec!["could not look up work's account\nclauth tries again at its next usage check"],
+            "the anchor worker's failure says so once it answers"
+        );
+        assert_eq!(
+            log.snapshot(),
+            vec![
+                "clauth: work: could not look up its account (profile endpoint returned HTTP 500)"
+            ],
+            "one log line for the failed lookup"
+        );
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup alone: no warmer runs beside the poll's adopt: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile::load_profile(&ProfileName::from("work"))
+            .expect("profile")
+            .refresh_token()
+            .map(str::to_string),
+        Some("rt-live".to_string()),
+        "precondition: the poll adopted the first login"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a failed lookup anchors nothing"
+    );
+}
+
+// ── the anchor worker on the switch doors ───────────────────────────────────
+
+/// A TUI switch away from a profile whose live slot holds a first login
+/// adopts that login in the outgoing profile's snapshot: the commit says
+/// nothing (no lookup ran on the UI thread), and the anchor worker anchors
+/// the adopted login once its own lookup answers.
+#[test]
+fn a_tui_switch_anchors_the_first_login_it_adopts_once_the_lookup_answers() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let alpha = Profile::new("alpha".to_string(), None, None);
+    crate::profile::save_profile(&alpha).expect("save alpha");
+    let mut beta = Profile::new("beta".to_string(), None, None);
+    beta.credentials = Some(login_creds("rt-beta"));
+    crate::profile::save_profile(&beta).expect("save beta");
+    crate::testutil::register_names(&["alpha", "beta"]);
+    let state = AppState {
+        active_profile: Some("alpha".into()),
+        profiles: vec![ProfileName::from("alpha"), ProfileName::from("beta")],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    // The live slot holds a login the credential-less alpha never stored: a
+    // first login the switch's snapshot adopts.
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![alpha, beta],
+    });
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        super::finalize_switch(
+            &mut app,
+            &ProfileName::from("beta"),
+            super::BareItemGrant::default(),
+            true,
+            false,
+        );
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            Vec::<String>::new(),
+            "the commit says nothing: no lookup has answered"
+        );
+        assert_eq!(
+            log.snapshot(),
+            Vec::<String>::new(),
+            "no log line at the commit"
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the switch's only request: {seen:?}"
+    );
+    assert_eq!(
+        app.config().state.active_profile.as_deref(),
+        Some("beta"),
+        "precondition: the switch executed"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("alpha"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the anchor worker anchors the adopted login its lookup proved"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a late success prints no failure"
+    );
+    assert_eq!(log.snapshot(), Vec::<String>::new(), "no log line either");
+}
+
+/// The 500-stub twin: a switch whose adopted first login's lookup failed
+/// says so once the anchor worker answers — the lookup-failure toast, the typed log
+/// line — and the adopted profile stays unanchored.
+#[test]
+fn a_tui_switch_whose_adopted_login_lookup_failed_says_so_once_it_answers() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let alpha = Profile::new("alpha".to_string(), None, None);
+    crate::profile::save_profile(&alpha).expect("save alpha");
+    let mut beta = Profile::new("beta".to_string(), None, None);
+    beta.credentials = Some(login_creds("rt-beta"));
+    crate::profile::save_profile(&beta).expect("save beta");
+    crate::testutil::register_names(&["alpha", "beta"]);
+    let state = AppState {
+        active_profile: Some("alpha".into()),
+        profiles: vec![ProfileName::from("alpha"), ProfileName::from("beta")],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![alpha, beta],
+    });
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        super::finalize_switch(
+            &mut app,
+            &ProfileName::from("beta"),
+            super::BareItemGrant::default(),
+            true,
+            false,
+        );
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            Vec::<String>::new(),
+            "the commit says nothing about a lookup it never ran"
+        );
+        assert_eq!(
+            log.snapshot(),
+            Vec::<String>::new(),
+            "no log line at the commit"
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            vec!["could not look up alpha's account\nclauth tries again at its next usage check"],
+            "the anchor worker's failure says so once it answers"
+        );
+        assert_eq!(
+            log.snapshot(),
+            vec![
+                "clauth: alpha: could not look up its account (profile endpoint returned HTTP 500)"
+            ],
+            "one log line for the failed lookup"
+        );
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the switch's only request: {seen:?}"
+    );
+    assert_eq!(
+        app.config().state.active_profile.as_deref(),
+        Some("beta"),
+        "precondition: the switch executed"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("alpha"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a failed lookup anchors nothing"
+    );
+}
+
+/// A switch whose sink adopted the outgoing's first login but whose later
+/// step (the whole-state save) errored still anchors the adopted login: the
+/// store holds it unproven, and the Err arm spawns the anchor worker like the
+/// Ok arm does.
+#[test]
+fn a_failed_switch_after_the_adopt_still_anchors_the_adopted_login() {
+    use crate::profile::{AppConfig, AppState, FailAppStateSave, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let alpha = Profile::new("alpha".to_string(), None, None);
+    crate::profile::save_profile(&alpha).expect("save alpha");
+    let mut beta = Profile::new("beta".to_string(), None, None);
+    beta.credentials = Some(login_creds("rt-beta"));
+    crate::profile::save_profile(&beta).expect("save beta");
+    crate::testutil::register_names(&["alpha", "beta"]);
+    let state = AppState {
+        active_profile: Some("alpha".into()),
+        profiles: vec![ProfileName::from("alpha"), ProfileName::from("beta")],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    // The live slot holds a login the credential-less alpha never stored: a
+    // first login the switch's snapshot adopts.
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    crate::usage::reset_identity_memo();
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![alpha, beta],
+    });
+
+    let _fail = FailAppStateSave::new(&home);
+    super::finalize_switch(
+        &mut app,
+        &ProfileName::from("beta"),
+        super::BareItemGrant::default(),
+        true,
+        false,
+    );
+
+    assert!(
+        app.toasts.back().is_some_and(
+            |t| t.kind == super::ToastKind::Danger && t.body.starts_with("switch failed\n")
+        ),
+        "the operator sees the switch failure"
+    );
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the only request: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("alpha"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the Err arm's anchor worker anchors the login the failed switch's sink adopted"
+    );
+}
+
+/// The switch-off twin: a sign-out whose sink adopted the outgoing's first
+/// login but whose later step errored still anchors the adopted login.
+#[test]
+fn a_failed_switch_off_after_the_adopt_still_anchors_the_adopted_login() {
+    use crate::profile::{AppConfig, AppState, FailAppStateSave, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let work = Profile::new("work".to_string(), None, None);
+    crate::profile::save_app_state(&AppState {
+        profiles: vec![ProfileName::from("work")],
+        active_profile: Some(ProfileName::from("work")),
+        ..AppState::default()
+    })
+    .expect("persist app state");
+    crate::profile::save_profile(&work).expect("save the profile");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    crate::usage::reset_identity_memo();
+    let mut app = App::new(AppConfig {
+        state: AppState {
+            active_profile: Some(ProfileName::from("work")),
+            profiles: vec![ProfileName::from("work")],
+            ..AppState::default()
+        },
+        profiles: vec![work],
+    });
+
+    let _fail = FailAppStateSave::new(&home);
+    super::perform_switch_off(&mut app);
+
+    assert!(
+        app.toasts.back().is_some_and(
+            |t| t.kind == super::ToastKind::Danger && t.body.starts_with("switch-off failed\n")
+        ),
+        "the operator sees the switch-off failure"
+    );
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the only request: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the Err arm's anchor worker anchors the login the failed sign-out's sink adopted"
+    );
+}
+
+/// A failed switch whose sink installed nothing shows no lookup failure: the
+/// outgoing profile already holding an unanchored login is not the switch's
+/// doing, so the anchor worker is not owed for it — the Err arm asks what
+/// THIS switch's sink installed, never whether the outgoing happens to be
+/// unanchored.
+#[test]
+fn a_failed_switch_that_installed_nothing_shows_no_lookup_toast() {
+    use crate::profile::{AppConfig, AppState, FailAppStateSave, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let mut alpha = Profile::new("alpha".to_string(), None, None);
+    alpha.credentials = Some(login_creds("rt-alpha"));
+    crate::profile::save_profile(&alpha).expect("save alpha");
+    // beta's store holds the live login's chain, so the sink's capture
+    // skips: this switch installs nothing into the outgoing.
+    let mut beta = Profile::new("beta".to_string(), None, None);
+    beta.credentials = Some(creds_ra("rt-live", "at-beta"));
+    crate::profile::save_profile(&beta).expect("save beta");
+    crate::testutil::register_names(&["alpha", "beta"]);
+    let state = AppState {
+        active_profile: Some("alpha".into()),
+        profiles: vec![ProfileName::from("alpha"), ProfileName::from("beta")],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    crate::usage::reset_identity_memo();
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![alpha, beta],
+    });
+
+    let _fail = FailAppStateSave::new(&home);
+    super::finalize_switch(
+        &mut app,
+        &ProfileName::from("beta"),
+        super::BareItemGrant::default(),
+        true,
+        false,
+    );
+
+    assert!(
+        app.toasts.back().is_some_and(
+            |t| t.kind == super::ToastKind::Danger && t.body.starts_with("switch failed\n")
+        ),
+        "the operator sees the switch failure"
+    );
+    super::join_test_workers();
+    super::drain_install_anchor(&mut app);
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "a switch that installed nothing spawns no lookup: {seen:?}"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "no lookup-failure toast for a login the switch never touched"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("alpha"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the outgoing's pre-existing unanchored state stays as it was"
+    );
+}
+
+/// The switch-off twin: a failed sign-off whose sink installed nothing shows
+/// no lookup failure either.
+#[test]
+fn a_failed_switch_off_that_installed_nothing_shows_no_lookup_toast() {
+    use crate::profile::{AppConfig, AppState, FailAppStateSave, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-work"));
+    crate::profile::save_profile(&work).expect("save work");
+    // beta's store holds the live login's chain: the sign-off's snapshot
+    // skips, so this switch-off installs nothing.
+    let mut beta = Profile::new("beta".to_string(), None, None);
+    beta.credentials = Some(creds_ra("rt-live", "at-beta"));
+    crate::profile::save_profile(&beta).expect("save beta");
+    crate::testutil::register_names(&["work", "beta"]);
+    let state = AppState {
+        active_profile: Some(ProfileName::from("work")),
+        profiles: vec![ProfileName::from("work"), ProfileName::from("beta")],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    crate::usage::reset_identity_memo();
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work, beta],
+    });
+
+    let _fail = FailAppStateSave::new(&home);
+    super::perform_switch_off(&mut app);
+
+    assert!(
+        app.toasts.back().is_some_and(
+            |t| t.kind == super::ToastKind::Danger && t.body.starts_with("switch-off failed\n")
+        ),
+        "the operator sees the switch-off failure"
+    );
+    super::join_test_workers();
+    super::drain_install_anchor(&mut app);
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "a switch-off that installed nothing spawns no lookup: {seen:?}"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "no lookup-failure toast for a login the sign-off never touched"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the departed's pre-existing unanchored state stays as it was"
+    );
+}
+
+/// A held adopt refused before its overwrite wrote anything shows no lookup
+/// failure: the refusal (the target disabled between the pre-check and the
+/// hold) wrote nothing, so the anchor worker is not owed — the Err arm asks
+/// whether THIS save's overwrite landed its store write.
+#[test]
+fn a_refused_adopt_that_wrote_nothing_shows_no_lookup_toast() {
+    use crate::profile::ProfileName;
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(1, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let (mut app, snapshot) = app_with_a_relogged();
+    crate::usage::reset_identity_memo();
+    let x_id = crate::testutil::profile_id("x");
+
+    // A peer disables the target while the confirm stands open: the hold's
+    // re-check refuses before the overwrite writes anything.
+    super::before_the_next_adopt_hold(move || {
+        let mut x = crate::profile::read_profile(&ProfileName::from("x")).expect("read x");
+        x.disabled = true;
+        crate::profile::save_profile(&x).expect("disable x");
+    });
+
+    super::run_confirm_action(
+        &mut app,
+        super::ConfirmAction::AdoptDivergence(
+            Box::new(snapshot),
+            "x".to_string(),
+            x_id,
+            "a".to_string(),
+        ),
+    );
+
+    assert!(
+        app.toasts.back().is_some_and(
+            |t| t.kind == super::ToastKind::Danger && t.body.starts_with("save failed\n")
+        ),
+        "the operator sees the refusal as the save failure"
+    );
+    super::join_test_workers();
+    super::drain_install_anchor(&mut app);
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        0,
+        "an overwrite that wrote nothing spawns no lookup: {seen:?}"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "no lookup-failure toast for a login the save never installed"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("x"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the target's pre-existing unanchored state stays as it was"
+    );
+}
+
+/// A re-login into a DISABLED account whose login probe failed names the
+/// enable on the toast's second line: the commit-carried copy's disabled
+/// clause, pinned by equality.
+#[test]
+fn a_committed_relogin_into_a_disabled_account_names_the_enable() {
+    use super::apply_login;
+    use crate::profile::{AppConfig, AppState, DivergenceChoice, Profile};
+    let _home = crate::testutil::HomeSandbox::new();
+
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("old"));
+    work.disabled = true;
+    // Saved disabled: the toast reads the account as disk holds it.
+    crate::profile::save_profile(&work).expect("save work disabled");
+    let mut app = App::new(AppConfig {
+        state: AppState {
+            profiles: vec!["work".into()],
+            default_divergence: Some(DivergenceChoice::Overwrite),
+            ..AppState::default()
+        },
+        profiles: vec![work],
+    });
+    crate::testutil::register_names(&["work"]);
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        apply_login(
+            &mut app,
+            login_session("work", false, 1),
+            login_outcome("new", None),
+        );
+    }
+
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        vec!["could not look up work's account\nclauth tries again once you enable it"]
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: work: could not look up its account (the lookup failed)"]
+    );
+}
+
+/// The anchor worker's state-flock failure is logged, never swallowed: the
+/// install stays unanchored (the next usage check's ride-along retries), the
+/// operator's log says why, and no toast fires — the lookup succeeded, so
+/// nothing failed about the account. The seam parks the worker until the test
+/// holds the flock, so the worker's flock wait is what it proves rather than
+/// a race with the holder's arming.
+#[test]
+fn the_anchor_workers_state_flock_failure_is_logged() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let work = Profile::new("work".to_string(), None, None);
+    crate::profile::save_app_state(&AppState {
+        profiles: vec![ProfileName::from("work")],
+        active_profile: Some(ProfileName::from("work")),
+        ..AppState::default()
+    })
+    .expect("persist app state");
+    crate::profile::save_profile(&work).expect("save the profile");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    crate::usage::reset_identity_memo();
+    let mut app = App::new(AppConfig {
+        state: AppState {
+            active_profile: Some(ProfileName::from("work")),
+            profiles: vec![ProfileName::from("work")],
+            ..AppState::default()
+        },
+        profiles: vec![work],
+    });
+
+    let (parked_tx, parked_rx) = std::sync::mpsc::channel();
+    let _seam = crate::testutil::install_anchor_seam::plant(move || {
+        let _ = parked_rx.recv();
+    });
+
+    let log = crate::logline::LogLines::new();
+    let _log = log.capture_here();
+    force_poll(&mut app);
+    // The worker parked at the seam before its lookup: hold the state flock
+    // out from under it, then let it run into the bound.
+    crate::lock::set_state_lock_timeout_override(Some(std::time::Duration::from_secs(1)));
+    let dir = crate::profile::clauth_dir().expect("clauth dir");
+    let holder = crate::profile::open_state_file(&dir.join(crate::lock::LOCK_FILENAME))
+        .expect("open holder handle");
+    holder.lock().expect("hold the flock");
+    let _ = parked_tx.send(());
+    super::join_test_workers();
+    crate::lock::set_state_lock_timeout_override(None);
+
+    let flock_lines: Vec<String> = log
+        .snapshot()
+        .into_iter()
+        .filter(|l| l.contains("identity anchor reconcile failed"))
+        .collect();
+    assert_eq!(
+        flock_lines,
+        vec![
+            "clauth: work: identity anchor reconcile failed: timed out after 1s acquiring the \
+             state lock; another clauth process holds ~/.clauth/.lock"
+        ],
+        "the flock failure is logged"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a failed flock anchors nothing"
+    );
+    super::drain_install_anchor(&mut app);
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a succeeded lookup says nothing even though its anchor failed"
+    );
+}
+
+/// The anchor worker's Err path says nothing once the store no longer holds
+/// the token it looked up: a rotation or re-login between the read and the
+/// failure makes the failure a fact about a login the profile no longer
+/// holds, so no log line and no toast fire for it.
+#[test]
+fn the_anchor_worker_says_nothing_once_its_subject_moved() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let work = Profile::new("work".to_string(), None, None);
+    crate::profile::save_app_state(&AppState {
+        profiles: vec![ProfileName::from("work")],
+        active_profile: Some(ProfileName::from("work")),
+        ..AppState::default()
+    })
+    .expect("persist app state");
+    crate::profile::save_profile(&work).expect("save the profile");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    crate::usage::reset_identity_memo();
+    let mut app = App::new(AppConfig {
+        state: AppState {
+            active_profile: Some(ProfileName::from("work")),
+            profiles: vec![ProfileName::from("work")],
+            ..AppState::default()
+        },
+        profiles: vec![work],
+    });
+
+    // The seam runs on the worker thread between its store read and its
+    // lookup: move the store onto another login, so the failure it then sees
+    // is about the login it read, never the one the store holds.
+    let store = crate::profile::profile_dir(&ProfileName::from("work"))
+        .expect("profile dir")
+        .join("credentials.json");
+    let _seam = crate::testutil::install_anchor_seam::plant(move || {
+        std::fs::write(
+            &store,
+            serde_json::to_vec(&creds_ra("rt-moved", "at-moved")).expect("ser"),
+        )
+        .expect("move the store");
+    });
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        force_poll(&mut app);
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+    }
+
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a failure about a login the store no longer holds says nothing"
+    );
+    assert_eq!(log.snapshot(), Vec::<String>::new(), "no log line either");
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "the moved store is never anchored"
+    );
+}
+
+/// A disabled account's failed-lookup toast names the enable instead of the
+/// next usage check on its second line: nothing polls a disabled name, so the
+/// ordinary second line would promise a retry that waits until `clauth
+/// enable`. The disable lands after the worker's lookup, before the drain
+/// reads the account — the drain reads the account as it is then.
+#[test]
+fn a_disabled_accounts_lookup_failure_toast_names_the_enable() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let work = Profile::new("work".to_string(), None, None);
+    crate::profile::save_app_state(&AppState {
+        profiles: vec![ProfileName::from("work")],
+        active_profile: Some(ProfileName::from("work")),
+        ..AppState::default()
+    })
+    .expect("persist app state");
+    crate::profile::save_profile(&work).expect("save the profile");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    crate::usage::reset_identity_memo();
+    let mut app = App::new(AppConfig {
+        state: AppState {
+            active_profile: Some(ProfileName::from("work")),
+            profiles: vec![ProfileName::from("work")],
+            ..AppState::default()
+        },
+        profiles: vec![work],
+    });
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        force_poll(&mut app);
+        super::join_test_workers();
+        let mut disabled =
+            crate::profile::read_profile(&ProfileName::from("work")).expect("read work");
+        disabled.disabled = true;
+        crate::profile::save_profile(&disabled).expect("disable work");
+        super::drain_install_anchor(&mut app);
+    }
+
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        vec!["could not look up work's account\nclauth tries again once you enable it"],
+        "a disabled account's failure names the enable"
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: work: could not look up its account (profile endpoint returned HTTP 500)"],
+        "the log line is the lookup-failure one whatever the account's disabled state"
+    );
+}
+
+/// A switch-off that adopts a first login commits silently (no lookup on the
+/// UI thread), and the anchor worker anchors the adopted login once its own
+/// lookup answers.
+#[test]
+fn a_switch_off_anchors_the_first_login_it_adopts_once_the_lookup_answers() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let work = Profile::new("work".to_string(), None, None);
+    crate::profile::save_app_state(&AppState {
+        profiles: vec![ProfileName::from("work")],
+        active_profile: Some(ProfileName::from("work")),
+        ..AppState::default()
+    })
+    .expect("persist app state");
+    crate::profile::save_profile(&work).expect("save the profile");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    let mut app = App::new(AppConfig {
+        state: AppState {
+            active_profile: Some(ProfileName::from("work")),
+            profiles: vec![ProfileName::from("work")],
+            ..AppState::default()
+        },
+        profiles: vec![work],
+    });
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        super::perform_switch_off(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            vec!["all accounts spent\nswitched off to halt usage"],
+            "the switch-off toast alone: no lookup has answered"
+        );
+        assert_eq!(
+            log.snapshot(),
+            vec!["clauth: switched off: all accounts spent; 'work' read nothing"],
+            "the switch-off line alone at the commit: no failure line before the lookup answers"
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the switch-off's only request: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the anchor worker anchors the adopted login its lookup proved"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        vec!["all accounts spent\nswitched off to halt usage"],
+        "a late success prints no failure"
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: switched off: all accounts spent; 'work' read nothing"],
+        "a late success logs no failure"
+    );
+}
+
+/// The 500-stub twin: a switch-off whose adopted first login's lookup failed
+/// says so once the anchor worker answers — the switch-off toast, then the
+/// lookup-failure toast, plus the typed log line — and the profile stays unanchored.
+#[test]
+fn a_switch_off_whose_adopted_login_lookup_failed_says_so_once_it_answers() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let work = Profile::new("work".to_string(), None, None);
+    crate::profile::save_app_state(&AppState {
+        profiles: vec![ProfileName::from("work")],
+        active_profile: Some(ProfileName::from("work")),
+        ..AppState::default()
+    })
+    .expect("persist app state");
+    crate::profile::save_profile(&work).expect("save the profile");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    let mut app = App::new(AppConfig {
+        state: AppState {
+            active_profile: Some(ProfileName::from("work")),
+            profiles: vec![ProfileName::from("work")],
+            ..AppState::default()
+        },
+        profiles: vec![work],
+    });
+
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        super::perform_switch_off(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            vec!["all accounts spent\nswitched off to halt usage"],
+            "the switch-off toast alone at the commit"
+        );
+        assert_eq!(
+            log.snapshot(),
+            vec!["clauth: switched off: all accounts spent; 'work' read nothing"],
+            "the switch-off line alone at the commit: no failure line before the lookup answers"
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            vec![
+                "all accounts spent\nswitched off to halt usage",
+                "could not look up work's account\nclauth tries again at its next usage check",
+            ],
+            "the anchor worker's failure says so once it answers"
+        );
+        assert_eq!(
+            log.snapshot(),
+            vec![
+                "clauth: switched off: all accounts spent; 'work' read nothing",
+                "clauth: work: could not look up its account (profile endpoint returned HTTP 500)",
+            ],
+            "the switch-off line at the commit, then one failure line for the failed lookup"
+        );
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the switch-off's only request: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a failed lookup anchors nothing"
     );
 }
 
@@ -65513,9 +68429,10 @@ fn fake_settle(
 
 fn fake_read() -> Option<serde_json::Value> {
     // Before any lock: a panic holding one would poison it.
-    if READ_PANICS.swap(false, std::sync::atomic::Ordering::AcqRel) {
-        panic!("test seam: the read worker panicked");
-    }
+    assert!(
+        !READ_PANICS.swap(false, std::sync::atomic::Ordering::AcqRel),
+        "test seam: the read worker panicked"
+    );
     let gate = READ_GATE.lock().unwrap().take();
     if let Some(gate) = gate {
         gate.hold();
@@ -66051,7 +68968,13 @@ fn save_into_the_owner_then_resume_the_write() {
 /// profile's name, creates it with the login, then runs the held write.
 #[test]
 fn save_into_a_new_profile_then_resume_the_write() {
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    // The save worker's lookup proves the login the settle held no account
+    // for: one `/profile` request, budget 2.
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let login: crate::profile::ClaudeCredentials =
         serde_json::from_value(unsaved_item()).expect("login");
     let mut app = bare_item_app(
@@ -66091,6 +69014,12 @@ fn save_into_a_new_profile_then_resume_the_write() {
 #[test]
 fn a_failed_save_into_a_new_profile_toasts_the_save_and_its_cause() {
     let home = crate::testutil::HomeSandbox::new();
+    // The save worker's lookup proves the login the settle held no account
+    // for: one `/profile` request, budget 2.
+    let (base, _server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let login: crate::profile::ClaudeCredentials =
         serde_json::from_value(unsaved_item()).expect("login");
     let mut app = bare_item_app(
@@ -66658,9 +69587,17 @@ fn a_held_save_into_the_owner_resumes_with_its_own_copy() {
         vec![FakeSettle::Settled],
         crate::claude::BareItemSave::Nothing,
     );
+    // The save-into-owner path commits this shape: `CaptureOwnerChoice::SaveInto`
+    // rewrites the anchor to `Kept` before the overwrite runs, so the pairing
+    // `held_snapshot`'s failed-lookup fixture builds never reaches production.
     super::run_capture_overwrite(
         &mut app,
-        held_snapshot(),
+        Box::new(super::CaptureSnapshot {
+            anchor: crate::actions::AnchorAction::Kept(crate::profile::AccountId::from(
+                "uuid-work".to_string(),
+            )),
+            ..*held_snapshot()
+        }),
         "work".to_string(),
         crate::testutil::profile_id("work"),
         None,
@@ -66789,6 +69726,57 @@ fn a_divergence_capture_is_held_as_itself() {
     ));
     assert!(!has_profile(&app, "fresh"));
     assert_eq!(active_on_disk(), Some(ProfileName::from("work")));
+}
+
+/// A first account's capture the Keychain question holds writes no account
+/// anchor while it waits: `c` leaves no account and no anchor behind, and `p`
+/// lands the capture anchored to the account its login proved.
+#[test]
+fn a_held_capture_anchors_only_once_the_keychain_question_lets_it_land() {
+    for (answer, lands) in [(KeyCode::Char('c'), false), (KeyCode::Char('p'), true)] {
+        let _home = crate::testutil::HomeSandbox::new();
+        let mut app = asking_app();
+        crate::profile::update_app_state(|state, held| state.set_active(None, held))
+            .expect("switch off on disk");
+        app.config().state.active_profile = None;
+        super::commit_capture_name(
+            &mut app,
+            "fresh".to_string(),
+            Box::new(crate::actions::capture_snapshot_from_outcome(
+                login_outcome("held-ref", Some("u-held")),
+            )),
+            None,
+        );
+        assert!(
+            matches!(
+                held_write(&mut app),
+                super::BareItemWrite::CaptureName { name, from_divergence: None, .. }
+                    if name == "fresh"
+            ),
+            "{answer:?}: the question holds the capture"
+        );
+        let anchor = || {
+            crate::profile_cache::load_profile_cache::<String>(
+                &ProfileName::from("fresh"),
+                crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+            )
+        };
+        assert_eq!(
+            anchor(),
+            None,
+            "{answer:?}: nothing anchored while it waits"
+        );
+
+        super::handle_key(&mut app, key(answer));
+        land_bare_item_answers(&mut app);
+
+        assert_eq!(has_profile(&app, "fresh"), lands, "{answer:?}");
+        assert_eq!(
+            anchor().as_deref(),
+            lands.then_some("u-held"),
+            "{answer:?}: the anchor follows the answer"
+        );
+    }
 }
 
 #[test]
@@ -68919,6 +71907,206 @@ fn an_adopt_refuses_a_target_disabled_after_its_gate() {
     );
 }
 
+/// A held adopt whose overwrite landed but whose later step (the whole-state
+/// save) errored still anchors the installed login: the store holds the
+/// adopted login unproven, and the Err arm spawns the anchor worker like the
+/// clean path does.
+#[test]
+fn a_failed_adopt_after_the_overwrite_still_anchors_the_login() {
+    use crate::profile::{FailAppStateSave, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let (mut app, snapshot) = app_with_a_relogged();
+    crate::usage::reset_identity_memo();
+    // Claimed before the save-failure seam arms: the claim persists the
+    // roster, and the seam would fail that write instead of the adopt's.
+    let x_id = crate::testutil::profile_id("x");
+
+    let _fail = FailAppStateSave::new(&home);
+    super::run_confirm_action(
+        &mut app,
+        super::ConfirmAction::AdoptDivergence(
+            Box::new(snapshot),
+            "x".to_string(),
+            x_id,
+            "a".to_string(),
+        ),
+    );
+
+    assert!(
+        app.toasts.back().is_some_and(
+            |t| t.kind == super::ToastKind::Danger && t.body.starts_with("save failed\n")
+        ),
+        "the operator sees the failure, never the saved success"
+    );
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the only request: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("x"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the Err arm's anchor worker anchors the login the failed adopt installed"
+    );
+}
+
+/// A held adopt onto a target that already stores the live login (the store
+/// write lands with the OAuth half unchanged) whose later save failed still
+/// anchors the installed login: the landed overwrite owes the lookup whatever
+/// the OAuth half answered.
+#[test]
+fn a_same_token_adopt_whose_save_failed_still_anchors_the_login() {
+    use crate::profile::{
+        AppState, FailAppStateSave, Profile, ProfileName, save_app_state, save_profile,
+    };
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    for name in ["a", "b"] {
+        let mut profile = Profile::new(name.to_string(), None, None);
+        profile.credentials = Some(creds_ra(&format!("rt-{name}"), &format!("at-{name}")));
+        save_profile(&profile).expect("save profile");
+    }
+    // The target already stores the live login, unanchored: the adopt's store
+    // write lands with the OAuth half unchanged.
+    let mut x = Profile::new("x".to_string(), None, None);
+    x.credentials = Some(creds_ra("rt-fresh", "at-rt-fresh"));
+    save_profile(&x).expect("save x");
+    save_app_state(&AppState {
+        profiles: vec!["a".into(), "b".into(), "x".into()],
+        active_profile: Some("a".into()),
+        ..AppState::default()
+    })
+    .expect("state");
+    crate::claude::link_profile_credentials(&ProfileName::from("a")).expect("link a");
+    relogin_live("rt-fresh");
+    let mut app = App::new(crate::profile::load_config().expect("the app's read"));
+    let snapshot =
+        crate::actions::capture_live_file_snapshot().expect("the prompt reads the live login");
+    crate::usage::reset_identity_memo();
+    // Claimed before the save-failure seam arms, as in the overwrite-failure
+    // twin: the claim persists the roster, and the seam would fail that write.
+    let x_id = crate::testutil::profile_id("x");
+    let _fail = FailAppStateSave::new(&home);
+    super::run_confirm_action(
+        &mut app,
+        super::ConfirmAction::AdoptDivergence(
+            Box::new(snapshot),
+            "x".to_string(),
+            x_id,
+            "a".to_string(),
+        ),
+    );
+    assert!(
+        app.toasts.back().is_some_and(
+            |t| t.kind == super::ToastKind::Danger && t.body.starts_with("save failed\n")
+        ),
+        "the operator sees the failure, never the saved success; got {:?}",
+        app.toasts
+            .iter()
+            .map(|t| (t.kind, t.body.clone()))
+            .collect::<Vec<_>>()
+    );
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup runs for the landed same-token overwrite: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("x"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the Err arm's anchor worker anchors the same-token target's login"
+    );
+}
+
+/// A held adopt whose overwrite landed but whose activation's settings write
+/// errored still anchors the installed login: the store holds the adopted
+/// login, and the Err arm spawns the anchor worker like the clean path does.
+#[test]
+fn an_adopt_whose_activation_settings_write_failed_still_anchors_the_login() {
+    use crate::profile::ProfileName;
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let (mut app, snapshot) = app_with_a_relogged();
+    crate::usage::reset_identity_memo();
+    // Claimed before the seam arms, as in the save-failure twin.
+    let x_id = crate::testutil::profile_id("x");
+    // An env key makes the activation's settings write real: a profile with
+    // nothing to put in `settings.json` skips the live write entirely, and
+    // the arm's later step is what this test fails.
+    let mut x = crate::profile::read_profile(&ProfileName::from("x")).expect("read x");
+    x.env.insert("FOO".to_string(), "bar".to_string());
+    crate::profile::save_profile(&x).expect("save x with an env key");
+
+    let _fail = crate::claude::FailBaseEnvSave::new(&home);
+    super::run_confirm_action(
+        &mut app,
+        super::ConfirmAction::AdoptDivergence(
+            Box::new(snapshot),
+            "x".to_string(),
+            x_id,
+            "a".to_string(),
+        ),
+    );
+
+    assert!(
+        app.toasts.back().is_some_and(
+            |t| t.kind == super::ToastKind::Danger && t.body.starts_with("save failed\n")
+        ),
+        "the operator sees the failure, never the saved success; got {:?}",
+        app.toasts
+            .iter()
+            .map(|t| (t.kind, t.body.clone()))
+            .collect::<Vec<_>>()
+    );
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the only request: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("x"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the moved arm's anchor worker anchors the login the failed activation installed"
+    );
+}
+
 /// The divergence resolver's leading owner row refuses an owner whose disk copy
 /// is disabled, before any capture or confirm: one refusal, nothing raised.
 #[test]
@@ -70766,7 +73954,11 @@ fn a_radio_clear_that_cannot_read_the_roster_is_an_error() {
 fn adopting_a_divergence_writes_and_strips_what_disk_holds() {
     use super::{ConfirmAction, run_confirm_action};
     use crate::profile::{AppState, Profile, save_app_state, save_profile};
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let mut work = Profile::new("work".to_string(), None, None);
     work.credentials = Some(creds_ra("rt-work", "at-work"));
     let mut target = Profile::new("target".to_string(), None, None);
@@ -70816,6 +74008,7 @@ fn adopting_a_divergence_writes_and_strips_what_disk_holds() {
         !live.contains(&"PEER_OUT".to_string()),
         "the outgoing account's key a peer stamped is stripped"
     );
+    super::join_test_workers();
 }
 
 /// `a` and `b` saved with their own logins, `a` active and linked live; the
@@ -71249,7 +74442,11 @@ fn a_divergence_capture_after_a_peer_switch_creates_nothing() {
 #[test]
 fn a_long_lived_accounts_divergence_never_offers_the_overwrite() {
     use ratatui::{Terminal, backend::TestBackend};
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let (mut app, _snapshot) = app_with_a_relogged();
     crate::testutil::write_long_lived_sidecar(&ProfileName::from("a"));
     assert!(
@@ -71309,6 +74506,7 @@ fn a_long_lived_accounts_divergence_never_offers_the_overwrite() {
         Some(crate::profile::DivergenceChoice::Overwrite),
         "control: an account that can hold the login keeps its default"
     );
+    super::join_test_workers();
 }
 
 /// The stores and live slot of [`app_with_a_relogged`] after an answer the
@@ -71330,7 +74528,11 @@ fn assert_nothing_moved_but_the_live_login() {
 #[test]
 fn an_overwrite_after_another_relogin_under_the_open_prompt_captures_nothing() {
     use ratatui::crossterm::event::KeyCode;
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let (mut app, _snapshot) = app_with_a_relogged();
     super::open_divergence_modal(&mut app, "a");
     let Some(super::Modal::Divergence(form)) = app.modals.last() else {
@@ -71354,6 +74556,7 @@ fn an_overwrite_after_another_relogin_under_the_open_prompt_captures_nothing() {
         toast_bodies_of(&app, super::ToastKind::Success).is_empty(),
         "no save is claimed"
     );
+    super::join_test_workers();
 }
 
 /// The prompt's "save elsewhere" picker, answered after another re-login
@@ -71363,7 +74566,11 @@ fn an_overwrite_after_another_relogin_under_the_open_prompt_captures_nothing() {
 fn a_save_elsewhere_after_another_relogin_under_the_open_prompt_offers_nothing() {
     use ratatui::crossterm::event::KeyCode;
     for row in [0usize, 1] {
-        let _home = crate::testutil::HomeSandbox::new();
+        let home = crate::testutil::HomeSandbox::new();
+        let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+            (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+        });
+        let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
         let (mut app, _snapshot) = app_with_a_relogged();
         super::open_divergence_modal(&mut app, "a");
         let seen = super::live_creds_fingerprint();
@@ -71394,6 +74601,7 @@ fn a_save_elsewhere_after_another_relogin_under_the_open_prompt_offers_nothing()
             "row {row}"
         );
         assert_nothing_moved_but_the_live_login();
+        super::join_test_workers();
     }
 }
 
@@ -71402,7 +74610,11 @@ fn a_save_elsewhere_after_another_relogin_under_the_open_prompt_offers_nothing()
 #[test]
 fn a_switch_to_owner_after_another_relogin_under_the_open_prompt_offers_nothing() {
     use ratatui::crossterm::event::KeyCode;
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let (mut app, _snapshot) = app_with_a_relogged();
     // The live file carries b's exact stored pair, so b owns it.
     relogin_live("rt-unused");
@@ -71429,6 +74641,7 @@ fn a_switch_to_owner_after_another_relogin_under_the_open_prompt_offers_nothing(
         vec!["save skipped\nthe live login changed after the prompt opened".to_string()]
     );
     assert_nothing_moved_but_the_live_login();
+    super::join_test_workers();
 }
 
 /// A peer saves the prompt's login into `a` and relinks it while the answer
@@ -71677,7 +74890,11 @@ fn a_switch_after_a_refused_divergence_capture_keeps_the_unsaved_login() {
 /// so nothing writes them over the peer's.
 #[test]
 fn an_adopts_settings_write_never_lands_over_a_peer_switch() {
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let (mut app, snapshot) = app_with_a_relogged();
     for (name, key) in [("x", "X_ONLY"), ("b", "B_ONLY")] {
         crate::profile::update_profile_config(&ProfileName::from(name), |p| {
@@ -71735,6 +74952,7 @@ fn an_adopts_settings_write_never_lands_over_a_peer_switch() {
         Some(store_path("b")),
         "the live slot links b"
     );
+    super::join_test_workers();
 }
 
 /// Committing the probe interval memory still shows, after a peer changed it
@@ -71778,7 +74996,11 @@ fn a_probe_interval_commit_writes_over_a_peers_value_memory_still_shows() {
 #[test]
 fn an_overwrite_after_a_peer_saved_the_login_elsewhere_captures_nothing() {
     use ratatui::crossterm::event::KeyCode;
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let (mut app, snapshot) = app_with_a_relogged();
     super::open_divergence_modal(&mut app, "a");
     let Some(super::Modal::Divergence(form)) = app.modals.last() else {
@@ -71822,6 +75044,7 @@ fn an_overwrite_after_a_peer_saved_the_login_elsewhere_captures_nothing() {
             "no {kind:?} toast: nothing was saved, nothing failed"
         );
     }
+    super::join_test_workers();
 }
 
 /// How many times `counting_rex_watcher_probe` ran.
@@ -75396,7 +78619,7 @@ fn a_held_switch_off_the_startup_one_shot_swallowed_still_goes_out() {
         Some(&creds_ra("rt-hold-swallowed", "at-hold-swallowed")),
     );
 
-    let swallowed = crate::actions::switch_off_locked(&mut app.config());
+    let swallowed = crate::actions::switch_off_locked(&mut app.config(), &mut false);
     super::perform_switch_off(&mut app);
 
     assert_eq!(
@@ -75967,7 +79190,11 @@ fn adopt_press_onto_recreated_px(app: &mut App) -> AdoptPress {
 /// file stays, and `work` stays active.
 #[test]
 fn a_picker_adopt_confirmed_onto_a_name_recreated_as_a_proxy_account_is_refused() {
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let mut app = work_and_px_app(
         login_creds("rt-r20-px"),
         &creds_ra("rt-r20-fresh", "at-r20-fresh"),
@@ -76003,6 +79230,7 @@ fn a_picker_adopt_confirmed_onto_a_name_recreated_as_a_proxy_account_is_refused(
         "(the adopt confirm opened, (toasts, px's credentials.json, px's config.toml kept, \
          live file kept, the active account))"
     );
+    super::join_test_workers();
 }
 
 /// The resolver's "switch to its owner" confirm, pressed after the owner was
@@ -76010,7 +79238,11 @@ fn a_picker_adopt_confirmed_onto_a_name_recreated_as_a_proxy_account_is_refused(
 /// refused at the press the same way.
 #[test]
 fn an_owner_adopt_confirmed_onto_a_name_recreated_as_a_proxy_account_is_refused() {
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let owned = creds_ra("rt-r20-owned", "at-r20-owned");
     let mut app = work_and_px_app(owned.clone(), &owned);
     force_poll(&mut app);
@@ -76039,6 +79271,7 @@ fn an_owner_adopt_confirmed_onto_a_name_recreated_as_a_proxy_account_is_refused(
         "(the adopt confirm opened, (toasts, px's credentials.json, px's config.toml kept, \
          live file kept, the active account))"
     );
+    super::join_test_workers();
 }
 
 /// A divergence capture's overwrite confirm onto `px`, pressed while `px` is
@@ -76117,7 +79350,11 @@ fn a_divergence_overwrite_pressed_while_its_name_is_recreated_as_a_proxy_account
 /// in memory and on disk (the success side of the test above).
 #[test]
 fn a_divergence_overwrite_onto_a_plain_account_saves_the_login_and_activates_it() {
-    let _home = crate::testutil::HomeSandbox::new();
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
     let live = creds_ra("rt-r21-diverged", "at-r21-diverged");
     let mut app = work_and_px_app(login_creds("rt-r21-px-old"), &live);
     crate::profile::save_app_state(&app.config().state).expect("persist app state");
@@ -76168,6 +79405,7 @@ fn a_divergence_overwrite_onto_a_plain_account_saves_the_login_and_activates_it(
         ),
         "(toasts, px's stored refresh token, the active account, the saved active account)"
     );
+    super::join_test_workers();
 }
 
 /// A divergence capture's overwrite confirm onto `px`, pressed after another
@@ -76873,7 +80111,11 @@ fn a_proxy_claim_landing_before_the_adopts_hold_saves_nothing() {
     let outcomes: Vec<_> = ["record", "directory", "header", "plain"]
         .into_iter()
         .map(|row| {
-            let _home = crate::testutil::HomeSandbox::new();
+            let home = crate::testutil::HomeSandbox::new();
+            let (base, _server) = crate::testutil::serve_endpoints(8, |_, _| {
+                (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+            });
+            let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
             crate::profile::save_profile(&Profile::new("work".to_string(), None, None))
                 .expect("save work");
             crate::profile::save_app_state(&AppState {
@@ -76908,6 +80150,7 @@ fn a_proxy_claim_landing_before_the_adopts_hold_saves_nothing() {
             force_poll(&mut app);
 
             crate::testutil::switch_race_seam::assert_empty();
+            super::join_test_workers();
             (
                 row,
                 crate::profile::profile_subpath(&name, "credentials.json")
@@ -87667,4 +90910,1323 @@ mod answered_item {
         );
         assert!(!permits.contains(&true), "no unread permit: {permits:?}");
     }
+}
+
+/// A switch whose sink adopted the outgoing's first login and whose later
+/// settings write failed anchors it in the account the hold installed into:
+/// a peer switch inside the window moved that account from the pre-hold read's.
+#[test]
+fn a_failed_switch_anchors_the_login_the_hold_installed() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let alpha = Profile::new("alpha".to_string(), None, None);
+    crate::profile::save_profile(&alpha).expect("save alpha");
+    let mut beta = Profile::new("beta".to_string(), None, None);
+    beta.credentials = Some(login_creds("rt-beta"));
+    crate::profile::save_profile(&beta).expect("save beta");
+    let gamma = Profile::new("gamma".to_string(), None, None);
+    crate::profile::save_profile(&gamma).expect("save gamma");
+    crate::testutil::register_names(&["alpha", "beta", "gamma"]);
+    let state = AppState {
+        active_profile: Some("alpha".into()),
+        profiles: vec!["alpha".into(), "beta".into(), "gamma".into()],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    // The live slot holds a first login gamma stores nothing of: the switch's
+    // snapshot adopts it into the account the hold finds active.
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    crate::usage::reset_identity_memo();
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let _fail = crate::claude::FailLiveSettingsWrite::new(&home);
+    // A peer switches the active away between `finalize_switch`'s pre-hold
+    // read and its hold.
+    crate::testutil::switch_race_seam::plant(|| {
+        crate::testutil::peer_switches_active_to(Some("gamma"));
+    });
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![alpha, beta, gamma],
+    });
+    super::finalize_switch(
+        &mut app,
+        &ProfileName::from("beta"),
+        super::BareItemGrant::default(),
+        true,
+        false,
+    );
+    assert!(
+        app.toasts.back().is_some_and(
+            |t| t.kind == super::ToastKind::Danger && t.body.starts_with("switch failed\n")
+        ),
+        "the operator sees the switch failure"
+    );
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the only request: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("gamma"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the Err arm anchors the login in the account the hold installed into"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("alpha"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "never the pre-hold read's account"
+    );
+}
+
+/// The switch-off twin: a sign-off whose adopt landed before the live clear
+/// failed anchors the login in the account the hold departed, never the
+/// account read before the hold.
+#[cfg(unix)]
+#[test]
+fn a_failed_switch_off_anchors_the_login_the_hold_installed() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let alpha = Profile::new("alpha".to_string(), None, None);
+    crate::profile::save_profile(&alpha).expect("save alpha");
+    let gamma = Profile::new("gamma".to_string(), None, None);
+    crate::profile::save_profile(&gamma).expect("save gamma");
+    crate::testutil::register_names(&["alpha", "gamma"]);
+    let state = AppState {
+        active_profile: Some("alpha".into()),
+        profiles: vec!["alpha".into(), "gamma".into()],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    crate::usage::reset_identity_memo();
+    crate::testutil::switch_race_seam::plant(|| {
+        crate::testutil::peer_switches_active_to(Some("gamma"));
+    });
+    // The adopt's relink after the store write fails: a read-only ~/.claude
+    // refuses to replace the live file.
+    let dir = crate::profile::claude_dir().expect("claude dir");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).expect("read-only");
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![alpha, gamma],
+    });
+    super::perform_switch_off(&mut app);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("writable");
+    assert!(
+        app.toasts.back().is_some_and(
+            |t| t.kind == super::ToastKind::Danger && t.body.starts_with("switch-off failed\n")
+        ),
+        "the operator sees the switch-off failure; got {:?}",
+        app.toasts
+            .iter()
+            .map(|t| (t.kind, t.body.clone()))
+            .collect::<Vec<_>>()
+    );
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the only request: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("gamma"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the Err arm anchors the login in the account the hold departed"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("alpha"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "never the pre-hold read's account"
+    );
+}
+
+/// A startup one-shot whose switch adopted the outgoing's first login and
+/// whose later settings write failed still anchors it: the error carries the
+/// install, and the caller spawns the worker the clean path spawns.
+#[test]
+fn a_failed_startup_one_shot_anchors_the_login_it_installed() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName, save_profile};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let worker = Profile::new("worker".to_string(), None, None);
+    save_profile(&worker).expect("save worker");
+    let mut home_profile = Profile::new("home".to_string(), None, None);
+    home_profile.credentials = Some(creds_ra("rt-home", "at-home"));
+    home_profile.preferred = true;
+    save_profile(&home_profile).expect("save home");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    let config = AppConfig {
+        state: AppState {
+            active_profile: Some("worker".into()),
+            profiles: vec!["worker".into(), "home".into()],
+            fallback_chain: vec!["worker".into(), "home".into()],
+            ..AppState::default()
+        },
+        profiles: vec![worker, home_profile],
+    };
+    crate::profile::save_app_state(&config.state).expect("persist state");
+    let mut app = App::new(config);
+    {
+        let mut store = app.usage_store.lock().expect("usage_store poisoned");
+        store.insert(
+            "worker".to_string(),
+            UsageInfo {
+                five_hour: Some(boot_window(40.0)),
+                ..UsageInfo::default()
+            },
+        );
+        store.insert(
+            "home".to_string(),
+            UsageInfo {
+                five_hour: Some(boot_window(10.0)),
+                ..UsageInfo::default()
+            },
+        );
+        let mut status = app.usage_status.lock().expect("usage_status poisoned");
+        status.insert("worker".to_string(), FetchStatus::Fresh);
+        status.insert("home".to_string(), FetchStatus::Fresh);
+    }
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let _fail = crate::claude::FailLiveSettingsWrite::new(&home);
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        drive_startup_one_shot(&mut app);
+    }
+    assert!(
+        log.snapshot()
+            .iter()
+            .any(|line| line.starts_with("clauth: the startup auto-switch skipped: ")),
+        "the refusal is logged: {:?}",
+        log.snapshot()
+    );
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup is the only request: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("worker"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the failed one-shot's install is anchored by the worker it owes"
+    );
+}
+
+/// A login whose carried lookup failed and whose overwrite's store write
+/// landed before the live settings write failed still says the failed lookup:
+/// the error path owes the copy the clean path says.
+#[test]
+fn a_failed_login_snapshot_says_the_lookup_it_lost() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-old"));
+    work.env.insert("FOO".to_string(), "bar".to_string());
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec!["work".into()],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    crate::claude::link_profile_credentials(&ProfileName::from("work")).expect("link");
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let account = crate::testutil::profile_id("work");
+    let snapshot = crate::actions::CaptureSnapshot {
+        credentials: Some(creds_ra("rt-new", "at-new")),
+        base_url: None,
+        api_key: None,
+        anchor: crate::actions::AnchorAction::LookupFailed(
+            crate::usage::AccountLookupFailed::untyped(),
+        ),
+        plan: None,
+    };
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+    let log = crate::logline::LogLines::new();
+    let _fail = crate::claude::FailLiveSettingsWrite::new(&home);
+    {
+        let _log = log.capture_here();
+        super::apply_login_snapshot(&mut app, "work".to_string(), account, snapshot);
+    }
+    assert!(
+        app.toasts
+            .iter()
+            .any(|t| t.kind == super::ToastKind::Danger && t.body.starts_with("login failed\n")),
+        "the operator sees the login failure"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        vec!["could not look up work's account\nclauth tries again at its next usage check"],
+        "the landed overwrite still says its failed lookup"
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: work: could not look up its account (the lookup failed)"],
+        "and logs it for the account the overwrite installed into"
+    );
+}
+
+/// A capture overwrite whose store write landed before the live settings write
+/// failed still says the failed lookup its snapshot carried.
+#[test]
+fn a_failed_overwrite_says_the_lookup_it_lost() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-old"));
+    work.env.insert("FOO".to_string(), "bar".to_string());
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec!["work".into()],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    crate::claude::link_profile_credentials(&ProfileName::from("work")).expect("link");
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let account = crate::testutil::profile_id("work");
+    let snapshot = Box::new(crate::actions::CaptureSnapshot {
+        credentials: Some(creds_ra("rt-new", "at-new")),
+        base_url: None,
+        api_key: None,
+        anchor: crate::actions::AnchorAction::LookupFailed(
+            crate::usage::AccountLookupFailed::untyped(),
+        ),
+        plan: None,
+    });
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+    let log = crate::logline::LogLines::new();
+    let _fail = crate::claude::FailLiveSettingsWrite::new(&home);
+    {
+        let _log = log.capture_here();
+        super::run_confirm_action(
+            &mut app,
+            super::ConfirmAction::CaptureOverwrite(snapshot, "work".to_string(), account, None),
+        );
+    }
+    assert!(
+        app.toasts.iter().any(|t| t.kind == super::ToastKind::Danger
+            && t.body.starts_with("overwrite failed\n")),
+        "the operator sees the overwrite failure; got {:?}",
+        app.toasts
+            .iter()
+            .map(|t| (t.kind, t.body.clone()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        vec!["could not look up work's account\nclauth tries again at its next usage check"],
+        "the landed overwrite still says its failed lookup"
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: work: could not look up its account (the lookup failed)"],
+        "and logs it for the account the overwrite installed into"
+    );
+}
+
+/// A login snapshot's credentials.json write lands and the same save's
+/// config.toml write then refuses: the landed overwrite still says the failed
+/// lookup its snapshot carried and logs it.
+#[test]
+fn a_config_refused_login_snapshot_still_says_the_lookup_it_lost() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let _home = crate::testutil::HomeSandbox::new();
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-old"));
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec!["work".into()],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    crate::claude::link_profile_credentials(&ProfileName::from("work")).expect("link");
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let account = crate::testutil::profile_id("work");
+    let snapshot = crate::actions::CaptureSnapshot {
+        credentials: Some(creds_ra("rt-new", "at-new")),
+        base_url: None,
+        api_key: None,
+        anchor: crate::actions::AnchorAction::LookupFailed(
+            crate::usage::AccountLookupFailed::untyped(),
+        ),
+        plan: None,
+    };
+    let cfg_path = crate::profile::profile_dir(&ProfileName::from("work"))
+        .expect("dir")
+        .join("config.toml");
+    crate::actions::set_seed_order_hook(
+        "work",
+        std::sync::Arc::new(move |_| {
+            std::fs::write(&cfg_path, "this is = = not toml").expect("break config.toml");
+        }),
+    );
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        super::apply_login_snapshot(&mut app, "work".to_string(), account, snapshot);
+    }
+    assert_eq!(
+        crate::profile::stored_access_token(&ProfileName::from("work")).as_deref(),
+        Some("at-new"),
+        "precondition: the store write landed before config.toml failed"
+    );
+    assert!(
+        app.toasts
+            .iter()
+            .any(|t| t.kind == super::ToastKind::Danger && t.body.starts_with("login failed\n")),
+        "the operator sees the login failure"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        vec!["could not look up work's account\nclauth tries again at its next usage check"],
+        "the landed overwrite still says its failed lookup"
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: work: could not look up its account (the lookup failed)"],
+        "and logs it for the account the overwrite installed into"
+    );
+}
+
+/// A capture overwrite whose credentials.json write lands and whose config.toml
+/// write then refuses still says the failed lookup its snapshot carried and
+/// logs it.
+#[test]
+fn a_config_refused_capture_overwrite_still_says_the_lookup_it_lost() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let _home = crate::testutil::HomeSandbox::new();
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-old"));
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec!["work".into()],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    crate::claude::link_profile_credentials(&ProfileName::from("work")).expect("link");
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let account = crate::testutil::profile_id("work");
+    let snapshot = Box::new(crate::actions::CaptureSnapshot {
+        credentials: Some(creds_ra("rt-new", "at-new")),
+        base_url: None,
+        api_key: None,
+        anchor: crate::actions::AnchorAction::LookupFailed(
+            crate::usage::AccountLookupFailed::untyped(),
+        ),
+        plan: None,
+    });
+    let cfg_path = crate::profile::profile_dir(&ProfileName::from("work"))
+        .expect("dir")
+        .join("config.toml");
+    crate::actions::set_seed_order_hook(
+        "work",
+        std::sync::Arc::new(move |_| {
+            std::fs::write(&cfg_path, "this is = = not toml").expect("break config.toml");
+        }),
+    );
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        super::run_confirm_action(
+            &mut app,
+            super::ConfirmAction::CaptureOverwrite(snapshot, "work".to_string(), account, None),
+        );
+    }
+    assert_eq!(
+        crate::profile::stored_access_token(&ProfileName::from("work")).as_deref(),
+        Some("at-new"),
+        "precondition: the store write landed before config.toml failed"
+    );
+    assert!(
+        app.toasts.iter().any(|t| t.kind == super::ToastKind::Danger
+            && t.body.starts_with("overwrite failed\n")),
+        "the operator sees the overwrite failure; got {:?}",
+        app.toasts
+            .iter()
+            .map(|t| (t.kind, t.body.clone()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        vec!["could not look up work's account\nclauth tries again at its next usage check"],
+        "the landed overwrite still says its failed lookup"
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: work: could not look up its account (the lookup failed)"],
+        "and logs it for the account the overwrite installed into"
+    );
+}
+
+/// A held adopt whose credentials.json write lands and whose config.toml write
+/// then refuses still anchors the installed login: the Err arm spawns the
+/// anchor worker for the landed overwrite.
+#[test]
+fn an_adopt_whose_config_write_failed_still_anchors_the_login() {
+    use crate::profile::ProfileName;
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let (mut app, snapshot) = app_with_a_relogged();
+    crate::usage::reset_identity_memo();
+    let x_id = crate::testutil::profile_id("x");
+    let cfg_path = crate::profile::profile_dir(&ProfileName::from("x"))
+        .expect("dir")
+        .join("config.toml");
+    crate::actions::set_seed_order_hook(
+        "x",
+        std::sync::Arc::new(move |_| {
+            std::fs::write(&cfg_path, "this is = = not toml").expect("break x's config.toml");
+        }),
+    );
+    super::run_confirm_action(
+        &mut app,
+        super::ConfirmAction::AdoptDivergence(
+            Box::new(snapshot),
+            "x".to_string(),
+            x_id,
+            "a".to_string(),
+        ),
+    );
+    assert!(
+        app.toasts.back().is_some_and(
+            |t| t.kind == super::ToastKind::Danger && t.body.starts_with("save failed\n")
+        ),
+        "the operator sees the failure, never the saved success; got {:?}",
+        app.toasts
+            .iter()
+            .map(|t| (t.kind, t.body.clone()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&ProfileName::from("x")).as_deref(),
+        Some("at-rt-fresh"),
+        "precondition: the store write landed before config.toml failed"
+    );
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup runs for the landed overwrite: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("x"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the Err arm's anchor worker anchors the login the failed save installed"
+    );
+}
+
+/// A held adopt onto a target whose store already holds the live token, whose
+/// config.toml write then refuses, still anchors the login: the landed
+/// overwrite reports it, the Err arm spawns the anchor worker, and the worker
+/// looks the store's token up once and anchors its account.
+#[test]
+fn a_same_token_adopt_whose_config_write_failed_still_anchors_the_login() {
+    use crate::profile::{ProfileName, read_profile, save_profile};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let (mut app, snapshot) = app_with_a_relogged();
+    crate::usage::reset_identity_memo();
+    let x_id = crate::testutil::profile_id("x");
+    // The adopt target already stores the live login (the unsaved re-login
+    // `a` carries): its store write lands with the OAuth half unchanged.
+    let mut x = read_profile(&ProfileName::from("x")).expect("read x");
+    x.credentials = Some(creds_ra("rt-fresh", "at-rt-fresh"));
+    save_profile(&x).expect("save x with the live login");
+    let cfg_path = crate::profile::profile_dir(&ProfileName::from("x"))
+        .expect("dir")
+        .join("config.toml");
+    crate::actions::set_seed_order_hook(
+        "x",
+        std::sync::Arc::new(move |_| {
+            std::fs::write(&cfg_path, "this is = = not toml").expect("break x's config.toml");
+        }),
+    );
+    super::run_confirm_action(
+        &mut app,
+        super::ConfirmAction::AdoptDivergence(
+            Box::new(snapshot),
+            "x".to_string(),
+            x_id,
+            "a".to_string(),
+        ),
+    );
+    assert!(
+        app.toasts.back().is_some_and(
+            |t| t.kind == super::ToastKind::Danger && t.body.starts_with("save failed\n")
+        ),
+        "the operator sees the failure, never the saved success; got {:?}",
+        app.toasts
+            .iter()
+            .map(|t| (t.kind, t.body.clone()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&ProfileName::from("x")).as_deref(),
+        Some("at-rt-fresh"),
+        "precondition: the store already holds the live token and config.toml failed"
+    );
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup runs once for the landed same-token overwrite: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("x"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the Err arm's anchor worker anchors the same-token target's login"
+    );
+}
+
+/// An overwrite whose store already held the snapshot's token before the
+/// config.toml write refused still reports landed, so its reader looks the
+/// login the store holds up and anchors it.
+#[test]
+fn a_login_snapshot_whose_config_write_failed_over_the_stores_own_token_still_anchors_it() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    crate::usage::reset_identity_memo();
+    let mut preheld = Profile::new("preheld".to_string(), None, None);
+    preheld.credentials = Some(creds_ra("rt-same", "at-same"));
+    crate::profile::save_profile(&preheld).expect("save preheld");
+    crate::testutil::register_names(&["preheld"]);
+    let state = AppState {
+        active_profile: Some("preheld".into()),
+        profiles: vec!["preheld".into()],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    let account = crate::testutil::profile_id("preheld");
+    let snapshot = crate::actions::CaptureSnapshot {
+        credentials: Some(creds_ra("rt-same", "at-same")),
+        base_url: None,
+        api_key: None,
+        anchor: crate::actions::AnchorAction::Unproven,
+        plan: None,
+    };
+    let cfg_path = crate::profile::profile_dir(&ProfileName::from("preheld"))
+        .expect("dir")
+        .join("config.toml");
+    crate::actions::set_seed_order_hook(
+        "preheld",
+        std::sync::Arc::new(move |_| {
+            std::fs::write(&cfg_path, "this is = = not toml").expect("break config.toml");
+        }),
+    );
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![preheld],
+    });
+    super::apply_login_snapshot(&mut app, "preheld".to_string(), account, snapshot);
+    assert!(
+        app.toasts
+            .iter()
+            .any(|t| t.kind == super::ToastKind::Danger && t.body.starts_with("login failed\n")),
+        "the operator sees the login failure; got {:?}",
+        app.toasts
+            .iter()
+            .map(|t| (t.kind, t.body.clone()))
+            .collect::<Vec<_>>()
+    );
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the landed overwrite over the store's own token still looks its login up: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("preheld"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the anchor worker anchors the login the store already held"
+    );
+}
+
+/// An overwrite whose credentials.json write fails (the store never landed)
+/// says nothing on its error arm.
+#[test]
+fn a_login_snapshot_whose_credentials_write_failed_says_nothing() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let _home = crate::testutil::HomeSandbox::new();
+    let mut work = Profile::new("credrefused".to_string(), None, None);
+    work.credentials = Some(creds_ra("rt-old", "at-old"));
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["credrefused"]);
+    let state = AppState {
+        active_profile: Some("credrefused".into()),
+        profiles: vec!["credrefused".into()],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    let account = crate::testutil::profile_id("credrefused");
+    let snapshot = crate::actions::CaptureSnapshot {
+        credentials: Some(creds_ra("rt-new", "at-new")),
+        base_url: None,
+        api_key: None,
+        anchor: crate::actions::AnchorAction::LookupFailed(
+            crate::usage::AccountLookupFailed::untyped(),
+        ),
+        plan: None,
+    };
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        let dir = crate::profile::profile_dir(&ProfileName::from("credrefused")).expect("dir");
+        let _unwritable = crate::testutil::UnwritableDir::new(&dir);
+        super::apply_login_snapshot(&mut app, "credrefused".to_string(), account, snapshot);
+    }
+    assert_eq!(
+        crate::profile::stored_access_token(&ProfileName::from("credrefused")).as_deref(),
+        Some("at-old"),
+        "precondition: the store write did not land"
+    );
+    assert!(
+        app.toasts.iter().any(|t| {
+            t.kind == super::ToastKind::Danger
+                && t.body.starts_with("login failed\n")
+                && t.body.contains("failed to write credentials.json")
+        }),
+        "the operator sees the credentials write failure; got {:?}",
+        app.toasts
+            .iter()
+            .map(|t| (t.kind, t.body.clone()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a store that never landed says no lookup failure"
+    );
+    assert_eq!(log.snapshot(), Vec::<String>::new(), "and logs nothing");
+}
+
+/// A login snapshot whose /profile probe proved its account and whose
+/// credentials.json write landed before the same save's config.toml write
+/// refused still anchors that proven account: the proven anchor lands with the
+/// store write, so a later failure in the hold keeps it.
+#[test]
+fn a_config_refused_login_snapshot_still_anchors_its_proven_account() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let _home = crate::testutil::HomeSandbox::new();
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(creds_ra("rt-old", "at-old"));
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec!["work".into()],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    crate::profile_cache::write_profile_cache(
+        &ProfileName::from("work"),
+        crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        &String::from("uuid-old"),
+    );
+    crate::claude::link_profile_credentials(&ProfileName::from("work")).expect("link");
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let account = crate::testutil::profile_id("work");
+    let snapshot = crate::actions::CaptureSnapshot {
+        credentials: Some(creds_ra("rt-new", "at-new")),
+        base_url: None,
+        api_key: None,
+        anchor: crate::actions::AnchorAction::Proven(crate::profile::AccountId::from("uuid-new")),
+        plan: None,
+    };
+    let cfg_path = crate::profile::profile_dir(&ProfileName::from("work"))
+        .expect("dir")
+        .join("config.toml");
+    crate::actions::set_seed_order_hook(
+        "work",
+        std::sync::Arc::new(move |_| {
+            std::fs::write(&cfg_path, "this is = = not toml").expect("break config.toml");
+        }),
+    );
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+    super::apply_login_snapshot(&mut app, "work".to_string(), account, snapshot);
+    assert_eq!(
+        crate::profile::stored_access_token(&ProfileName::from("work")).as_deref(),
+        Some("at-new"),
+        "precondition: the store write landed before config.toml failed"
+    );
+    assert!(
+        app.toasts
+            .iter()
+            .any(|t| t.kind == super::ToastKind::Danger && t.body.starts_with("login failed\n")),
+        "the operator sees the login failure; got {:?}",
+        app.toasts
+            .iter()
+            .map(|t| (t.kind, t.body.clone()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-new"),
+        "the proven anchor lands with the store write and survives the config failure"
+    );
+}
+
+/// A first-account create whose roster row and store landed but whose live
+/// settings write failed still says the failed lookup the draft carried.
+#[test]
+fn a_failed_create_says_the_lookup_it_lost() {
+    use super::DraftLogin;
+    let home = crate::testutil::HomeSandbox::new();
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir .claude");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let mut app = App::new(crate::profile::AppConfig {
+        state: crate::profile::AppState::default(),
+        profiles: vec![],
+    });
+    let mut draft = super::build_draft_new();
+    draft.name = super::InputState::new("work");
+    draft.model = super::InputState::new("sonnet");
+    draft.captured_login = Some(DraftLogin::LiveLogin(Box::new(
+        crate::actions::CaptureSnapshot {
+            credentials: Some(login_creds("rt-work")),
+            base_url: None,
+            api_key: None,
+            anchor: crate::actions::AnchorAction::LookupFailed(
+                crate::usage::AccountLookupFailed::untyped(),
+            ),
+            plan: None,
+        },
+    )));
+    app.config_draft = Some(draft);
+    let log = crate::logline::LogLines::new();
+    let _fail = crate::claude::FailLiveSettingsWrite::new(&home);
+    {
+        let _log = log.capture_here();
+        super::commit_new_account(&mut app);
+    }
+    assert!(
+        app.toasts
+            .iter()
+            .any(|t| t.kind == super::ToastKind::Danger && t.body.starts_with("create failed\n")),
+        "the operator sees the create failure"
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        vec!["could not look up work's account\nclauth tries again at its next usage check"],
+        "the landed create still says its failed lookup"
+    );
+    assert_eq!(
+        log.snapshot(),
+        vec!["clauth: work: could not look up its account (the lookup failed)"],
+        "and logs it for the created profile"
+    );
+}
+
+/// A first-account endpoint-only live capture whose roster row and store
+/// landed but whose live settings write failed closes the create form: the
+/// landed create reports its install even with no credentials stored.
+#[test]
+fn a_landed_endpoint_only_create_closes_the_create_form() {
+    use super::DraftLogin;
+    use crate::profile::{AppConfig, AppState, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir .claude");
+    std::fs::write(&settings, "{}").expect("settings.json");
+    let mut app = App::new(AppConfig {
+        state: AppState::default(),
+        profiles: vec![],
+    });
+    let mut draft = super::build_draft_new();
+    draft.name = super::InputState::new("work");
+    draft.captured_login = Some(DraftLogin::LiveLogin(Box::new(
+        crate::actions::CaptureSnapshot {
+            credentials: None,
+            base_url: Some("https://api.example.com".to_string()),
+            api_key: Some("k".to_string()),
+            anchor: crate::actions::AnchorAction::Unproven,
+            plan: None,
+        },
+    )));
+    app.config_draft = Some(draft);
+    let _fail = crate::claude::FailLiveSettingsWrite::new(&home);
+    super::commit_new_account(&mut app);
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Danger),
+        vec!["create failed\nfailed to write settings.json: Permission denied (os error 13)"],
+        "the failed create is toasted as the failure it was"
+    );
+    assert!(
+        app.config_draft.is_none(),
+        "the landed endpoint-only create closes the form onto the account it made"
+    );
+    assert!(
+        app.config().find(&ProfileName::from("work")).is_some(),
+        "the create landed in memory"
+    );
+    assert!(
+        crate::profile::read_profile(&ProfileName::from("work")).is_ok(),
+        "the create landed on disk"
+    );
+}
+
+/// A divergence overwrite whose capture landed before the relink failed still
+/// anchors the captured login.
+#[test]
+fn a_failed_overwrite_relink_anchors_the_login_it_captured() {
+    use crate::profile::{AppConfig, AppState, DivergenceChoice, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| {
+        (200, r#"{"account":{"uuid":"uuid-live"}}"#.to_string())
+    });
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-work"));
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec!["work".into()],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    crate::usage::reset_identity_memo();
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+    let claude_dir = crate::profile::claude_dir().expect("claude dir");
+    let _read_only = crate::testutil::UnwritableDir::new(&claude_dir);
+    super::run_divergence_choice(
+        &mut app,
+        "work",
+        DivergenceChoice::Overwrite,
+        super::live_creds_fingerprint(),
+    );
+    assert!(
+        app.toasts
+            .iter()
+            .any(|t| t.kind == super::ToastKind::Danger && t.body.starts_with("relink failed\n")),
+        "the operator sees the relink failure; got {:?}",
+        app.toasts
+            .iter()
+            .map(|t| (t.kind, t.body.clone()))
+            .collect::<Vec<_>>()
+    );
+    super::join_test_workers();
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup runs after the landed capture: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("uuid-live"),
+        "the relink failure still anchors the login the capture installed"
+    );
+}
+
+/// A capture refused because a peer already holds the name with its own login
+/// says no lookup failure and anchors nothing for the peer's profile.
+#[test]
+fn a_capture_refused_over_a_peer_profile_says_no_lookup_failure() {
+    use crate::profile::{AppConfig, AppState, Profile};
+    let _home = crate::testutil::HomeSandbox::new();
+    let mut peer = Profile::new("work".to_string(), None, None);
+    peer.credentials = Some(login_creds("rt-peer"));
+    crate::profile::save_profile(&peer).expect("save peer");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec!["work".into()],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![peer],
+    });
+    let snapshot = Box::new(crate::actions::CaptureSnapshot {
+        credentials: Some(login_creds("rt-new")),
+        base_url: None,
+        api_key: None,
+        anchor: crate::actions::AnchorAction::LookupFailed(
+            crate::usage::AccountLookupFailed::untyped(),
+        ),
+        plan: None,
+    });
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        super::commit_capture_name(&mut app, "work".to_string(), snapshot, None);
+    }
+    assert!(
+        app.toasts
+            .iter()
+            .any(|t| t.kind == super::ToastKind::Danger && t.body.starts_with("capture failed\n")),
+        "the operator sees the capture failure; got {:?}",
+        app.toasts
+            .iter()
+            .map(|t| (t.kind, t.body.clone()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        toast_bodies_of(&app, super::ToastKind::Warning),
+        Vec::<String>::new(),
+        "a create that never landed says nothing about a lookup"
+    );
+    assert!(log.snapshot().is_empty(), "and logs nothing");
+}
+
+/// A first-account `+ new` create of a proven browser login whose live
+/// settings build refuses stays registered and anchors its proven account id.
+#[test]
+fn a_torn_settings_refused_first_create_keeps_its_proven_account_anchored() {
+    use super::DraftLogin;
+    use crate::profile::{AppConfig, AppState, ProfileName};
+    let _home = crate::testutil::HomeSandbox::new();
+    let settings = crate::claude::claude_settings_path().expect("settings path");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir .claude");
+    std::fs::write(&settings, "{ torn").expect("settings.json");
+    let mut app = App::new(AppConfig {
+        state: AppState::default(),
+        profiles: vec![],
+    });
+    let mut draft = super::build_draft_new();
+    draft.name = super::InputState::new("work");
+    draft.captured_login = Some(DraftLogin::LiveLogin(Box::new(
+        crate::actions::CaptureSnapshot {
+            credentials: Some(login_creds("rt-work")),
+            base_url: None,
+            api_key: None,
+            anchor: crate::actions::AnchorAction::Proven(crate::profile::AccountId::from("u-work")),
+            plan: None,
+        },
+    )));
+    app.config_draft = Some(draft);
+    super::commit_new_account(&mut app);
+    super::join_test_workers();
+    assert!(
+        app.toasts
+            .iter()
+            .any(|t| t.kind == super::ToastKind::Danger && t.body.starts_with("create failed\n")),
+        "the operator sees the create failure; got {:?}",
+        app.toasts
+            .iter()
+            .map(|t| (t.kind, t.body.clone()))
+            .collect::<Vec<_>>()
+    );
+    let work = ProfileName::from("work");
+    assert!(
+        crate::profile::is_configured(&work).expect("roster"),
+        "the refused create stays registered"
+    );
+    assert_eq!(
+        crate::profile::stored_access_token(&work).as_deref(),
+        Some("acc"),
+        "the refused create keeps its stored login"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &work,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .as_deref(),
+        Some("u-work"),
+        "the refused create anchors its proven account"
+    );
+}
+
+/// A first-login adopt whose store write lands and whose config.toml write
+/// then fails spawns the anchor worker, whose failed lookup warns on screen,
+/// and leaves the profile unanchored.
+#[test]
+fn a_first_login_adopt_whose_config_write_fails_says_its_lookup_failed() {
+    use crate::profile::{AppConfig, AppState, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let work = Profile::new("work".to_string(), None, None);
+    crate::profile::save_app_state(&AppState {
+        profiles: vec![ProfileName::from("work")],
+        active_profile: Some(ProfileName::from("work")),
+        ..AppState::default()
+    })
+    .expect("persist app state");
+    crate::profile::save_profile(&work).expect("save the profile");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    crate::usage::reset_identity_memo();
+    let mut app = App::new(AppConfig {
+        state: AppState {
+            active_profile: Some(ProfileName::from("work")),
+            profiles: vec![ProfileName::from("work")],
+            ..AppState::default()
+        },
+        profiles: vec![work],
+    });
+    let cfg_path = crate::profile::profile_dir(&ProfileName::from("work"))
+        .expect("dir")
+        .join("config.toml");
+    crate::profile::sync_in_tests();
+    crate::profile::fail_next_sync(&cfg_path);
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        force_poll(&mut app);
+        assert_eq!(
+            crate::profile::stored_access_token(&ProfileName::from("work")).as_deref(),
+            Some("at-live"),
+            "precondition: the store write landed before config.toml failed"
+        );
+        assert!(
+            app.toasts.iter().any(|t| t.kind == super::ToastKind::Danger
+                && t.body.starts_with("adopt failed\n")),
+            "the operator sees the adopt failure; got {:?}",
+            app.toasts
+                .iter()
+                .map(|t| (t.kind, t.body.clone()))
+                .collect::<Vec<_>>()
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            vec!["could not look up work's account\nclauth tries again at its next usage check"],
+            "the landed adopt's failed lookup warns on screen"
+        );
+        assert_eq!(
+            log.snapshot(),
+            vec![
+                "clauth: work: could not look up its account (profile endpoint returned HTTP 500)"
+            ],
+            "one log line for the failed lookup"
+        );
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup alone ran for the landed adopt: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a failed lookup anchors nothing"
+    );
+}
+
+/// A divergence overwrite whose capture store write lands and whose config.toml
+/// write then fails spawns the anchor worker, whose failed lookup warns on
+/// screen.
+#[test]
+fn a_divergence_overwrite_whose_config_write_fails_says_its_lookup_failed() {
+    use crate::profile::{AppConfig, AppState, DivergenceChoice, Profile, ProfileName};
+    let home = crate::testutil::HomeSandbox::new();
+    let (base, server) = crate::testutil::serve_endpoints(2, |_, _| (500, "{}".to_string()));
+    let endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+    let mut work = Profile::new("work".to_string(), None, None);
+    work.credentials = Some(login_creds("rt-work"));
+    crate::profile::save_profile(&work).expect("save work");
+    crate::testutil::register_names(&["work"]);
+    let state = AppState {
+        active_profile: Some("work".into()),
+        profiles: vec!["work".into()],
+        ..AppState::default()
+    };
+    crate::profile::save_app_state(&state).expect("save state");
+    write_live_creds(&creds_ra("rt-live", "at-live"));
+    crate::usage::reset_identity_memo();
+    let mut app = App::new(AppConfig {
+        state,
+        profiles: vec![work],
+    });
+    let cfg_path = crate::profile::profile_dir(&ProfileName::from("work"))
+        .expect("dir")
+        .join("config.toml");
+    crate::profile::sync_in_tests();
+    crate::profile::fail_next_sync(&cfg_path);
+    let log = crate::logline::LogLines::new();
+    {
+        let _log = log.capture_here();
+        super::run_divergence_choice(
+            &mut app,
+            "work",
+            DivergenceChoice::Overwrite,
+            super::live_creds_fingerprint(),
+        );
+        assert_eq!(
+            crate::profile::stored_access_token(&ProfileName::from("work")).as_deref(),
+            Some("at-live"),
+            "precondition: the store write landed before config.toml failed"
+        );
+        assert!(
+            app.toasts
+                .iter()
+                .any(|t| t.kind == super::ToastKind::Danger
+                    && t.body.starts_with("overwrite failed\n")),
+            "the operator sees the overwrite failure; got {:?}",
+            app.toasts
+                .iter()
+                .map(|t| (t.kind, t.body.clone()))
+                .collect::<Vec<_>>()
+        );
+        super::join_test_workers();
+        super::drain_install_anchor(&mut app);
+        assert_eq!(
+            toast_bodies_of(&app, super::ToastKind::Warning),
+            vec!["could not look up work's account\nclauth tries again at its next usage check"],
+            "the landed capture's failed lookup warns on screen"
+        );
+        assert_eq!(
+            log.snapshot(),
+            vec![
+                "clauth: work: could not look up its account (profile endpoint returned HTTP 500)"
+            ],
+            "one log line for the failed lookup"
+        );
+    }
+    drop(endpoints);
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|p| p.starts_with("/api/oauth/profile"))
+            .count(),
+        1,
+        "the anchor worker's lookup alone ran for the landed capture: {seen:?}"
+    );
+    assert_eq!(
+        crate::profile_cache::load_profile_cache::<String>(
+            &ProfileName::from("work"),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        ),
+        None,
+        "a failed lookup anchors nothing"
+    );
 }

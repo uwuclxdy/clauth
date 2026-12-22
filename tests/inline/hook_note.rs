@@ -2518,6 +2518,7 @@ fn an_armed_session_silences_the_reader_before_any_read() {
         credit_leave: false,
         credit_leave_aware: false,
         current_member: None,
+        member_claude_account: None,
         last_swap_at: None,
         launch_store: None,
         boot_transport: None,
