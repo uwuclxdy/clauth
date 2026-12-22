@@ -1448,7 +1448,7 @@ pub(crate) fn start_pick_line(name: &str, demand: &[String]) -> String {
     format!("would start on '{name}'{}", start_demand_suffix(demand))
 }
 
-/// The stderr line a real `--auto` launch prints before `start::run`.
+/// The stderr line a real `--auto` or `--dir` launch prints before `start::run`.
 pub(crate) fn start_launch_line(name: &str, demand: &[String]) -> String {
     format!(
         "clauth: starting on '{name}'{}",
@@ -1456,18 +1456,35 @@ pub(crate) fn start_launch_line(name: &str, demand: &[String]) -> String {
     )
 }
 
-/// The `--auto` no-member refusal: the first line plus the explain rows
+/// What a start's no-member refusals open with: the flag, or the directory's
+/// chain `--dir` picked from.
+fn start_picker(chain: Option<&str>) -> String {
+    match chain {
+        Some(chain) => format!(
+            "chain '{}' has no",
+            escape_unless(chain, |c| !c.is_control())
+        ),
+        None => "--auto found no chain".to_owned(),
+    }
+}
+
+/// The no-member refusal: the first line plus the explain rows
 /// rendered with no `*` on any of them. `rows` is never empty: its one caller
 /// refuses a chain with no resolved member first.
-pub(crate) fn start_refusal(demand: &[String], rows: &[StartCandidate]) -> String {
+pub(crate) fn start_refusal(
+    chain: Option<&str>,
+    demand: &[String],
+    rows: &[StartCandidate],
+) -> String {
     format!(
-        "--auto found no chain member with headroom{}\n{}",
+        "{} member with headroom{}\n{}",
+        start_picker(chain),
         start_demand_suffix(demand),
         render_start_walk(rows, None)
     )
 }
 
-/// The `--auto` refusal when the fallback chain names no configured profile at
+/// The refusal when the chain names no configured profile at
 /// all: every chain name, in chain order, so the user sees the chain to repair
 /// rather than a headroom verdict on members that do not exist. No explain
 /// rows exist to print — nothing in the chain was judged. A chain entry is
@@ -1475,7 +1492,7 @@ pub(crate) fn start_refusal(demand: &[String], rows: &[StartCandidate]) -> Strin
 /// prints as its `\u{..}` escape: the line cannot drive or reorder the
 /// terminal, and a dangling name never reads as another, valid one. An empty
 /// entry prints as `""` so it stays visible.
-pub(crate) fn start_missing_refusal(names: &[ProfileName]) -> String {
+pub(crate) fn start_missing_refusal(chain: Option<&str>, names: &[ProfileName]) -> String {
     let names = names
         .iter()
         .map(|name| {
@@ -1487,7 +1504,7 @@ pub(crate) fn start_missing_refusal(names: &[ProfileName]) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ");
-    format!("--auto found no chain member that exists ({names})")
+    format!("{} member that exists ({names})", start_picker(chain))
 }
 
 // ── Parse-position diagnostics ─────────────────────────────────────────────

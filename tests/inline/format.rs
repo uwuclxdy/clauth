@@ -948,7 +948,7 @@ fn start_lines_match_the_approved_copy() {
     );
     assert_eq!(start_launch_line("D1", &none), "clauth: starting on 'D1'");
     assert_eq!(
-        start_refusal(&one, &rows),
+        start_refusal(None, &one, &rows),
         "--auto found no chain member with headroom for opus\n  D1  7d opus 100%, other models ok   usage 4m ago\n  D2  ok                              usage 4m ago"
     );
 }
@@ -1242,7 +1242,7 @@ fn the_missing_chain_refusal_escapes_what_a_name_cannot_hold() {
         crate::profile::ProfileName::from("alice"),
     ];
     assert_eq!(
-        start_missing_refusal(&names),
+        start_missing_refusal(None, &names),
         "--auto found no chain member that exists (b\\u{001b}\\u{005b}31mob, c\\u{009b}31md, \\u{202e}boj, bo\\u{200b}b, a\\u{002c}\\u{0020}b, a\\u{005c}u\\u{007b}0062\\u{007d}, alice)"
     );
 }
@@ -1256,11 +1256,11 @@ fn the_missing_chain_refusal_shows_an_empty_name() {
         crate::profile::ProfileName::from("bob"),
     ];
     assert_eq!(
-        start_missing_refusal(&names),
+        start_missing_refusal(None, &names),
         "--auto found no chain member that exists (\"\", bob)"
     );
     assert_eq!(
-        start_missing_refusal(&[crate::profile::ProfileName::from("")]),
+        start_missing_refusal(None, &[crate::profile::ProfileName::from("")]),
         "--auto found no chain member that exists (\"\")"
     );
 }

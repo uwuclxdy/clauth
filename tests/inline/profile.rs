@@ -12737,3 +12737,148 @@ fn the_wiki_silk_example_parses_and_its_rules_are_written() {
         "wiki lacks the key-table line: {key_row}"
     );
 }
+
+fn with_chains(chains: &[(&str, &[&str], &[&str])]) -> AppConfig {
+    let names = |list: &[&str]| list.iter().map(|n| ProfileName::from(*n)).collect();
+    let mut cfg = config_of(vec![
+        Profile::new("work".to_string(), None, None),
+        Profile::new("personal".to_string(), None, None),
+    ]);
+    for (name, dirs, members) in chains {
+        cfg.state.chains.insert(
+            (*name).to_string(),
+            DirChain {
+                directories: dirs.iter().map(ToString::to_string).collect(),
+                members: names(members),
+            },
+        );
+    }
+    cfg
+}
+
+fn mkdirs(home: &Path, rel: &str) -> PathBuf {
+    let dir = home.join(rel);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+// The deepest directory wins, `~` alone catches the rest of the home, and
+// directories match by whole components: `~/work` does not claim `~/workspace`.
+#[test]
+fn the_deepest_chain_directory_wins() {
+    let home = HomeSandbox::new();
+    let repo = mkdirs(home.home(), "work/client/repo");
+    let other = mkdirs(home.home(), "work/other");
+    let workspace = mkdirs(home.home(), "workspace");
+    let narrow = with_chains(&[
+        ("client", &["~/work/client"], &["work"]),
+        ("company", &["~/work"], &["work", "personal"]),
+    ]);
+    let pick = |cfg: &AppConfig, dir: &Path| cfg.chain_for_dir(dir).unwrap();
+    assert_eq!(pick(&narrow, &repo).as_deref(), Some("client"));
+    assert_eq!(pick(&narrow, &other).as_deref(), Some("company"));
+    assert_eq!(pick(&narrow, &workspace), None);
+
+    let home_wide = with_chains(&[
+        ("company", &["~/work"], &["work"]),
+        ("rest", &["~"], &["personal"]),
+    ]);
+    assert_eq!(pick(&home_wide, &repo).as_deref(), Some("company"));
+    assert_eq!(pick(&home_wide, &workspace).as_deref(), Some("rest"));
+}
+
+// macOS reports `/tmp` as `/private/tmp`, so both sides resolve first.
+#[cfg(unix)]
+#[test]
+fn a_chain_directory_matches_through_a_symlink() {
+    let home = HomeSandbox::new();
+    let real = mkdirs(home.home(), "real/repo");
+    let link = home.home().join("link");
+    std::os::unix::fs::symlink(home.home().join("real"), &link).unwrap();
+    let cfg = with_chains(&[("linked", &[link.to_str().unwrap()], &["work"])]);
+    assert_eq!(cfg.chain_for_dir(&real).unwrap().as_deref(), Some("linked"));
+}
+
+// Two chains on one directory is refused naming both and the directory; one
+// chain listing it twice is no conflict.
+#[test]
+fn a_directory_two_chains_claim_is_refused() {
+    let home = HomeSandbox::new();
+    let repo = mkdirs(home.home(), "work/repo");
+    let tied = with_chains(&[
+        ("a", &["~/work"], &["work"]),
+        ("b", &["~/work/"], &["personal"]),
+    ]);
+    let err = tied.chain_for_dir(&repo).unwrap_err().to_string();
+    let tree = crate::canonical::identity(home.home().join("work")).unwrap();
+    assert_eq!(
+        err,
+        format!(
+            "chains 'a' and 'b' both claim {}; keep it in the `directories` of one of them",
+            tree.display()
+        )
+    );
+
+    let twice = with_chains(&[("a", &["~/work", "~/work/"], &["work"])]);
+    assert_eq!(twice.chain_for_dir(&repo).unwrap().as_deref(), Some("a"));
+}
+
+// A relative entry is refused wherever the start runs: skipping it would hand
+// the directory it was meant for to the active account.
+#[test]
+fn a_relative_chain_directory_is_refused() {
+    let home = HomeSandbox::new();
+    let notes = mkdirs(home.home(), "notes");
+    let cfg = with_chains(&[("private", &["src/private"], &["personal"])]);
+    assert_eq!(
+        cfg.chain_for_dir(&notes).unwrap_err().to_string(),
+        "chain 'private' lists the directory \"src/private\"; write it as an absolute path or under `~/` in profiles.toml"
+    );
+}
+
+// A chain runs in its written order: its first member is home on every day,
+// and the weekday lists and `walk_order` stay with `fallback_chain`.
+#[test]
+fn a_directory_chain_ignores_the_weekday_lists_and_walk_order() {
+    let _home = HomeSandbox::new();
+    let mut cfg = with_chains(&[("company", &["~/work"], &["work", "personal"])]);
+    cfg.state.walk_order = Some(WalkOrder::MostWeeklyHeadroom);
+    cfg.find_mut(&ProfileName::from("personal"))
+        .unwrap()
+        .preferred_days = vec![Weekday::Sat];
+    let (work, personal) = (ProfileName::from("work"), ProfileName::from("personal"));
+    let none = HashSet::new();
+    assert!(cfg.is_home_on(&personal, Weekday::Sat, &none));
+
+    let scoped = cfg.on_chain("company").unwrap();
+    assert!(scoped.is_home_on(&work, Weekday::Sat, &none));
+    assert!(!scoped.is_home_on(&personal, Weekday::Sat, &none));
+    assert_eq!(scoped.state.walk_order(), WalkOrder::Chain);
+    assert!(cfg.on_chain("gone").is_none());
+}
+
+// A rename and a delete reach the chains' members, and the save edits the
+// block where it stands: comments, layout and unknown keys stay.
+#[test]
+fn a_chain_follows_a_rename_and_a_delete_in_place() {
+    let _home = HomeSandbox::new();
+    let before = "profiles = [\"work\", \"personal\"]\n\n\
+                  # client repositories\n\
+                  [chains.company]\n\
+                  directories = [\"~/work\"] # all of them\n\
+                  members = [\"work\", \"personal\"]\n\
+                  from_the_future = 7\n";
+    let path = write_state_file(before);
+    let mut state = load_app_state().expect("load");
+    with_state_lock(|held| {
+        state.rename_all_occurrences(&ProfileName::from("work"), &ProfileName::from("job"), held);
+        state.remove(&ProfileName::from("personal"), held);
+        Ok::<_, anyhow::Error>(())
+    })
+    .unwrap();
+    save_app_state(&state).expect("save");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        before.replace("[\"work\", \"personal\"]", "[\"job\"]"),
+    );
+}

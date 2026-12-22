@@ -2634,7 +2634,8 @@ pub(crate) fn shared_demand(rows: &[StartCandidate]) -> Option<Vec<String>> {
 /// pick index, and the demand its pick/launch line prints.
 pub(crate) type StartPick = (ProfileName, Vec<StartCandidate>, Option<usize>, Vec<String>);
 
-/// The `--auto` start's pick-and-demand: walk the fallback chain, refuse when
+/// The `--auto` or `--dir` start's pick-and-demand: walk the fallback chain
+/// (for `--dir`, the one [`AppConfig::on_chain`] put in its place), refuse when
 /// no member has headroom or when no chain member exists at all, and return
 /// the picked member's name and the demand its pick/launch line prints. Held
 /// as a function — not inline in `cmd_start` — so the arm's `rows[pick]`
@@ -2650,6 +2651,13 @@ pub(crate) fn start_pick(
     follows_chain: bool,
     cwd: Option<&Path>,
 ) -> Result<StartPick> {
+    let scope = config.state.scoped_chain.as_deref();
+    if let Some(name) = scope {
+        anyhow::ensure!(
+            !config.state.fallback_chain.is_empty(),
+            "chain '{name}' lists no account; add `members` to it in profiles.toml"
+        );
+    }
     anyhow::ensure!(
         !config.state.fallback_chain.is_empty(),
         "--auto picks from the fallback chain and it is empty; add accounts on the \
@@ -2662,7 +2670,7 @@ pub(crate) fn start_pick(
     anyhow::ensure!(
         chain.iter().any(|name| config.find(name).is_some()),
         "{}",
-        crate::format::start_missing_refusal(chain)
+        crate::format::start_missing_refusal(scope, chain)
     );
     let (rows, pick) = start_walk(
         config,
@@ -2676,7 +2684,7 @@ pub(crate) fn start_pick(
         let demand = shared_demand(&rows);
         anyhow::bail!(
             "{}",
-            crate::format::start_refusal(demand.as_deref().unwrap_or(&[]), &rows)
+            crate::format::start_refusal(scope, demand.as_deref().unwrap_or(&[]), &rows)
         );
     };
     let name = rows[pick].name.clone();

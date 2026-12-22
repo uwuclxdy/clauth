@@ -11418,6 +11418,9 @@ struct SessionDecision {
     /// executor's install branch runs
     /// ([`crate::runtime::swap_target_precondition`]).
     launch: crate::runtime::LaunchTransport,
+    /// The on-disk order of the chain this session follows: its own
+    /// `[chains.<name>]`, else the shared `fallback_chain`.
+    chain: Vec<ProfileName>,
     row: crate::live_sessions::LiveSession,
 }
 
@@ -11715,8 +11718,7 @@ fn scan_session_switches(
     // Six store/config-snapshot handles ride out of the one config hold; the
     // annotation reads clearer than a one-off struct for them.
     #[allow(clippy::type_complexity)]
-    let (chain, pending, key_rejected, third_party_names, polled): (
-        Vec<String>,
+    let (pending, key_rejected, third_party_names, polled): (
         Vec<SessionDecision>,
         HashSet<ProfileName>,
         HashSet<ProfileName>,
@@ -11747,15 +11749,16 @@ fn scan_session_switches(
             .map(|p| p.name.clone())
             .collect();
         let polled = polled_third_party_names(&cfg);
-        let chain = cfg
-            .state
-            .fallback_chain
-            .iter()
-            .map(|n| n.as_str().to_string())
-            .collect();
         let pending = rows
             .into_iter()
             .filter_map(|row| {
+                // A chain that left profiles.toml drops the row here: the
+                // session stays put rather than falling back to the shared one.
+                let scoped = match &row.chain {
+                    Some(name) => Some(cfg.on_chain(name)?),
+                    None => None,
+                };
+                let cfg = scoped.as_ref().unwrap_or(&cfg);
                 // `current_member` is `None` until a session's FIRST swap, which
                 // is every session most of the time.
                 let member = ProfileName::from(
@@ -11775,7 +11778,7 @@ fn scan_session_switches(
                     ),
                 };
                 let snapshot =
-                    crate::fallback::snapshot_session_chain(&cfg, &member, &launch, &key_rejected)?;
+                    crate::fallback::snapshot_session_chain(cfg, &member, &launch, &key_rejected)?;
                 let own_inference = cfg
                     .find(&member)
                     .is_some_and(crate::claude::has_own_inference_endpoint);
@@ -11784,20 +11787,22 @@ fn scan_session_switches(
                     member,
                     own_inference,
                     launch,
+                    chain: cfg.state.fallback_chain.clone(),
                     row,
                 })
             })
             .collect();
-        (chain, pending, key_rejected, third_party_names, polled)
+        (pending, key_rejected, third_party_names, polled)
     };
 
     let kick_rejected = kick_rejected_names(kick_blocks, now_epoch_secs());
     // The chain members with a credit refusal on record, read once for every
     // row the scan walks, off the disk and under no guard.
-    let refused_on_record: Vec<ProfileName> = chain
-        .iter()
-        .map(|name| ProfileName::from(name.as_str()))
+    let members: HashSet<&ProfileName> = pending.iter().flat_map(|d| &d.chain).collect();
+    let refused_on_record: Vec<ProfileName> = members
+        .into_iter()
         .filter(|name| crate::profile_cache::credit_refusal(name).is_some())
+        .cloned()
         .collect();
     let mut writes: Vec<(String, String, usize, bool)> = Vec::new();
     // Live session id -> member, for every row this scan walks, so the prune
@@ -11808,6 +11813,7 @@ fn scan_session_switches(
         member,
         own_inference,
         launch,
+        chain,
         row,
     } in pending
     {
@@ -12110,7 +12116,7 @@ fn scan_session_switches(
         // The cursor indexes the ON-DISK chain. `snapshot.chain` is filtered
         // (disabled members, and the swap-eligibility skip), so an index into it is
         // a different number the moment any member is dropped.
-        let Some(cursor) = chain.iter().position(|n| n == &target) else {
+        let Some(cursor) = chain.iter().position(|n| n.as_str() == target) else {
             continue;
         };
         // Already what the row says: rewriting it every tick would take the

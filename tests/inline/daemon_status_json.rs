@@ -1947,6 +1947,7 @@ fn status_marks_an_orphaned_sessions_account_live() {
         cwd: None,
         isolated: false,
         follows_chain: false,
+        chain: None,
         intended_member: None,
         chain_cursor: None,
         credit_leave: false,

@@ -9242,6 +9242,56 @@ fn start_pick_returns_the_picked_member_and_its_demand() {
     assert!(rows[1].block.is_none());
 }
 
+/// A `--dir` start picks from its directory's chain alone: `a` is spent there,
+/// `b` has room on the shared chain, and the start is refused naming the chain
+/// rather than handed `b`.
+#[test]
+fn start_pick_on_a_directory_chain_never_leaves_its_members() {
+    let _sb = start_walk_sandbox(&["a", "b"]);
+    start_walk_write_usage("a", &start_walk_usage(240, 100.0, 10.0));
+    start_walk_write_usage("b", &start_walk_usage(240, 5.0, 10.0));
+    let (mut config, _readings) =
+        config_with_chain(vec![start_walk_profile("a"), start_walk_profile("b")], "a");
+    for (name, members) in [
+        ("solo", &["a"][..]),
+        ("reversed", &["b", "a"]),
+        ("empty", &[]),
+    ] {
+        config.state.chains.insert(
+            name.to_owned(),
+            crate::profile::DirChain {
+                directories: Vec::new(),
+                members: members.iter().map(|n| ProfileName::from(*n)).collect(),
+            },
+        );
+    }
+    let pick = |chain: &str| {
+        start_pick(
+            &config.on_chain(chain).expect("the chain exists"),
+            Isolation::Shared,
+            &[],
+            [None, None, None],
+            false,
+            None,
+        )
+    };
+
+    assert_eq!(
+        pick("reversed").expect("`b` is clear").0,
+        ProfileName::from("b")
+    );
+    let refusal = |chain: &str| pick(chain).err().expect("no member can start").to_string();
+    let spent = refusal("solo");
+    assert!(
+        spent.starts_with("chain 'solo' has no member with headroom"),
+        "{spent}"
+    );
+    assert_eq!(
+        refusal("empty"),
+        "chain 'empty' lists no account; add `members` to it in profiles.toml"
+    );
+}
+
 /// The refusal header names a family only when every judged member carries the
 /// same set of families: order does not matter (`a` names opus-then-sonnet,
 /// `b` sonnet-then-opus — the same launch either way), and the first member's
@@ -11671,7 +11721,7 @@ fn the_start_walk_marks_a_member_clauth_cannot_measure() {
     );
     assert_eq!(pick, None);
     assert_eq!(
-        crate::format::start_refusal(&[], &rows),
+        crate::format::start_refusal(None, &[], &rows),
         "--auto found no chain member with headroom\n  blind  disabled   can't read usage\n  work   5h 100%    usage 4m ago",
     );
 }

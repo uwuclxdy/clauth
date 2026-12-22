@@ -986,7 +986,7 @@ fn cmd_start(
 ) -> Result<()> {
     platform::init();
     runtime::gc_stale_runtimes();
-    let config = load_config()?;
+    let mut config = load_config()?;
 
     let (name, rows, pick, demand) = match target {
         cli::StartTarget::Named(raw) => {
@@ -1012,6 +1012,33 @@ fn cmd_start(
             };
             (ProfileName::from(canonical), Vec::new(), None, Vec::new())
         }
+        cli::StartTarget::Dir => {
+            let cwd = std::env::current_dir().context("cannot read the working directory")?;
+            match config.chain_for_dir(&cwd)? {
+                Some(chain) => {
+                    // The launch below reads the same scoped config, so its
+                    // gates judge the chain the pick was made from.
+                    config = config.on_chain(&chain).context("chain not found")?;
+                    fallback::start_pick(
+                        &config,
+                        isolation,
+                        rest,
+                        start::process_model_env(),
+                        follows_chain,
+                        Some(&cwd),
+                    )?
+                }
+                None => {
+                    let Some(active) = config.state.active_profile.as_ref().cloned() else {
+                        anyhow::bail!(
+                            "no chain in profiles.toml claims {} and no account is active; switch to one, or name one",
+                            cwd.display()
+                        );
+                    };
+                    (active, Vec::new(), None, Vec::new())
+                }
+            }
+        }
         cli::StartTarget::Auto => fallback::start_pick(
             &config,
             isolation,
@@ -1034,7 +1061,9 @@ fn cmd_start(
     }
 
     let announce = match target {
-        cli::StartTarget::Auto => Some(format::start_launch_line(name.as_str(), &demand)),
+        cli::StartTarget::Auto | cli::StartTarget::Dir => {
+            Some(format::start_launch_line(name.as_str(), &demand))
+        }
         cli::StartTarget::Named(_) => None,
     };
 
