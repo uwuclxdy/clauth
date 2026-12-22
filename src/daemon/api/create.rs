@@ -204,7 +204,7 @@ enum Start<'a> {
     Profile(&'a str),
 }
 
-/// `herdr tab create`'s success envelope, only the fields the answer needs.
+/// The success envelope shared by herdr tab and workspace creation.
 #[derive(Deserialize)]
 struct TabCreatedEnvelope {
     result: TabCreatedResult,
@@ -468,22 +468,22 @@ fn launch_background_session(
     )
 }
 
-/// One `tab create` through the seam, its outcome reduced to the created tab
-/// or the refusal to answer.
-fn tab_create(
+/// Create a tab or workspace through the seam and read its root pane.
+fn create_herdr_root(
     ctx: &ApiContext,
     args: &[&str],
     device: &str,
     cwd: &str,
 ) -> Result<CreatedTab, Response> {
+    let target = args.first().copied().unwrap_or("herdr");
     let out = match (ctx.herdr_probe)(args, crate::herdr::PROBE_TIMEOUT) {
         HerdrProbeOut::NotInstalled => {
             return Err(Response::refused(503, "herdr_unavailable", NOT_INSTALLED));
         }
         HerdrProbeOut::Ran(None) => {
             logline!(
-                "clauth api: device '{device}' tab create in cwd '{}' did not answer (deadline \
-                 or spawn failure); a tab may exist unattributed",
+                "clauth api: device '{device}' {target} create in cwd '{}' did not answer (deadline \
+                 or spawn failure); a {target} may exist unattributed",
                 sanitize_for_log(cwd)
             );
             return Err(Response::refused(503, "herdr_unavailable", NO_SERVER));
@@ -498,7 +498,7 @@ fn tab_create(
             Some("server_not_running") => Response::refused(503, "herdr_unavailable", NO_SERVER),
             _ => {
                 logline!(
-                    "clauth api: device '{device}' tab create refused by herdr: {}",
+                    "clauth api: device '{device}' {target} create refused by herdr: {}",
                     output_for_log(&out)
                 );
                 Response::refused(502, "herdr_refused", HERDR_REFUSED)
@@ -515,12 +515,21 @@ fn tab_create(
         Some(tab) => Ok(tab),
         None => {
             logline!(
-                "clauth api: device '{device}' tab create answered an unparseable envelope: {}",
+                "clauth api: device '{device}' {target} create answered an unparseable envelope: {}",
                 output_for_log(&out)
             );
             Err(Response::refused(502, "herdr_refused", HERDR_REFUSED))
         }
     }
+}
+
+/// Open a focused workspace. Its root shell pane keeps it alive after the
+/// session's tab closes.
+fn workspace_create(ctx: &ApiContext, device: &str, cwd: &str) -> Option<String> {
+    let args = ["workspace", "create", "--cwd", cwd, "--focus"];
+    create_herdr_root(ctx, &args, device, cwd)
+        .ok()
+        .map(|root| root.workspace_id)
 }
 
 /// Read the pane's `agent_status` back after an `agent start`; `unknown` when
@@ -578,7 +587,7 @@ fn close_tab(ctx: &ApiContext, tab_id: &str, device: &str) {
         (status = 401, description = "no bearer, or one matching no paired device (`unauthorized`)", body = ErrorBody),
         (status = 403, description = "a page's origin outside the app_origins list (`origin_not_allowed`); a device paired by a newer clauth with a tier this one does not know (`device_tier_unknown`), a view-only device (`control_required`), session creation off in profiles.toml (`session_creation_off`), or a device without the sessions grant (`sessions_grant_required`)", body = ErrorBody),
         (status = 404, description = "the profile is not stored in the claude or codex roster (`profile_not_found`)", body = ErrorBody),
-        (status = 409, description = "the named workspace, or the default when none is named, does not exist (`workspace_not_found`); a disabled account (`profile_disabled`); a with_fallback refusal from clauth start (`with_fallback_unavailable`); a background launch refused on a copy host (`background_unavailable`); or a quarantined codex login (`login_quarantined`)", body = ErrorBody),
+        (status = 409, description = "the named workspace is missing, opening a workspace after a missing default failed, or the retry reports the new workspace missing (`workspace_not_found`); a disabled account (`profile_disabled`); a with_fallback refusal from clauth start (`with_fallback_unavailable`); a background launch refused on a copy host (`background_unavailable`); or a quarantined codex login (`login_quarantined`)", body = ErrorBody),
         (status = 502, description = "herdr refused the creation for another reason (`herdr_refused`), or the background session did not start (`background_refused`), recorded in daemon.log", body = ErrorBody),
         (status = 503, description = "herdr is not installed, or no server answered on its socket (`herdr_unavailable`); or clauth is stopping that account's background service (`background_busy`)", body = ErrorBody),
         (status = 500, description = "the device list does not read, or profiles.toml or a roster does not read (`internal`)", body = ErrorBody)
@@ -724,8 +733,25 @@ pub(crate) fn create(ctx: &ApiContext, req: &Request, caller: &Caller<'_>) -> Re
         tab_args.push("--workspace");
         tab_args.push(workspace);
     }
-    let created = match tab_create(ctx, &tab_args, &device, &body.cwd) {
+    let created = match create_herdr_root(ctx, &tab_args, &device, &body.cwd) {
         Ok(tab) => tab,
+        // herdr closes a workspace with its last pane. With no workspace
+        // named, workspace_not_found means the tab has no default to land in.
+        Err(response) if response.status == 409 && body.workspace.is_none() => {
+            let Some(workspace) = workspace_create(ctx, &device, &body.cwd) else {
+                return response;
+            };
+            logline!(
+                "clauth api: device '{device}' found no herdr workspace; opened '{}' in cwd '{}'",
+                sanitize_for_log(&workspace),
+                sanitize_for_log(&body.cwd)
+            );
+            tab_args.extend(["--workspace", workspace.as_str()]);
+            match create_herdr_root(ctx, &tab_args, &device, &body.cwd) {
+                Ok(tab) => tab,
+                Err(response) => return response,
+            }
+        }
         Err(response) => return response,
     };
 
