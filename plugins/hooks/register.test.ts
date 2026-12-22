@@ -222,7 +222,13 @@ function promptReports(bridge: { events: EventBody[] }) {
       prompt: e.prompt,
       state: e.state,
       ...(e.reason !== undefined ? { reason: e.reason } : {}),
+      ...(e.record !== undefined ? { record: e.record } : {}),
     }))
+}
+
+// The raw prompt event bodies the mod posted, in post order, with every key.
+function promptPosts(bridge: { events: EventBody[] }) {
+  return bridge.events.filter(e => e.kind === 'prompt')
 }
 
 // The texts Claude Code 2.1.322 drops a prompt with before accepting it, while
@@ -4627,3 +4633,764 @@ test('PF14: the poll fetch times out just past the daemon park', async ($, on) =
   expect(polls.length).toBeGreaterThan(0)
   for (const f of polls) expect(f.init?.timeoutMs).toBe(22_000)
 })
+
+// --- record link (group RD) ---
+
+// A phone prompt submit whose settling the test decides, standing for a
+// `$.prompt.submit` call that stays out while Claude Code raises rows for it.
+type PendingSubmit = {
+  text: string
+  asUser: unknown
+  resolve: (value: unknown) => void
+  reject: (error: unknown) => void
+}
+
+function installPendingSubmit(on: On, atSubmit?: () => void): PendingSubmit[] {
+  const calls: PendingSubmit[] = []
+  on('prompt.submit', ($, e, next) => new Promise((resolve, reject) => {
+    atSubmit?.()
+    calls.push({
+      text: e.text,
+      asUser: (e.origin as { asUser?: unknown } | undefined)?.asUser,
+      resolve,
+      reject,
+    })
+  }))
+  return calls
+}
+
+// What `$.prompt.submit` resolves to for an accepted prompt: the submitted
+// text and its origin, never a row id.
+function submitted(call: PendingSubmit) {
+  return {
+    text: call.text,
+    origin:
+      call.asUser === true
+        ? { kind: 'plugin' as const, name: 'clauth', asUser: true as const }
+        : { kind: 'plugin' as const, name: 'clauth' },
+  }
+}
+
+// A `session.append` row Claude Code raises for a plugin prompt.
+function pluginPromptRow(uuid: string, options: { name?: string; asUser?: boolean; agentId?: string } = {}) {
+  const origin = {
+    kind: 'plugin' as const,
+    name: options.name ?? 'clauth',
+    ...(options.asUser === false ? {} : { asUser: true as const }),
+  }
+  return {
+    message: { type: 'user' as const, content: [{ type: 'text' as const, text: 'hi' }] },
+    door: 'prompt' as const,
+    origin,
+    uuid,
+    ...(options.agentId !== undefined ? { agentId: options.agentId } : {}),
+  }
+}
+
+test('RD1: a delivered phone prompt reports the uuid of the prompt row raised during its submit', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  const calls = installPendingSubmit(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  bridge.poll.commands = [{ kind: 'prompt', text: 'hello', prompt: 'p1' }]
+  await clock.advance(PARK_MS)
+  expect(calls.map(c => ({ text: c.text, asUser: c.asUser }))).toEqual([{ text: 'hello', asUser: true }])
+  // The row Claude Code raises for the submit, between the call and its settling.
+  await $.session.append(pluginPromptRow('97dc8043-493a-4156-9c63-fc4d03f192e4'))
+  calls[0]!.resolve(submitted(calls[0]!))
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([
+    { prompt: 'p1', state: 'delivered', record: '97dc8043-493a-4156-9c63-fc4d03f192e4' },
+  ])
+})
+
+test('RD2: two identical-text phone prompts each report their own prompt row uuid', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  const calls = installPendingSubmit(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  bridge.poll.commands = [{ kind: 'prompt', text: 'SAME TEXT', prompt: 'p1' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(1)
+  await $.session.append(pluginPromptRow('u-first'))
+  calls[0]!.resolve(submitted(calls[0]!))
+  await clock.settle()
+  bridge.poll.commands = [{ kind: 'prompt', text: 'SAME TEXT', prompt: 'p2' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(2)
+  await $.session.append(pluginPromptRow('u-second'))
+  calls[1]!.resolve(submitted(calls[1]!))
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([
+    { prompt: 'p1', state: 'delivered', record: 'u-first' },
+    { prompt: 'p2', state: 'delivered', record: 'u-second' },
+  ])
+})
+
+test('RD3: other rows raised before or after the prompt own never take its record', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  const calls = installPendingSubmit(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  bridge.poll.commands = [{ kind: 'prompt', text: 'real', prompt: 'p1' }]
+  await clock.advance(PARK_MS)
+  // Rows of other sources before the prompt's own row.
+  await $.session.append(appendRow('u-desk'))
+  await $.session.append({
+    message: { type: 'user' as const, content: [{ type: 'text' as const, text: 'queued' }] },
+    door: 'queue' as const,
+    origin: { kind: 'engine' as const },
+    uuid: 'u-queue',
+  })
+  await $.session.append(reservedRow('hook-context', 'u-hook-context'))
+  await $.session.append(pluginPromptRow('u-other-plugin', { name: 'otherplugin' }))
+  await $.session.append(pluginPromptRow('u-subagent', { agentId: 'a1' }))
+  await $.session.append(pluginPromptRow('u-bare', { asUser: false }))
+  // This plugin's own prompt row for the submit that is out.
+  await $.session.append(pluginPromptRow('u-own'))
+  // Rows of other sources after it.
+  await $.session.append(appendRow('u-desk-2'))
+  await $.session.append(pluginPromptRow('u-other-plugin-2', { name: 'otherplugin' }))
+  calls[0]!.resolve(submitted(calls[0]!))
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([{ prompt: 'p1', state: 'delivered', record: 'u-own' }])
+})
+
+test('RD4: no prompt row of its own gives delivered with no record key, whatever other rows came', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  const calls = installPendingSubmit(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  // A prompt whose own row came carries its record.
+  bridge.poll.commands = [{ kind: 'prompt', text: 'with row', prompt: 'p1' }]
+  await clock.advance(PARK_MS)
+  await $.session.append(pluginPromptRow('u-own'))
+  calls[0]!.resolve(submitted(calls[0]!))
+  await clock.settle()
+  // A prompt whose own row never came, with other rows in its window.
+  bridge.poll.commands = [{ kind: 'prompt', text: 'no row', prompt: 'p2' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(2)
+  await $.session.append(appendRow('u-desk'))
+  await $.session.append({
+    message: { type: 'user' as const, content: [{ type: 'text' as const, text: 'queued' }] },
+    door: 'queue' as const,
+    origin: { kind: 'engine' as const },
+    uuid: 'u-queue',
+  })
+  await $.session.append(pluginPromptRow('u-other-plugin', { name: 'otherplugin' }))
+  await $.session.append(pluginPromptRow('u-subagent', { agentId: 'a1' }))
+  calls[1]!.resolve(submitted(calls[1]!))
+  await clock.settle()
+  // A row raised after the submit settled never attaches to it.
+  await $.session.append(pluginPromptRow('u-late'))
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([
+    { prompt: 'p1', state: 'delivered', record: 'u-own' },
+    { prompt: 'p2', state: 'delivered' },
+  ])
+  expect(Object.hasOwn(promptPosts(bridge)[1]!, 'record')).toBe(false)
+})
+
+test('RD5: a uuid never carries over from an earlier prompt, an earlier try or the conversation before a /clear', async ($, on) => {
+  const session = { down: false, id: 'sid-1' }
+  const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
+  const calls = installPendingSubmit(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+
+  // An earlier prompt's record does not stay on the next prompt.
+  bridge.poll.commands = [{ kind: 'prompt', text: 'first', prompt: 'p1' }]
+  await clock.advance(PARK_MS)
+  await $.session.append(pluginPromptRow('u-first'))
+  calls[0]!.resolve(submitted(calls[0]!))
+  await clock.settle()
+  bridge.poll.commands = [{ kind: 'prompt', text: 'second', prompt: 'p2' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(2)
+  calls[1]!.resolve(submitted(calls[1]!))
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([
+    { prompt: 'p1', state: 'delivered', record: 'u-first' },
+    { prompt: 'p2', state: 'delivered' },
+  ])
+
+  // An earlier try's row does not carry into the bare retry after a throw.
+  bridge.poll.commands = [{ kind: 'prompt', text: 'retry', prompt: 'p3' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(3)
+  expect(calls[2]!.asUser).toBe(true)
+  await $.session.append(pluginPromptRow('u-try'))
+  calls[2]!.reject(new Error('unknown option asUser'))
+  await clock.settle()
+  expect(calls).toHaveLength(4)
+  expect(calls[3]!.asUser).toBeUndefined()
+  calls[3]!.resolve(submitted(calls[3]!))
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([
+    { prompt: 'p1', state: 'delivered', record: 'u-first' },
+    { prompt: 'p2', state: 'delivered' },
+    { prompt: 'p3', state: 'delivered' },
+  ])
+
+  // A record captured before a /clear does not reach the next conversation.
+  bridge.poll.commands = [{ kind: 'prompt', text: 'before clear', prompt: 'p4' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(5)
+  await $.session.append(pluginPromptRow('u-cleared'))
+  await $.session.end({ sessionId: 'sid-1', reason: 'clear' })
+  calls[4]!.resolve(submitted(calls[4]!))
+  await clock.settle()
+  session.id = 'sid-2'
+  for (let i = 0; i < 6; i++) await clock.advance(PARK_MS)
+  bridge.poll.commands = [{ kind: 'prompt', text: 'after clear', prompt: 'p5' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(6)
+  calls[5]!.resolve(submitted(calls[5]!))
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([
+    { prompt: 'p1', state: 'delivered', record: 'u-first' },
+    { prompt: 'p2', state: 'delivered' },
+    { prompt: 'p3', state: 'delivered' },
+    { prompt: 'p5', state: 'delivered' },
+  ])
+  expect(Object.hasOwn(promptPosts(bridge)[3]!, 'record')).toBe(false)
+})
+
+test('RD6: a dropped prompt reports no record even when its prompt row came before the drop', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  const calls = installPendingSubmit(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  // A delivered prompt carries its record.
+  bridge.poll.commands = [{ kind: 'prompt', text: 'ok', prompt: 'p1' }]
+  await clock.advance(PARK_MS)
+  await $.session.append(pluginPromptRow('u-ok'))
+  calls[0]!.resolve(submitted(calls[0]!))
+  await clock.settle()
+  // A dropped prompt whose own row came while its submit was out.
+  bridge.poll.commands = [{ kind: 'prompt', text: 'gone', prompt: 'p2' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(2)
+  await $.session.append(pluginPromptRow('u-gone'))
+  calls[1]!.resolve({ drop: REMOVED_DROP })
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([
+    { prompt: 'p1', state: 'delivered', record: 'u-ok' },
+    { prompt: 'p2', state: 'dropped', reason: 'removed' },
+  ])
+  expect(Object.hasOwn(promptPosts(bridge)[1]!, 'record')).toBe(false)
+})
+
+test('RD7: every append wake still posts unchanged and the prompt row wake still carries its record', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  const calls = installPendingSubmit(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  bridge.poll.commands = [{ kind: 'prompt', text: 'hello', prompt: 'p1' }]
+  await clock.advance(PARK_MS)
+  await $.session.append(pluginPromptRow('u-prompt'))
+  calls[0]!.resolve(submitted(calls[0]!))
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([{ prompt: 'p1', state: 'delivered', record: 'u-prompt' }])
+  // A row at every door the append hook listens on posts its wake; one at a
+  // door outside it posts none.
+  const doors = ['prompt', 'command', 'response', 'tool-result', 'delivery', 'notice', 'queue'] as const
+  for (const [i, door] of doors.entries()) {
+    await $.session.append({
+      message: { type: 'user' as const, content: [{ type: 'text' as const, text: 'x' }] },
+      door,
+      origin: { kind: 'engine' as const },
+      uuid: `u-${i}`,
+    })
+  }
+  await $.session.append(reservedRow('hook-context', 'u-reserved'))
+  await clock.settle()
+  const appends = bridge.events.filter(b => b.kind === 'append')
+  expect(appends.map(b => b.uuid)).toEqual(['u-prompt', ...doors.map((_, i) => `u-${i}`)])
+  for (const append of appends) {
+    expect(Object.keys(append).sort()).toEqual(['kind', 'seq', 'session', 'uuid'])
+    expect(append.session).toBe('sid-1')
+    expect(append.kind).toBe('append')
+  }
+})
+
+test('RD8: a bare retry accepted by an older build reports its own bare-origin prompt row', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  const calls = installPendingSubmit(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  bridge.poll.commands = [{ kind: 'prompt', text: 'bare', prompt: 'p1' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(1)
+  expect(calls[0]!.asUser).toBe(true)
+  calls[0]!.reject(new Error('unknown option asUser'))
+  await clock.settle()
+  expect(calls).toHaveLength(2)
+  expect(calls[1]!.asUser).toBeUndefined()
+  // A row in the asUser form is not this bare call's row.
+  await $.session.append(pluginPromptRow('u-wrong-form'))
+  await $.session.append(pluginPromptRow('u-bare-own', { asUser: false }))
+  calls[1]!.resolve(submitted(calls[1]!))
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([{ prompt: 'p1', state: 'delivered', record: 'u-bare-own' }])
+})
+
+test('RD9: check 8: a late row of an accepted-without-row prompt never names the next prompt', async ($, on) => {
+  const { clock, bridge } = setup(on)
+  const calls = installPendingSubmit(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  // p1 settles accepted before its prompt row is raised: a build that raises
+  // the row only after the submit settled.
+  bridge.poll.commands = [{ kind: 'prompt', text: 'first', prompt: 'p1' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(1)
+  calls[0]!.resolve(submitted(calls[0]!))
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([{ prompt: 'p1', state: 'delivered' }])
+  // p2's submit is out when p1's late row lands.
+  bridge.poll.commands = [{ kind: 'prompt', text: 'second', prompt: 'p2' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(2)
+  await $.session.append(pluginPromptRow('u-p1-late'))
+  calls[1]!.resolve(submitted(calls[1]!))
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([
+    { prompt: 'p1', state: 'delivered' },
+    { prompt: 'p2', state: 'delivered' },
+  ])
+  expect(Object.hasOwn(promptPosts(bridge)[1]!, 'record')).toBe(false)
+})
+
+test('RD10: check 8: a submit still out across /clear never hands its row to the next prompt', async ($, on) => {
+  const session = { down: false, id: 'sid-1' }
+  const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
+  const calls = installPendingSubmit(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  bridge.poll.commands = [{ kind: 'prompt', text: 'before clear', prompt: 'p1' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(1)
+  await $.session.end({ sessionId: 'sid-1', reason: 'clear' })
+  await clock.settle()
+  session.id = 'sid-2'
+  for (let i = 0; i < 6; i++) await clock.advance(PARK_MS)
+  bridge.poll.commands = [{ kind: 'prompt', text: 'after clear', prompt: 'p2' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(2)
+  // p1's submit runs in the new conversation: its row lands inside p2's window.
+  await $.session.append(pluginPromptRow('u-p1-late'))
+  calls[0]!.resolve(submitted(calls[0]!))
+  await clock.settle()
+  calls[1]!.resolve(submitted(calls[1]!))
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([{ prompt: 'p2', state: 'delivered' }])
+  expect(Object.hasOwn(promptPosts(bridge)[0]!, 'record')).toBe(false)
+})
+
+test('RD11: check 8: a reload stored submitting prompt never lets its row name the first prompt after the load', async ($, on) => {
+  seedPrompts(on, [{ text: 'half', id: 'p1', tries: 0, submitting: true }])
+  const { clock, bridge } = setup(on)
+  const calls = installPendingSubmit(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  bridge.poll.commands = [{ kind: 'prompt', text: 'after reload', prompt: 'p2' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(1)
+  // The dead module's submit ran and raised its prompt row now.
+  await $.session.append(pluginPromptRow('u-dead'))
+  calls[0]!.resolve(submitted(calls[0]!))
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([
+    { prompt: 'p1', state: 'dropped', reason: 'unknown' },
+    { prompt: 'p2', state: 'delivered' },
+  ])
+  expect(Object.hasOwn(promptPosts(bridge)[1]!, 'record')).toBe(false)
+})
+
+test('RD12: check 9: after a prompt out at /clear got its row and settled, the next prompt is named', async ($, on) => {
+  const session = { down: false, id: 'sid-1' }
+  const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
+  const calls = installPendingSubmit(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  bridge.poll.commands = [{ kind: 'prompt', text: 'before clear', prompt: 'p1' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(1)
+  await $.session.end({ sessionId: 'sid-1', reason: 'clear' })
+  await clock.settle()
+  session.id = 'sid-2'
+  // The pending submit runs in the new conversation: its row comes after the
+  // end and it settles accepted.
+  await $.session.append(pluginPromptRow('u-p1'))
+  calls[0]!.resolve(submitted(calls[0]!))
+  await clock.settle()
+  for (let i = 0; i < 6; i++) await clock.advance(PARK_MS)
+  bridge.poll.commands = [{ kind: 'prompt', text: 'after clear', prompt: 'p2' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(2)
+  await $.session.append(pluginPromptRow('u-p2'))
+  calls[1]!.resolve(submitted(calls[1]!))
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([{ prompt: 'p2', state: 'delivered', record: 'u-p2' }])
+})
+
+test('RD13: check 9: after a module reload at most the first prompt goes without a record', async ($, on) => {
+  seedPrompts(on, [{ text: 'half', id: 'p1', tries: 0, submitting: true }])
+  const { clock, bridge } = setup(on)
+  const calls = installPendingSubmit(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  // The dead module's row comes while the first prompt after the load is out.
+  bridge.poll.commands = [{ kind: 'prompt', text: 'first', prompt: 'p2' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(1)
+  await $.session.append(pluginPromptRow('u-owed'))
+  calls[0]!.resolve(submitted(calls[0]!))
+  await clock.settle()
+  // The next prompt reports its own prompt row.
+  bridge.poll.commands = [{ kind: 'prompt', text: 'second', prompt: 'p3' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(2)
+  await $.session.append(pluginPromptRow('u-p3'))
+  calls[1]!.resolve(submitted(calls[1]!))
+  await clock.settle()
+  expect(promptReports(bridge)).toEqual([
+    { prompt: 'p1', state: 'dropped', reason: 'unknown' },
+    { prompt: 'p2', state: 'delivered' },
+    { prompt: 'p3', state: 'delivered', record: 'u-p3' },
+  ])
+})
+
+test('RD14: check 10: a row owed across /clear holds back no submit and changes nothing but record', async ($, on) => {
+  const session = { down: false, id: 'sid-1' }
+  const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
+  const calls = installPendingSubmit(on)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  bridge.poll.commands = [{ kind: 'prompt', text: 'before clear', prompt: 'p1' }]
+  await clock.advance(PARK_MS)
+  expect(calls).toHaveLength(1)
+  await $.session.end({ sessionId: 'sid-1', reason: 'clear' })
+  await clock.settle()
+  session.id = 'sid-2'
+  for (let i = 0; i < 6; i++) await clock.advance(PARK_MS)
+  // p2 goes out at once while p1's submit is still out.
+  bridge.poll.commands = [{ kind: 'prompt', text: 'after clear', prompt: 'p2' }]
+  await clock.advance(PARK_MS)
+  expect(calls.map(c => c.text)).toEqual(['before clear', 'after clear'])
+  calls[1]!.resolve(submitted(calls[1]!))
+  await clock.settle()
+  // p1 settling later adds no report and changes nothing already reported.
+  calls[0]!.resolve(submitted(calls[0]!))
+  await clock.settle()
+  expect(promptReports(bridge).map(e => ({ prompt: e.prompt, state: e.state }))).toEqual([
+    { prompt: 'p2', state: 'delivered' },
+  ])
+})
+
+// The mod's `$.state` values by key, held outside a test so the next module
+// load finds what the last one left. `faults` answer a read or a write of the
+// stored row count in the store's place, and `atSubmit` runs as a submit
+// reaches Claude Code.
+type StateStore = {
+  values: Map<string, { value: unknown; version: number }>
+  faults?: { get?: () => unknown; set?: () => unknown }
+  atSubmit?: () => void
+}
+
+function installStore(on: On, store: StateStore) {
+  const stored = (key: string) => store.values.get(key) ?? { value: undefined, version: 0 }
+  on('state.get', ($, e, next) => {
+    if (e.plugin !== 'clauth') return next(e)
+    if (e.key === 'rowsDue' && store.faults?.get !== undefined) return store.faults.get() as never
+    return { value: stored(e.key) } as never
+  })
+  on('state.set', ($, e, next) => {
+    if (e.plugin !== 'clauth') return next(e)
+    if (e.key === 'rowsDue' && store.faults?.set !== undefined) return store.faults.set() as never
+    const { version } = stored(e.key)
+    if (e.ifVersion !== undefined && e.ifVersion !== version) return { value: { isSet: false, version } } as never
+    store.values.set(e.key, { value: e.value, version: version + 1 })
+    return { value: { isSet: true, version: version + 1 } } as never
+  })
+}
+
+type SessionDriver = {
+  session: {
+    start(e: { cwd: string; surface: 'terminal'; isInteractive: boolean }): Promise<unknown>
+    end(e: { sessionId: string; reason: 'clear' | 'resume'; resume: { id: string } }): Promise<unknown>
+    append(e: ReturnType<typeof pluginPromptRow>): Promise<unknown>
+  }
+}
+
+// Plays steps in order and returns what the mod reported. A step is an action
+// and a name: `send p1` posts a phone prompt, `accept`, `drop` and `throw`
+// settle its newest call, `row p1` raises the `prompt` row `u-p1` (`bare p1`
+// the same without `asUser`), `/clear` and `/resume` move to the next
+// conversation. `/clear unpolled` stops before the next poll, and after
+// `/clear unreadable` the session id cannot be read until that poll is near.
+// With a `store`, that is the session's `$.state`, emptied at each move.
+async function playSteps($: SessionDriver, on: On, steps: string[], store?: StateStore) {
+  if (store !== undefined) installStore(on, store)
+  const session = { down: false, id: 'sid-1' }
+  const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
+  const calls = installPendingSubmit(on, store?.atSubmit)
+  await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
+  let conversation = 1
+  for (const step of steps) {
+    const [action, name] = step.split(' ') as [string, string]
+    const newestCall = () => calls.filter(c => c.text === name).at(-1)!
+    if (action === '/clear' || action === '/resume') {
+      const reason = action === '/clear' ? 'clear' : 'resume'
+      await $.session.end({ sessionId: session.id, reason, resume: { id: session.id } })
+      await clock.settle()
+      conversation += 1
+      session.id = `sid-${conversation}`
+      store?.values.clear()
+      session.down = name === 'unreadable'
+      await clock.advance(PARK_MS / 10)
+      session.down = false
+      if (name === 'unpolled') continue
+      for (let i = 0; i < 6; i++) await clock.advance(PARK_MS)
+    } else if (action === 'send') {
+      const before = calls.length
+      bridge.poll.commands = [{ kind: 'prompt', text: name, prompt: name }]
+      await clock.advance(PARK_MS)
+      expect(calls).toHaveLength(before + 1)
+    } else if (action === 'row' || action === 'bare') {
+      await $.session.append(pluginPromptRow(`u-${name}`, { asUser: action === 'row' }))
+    } else if (action === 'accept') {
+      newestCall().resolve(submitted(newestCall()))
+    } else if (action === 'drop') {
+      newestCall().resolve({ drop: REMOVED_DROP })
+    } else if (action === 'throw') {
+      newestCall().reject(new Error('unknown option asUser'))
+    } else {
+      throw new Error(`no such step: ${step}`)
+    }
+    await clock.settle()
+  }
+  return promptReports(bridge)
+}
+
+const unnamed = (prompt: string) => ({ prompt, state: 'delivered' })
+const named = (prompt: string) => ({ prompt, state: 'delivered', record: `u-${prompt}` })
+
+for (const end of ['/clear', '/resume'] as const) {
+  test(`RD15: check 8: a submit out across a ${end} never names the prompt out beside it, whose own row came first`, async ($, on) => {
+    const steps = ['send p1', end, 'send p2', 'row p2', 'row p1', 'accept p2', 'accept p1']
+    // Both rows came, so the doubt is over.
+    expect(await playSteps($, on, [...steps, 'send p3', 'row p3', 'accept p3'])).toEqual([unnamed('p2'), named('p3')])
+  })
+
+  test(`RD16: check 8: a submit out across a ${end} never names a prompt sent after another one settled`, async ($, on) => {
+    const steps = ['send p1', end, 'send p2', 'row p2', 'accept p2', 'send p3', 'row p1', 'accept p3', 'row p3', 'accept p1']
+    expect(await playSteps($, on, [...steps, 'send p4', 'row p4', 'accept p4'])).toEqual([
+      unnamed('p2'),
+      unnamed('p3'),
+      named('p4'),
+    ])
+  })
+}
+
+test('RD17: check 8: three submits out together leave each prompt without a record, and the next one named', async ($, on) => {
+  const steps = ['send p1', '/clear', 'send p2', '/clear', 'send p3', 'row p3', 'accept p3', 'row p1', 'accept p1']
+  expect(await playSteps($, on, [...steps, 'row p2', 'accept p2', 'send p4', 'row p4', 'accept p4'])).toEqual([
+    unnamed('p3'),
+    named('p4'),
+  ])
+})
+
+test('RD18: check 8: a row still missing once overlapping submits settled never names the next prompt', async ($, on) => {
+  const steps = ['send p1', '/clear', 'send p2', 'row p2', 'accept p2', 'accept p1', 'send p3', 'row p1', 'accept p3']
+  expect(await playSteps($, on, [...steps, 'row p3', 'send p4', 'row p4', 'accept p4'])).toEqual([
+    unnamed('p2'),
+    unnamed('p3'),
+    named('p4'),
+  ])
+})
+
+test('RD19: checks 8 and 9: the row of a submit before a reload, raised after the first prompt own row, names no prompt', async ($, on) => {
+  seedPrompts(on, [{ text: 'half', id: 'p1', tries: 0, submitting: true }])
+  const steps = ['send p2', 'row p2', 'row p1', 'accept p2', 'send p3', 'row p3', 'accept p3']
+  expect(await playSteps($, on, steps)).toEqual([
+    { prompt: 'p1', state: 'dropped', reason: 'unknown' },
+    unnamed('p2'),
+    named('p3'),
+  ])
+})
+
+test('RD20: check 8: a submit that saw two rows names neither, whichever came first', async ($, on) => {
+  seedPrompts(on, [{ text: 'half', id: 'p1', tries: 0, submitting: true }])
+  const steps = ['send p2', 'row p2', 'accept p2', 'send p3', 'row p1', 'row p3', 'accept p3']
+  expect(await playSteps($, on, [...steps, 'send p4', 'row p4', 'accept p4'])).toEqual([
+    { prompt: 'p1', state: 'dropped', reason: 'unknown' },
+    unnamed('p2'),
+    unnamed('p3'),
+    named('p4'),
+  ])
+})
+
+test('RD21: check 9: after an accepted submit whose row never came, the second prompt is named', async ($, on) => {
+  const steps = ['send p1', 'accept p1', 'send p2', 'row p2', 'accept p2', 'send p3', 'row p3', 'accept p3']
+  expect(await playSteps($, on, steps)).toEqual([unnamed('p1'), unnamed('p2'), named('p3')])
+})
+
+test('RD22: check 9: a late row raised while no submit is out leaves the next prompt named', async ($, on) => {
+  const steps = ['send p1', 'accept p1', 'row p1', 'send p2', 'row p2', 'accept p2']
+  expect(await playSteps($, on, steps)).toEqual([unnamed('p1'), named('p2')])
+})
+
+test('RD23: check 9: a dropped submit leaves the next prompt named, its row raised or not', async ($, on) => {
+  const dropped = (prompt: string) => ({ prompt, state: 'dropped', reason: 'removed' })
+  const steps = ['send p1', 'drop p1', 'send p2', 'row p2', 'accept p2', 'send p3', 'row p3', 'drop p3']
+  expect(await playSteps($, on, [...steps, 'send p4', 'row p4', 'accept p4'])).toEqual([
+    dropped('p1'),
+    named('p2'),
+    dropped('p3'),
+    named('p4'),
+  ])
+})
+
+test('RD24: check 9: a submit out across a /clear and dropped with no row leaves the next prompt named', async ($, on) => {
+  const steps = ['send p1', '/clear', 'send p2', 'drop p1', 'row p2', 'accept p2', 'send p3', 'row p3', 'accept p3']
+  expect(await playSteps($, on, steps)).toEqual([unnamed('p2'), named('p3')])
+})
+
+test('RD25: check 8: a row that may be a dropped submit own keeps the accepted one due', async ($, on) => {
+  const steps = ['send p1', '/clear', 'send p2', 'row p1', 'drop p1', 'accept p2', 'send p3', 'row p2', 'accept p3']
+  expect(await playSteps($, on, [...steps, 'row p3', 'send p4', 'row p4', 'accept p4'])).toEqual([
+    unnamed('p2'),
+    unnamed('p3'),
+    named('p4'),
+  ])
+})
+
+test('RD26: check 8: an older submit settling on a row leaves the row of the one still out due', async ($, on) => {
+  const steps = ['send p1', '/clear', 'send p2', 'row p1', 'accept p1', 'accept p2', 'send p3', 'row p2', 'accept p3']
+  expect(await playSteps($, on, steps)).toEqual([unnamed('p2'), unnamed('p3')])
+})
+
+test('RD27: check 8: a row beyond those due stands for no later submit row', async ($, on) => {
+  seedPrompts(on, [{ text: 'half', id: 'p1', tries: 0, submitting: true }])
+  const steps = ['send p2', 'row p2', 'accept p2', 'row p1', 'send p3', 'accept p3', 'send p4', 'row p3', 'accept p4']
+  expect(await playSteps($, on, steps)).toEqual([
+    { prompt: 'p1', state: 'dropped', reason: 'unknown' },
+    unnamed('p2'),
+    unnamed('p3'),
+    unnamed('p4'),
+  ])
+})
+
+test('RD28: check 8: a submit dropped after a row beyond those due stands for no later submit row', async ($, on) => {
+  const steps = ['send p1', '/clear', 'send p2', 'throw p2', 'bare p2', 'bare p2', 'drop p1', 'accept p2']
+  expect(await playSteps($, on, [...steps, 'send p3', 'accept p3', 'send p4', 'row p3', 'accept p4'])).toEqual([
+    unnamed('p2'),
+    unnamed('p3'),
+    unnamed('p4'),
+  ])
+})
+
+test('RD29: check 8: a row in the form of a thrown try leaves the bare retry row due', async ($, on) => {
+  const steps = ['send p1', 'throw p1', 'row p1', 'accept p1', 'send p2', 'throw p2', 'bare p1', 'accept p2']
+  expect(await playSteps($, on, steps)).toEqual([unnamed('p1'), unnamed('p2')])
+})
+
+// A kit test holds one load of the module, so each load is a test of its own:
+// it plays its steps over the `$.state` the load before it left.
+function testLoads(name: string, loads: { steps: string[]; reports: unknown[] }[]) {
+  const store: StateStore = { values: new Map() }
+  let played = 0
+  loads.forEach(({ steps, reports }, i) => {
+    test(`${name} (load ${i + 1} of ${loads.length})`, async ($, on) => {
+      // Run without the load before it, a later load would prove nothing.
+      expect(played).toBe(i)
+      played += 1
+      expect(await playSteps($, on, steps, store)).toEqual(reports)
+    })
+  })
+}
+
+const unknownFate = (prompt: string) => ({ prompt, state: 'dropped', reason: 'unknown' })
+
+testLoads('RD30: check 11: the row a prompt accepted before a reload is owed never names the first prompt after it', [
+  { steps: ['send p1', 'accept p1'], reports: [unnamed('p1')] },
+  {
+    steps: ['send p2', 'row p1', 'accept p2', 'row p2', 'send p3', 'row p3', 'accept p3'],
+    reports: [unnamed('p2'), named('p3')],
+  },
+])
+
+for (const end of ['/clear', '/resume', '/clear unpolled', '/clear unreadable']) {
+  testLoads(`RD31: check 11: a submit out across a ${end} and then a reload never names the first prompt after it`, [
+    { steps: ['send p1', end], reports: [] },
+    {
+      steps: ['send p2', 'row p1', 'accept p2', 'row p2', 'send p3', 'row p3', 'accept p3'],
+      reports: [unnamed('p2'), named('p3')],
+    },
+  ])
+}
+
+testLoads('RD32: check 11: two rows owed across two reloads are both waited for', [
+  { steps: ['send p1', 'accept p1'], reports: [unnamed('p1')] },
+  { steps: ['send p2', 'accept p2'], reports: [unnamed('p2')] },
+  {
+    steps: ['row p1', 'send p3', 'row p2', 'accept p3', 'row p3', 'send p4', 'row p4', 'accept p4'],
+    reports: [unnamed('p3'), named('p4')],
+  },
+])
+
+testLoads('RD33: check 11: the first prompt after a reload is named when every row had come', [
+  {
+    steps: ['send p1', 'row p1', 'accept p1', 'send p2', 'accept p2', 'row p2'],
+    reports: [named('p1'), unnamed('p2')],
+  },
+  { steps: ['send p3', 'row p3', 'accept p3'], reports: [named('p3')] },
+])
+
+testLoads('RD34: check 11: a submit out at the reload is owed one row, not one more for its stored entry', [
+  { steps: ['send p1'], reports: [] },
+  { steps: ['row p1', 'send p2', 'row p2', 'accept p2'], reports: [unknownFate('p1'), named('p2')] },
+])
+
+test('RD35: check 11: a store an older mod left without the count owes no row, and the first prompt is named', async ($, on) => {
+  const store: StateStore = {
+    values: new Map([
+      ['load', { value: 3, version: 1 }],
+      ['prompts', { value: [], version: 1 }],
+    ]),
+  }
+  expect(await playSteps($, on, ['send p1', 'row p1', 'accept p1'], store)).toEqual([named('p1')])
+})
+
+test('RD36: check 11: the stored count holds a row before its submit goes out', async ($, on) => {
+  const rowsAtSubmit: unknown[] = []
+  const store: StateStore = {
+    values: new Map(),
+    atSubmit: () => rowsAtSubmit.push((store.values.get('rowsDue')?.value as { rows?: unknown } | undefined)?.rows),
+  }
+  await playSteps($, on, ['send p1', 'accept p1', 'send p2', 'throw p2', 'accept p2'], store)
+  // p1's row is still due when p2 goes out, and p2's bare retry follows a throw.
+  expect(rowsAtSubmit).toEqual([1, 2, 2])
+})
+
+test('RD37: check 11: a replaced load settling its submit leaves the count of the load after it alone', async ($, on) => {
+  const nextLoad = { value: { owner: 'the next load', rows: 2 }, version: 9 }
+  const store: StateStore = { values: new Map(), atSubmit: () => store.values.set('rowsDue', nextLoad) }
+  await playSteps($, on, ['send p1', 'drop p1'], store)
+  expect(store.values.get('rowsDue')?.value).toEqual({ owner: 'the next load', rows: 2 })
+})
+
+// What goes wrong with the stored count, and whether the first prompt can
+// still be sure of its row.
+const COUNT_FAULTS: { fault: string; store: Partial<StateStore>; first: (prompt: string) => unknown }[] = [
+  { fault: 'cannot be read', store: { faults: { get: () => ({ deny: 'no read' }) } }, first: unnamed },
+  { fault: 'never answers a read', store: { faults: { get: () => new Promise(() => {}) } }, first: unnamed },
+  { fault: 'cannot be written', store: { faults: { set: () => ({ deny: 'no write' }) } }, first: named },
+  { fault: 'never answers a write', store: { faults: { set: () => new Promise(() => {}) } }, first: unnamed },
+  {
+    fault: 'holds no count',
+    store: { values: new Map([['rowsDue', { value: { owner: 'x', rows: -1 }, version: 1 }]]) },
+    first: unnamed,
+  },
+]
+
+for (const { fault, store: faulty, first } of COUNT_FAULTS) {
+  test(`RD38: checks 10 and 11: a store whose count ${fault} delivers every prompt, the second one named`, async ($, on) => {
+    const store: StateStore = { values: new Map(), ...faulty }
+    const steps = ['send p1', 'row p1', 'accept p1', 'send p2', 'row p2', 'accept p2', '/clear']
+    expect(await playSteps($, on, [...steps, 'send p3', 'row p3', 'accept p3'], store)).toEqual([
+      first('p1'),
+      named('p2'),
+      named('p3'),
+    ])
+  })
+}

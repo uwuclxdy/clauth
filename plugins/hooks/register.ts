@@ -12,6 +12,7 @@ import type {
   ClauthDelegateView,
   ClauthDelegateWord,
   ClauthQueuedPrompt,
+  ClauthRowsDue,
   ClauthTranscriptItem,
 } from '../types'
 
@@ -99,6 +100,12 @@ const SEQ = { plugin: 'clauth', key: 'seq' } as const
 const LOAD = { plugin: 'clauth', key: 'load' } as const
 const HELD = { plugin: 'clauth', key: 'heldRow' } as const
 const PROMPTS = { plugin: 'clauth', key: 'prompts' } as const
+const ROWS_DUE = { plugin: 'clauth', key: 'rowsDue' } as const
+// How often, and how many times, a continuing end looks whether the session id
+// moved on (`carryRowsDue`); it moved within 30 ms (measured 2026-12-22,
+// 2.1.355).
+const ID_MOVE_CHECK_MS = 50
+const ID_MOVE_CHECKS = 100
 
 // The tool names a clauth `delegate` call arrives under, each with the server
 // its `monitor` is called on: the plugin's own server, or one the person
@@ -256,8 +263,8 @@ type HeldEntry = {
 }
 
 // Per-load runtime state. The values a hot reload must keep, the event
-// sequence number, the load count and the prompt queue, live in `$.state`
-// (SEQ, LOAD, PROMPTS);
+// sequence number, the load count, the prompt queue and the rows due, live in
+// `$.state` (SEQ, LOAD, PROMPTS, ROWS_DUE);
 // everything here is re-established by the `session.start` that fires again on
 // a reload.
 let inert = false
@@ -304,6 +311,29 @@ let drainEpoch: number | null = null
 // A drain attempt that found one already running, so the running drain starts
 // one more when it releases the flag and the session is still idle.
 let drainAgain = false
+// This plugin's manifest name, as `$.plugin.name` gives it, read at each start.
+let pluginName = ''
+// The `$.prompt.submit` calls that are out; one can stay out across a `/clear`
+// or a `/resume`. Nothing in a `prompt` row says which submit it belongs to, so
+// only a call that was the one possible source of its row (`alone` throughout,
+// not `doubted` at its start) reports a record. `rows` are the uuids of the rows
+// in the call's `asUser` form that came while it was out.
+type PromptFlight = { asUser: boolean; rows: string[]; alone: boolean; doubted: boolean }
+let promptFlights = new Set<PromptFlight>()
+// The most `prompt` rows that may still come for the submits made so far, those
+// of the loads before this one included. Every change made once the count is
+// adopted and while this load owns the stored one goes to `$.state` (ROWS_DUE),
+// awaited by nothing, so the store never holds a prompt up.
+let promptRowsDue = 0
+// Prompts marked `submitting` whose submit has not gone out yet: the stored
+// count holds their rows ahead of the submit.
+let promptsGoingOut = 0
+// Whether `promptRowsDue` holds what the loads before this one were owed.
+// Until then a row may come that it does not count, so every submit is in doubt.
+let isRowsDueAdopted = false
+// Tells this load's stored count from one a replaced load writes: that one can
+// still settle a submit after this load started (measured 2026-12-22, 2.1.355).
+const rowsDueOwner = Math.random().toString(36).slice(2)
 let helds = new Map<string, HeldEntry>()
 // Permission asks the daemon took but does not hold — taken unheld, or released
 // back to the desk — by ask id, each with the session it opened in and the tool
@@ -520,11 +550,12 @@ async function savePrompts($: EngineInterface): Promise<void> {
 // Loads the stored queue at a fresh `session.start`: the state is the
 // authority over the empty module state. An entry marked `submitting` was
 // handed to Claude Code by the dead module and may already be in its queue, so
-// it is reported dropped and never resubmitted.
-async function loadPrompts($: EngineInterface): Promise<void> {
+// it is reported dropped and never resubmitted. Answers how many were marked.
+async function loadPrompts($: EngineInterface): Promise<number> {
   const stored = (await $.state.get(PROMPTS)).value as unknown
   promptQueue = []
-  if (!Array.isArray(stored)) return
+  if (!Array.isArray(stored)) return 0
+  let submitting = 0
   let changed = false
   for (const raw of stored) {
     if (typeof raw !== 'object' || raw === null) {
@@ -538,6 +569,7 @@ async function loadPrompts($: EngineInterface): Promise<void> {
     }
     if (entry.submitting === true) {
       changed = true
+      submitting += 1
       if (typeof entry.id === 'string') {
         void postEvent($, 'prompt', { prompt: entry.id, state: 'dropped', reason: 'unknown' })
       }
@@ -556,6 +588,87 @@ async function loadPrompts($: EngineInterface): Promise<void> {
     })
   }
   if (changed) await savePrompts($)
+  return submitting
+}
+
+// Takes over the count of rows the loads before this one were owed: the row of
+// a prompt they submitted would look like the next prompt's own. `submitting`
+// is how many stored prompts they left marked; the stored count holds those
+// too, so the larger of the two counts each row once. A count this mod cannot
+// read stands for one row.
+async function adoptRowsDue($: EngineInterface, submitting: number): Promise<void> {
+  let left = 1
+  try {
+    await update($, ROWS_DUE, stored => {
+      left = Math.max(rowsLeft(stored), submitting)
+      return isRowsDueAdopted ? storedRowsDue() : { owner: rowsDueOwner, rows: left }
+    })
+  } catch {
+    left = Math.max(left, submitting)
+  }
+  // A prompt that ended the doubt before the store answered has counted anew.
+  if (isRowsDueAdopted) return
+  isRowsDueAdopted = true
+  setRowsDue($, promptRowsDue + left)
+}
+
+// The rows a stored count stands for: none where no load wrote one, one where
+// the value is no count.
+function rowsLeft(stored: unknown): number {
+  if (stored === undefined) return 0
+  const rows = objectOf(stored)?.rows
+  return typeof rows === 'number' && Number.isSafeInteger(rows) && rows >= 0 ? rows : 1
+}
+
+function setRowsDue($: EngineInterface, rows: number): void {
+  promptRowsDue = Math.max(0, rows)
+  void saveRowsDue($)
+}
+
+// Stores the count as it stands when the write goes out, unless another load
+// has taken the stored one over.
+async function saveRowsDue($: EngineInterface): Promise<void> {
+  if (!isRowsDueAdopted) return
+  try {
+    await update($, ROWS_DUE, stored =>
+      stored === undefined || stored.owner === rowsDueOwner ? storedRowsDue() : stored,
+    )
+  } catch {
+    // The stored count goes stale: a later load may miscount, and no prompt's
+    // delivery depends on it.
+  }
+}
+
+function storedRowsDue(): ClauthRowsDue {
+  return { owner: rowsDueOwner, rows: promptRowsDue + promptsGoingOut }
+}
+
+// Writes the count into the next conversation's `$.state`, which starts empty
+// while a submit of the last one can still be out. It asks for no owner: a load
+// replaced while its own `carryRowsDue` waits writes over the count of the load
+// after it, whose count then stays out of the store until the next conversation.
+async function claimRowsDue($: EngineInterface): Promise<void> {
+  if (!isRowsDueAdopted) return
+  try {
+    await $.state.set(ROWS_DUE, storedRowsDue())
+  } catch {
+    // As in `saveRowsDue`.
+  }
+}
+
+// Claude Code empties `$.state` as the session id leaves `ended`, just after
+// the `session.end` hook settled. The count goes back in as soon as the id
+// moved: the poll that registers the next id can be seconds away.
+async function carryRowsDue($: EngineInterface, ended: string): Promise<void> {
+  try {
+    for (let check = 0; check < ID_MOVE_CHECKS && (await $.session.id()) === ended; check++) {
+      await $.clock.sleep(ID_MOVE_CHECK_MS)
+    }
+  } catch {
+    // The poll writes the count once the id can be read (`pollSession`).
+    return
+  }
+  await claimRowsDue($)
 }
 
 // Runs `fn` as the next link of one ordered send chain: a link allocates its
@@ -939,8 +1052,16 @@ async function drainPrompts($: EngineInterface): Promise<void> {
       // Marked in flight before the submit, so a reload mid-submit sees it and
       // never resubmits a prompt Claude Code may already hold.
       head.submitting = true
-      await savePrompts($)
-      const outcome = await tryPrompt($, head.text)
+      // Sent ahead of the mark, so the store counts the row before its submit
+      // goes out.
+      promptsGoingOut += 1
+      void saveRowsDue($)
+      try {
+        await savePrompts($)
+      } finally {
+        promptsGoingOut -= 1
+      }
+      const { outcome, record } = await tryPrompt($, head.text)
       if (epoch !== promptEpoch) return
       if (outcome === 'held') {
         delete head.submitting
@@ -953,7 +1074,7 @@ async function drainPrompts($: EngineInterface): Promise<void> {
         // delivered prompt's own turn.complete; replaying it now would submit
         // the next prompt before that turn starts.
         drainAgain = false
-        await settleHead($, 'delivered')
+        await settleHead($, 'delivered', undefined, record)
         return
       } else {
         await settleHead($, 'dropped', 'removed')
@@ -971,16 +1092,35 @@ async function drainPrompts($: EngineInterface): Promise<void> {
   }
 }
 
-async function tryPrompt($: EngineInterface, text: string): Promise<PromptOutcome> {
-  let result: unknown
+// Notes a `prompt` row Claude Code raised on the main loop for one of this
+// plugin's submits. While calls are out, a row in a form none of them used is
+// no row of theirs, so theirs stay due.
+function notePromptRow(
+  $: EngineInterface,
+  e: { door: string; origin: unknown; uuid: string; agentId?: string },
+): void {
+  if (e.door !== 'prompt' || e.agentId !== undefined) return
+  if (typeof e.origin !== 'object' || e.origin === null) return
+  const origin = e.origin as { kind?: unknown; name?: unknown; asUser?: unknown }
+  if (origin.kind !== 'plugin' || origin.name !== pluginName) return
+  if (origin.asUser !== undefined && origin.asUser !== true) return
+  if (typeof e.uuid !== 'string' || e.uuid === '') return
+  const asUser = origin.asUser === true
+  const sources = [...promptFlights].filter(flight => flight.asUser === asUser)
+  if (promptFlights.size > 0 && sources.length === 0) return
+  setRowsDue($, promptRowsDue - 1)
+  for (const flight of sources) flight.rows.push(e.uuid)
+}
+
+async function tryPrompt($: EngineInterface, text: string): Promise<{ outcome: PromptOutcome; record?: string }> {
+  let settled: SettledSubmit
   try {
-    result = await submitPhonePrompt($, text)
+    settled = await submitPhonePrompt($, text)
   } catch {
-    return 'held'
+    return { outcome: 'held' }
   }
-  const drop = typeof result === 'object' && result !== null && 'drop' in result ? result.drop : undefined
-  if (drop === undefined) return 'delivered'
-  return HELD_INPUT_DROPS.includes(drop) ? 'held' : 'removed'
+  if (settled.drop === undefined) return { outcome: 'delivered', record: settled.record }
+  return { outcome: HELD_INPUT_DROPS.includes(settled.drop) ? 'held' : 'removed' }
 }
 
 // Whether every file a prompt carries is still there. A look the engine
@@ -994,23 +1134,67 @@ async function settleHead(
   $: EngineInterface,
   state: 'delivered' | 'dropped',
   reason?: 'refused' | 'removed' | 'file_not_found',
+  record?: string,
 ): Promise<void> {
   const head = promptQueue.shift()
   if (head === undefined) return
   await savePrompts($)
   if (head.id === undefined) return
-  void postEvent($, 'prompt', { prompt: head.id, state, ...(reason !== undefined ? { reason } : {}) })
+  void postEvent($, 'prompt', {
+    prompt: head.id,
+    state,
+    ...(reason !== undefined ? { reason } : {}),
+    ...(record !== undefined ? { record } : {}),
+  })
+}
+
+// How a submit settled: Claude Code's `drop` reason, undefined for an accepted
+// one, and the `uuid` of the row it became when that is certain.
+type SettledSubmit = { drop: unknown; record?: string }
+
+async function submitOnce($: EngineInterface, args: { text: string; asUser?: true }): Promise<SettledSubmit> {
+  const flight: PromptFlight = {
+    asUser: args.asUser === true,
+    rows: [],
+    alone: promptFlights.size === 0,
+    doubted: !isRowsDueAdopted || promptRowsDue > 0,
+  }
+  for (const other of promptFlights) other.alone = false
+  promptFlights.add(flight)
+  setRowsDue($, promptRowsDue + 1)
+  let accepted = false
+  try {
+    const result: unknown = await $.prompt.submit(args)
+    const drop = typeof result === 'object' && result !== null && 'drop' in result ? result.drop : undefined
+    accepted = drop === undefined
+    // A second row belongs to some other submit, and nothing says which one.
+    const isCertain = flight.alone && !flight.doubted && flight.rows.length === 1
+    return { drop, record: isCertain ? flight.rows[0] : undefined }
+  } finally {
+    promptFlights.delete(flight)
+    if (!accepted) {
+      // A submit that was not accepted raises no row from here on. A row that
+      // came meanwhile may have been its own, and is already off the count.
+      if (flight.rows.length === 0) setRowsDue($, promptRowsDue - 1)
+    } else if (flight.alone && flight.rows.length > 0) {
+      // Claude Code raises rows in time: an older one still missing is taken
+      // as never coming, or it would leave every later prompt unnamed. That
+      // holds for the rows of a count the store never answered with, too.
+      isRowsDueAdopted = true
+      setRowsDue($, 0)
+    }
+  }
 }
 
 // A phone prompt is the person's own words, so `asUser` has the model read it
 // bare rather than framed as a plugin's message. A build refusing the option
 // still delivers the prompt, framed, through one bare retry; a resolved drop is
 // Claude Code's answer, so it gets none.
-async function submitPhonePrompt($: EngineInterface, text: string): Promise<unknown> {
+async function submitPhonePrompt($: EngineInterface, text: string): Promise<SettledSubmit> {
   try {
-    return await $.prompt.submit({ text, asUser: true })
+    return await submitOnce($, { text, asUser: true })
   } catch {
-    return await $.prompt.submit({ text })
+    return await submitOnce($, { text })
   }
 }
 
@@ -1159,6 +1343,7 @@ async function pollSession($: EngineInterface): Promise<string | null> {
   // this load goes on sending its number: written back, a later load counts
   // above this one.
   await update($, LOAD, cur => Math.max(cur ?? 0, loadNumber ?? 0))
+  void claimRowsDue($)
   if (!(await postEvent($, 'start', startFields, current))) {
     await onPollError($)
     return null
@@ -2515,8 +2700,9 @@ export const register: Register = on => {
     if ((await read($, DELEGATES)).some(row => isLive(row.word))) startDelegatesTimer($)
     interactive = e.isInteractive && e.surface !== null
     sessionId = await $.session.id()
+    pluginName = $.plugin.name
     interruptedTurn = null
-    await loadPrompts($)
+    void adoptRowsDue($, await loadPrompts($))
     await $.state.set(HELD, null)
     loadNumber ??= await update($, LOAD, cur => (cur ?? 0) + 1)
     startFields = {
@@ -2565,7 +2751,10 @@ export const register: Register = on => {
       // A continuing end keeps the process, so the poll goes on to register its
       // next id; any other end is the process leaving.
       const processContinues = CONTINUING_ENDS.has(e.reason)
-      if (processContinues) leaveEndedSession(e.sessionId)
+      if (processContinues) {
+        leaveEndedSession(e.sessionId)
+        if (storedRowsDue().rows > 0) void carryRowsDue($, e.sessionId)
+      }
       await savePrompts($)
       // A `/clear` starts a new session id with no `session.start`, so the rows
       // kept in `$.state` go with it; a run still live under the old id is
@@ -2610,6 +2799,7 @@ export const register: Register = on => {
         uuid: e.uuid,
         ...(e.agentId !== undefined ? { agent_id: e.agentId } : {}),
       })
+      notePromptRow($, e)
     }
     return next(e)
   }).catch(($, e, next) => next(e))

@@ -1,6 +1,7 @@
 // The clauth mod's `$.state` contract: values the desk row's drawing reads,
-// the event sequence and module load counters and the phone-prompt queue,
-// each held by the host so a hot reload of the module keeps them.
+// the event sequence and module load counters, the phone-prompt queue and the
+// count of prompt rows still due, each held by the host so a hot reload of the
+// module keeps them.
 export type ClauthHeldRow = {
   /** The ask id the held check was posted under. */
   ask: string
@@ -27,6 +28,17 @@ export type ClauthQueuedPrompt = {
   /** The absolute paths of the uploaded files the prompt carries; absent on a
    *  prompt without files. One gone when its turn comes drops the prompt. */
   files?: string[]
+}
+
+/** The prompt rows Claude Code may still raise for submits already made or
+ *  about to be, a submit still out across a `/clear` included. */
+export type ClauthRowsDue = {
+  /** The module load that wrote it. A replaced load can settle a submit after
+   *  the next one started, and that settle leaves the next one's count alone. */
+  owner: string
+  /** The most that may still come: one too many costs a prompt its record, one
+   *  too few could name it with an earlier prompt's row. */
+  rows: number
 }
 
 /** A delegate's state word: `running` and `blocking` are live (a background
@@ -113,6 +125,8 @@ declare module 'claude-code' {
       heldRow: ClauthHeldRow | null
       /** Phone prompts waiting their turn, oldest first. */
       prompts: ClauthQueuedPrompt[]
+      /** The prompt rows still due; absent where an older mod ran. */
+      rowsDue: ClauthRowsDue
       /** Every delegate this session spawned, finished ones kept after clauth
        *  drops their records, newest first. */
       delegates: Shaped<ClauthDelegateRow[]>

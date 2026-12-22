@@ -17,6 +17,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::daemon::api::devices::Tier;
+use crate::daemon::api::files::StoredFile;
 use crate::daemon::api::panes::{HerdrOut, HerdrProbeOut, PaneProbe};
 use crate::daemon::api::routes::ApiContext;
 use crate::testutil::{DEVICE, HomeSandbox, TOKEN, body_json, call, req, seed_device};
@@ -829,4 +830,363 @@ fn prompt_ids_differ_across_daemon_runs() {
         ids.push(minted(&prompt(&ctx, "s-one", "a").1));
     }
     assert_ne!(ids[0], ids[1], "two daemon runs minted the same first id");
+}
+
+const RECORD: &str = "97dc8043-493a-4156-9c63-fc4d03f192e4";
+const RECORD_TWO: &str = "1f0c1c56-8f0a-4e07-9a7e-2b1f2d3c4d5e";
+
+/// A delivered report's `record` id relays as the frame's own field.
+#[test]
+fn a_delivered_report_relays_its_record() {
+    let _home = HomeSandbox::new();
+    seed_device(DEVICE, Tier::Control, TOKEN);
+    let (_t, resolver) = table(&[(100, instance("s-one", "1"))]);
+    let hub = Arc::new(Hub::new(true, resolver));
+    start(&hub, 100, "s-one");
+    let ctx = ctx_over(&hub);
+    let id = minted(&prompt(&ctx, "s-one", "a").1);
+    let sub = hub.subscribe();
+
+    assert_eq!(
+        report(
+            &hub,
+            100,
+            2,
+            json!({"prompt": id, "state": "delivered", "record": RECORD})
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        next_prompt_frame(&sub, WAIT),
+        Some(json!({"session": "s-one", "prompt": id, "state": "delivered", "record": RECORD}))
+    );
+}
+
+/// A stream that connects after the reports finds each delivered prompt's
+/// `record` on its snapshot entry, and each prompt carries its own.
+#[test]
+fn a_reconnect_snapshot_carries_each_delivered_record() {
+    let _home = HomeSandbox::new();
+    seed_device(DEVICE, Tier::Control, TOKEN);
+    let (_t, resolver) = table(&[(100, instance("s-one", "1"))]);
+    let hub = Arc::new(Hub::new(true, resolver));
+    start(&hub, 100, "s-one");
+    let ctx = ctx_over(&hub);
+    let first = minted(&prompt(&ctx, "s-one", "a").1);
+    let second = minted(&prompt(&ctx, "s-one", "b").1);
+
+    assert_eq!(
+        report(
+            &hub,
+            100,
+            2,
+            json!({"prompt": first, "state": "delivered", "record": RECORD})
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        report(
+            &hub,
+            100,
+            3,
+            json!({"prompt": second, "state": "delivered", "record": RECORD_TWO})
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        hub.snapshot()["prompts"],
+        json!([
+            {"session": "s-one", "prompt": first, "state": "delivered", "record": RECORD},
+            {"session": "s-one", "prompt": second, "state": "delivered", "record": RECORD_TWO},
+        ])
+    );
+}
+
+/// A delivered report without a `record` leaves the key out of its frame and
+/// its snapshot entry entirely, beside one that carries it.
+#[test]
+fn a_delivered_report_without_a_record_has_no_record_key() {
+    let _home = HomeSandbox::new();
+    seed_device(DEVICE, Tier::Control, TOKEN);
+    let (_t, resolver) = table(&[(100, instance("s-one", "1"))]);
+    let hub = Arc::new(Hub::new(true, resolver));
+    start(&hub, 100, "s-one");
+    let ctx = ctx_over(&hub);
+    let with = minted(&prompt(&ctx, "s-one", "a").1);
+    let without = minted(&prompt(&ctx, "s-one", "b").1);
+    let sub = hub.subscribe();
+
+    assert_eq!(
+        report(
+            &hub,
+            100,
+            2,
+            json!({"prompt": with, "state": "delivered", "record": RECORD})
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        next_prompt_frame(&sub, WAIT),
+        Some(json!({"session": "s-one", "prompt": with, "state": "delivered", "record": RECORD}))
+    );
+    assert_eq!(
+        report(
+            &hub,
+            100,
+            3,
+            json!({"prompt": without, "state": "delivered"})
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        next_prompt_frame(&sub, WAIT),
+        Some(json!({"session": "s-one", "prompt": without, "state": "delivered"}))
+    );
+    assert_eq!(
+        hub.snapshot()["prompts"],
+        json!([
+            {"session": "s-one", "prompt": with, "state": "delivered", "record": RECORD},
+            {"session": "s-one", "prompt": without, "state": "delivered"},
+        ])
+    );
+}
+
+/// A delivered report whose `record` is not a non-empty string still answers
+/// 200 and settles the prompt delivered, its files landed with it, leaving
+/// `record` out of the frame and the snapshot entry; only a good id rides.
+#[test]
+fn a_malformed_record_never_costs_a_delivery() {
+    let _home = HomeSandbox::new();
+    seed_device(DEVICE, Tier::Control, TOKEN);
+    let (_t, resolver) = table(&[(100, instance("s-one", "1"))]);
+    let hub = Arc::new(Hub::new(true, resolver));
+    let (status, answer) = event(
+        &hub,
+        100,
+        json!({"session": "s-one", "seq": 1, "kind": "start", "cwd": "/w/app", "interactive": true, "prompt_reports": true, "caps": ["prompt_files"]}),
+    );
+    assert_eq!(status, 200, "start: {answer}");
+
+    let records = [
+        json!(RECORD),
+        json!(null),
+        json!(7),
+        json!({"uuid": RECORD}),
+        json!(""),
+    ];
+    let mut files = Vec::new();
+    let mut prompts = Vec::new();
+    for (n, _) in records.iter().enumerate() {
+        let file = StoredFile {
+            id: format!("file-{n}"),
+            path: format!("/w/file-{n}.txt"),
+        };
+        let PromptDelivery::Queued { prompt: Some(id) } =
+            hub.deliver_prompt("s-one", &format!("prompt {n}"), std::slice::from_ref(&file))
+        else {
+            panic!("prompt {n} was not queued with an id");
+        };
+        files.push(file);
+        prompts.push(id);
+    }
+    let sub = hub.subscribe();
+    let mut expected = Vec::new();
+    for (n, (id, record)) in prompts.iter().zip(records.iter()).enumerate() {
+        let (status, answer) = report(
+            &hub,
+            100,
+            2 + n as u64,
+            json!({"prompt": id, "state": "delivered", "record": record}),
+        );
+        assert_eq!((status, answer), (200, json!({"ok": true})), "{record}");
+        let mut frame = json!({"session": "s-one", "prompt": id, "state": "delivered"});
+        if n == 0 {
+            frame["record"] = json!(RECORD);
+        }
+        assert_eq!(
+            next_prompt_frame(&sub, WAIT),
+            Some(frame.clone()),
+            "{record}"
+        );
+        expected.push(frame);
+    }
+    assert_eq!(hub.snapshot()["prompts"], json!(expected));
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    let (status, poll) = hub.poll_declaring(100, "s-one", Duration::ZERO, &[Cap::PromptFiles]);
+    assert_eq!(status, 200, "{poll}");
+    assert_eq!(poll["files"], json!(paths), "delivered files stay granted");
+
+    let PromptDelivery::Queued { prompt: Some(last) } =
+        hub.deliver_prompt("s-one", "again", &files)
+    else {
+        panic!("the repeat prompt was not queued with an id");
+    };
+    assert_eq!(
+        report(
+            &hub,
+            100,
+            7,
+            json!({"prompt": last, "state": "dropped", "reason": "refused", "record": RECORD_TWO})
+        )
+        .0,
+        200
+    );
+    let (status, poll) = hub.poll_declaring(100, "s-one", Duration::ZERO, &[Cap::PromptFiles]);
+    assert_eq!(status, 200, "{poll}");
+    assert_eq!(
+        poll["files"],
+        json!(paths),
+        "a dropped repeat takes none of the landed files out"
+    );
+}
+
+/// Only a delivered prompt carries `record`: a queued frame or entry never
+/// has the key, and a dropped report carrying one still drops without it.
+#[test]
+fn a_queued_or_dropped_prompt_never_carries_a_record() {
+    let _home = HomeSandbox::new();
+    seed_device(DEVICE, Tier::Control, TOKEN);
+    let (_t, resolver) = table(&[(100, instance("s-one", "1"))]);
+    let hub = Arc::new(Hub::new(true, resolver));
+    start(&hub, 100, "s-one");
+    let ctx = ctx_over(&hub);
+    let delivered = minted(&prompt(&ctx, "s-one", "delivered").1);
+    let drops: Vec<String> = ["refused", "removed", "unknown", "file_not_found"]
+        .iter()
+        .map(|reason| minted(&prompt(&ctx, "s-one", reason).1))
+        .collect();
+    let sub = hub.subscribe();
+    let queued = minted(&prompt(&ctx, "s-one", "queued").1);
+
+    assert_eq!(
+        next_prompt_frame(&sub, WAIT),
+        Some(json!({"session": "s-one", "prompt": queued, "state": "queued"}))
+    );
+    assert_eq!(
+        report(
+            &hub,
+            100,
+            2,
+            json!({"prompt": delivered, "state": "delivered", "record": RECORD})
+        )
+        .0,
+        200
+    );
+    let mut expected = vec![
+        json!({"session": "s-one", "prompt": delivered, "state": "delivered", "record": RECORD}),
+    ];
+    assert_eq!(next_prompt_frame(&sub, WAIT), expected.first().cloned());
+    for (n, (id, reason)) in drops
+        .iter()
+        .zip(["refused", "removed", "unknown", "file_not_found"])
+        .enumerate()
+    {
+        assert_eq!(
+            report(
+                &hub,
+                100,
+                3 + n as u64,
+                json!({"prompt": id, "state": "dropped", "reason": reason, "record": RECORD_TWO})
+            )
+            .0,
+            200
+        );
+        let frame = json!({"session": "s-one", "prompt": id, "state": "dropped", "reason": reason});
+        assert_eq!(
+            next_prompt_frame(&sub, WAIT),
+            Some(frame.clone()),
+            "{reason}"
+        );
+        expected.push(frame);
+    }
+    assert_eq!(next_prompt_frame(&sub, NONE), None);
+    expected.push(json!({"session": "s-one", "prompt": queued, "state": "queued"}));
+    assert_eq!(hub.snapshot()["prompts"], json!(expected));
+}
+
+/// A second report for a prompt that already settled changes nothing: a new
+/// `record`, a drop, or a late id never replaces what the first one set.
+#[test]
+fn a_second_report_changes_nothing_including_the_record() {
+    let _home = HomeSandbox::new();
+    seed_device(DEVICE, Tier::Control, TOKEN);
+    let (_t, resolver) = table(&[(100, instance("s-one", "1"))]);
+    let hub = Arc::new(Hub::new(true, resolver));
+    start(&hub, 100, "s-one");
+    let ctx = ctx_over(&hub);
+    let first = minted(&prompt(&ctx, "s-one", "a").1);
+    let second = minted(&prompt(&ctx, "s-one", "b").1);
+    let sub = hub.subscribe();
+
+    assert_eq!(
+        report(
+            &hub,
+            100,
+            2,
+            json!({"prompt": first, "state": "delivered", "record": RECORD})
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        next_prompt_frame(&sub, WAIT),
+        Some(json!({"session": "s-one", "prompt": first, "state": "delivered", "record": RECORD}))
+    );
+    assert_eq!(
+        report(
+            &hub,
+            100,
+            3,
+            json!({"prompt": first, "state": "delivered", "record": RECORD_TWO})
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        report(
+            &hub,
+            100,
+            4,
+            json!({"prompt": first, "state": "dropped", "reason": "removed", "record": RECORD_TWO})
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        report(
+            &hub,
+            100,
+            5,
+            json!({"prompt": second, "state": "delivered"})
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        next_prompt_frame(&sub, WAIT),
+        Some(json!({"session": "s-one", "prompt": second, "state": "delivered"}))
+    );
+    assert_eq!(
+        report(
+            &hub,
+            100,
+            6,
+            json!({"prompt": second, "state": "delivered", "record": RECORD})
+        )
+        .0,
+        200
+    );
+    assert_eq!(next_prompt_frame(&sub, NONE), None);
+    assert_eq!(
+        hub.snapshot()["prompts"],
+        json!([
+            {"session": "s-one", "prompt": first, "state": "delivered", "record": RECORD},
+            {"session": "s-one", "prompt": second, "state": "delivered"},
+        ])
+    );
 }

@@ -1422,12 +1422,14 @@ impl Kept {
 }
 
 /// Where one minted prompt stands.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum PromptState {
     /// Handed to the mod, no outcome reported yet.
     Queued,
-    /// The mod submitted it and Claude Code took it.
-    Delivered,
+    /// The mod submitted it and Claude Code took it, with the transcript
+    /// record id the mod named (`None` when it gave none or gave a value that
+    /// is not a non-empty string).
+    Delivered(Option<String>),
     Dropped(DropReason),
 }
 
@@ -1450,19 +1452,22 @@ enum DropReason {
 
 impl PromptState {
     /// One prompt's `session.prompt` frame, the snapshot's entry shape too.
-    fn frame(self, session: &str, prompt: &str) -> Value {
-        let (state, reason) = match self {
-            Self::Queued => ("queued", None),
-            Self::Delivered => ("delivered", None),
-            Self::Dropped(DropReason::Refused) => ("dropped", Some("refused")),
-            Self::Dropped(DropReason::Removed) => ("dropped", Some("removed")),
-            Self::Dropped(DropReason::Unknown) => ("dropped", Some("unknown")),
-            Self::Dropped(DropReason::FileNotFound) => ("dropped", Some("file_not_found")),
-            Self::Dropped(DropReason::SessionEnd) => ("dropped", Some("session_end")),
+    fn frame(&self, session: &str, prompt: &str) -> Value {
+        let (state, reason, record) = match self {
+            Self::Queued => ("queued", None, None),
+            Self::Delivered(record) => ("delivered", None, record.as_deref()),
+            Self::Dropped(DropReason::Refused) => ("dropped", Some("refused"), None),
+            Self::Dropped(DropReason::Removed) => ("dropped", Some("removed"), None),
+            Self::Dropped(DropReason::Unknown) => ("dropped", Some("unknown"), None),
+            Self::Dropped(DropReason::FileNotFound) => ("dropped", Some("file_not_found"), None),
+            Self::Dropped(DropReason::SessionEnd) => ("dropped", Some("session_end"), None),
         };
         let mut frame = json!({"session": session, "prompt": prompt, "state": state});
         if let Some(reason) = reason {
             frame["reason"] = json!(reason);
+        }
+        if let Some(record) = record {
+            frame["record"] = json!(record);
         }
         frame
     }
@@ -1472,11 +1477,13 @@ impl PromptState {
 /// cannot read: a missing or non-string id, a state other than `delivered` or
 /// `dropped`, a drop without a reason the mod may give, or a delivery
 /// carrying one. `session_end` is the daemon's own reason, never the mod's.
+/// A delivery's `record` id rides only when it is a non-empty string; any
+/// other parsed value is left out and never costs the delivery.
 fn prompt_report(value: &Value) -> Option<(&str, PromptState)> {
     let prompt = value.get("prompt")?.as_str()?;
     let reason = value.get("reason").map(Value::as_str);
     let state = match (value.get("state")?.as_str()?, reason) {
-        ("delivered", None) => PromptState::Delivered,
+        ("delivered", None) => PromptState::Delivered(prompt_record(value)),
         ("dropped", Some(Some("refused"))) => PromptState::Dropped(DropReason::Refused),
         ("dropped", Some(Some("removed"))) => PromptState::Dropped(DropReason::Removed),
         ("dropped", Some(Some("unknown"))) => PromptState::Dropped(DropReason::Unknown),
@@ -1484,6 +1491,16 @@ fn prompt_report(value: &Value) -> Option<(&str, PromptState)> {
         _ => return None,
     };
     Some((prompt, state))
+}
+
+/// The transcript record id a delivered report names: a non-empty string, else
+/// `None`.
+fn prompt_record(value: &Value) -> Option<String> {
+    value
+        .get("record")?
+        .as_str()
+        .filter(|record| !record.is_empty())
+        .map(str::to_owned)
 }
 
 /// A prompt text Claude Code's `$.prompt.submit` always refuses, so the mod
@@ -2708,15 +2725,16 @@ impl Hub {
                 (200, json!({ "ok": true }))
             }
             "prompt" => {
-                if let Some((prompt, state)) = report
-                    && let Some(files) = live.settle_prompt(prompt, state)
-                {
+                if let Some((prompt, state)) = report {
                     let landed = matches!(
                         state,
-                        PromptState::Delivered | PromptState::Dropped(DropReason::Unknown)
+                        PromptState::Delivered(_) | PromptState::Dropped(DropReason::Unknown)
                     );
-                    settled_prompt = Some((live.session_id.clone(), files, landed));
-                    self.broadcast("session.prompt", state.frame(named, prompt));
+                    let frame = state.frame(named, prompt);
+                    if let Some(files) = live.settle_prompt(prompt, state) {
+                        settled_prompt = Some((live.session_id.clone(), files, landed));
+                        self.broadcast("session.prompt", frame);
+                    }
                 }
                 (200, json!({ "ok": true }))
             }
