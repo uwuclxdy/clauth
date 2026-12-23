@@ -99,6 +99,24 @@ pub(crate) fn write_target(path: &Path) -> io::Result<WriteTarget> {
     Ok(WriteTarget { file, linked: true })
 }
 
+/// The file a temp-and-rename write to the user's own `path` renames onto: the
+/// resolved target of a link the user keeps there ([`write_target`]), so the
+/// link survives the write, else `path` itself.
+///
+/// # Errors
+///
+/// `path` is neither absent, a regular file, nor a link to one.
+#[cfg(not(windows))]
+pub(crate) fn rename_target(path: &Path) -> io::Result<PathBuf> {
+    write_target(path).map(|target| target.file)
+}
+
+/// Windows keeps the plain rename: clauth resolves no user link there.
+#[cfg(windows)]
+pub(crate) fn rename_target(path: &Path) -> io::Result<PathBuf> {
+    Ok(path.to_path_buf())
+}
+
 /// `path` spelled as Claude Code keys its project dirs on Windows: `\\?\`
 /// dropped at any length, `\\?\UNC\server\…` as `\\server\…`.
 pub(crate) fn claude_code_spelling(path: &str) -> String {

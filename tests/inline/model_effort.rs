@@ -183,6 +183,40 @@ fn a_switch_saves_the_users_level_and_a_switch_away_puts_it_back() {
     assert!(record.is_empty(), "the cover ended, so its entry retired");
 }
 
+/// A user who keeps `~/.claude/settings.json` as a link into a dotfiles repo:
+/// every live write (an apply, a switch away, a switch-off) lands in the linked
+/// file and the link stays, and so does a `model` no account sets.
+#[cfg(unix)]
+#[test]
+fn a_switch_writes_through_the_users_settings_link() {
+    let home = HomeSandbox::new();
+    let link = claude_settings_path().expect("settings path");
+    let linked = home.home().join("dotfiles/settings.json");
+    atomic_write(
+        &linked,
+        r#"{"model":"opus","modelSettings":{"sonnet":{"effortLevel":"low"}}}"#,
+    )
+    .expect("seed the linked file");
+    std::fs::create_dir_all(link.parent().expect("parent")).expect("mkdir");
+    std::os::unix::fs::symlink(&linked, &link).expect("link");
+    let landed = |step: &str, expected: &str| {
+        let still_linked = std::fs::symlink_metadata(&link).expect("stat").is_symlink();
+        assert!(still_linked, "{step} replaced the link");
+        let file: serde_json::Value = read_json_file(&linked).expect("linked file");
+        assert_eq!(level(&file, "sonnet").as_deref(), Some(expected), "{step}");
+        assert_eq!(file["model"], "opus", "{step} dropped the user's model");
+    };
+
+    let a = profile("a", None, None, &[("sonnet", "xhigh")]);
+    apply_profile_to_claude_settings(&a, &[]).unwrap();
+    landed("the switch", "xhigh");
+    apply_profile_to_claude_settings(&profile("b", None, None, &[]), &[]).unwrap();
+    landed("the switch away", "low");
+    apply_profile_to_claude_settings(&a, &[]).unwrap();
+    switch_off();
+    landed("the switch-off", "low");
+}
+
 #[test]
 fn a_switch_off_puts_back_every_covered_level_and_removes_one_the_user_never_had() {
     let _home = HomeSandbox::new();
