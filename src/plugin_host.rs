@@ -371,6 +371,18 @@ impl HealThrottle {
         }
     }
 
+    /// Non-consuming check: true when a heal is already in flight or the last
+    /// attempt started inside the floor window. Used to skip `preflight_gate`
+    /// file reads when an attempt could not be claimed anyway, without
+    /// stamping `last_start_ms`.
+    pub(crate) fn is_throttled(&self, now_ms: u64) -> bool {
+        if self.in_flight.load(Ordering::Acquire) {
+            return true;
+        }
+        let last = self.last_start_ms.load(Ordering::Relaxed);
+        last > 0 && now_ms >= last && now_ms - last < self.floor_ms
+    }
+
     /// Claim an attempt at `now_ms`: `None` when one is in flight or the last
     /// attempt started within the floor window. The floor stamps here, on the
     /// claiming thread, so the window between claim and spawn is covered too.
@@ -444,6 +456,9 @@ pub(crate) fn heal_detached() {
         Err(e) => crate::logline::logline!("clauth: plugin path re-point failed: {e:#}"),
     }
     if heal_stands_down() {
+        return;
+    }
+    if HEAL_THROTTLE.is_throttled(crate::usage::now_ms()) {
         return;
     }
     if !preflight_gate() {

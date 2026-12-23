@@ -97,12 +97,73 @@ const PER_PROFILE_FIELDS: &[&str] = &[
 /// [`crate::jsonsync::run_with_cache`]'s fast path.
 static LAST_SYNCED: Mutex<Option<Vec<crate::jsonsync::MemberSnapshot>>> = Mutex::new(None);
 
+/// File identity of a settled `.claude.json` (one whose mtime is at least a
+/// second in the past, so a same-tick rewrite cannot collide with it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CreditFlagSig {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    len: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+}
+
+impl CreditFlagSig {
+    /// Extract a cacheable signature from metadata already stat'd for a file.
+    /// Returns `None` for non-files, future mtimes, or files modified within
+    /// the last second (racy-write guard on coarse-mtime filesystems).
+    fn of_settled(meta: &std::fs::Metadata) -> Option<Self> {
+        if !meta.is_file() {
+            return None;
+        }
+        let modified = meta.modified().ok()?;
+        let age = SystemTime::now().duration_since(modified).ok()?;
+        if age < Duration::from_secs(1) {
+            return None;
+        }
+        let since_epoch = modified.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+        #[cfg(unix)]
+        let (dev, ino) = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino())
+        };
+        Some(Self {
+            #[cfg(unix)]
+            dev,
+            #[cfg(unix)]
+            ino,
+            len: meta.len(),
+            mtime_secs: since_epoch.as_secs(),
+            mtime_nanos: since_epoch.subsec_nanos(),
+        })
+    }
+}
+
+/// Cached result of the last successful `credit_billed_families` parse for a
+/// `.claude.json` path.
+struct CachedFamilies {
+    families: Vec<String>,
+    /// Settled file signature the cached parse came from; `None` when the file
+    /// was too fresh to cache on stat alone (still serves as the torn-read
+    /// fallback).
+    sig: Option<CreditFlagSig>,
+}
+
 /// The last good credit-billed family set per `.claude.json` path, so a file
 /// CC is caught mid-writing (unparseable) keeps the previous successful parse
 /// for that path — the sync engine's own "skip until the next tick" torn-read
-/// rule. A `Mutex` leaf held for one map operation, never across the file read.
-static CREDIT_BILLED_FAMILIES: LazyLock<Mutex<HashMap<PathBuf, Vec<String>>>> =
+/// rule — and an unchanged settled file skips re-reading and re-parsing the
+/// full ~200 KB file on every 1 Hz daemon/scheduler tick. A `Mutex` leaf held
+/// for one map operation, never across the file read.
+static CREDIT_BILLED_FAMILIES: LazyLock<Mutex<HashMap<PathBuf, CachedFamilies>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Count of full `.claude.json` reads performed by [`credit_billed_families`],
+/// for tests pinning the settled-metadata cache hit path.
+#[cfg(test)]
+static CREDIT_BILLED_READS: AtomicUsize = AtomicUsize::new(0);
 
 /// Every `.claude.json` copy on this host, live or dead: the global file plus
 /// each SHARED per-session runtime copy that EXISTS, via
@@ -933,38 +994,165 @@ pub(crate) fn credit_billed_families_from(flag: Option<&Value>) -> Vec<String> {
     families
 }
 
+/// Streaming extractor for `cachedGrowthBookFeatures.tengu_calm_seal` from a
+/// top-level JSON object without materializing the rest of `~/.claude.json`
+/// into a [`Value`] DOM. Non-object top-level values and truncated JSON fail
+/// deserialization (preserving the torn-read fallback); a non-object
+/// `cachedGrowthBookFeatures` yields `None` (matching `Value::get`).
+struct CreditFlagDoc(Option<Value>);
+
+impl<'de> serde::Deserialize<'de> for CreditFlagDoc {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct TopVisitor;
+        impl<'de> serde::de::Visitor<'de> for TopVisitor {
+            type Value = CreditFlagDoc;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut flag = None;
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    if key == "cachedGrowthBookFeatures" {
+                        let inner: InnerFlag = map.next_value()?;
+                        flag = inner.0;
+                    } else {
+                        let _: serde::de::IgnoredAny = map.next_value()?;
+                    }
+                }
+                Ok(CreditFlagDoc(flag))
+            }
+        }
+
+        struct InnerFlag(Option<Value>);
+        impl<'de> serde::Deserialize<'de> for InnerFlag {
+            fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                struct InnerVisitor;
+                impl<'de> serde::de::Visitor<'de> for InnerVisitor {
+                    type Value = InnerFlag;
+
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("any JSON value")
+                    }
+
+                    fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+                    where
+                        A: serde::de::MapAccess<'de>,
+                    {
+                        let mut flag = None;
+                        while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                            if key == "tengu_calm_seal" {
+                                flag = Some(map.next_value::<Value>()?);
+                            } else {
+                                let _: serde::de::IgnoredAny = map.next_value()?;
+                            }
+                        }
+                        Ok(InnerFlag(flag))
+                    }
+
+                    fn visit_bool<E>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                        Ok(InnerFlag(None))
+                    }
+                    fn visit_i64<E>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                        Ok(InnerFlag(None))
+                    }
+                    fn visit_u64<E>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                        Ok(InnerFlag(None))
+                    }
+                    fn visit_f64<E>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                        Ok(InnerFlag(None))
+                    }
+                    fn visit_str<E>(self, _: &str) -> std::result::Result<Self::Value, E> {
+                        Ok(InnerFlag(None))
+                    }
+                    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+                        Ok(InnerFlag(None))
+                    }
+                    fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+                    where
+                        A: serde::de::SeqAccess<'de>,
+                    {
+                        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                        Ok(InnerFlag(None))
+                    }
+                }
+                deserializer.deserialize_any(InnerVisitor)
+            }
+        }
+
+        deserializer.deserialize_map(TopVisitor)
+    }
+}
+
 /// The credit-billed families off `home_dir()/.claude.json`'s
 /// `cachedGrowthBookFeatures.tengu_calm_seal`, read with the same discipline
 /// as [`home_oauth_account_uuid`]: a missing file is never created and reads
 /// no flag. Reads ONLY that key — `oauthAccount` beside it is never logged,
-/// printed or copied. A fresh read per call (the file is ~100 KB), so a flag
-/// CC just rewrote is seen on the next call; a file caught mid-write
-/// (unparseable) answers with this path's last good parse instead of flapping,
-/// and a path never parsed yet answers `fable` alone. A read that fails for
-/// any reason but absence (a directory, EACCES, ...) is no evidence the flag
-/// changed, so it answers like the torn parse; absence itself answers `fable`
-/// alone and never creates the file.
+/// printed or copied. Caches the parsed set by settled file metadata
+/// `(dev, ino, len, mtime)` so 1 Hz daemon/scheduler callers pay one `stat`
+/// when `~/.claude.json` has not moved, and streams only the target key when
+/// it has; a file caught mid-write (unparseable) answers with this path's last
+/// good parse instead of flapping, and a path never parsed yet answers `fable`
+/// alone. A read that fails for any reason but absence (a directory, EACCES,
+/// ...) is no evidence the flag changed, so it answers like the torn parse;
+/// absence itself answers `fable` alone and never creates the file.
 pub(crate) fn credit_billed_families() -> Vec<String> {
     let Some(path) = home_dir().ok().map(|h| h.join(".claude.json")) else {
         return credit_billed_families_from(None);
     };
+    let settled_sig = match std::fs::metadata(&path) {
+        Ok(meta) => CreditFlagSig::of_settled(&meta),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return credit_billed_families_from(None);
+        }
+        Err(_) => return last_good_families(&path),
+    };
+    if let Some(sig) = settled_sig
+        && let Some(cached) = CREDIT_BILLED_FAMILIES
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&path)
+            .filter(|entry| entry.sig == Some(sig))
+            .map(|entry| entry.families.clone())
+    {
+        return cached;
+    }
+    #[cfg(test)]
+    CREDIT_BILLED_READS.fetch_add(1, Ordering::Relaxed);
     match std::fs::read(&path) {
-        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-            Ok(Value::Object(obj)) => {
-                let flag = obj
-                    .get("cachedGrowthBookFeatures")
-                    .and_then(|f| f.get("tengu_calm_seal"));
-                let families = credit_billed_families_from(flag);
+        Ok(bytes) => match serde_json::from_slice::<CreditFlagDoc>(&bytes) {
+            Ok(doc) => {
+                let families = credit_billed_families_from(doc.0.as_ref());
+                // Only record `settled_sig` when the read saw the same byte
+                // count we stat'd before opening (guards against a rewrite
+                // racing between metadata and read).
+                let sig = settled_sig.filter(|s| s.len == bytes.len() as u64);
                 CREDIT_BILLED_FAMILIES
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .insert(path, families.clone());
+                    .insert(
+                        path,
+                        CachedFamilies {
+                            families: families.clone(),
+                            sig,
+                        },
+                    );
                 families
             }
             // Unparseable (CC mid-write): keep the last good parse for this
             // path, exactly as the sync engine skips the torn file until the
             // next tick.
-            _ => last_good_families(&path),
+            Err(_) => last_good_families(&path),
         },
         // Absence is a real answer: no file, no flag, never create it.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => credit_billed_families_from(None),
@@ -981,7 +1169,7 @@ fn last_good_families(path: &Path) -> Vec<String> {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .get(path)
-        .cloned()
+        .map(|entry| entry.families.clone())
         .unwrap_or_else(|| credit_billed_families_from(None))
 }
 
