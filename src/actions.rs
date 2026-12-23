@@ -3579,6 +3579,13 @@ fn is_same_entry(a: &std::path::Path, b: &std::path::Path) -> bool {
         && entry(a).is_some_and(|held| entry(b).as_ref() == Some(&held))
 }
 
+/// Whether two profile folders are one folder: the same spelling names one
+/// folder even when it is absent, and two spellings that differ in letter
+/// case name one entry only on a file system that ignores letter case.
+fn same_profile_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || is_same_entry(a, b)
+}
+
 /// Point the live credentials link at the same file under `new_dir` when it
 /// points into `old_dir`, which a rename just moved to `new_dir`. The file it
 /// names is the one it named before, so what Claude Code reads is unchanged
@@ -4643,6 +4650,11 @@ fn detach_operator_auth_slot(name: &str) -> Result<OperatorAuthDetach> {
 /// symlink privilege), the copy is taken anyway and that exact hazard is
 /// said out loud instead of implied away.
 ///
+/// A retry of a capture whose roster save failed completes the claim the
+/// failed save dropped: the operator slot already links the store that
+/// capture landed, so the retry writes the missing roster row and leaves the
+/// store bytes and the link exactly as the interruption left them.
+///
 /// The operator home is the one the operator's codex actually uses: a set
 /// `CODEX_HOME` is honored — unless it names a home clauth built, which means
 /// this shell is INSIDE a clauth codex session and "the operator's login" is
@@ -4676,11 +4688,13 @@ pub(crate) fn codex_login_capture(name: &str) -> Result<()> {
 /// The operator-codex capture's outcome, before any surface renders it: what
 /// moved and where. The CLI prints [`codex_capture_lines`]; the TUI reads the
 /// flags and toasts, so the capture itself never writes stdout.
+#[derive(Debug)]
 pub(crate) enum CodexCaptureOutcome {
-    /// The chain was written into the profile store — freshly, or re-captured
-    /// over the operator's own chain. `adopted` is false when the operator's
-    /// slot could not be repointed (no symlink support), so it is now a
-    /// separate copy of a single-use rotating chain.
+    /// The chain was written into the profile store — freshly, re-captured
+    /// over the operator's own chain, or claimed after an interrupted capture
+    /// landed the store but not its roster row. `adopted` is false when the
+    /// operator's slot could not be repointed (no symlink support), so it is
+    /// now a separate copy of a single-use rotating chain.
     Captured {
         canonical: String,
         reauth: bool,
@@ -4692,6 +4706,15 @@ pub(crate) enum CodexCaptureOutcome {
         canonical: String,
         auth_path: std::path::PathBuf,
     },
+}
+
+impl CodexCaptureOutcome {
+    /// The profile name the roster recorded, as the roster spells it.
+    pub(crate) fn canonical(&self) -> &str {
+        match self {
+            Self::Captured { canonical, .. } | Self::AlreadyFollows { canonical, .. } => canonical,
+        }
+    }
 }
 
 /// The CLI's capture report, one entry per line, exactly as the operator sees
@@ -4741,32 +4764,89 @@ pub(crate) fn codex_capture_lines(outcome: &CodexCaptureOutcome) -> Vec<String> 
     lines
 }
 
+/// The codex roster row that owns the profile folder the operator link names
+/// for `holder`: a row whose name folds onto `holder` and whose own folder is
+/// that same folder. On a file system that tells `b` and `B` apart a row `B`
+/// with a folder of its own claims no `profiles/b`; where it does not tell
+/// them apart they are one folder, and the row claims it.
+fn codex_row_owning_folder(
+    state: &crate::codex_profiles::CodexState,
+    holder: &str,
+) -> Result<Option<String>> {
+    let root = crate::profile::profiles_root()?;
+    let holder_dir = root.join(holder);
+    Ok(state
+        .profiles()
+        .iter()
+        .filter(|row| row.as_str().eq_ignore_ascii_case(holder))
+        .find(|row| same_profile_folder(&holder_dir, &root.join(row.as_str())))
+        .map(|row| row.as_str().to_string()))
+}
+
 /// [`codex_login_capture`] with the capture time and landing mode injected, so
 /// the re-stamp is pinnable and the create-only refusal is testable. `mode`
 /// decides what a name the codex roster already holds means: the CLI re-auths
 /// it ([`CodexLandMode::CreateOrReauth`]); the TUI's `+ new` create refuses it
-/// ([`CodexLandMode::CreateOnly`]).
+/// ([`CodexLandMode::CreateOnly`]). A retry whose slot moved before the state
+/// lock starts a fresh pass, so every answer describes the link read now.
 pub(crate) fn codex_login_capture_at(
     name: &str,
     now_rfc3339: &str,
     mode: CodexLandMode,
 ) -> Result<CodexCaptureOutcome> {
     let trimmed = validate_name_chars(name)?.to_string();
+    loop {
+        if let Some(outcome) = codex_login_capture_pass(&trimmed, now_rfc3339, mode)? {
+            return Ok(outcome);
+        }
+    }
+}
+
+/// One pass of [`codex_login_capture_at`]; `None` asks for another pass over
+/// the slot read afresh, because the retry found the link moved before the
+/// state lock.
+fn codex_login_capture_pass(
+    trimmed: &str,
+    now_rfc3339: &str,
+    mode: CodexLandMode,
+) -> Result<Option<CodexCaptureOutcome>> {
     let operator = codex_operator_capture_home()?;
     let auth_path = operator.join("auth.json");
 
     // A slot clauth already adopted: the chain belongs to exactly one profile.
-    if let Some(holder) = operator_auth_slot_holder(&auth_path) {
-        if holder.eq_ignore_ascii_case(&trimmed) {
+    // The roster decides whether that profile is claimed — a link into a store
+    // no row holds is an interrupted capture's leftover, never "already
+    // follows". A link shaped like a clauth store but resolving elsewhere is
+    // foreign: this home never finishes or claims it, keeping the answer it
+    // always gave.
+    if let Some(slot) = operator_auth_slot(&auth_path) {
+        let (holder, owned) = match slot {
+            OperatorAuthSlot::Owned(holder) => (holder, true),
+            OperatorAuthSlot::Foreign(holder) => (holder, false),
+        };
+        let claimed = !owned
+            || codex_row_owning_folder(&crate::codex_profiles::CodexState::load()?, &holder)?
+                .is_some();
+        if !claimed {
+            if !holder.eq_ignore_ascii_case(trimmed) {
+                return Err(CreateRefusal::UnfinishedCodexCapture {
+                    holder,
+                    slot: auth_path,
+                }
+                .into());
+            }
+            return finish_unclaimed_codex_capture(&holder, &auth_path, mode);
+        }
+        if holder.eq_ignore_ascii_case(trimmed) {
             match mode {
                 CodexLandMode::CreateOnly => {
                     bail!("codex profile '{holder}' already exists. Create it under a new name")
                 }
-                _ => {
-                    return Ok(CodexCaptureOutcome::AlreadyFollows {
-                        canonical: holder.clone(),
+                CodexLandMode::CreateOrReauth => {
+                    return Ok(Some(CodexCaptureOutcome::AlreadyFollows {
+                        canonical: holder,
                         auth_path,
-                    });
+                    }));
                 }
             }
         }
@@ -4787,14 +4867,14 @@ pub(crate) fn codex_login_capture_at(
         );
     }
 
-    let parsed = read_codex_operator_auth(&auth_path)?;
+    let captured_login = read_codex_operator_auth(&auth_path)?;
     // A capture is a chain event, so it carries the stamp every chain event
     // carries (codex's `persist_tokens` writes it; the browser login stamps it
     // too). Left at the operator's login time, the captured chain would read
     // OLDER than a session copy rotated since, and the store convergence,
     // which reads `last_refresh` first, would hand that copy the win and drop
     // the chain the operator just captured.
-    let parsed = parsed.with_last_refresh(now_rfc3339);
+    let parsed = captured_login.clone().with_last_refresh(now_rfc3339);
     let raw = parsed.to_bytes();
 
     // RotationGuard outermost, state flock inside — the module-wide order. The
@@ -4804,12 +4884,12 @@ pub(crate) fn codex_login_capture_at(
     // under the state lock; a rename racing that window bails rather than
     // guarding one name and writing another.
     let guess = crate::codex_profiles::CodexState::load()?
-        .canonical_name(&trimmed)
-        .unwrap_or_else(|| trimmed.clone());
+        .canonical_name(trimmed)
+        .unwrap_or_else(|| trimmed.to_string());
     let _rotation_guard =
         crate::runtime::RotationGuard::acquire(&ProfileName::from(guess.as_str()))?;
     let (canonical, reauth, adopted) = crate::codex_profiles::CodexState::update(|state| {
-        let (canonical, reauth) = match (state.canonical_name(&trimmed), mode) {
+        let (canonical, reauth) = match (state.canonical_name(trimmed), mode) {
             (Some(canonical), CodexLandMode::CreateOnly) => {
                 bail!("codex profile '{canonical}' already exists. Create it under a new name");
             }
@@ -4818,8 +4898,8 @@ pub(crate) fn codex_login_capture_at(
                 // Validated UNDER the same lock the roster write lands under —
                 // the pre-IO window rule. (The claude half reads profiles.toml,
                 // which this lock also serializes.)
-                validate_profile_name(&trimmed, Harness::Codex, None)?;
-                (trimmed.clone(), false)
+                validate_profile_name(trimmed, Harness::Codex, None)?;
+                (trimmed.to_string(), false)
             }
         };
         if canonical != guess {
@@ -4834,7 +4914,7 @@ pub(crate) fn codex_login_capture_at(
         if reauth {
             refuse_codex_account_swap(&canonical, parsed.account_id())?;
         }
-        let store = write_codex_profile_store(state, &canonical, &raw)?;
+        let store = write_codex_profile_store(state, &canonical, &raw, Some(&captured_login))?;
         // The adoption itself: the operator slot becomes a link to the store,
         // atomically (symlink at a staging sibling, renamed over). Best-effort
         // — a host that cannot symlink keeps the copy and hears the cost.
@@ -4847,12 +4927,228 @@ pub(crate) fn codex_login_capture_at(
         Ok((canonical, reauth, adopted))
     })?;
 
-    Ok(CodexCaptureOutcome::Captured {
+    Ok(Some(CodexCaptureOutcome::Captured {
         canonical,
         reauth,
         adopted,
         auth_path,
+    }))
+}
+
+/// Test seam: runs between a capture retry's first read of the operator slot
+/// and the state lock, so a test can move the link with no timing race.
+#[cfg(all(test, unix))]
+pub(crate) struct CaptureSlotSeam;
+
+#[cfg(all(test, unix))]
+thread_local! {
+    static CAPTURE_SLOT_SEAM: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static STORE_REREAD_SEAM: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Plant the link move to run at the next capture retry's slot seam.
+#[cfg(all(test, unix))]
+#[must_use]
+pub(crate) fn plant_capture_slot_seam(f: impl FnOnce() + 'static) -> CaptureSlotSeam {
+    CAPTURE_SLOT_SEAM.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        assert!(slot.is_none(), "a capture slot seam is already planted");
+        *slot = Some(Box::new(f));
+    });
+    CaptureSlotSeam
+}
+
+#[cfg(all(test, unix))]
+impl Drop for CaptureSlotSeam {
+    fn drop(&mut self) {
+        CAPTURE_SLOT_SEAM.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+#[cfg(all(test, unix))]
+fn run_capture_slot_seam() {
+    CAPTURE_SLOT_SEAM.with(|slot| {
+        if let Some(f) = slot.borrow_mut().take() {
+            f();
+        }
+    });
+}
+
+/// Test seam: runs at the first re-read after a torn codex store, so a test
+/// can complete the write with no timing race.
+#[cfg(all(test, unix))]
+pub(crate) struct StoreRereadSeam;
+
+/// Plant the completing write to run at the next torn-store re-read.
+#[cfg(all(test, unix))]
+#[must_use]
+pub(crate) fn plant_store_reread_seam(f: impl FnOnce() + 'static) -> StoreRereadSeam {
+    STORE_REREAD_SEAM.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        assert!(slot.is_none(), "a store re-read seam is already planted");
+        *slot = Some(Box::new(f));
+    });
+    StoreRereadSeam
+}
+
+#[cfg(all(test, unix))]
+impl Drop for StoreRereadSeam {
+    fn drop(&mut self) {
+        STORE_REREAD_SEAM.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+#[cfg(all(test, unix))]
+fn run_store_reread_seam() {
+    STORE_REREAD_SEAM.with(|slot| {
+        if let Some(f) = slot.borrow_mut().take() {
+            f();
+        }
+    });
+}
+
+/// Finish an interrupted codex capture whose operator slot already links the
+/// store at `profiles/<holder>/auth.json` while the codex roster holds no row
+/// for `holder`. Under the state lock the roster is read again — a concurrent
+/// retry may have claimed the holder meanwhile — then only what the failed run
+/// did not reach lands: the `harness = "codex"` marker when `config.toml` is
+/// absent, the roster row and the cleared switch-off record. The store bytes,
+/// the link, the last-known-good belt, the no-replay memo and any quarantine
+/// verdict are left exactly as found: this retry has no new login to seed or
+/// clear them with.
+fn finish_unclaimed_codex_capture(
+    holder: &str,
+    auth_path: &std::path::Path,
+    mode: CodexLandMode,
+) -> Result<Option<CodexCaptureOutcome>> {
+    let dir = profile_dir(&ProfileName::from(holder))?;
+    let store = dir.join("auth.json");
+    #[cfg(all(test, unix))]
+    run_capture_slot_seam();
+    let _rotation_guard = RotationGuard::acquire(&ProfileName::from(holder))?;
+    crate::codex_profiles::CodexState::update(|state| {
+        // The retry may only claim the link it read before the lock: a switch,
+        // a daemon auto-switch or `codex login` that moved the slot in that
+        // window sends the caller back for a pass over the link read now.
+        let still_linked = matches!(
+            operator_auth_slot(auth_path),
+            Some(OperatorAuthSlot::Owned(name)) if name == holder
+        );
+        if !still_linked {
+            return Ok(None);
+        }
+        if let Some(canonical) = codex_row_owning_folder(state, holder)? {
+            return match mode {
+                CodexLandMode::CreateOnly => {
+                    bail!("codex profile '{canonical}' already exists. Create it under a new name")
+                }
+                CodexLandMode::CreateOrReauth => Ok(Some(CodexCaptureOutcome::AlreadyFollows {
+                    canonical,
+                    auth_path: auth_path.to_path_buf(),
+                })),
+            };
+        }
+        // A row in another letter case that owns a folder of its own stands
+        // beside the unclaimed link: claiming `holder` would put a folding
+        // duplicate in the roster, so the leftover stays where it is.
+        if state.canonical_name(holder).is_some() {
+            return Err(CreateRefusal::LeftoverCodexLogin {
+                name: ProfileName::from(holder),
+                dir,
+            }
+            .into());
+        }
+        if !codex_store_holds_usable_login_settling(&store) {
+            return Err(CreateRefusal::UnusableSavedLogin {
+                holder: holder.to_string(),
+                slot: auth_path.to_path_buf(),
+                store,
+            }
+            .into());
+        }
+        if crate::runtime::has_live_marker(&ProfileName::from(holder)) {
+            bail!(
+                "'{holder}' has a live codex session, which holds the chain this capture \
+                 would replace. Close it first"
+            );
+        }
+        validate_profile_name(holder, Harness::Codex, None)?;
+        stamp_codex_harness_marker(&dir)?;
+        state.add_profile(holder)?;
+        state.clear_switched_off();
+        Ok(Some(CodexCaptureOutcome::Captured {
+            canonical: holder.to_string(),
+            reauth: false,
+            adopted: true,
+            auth_path: auth_path.to_path_buf(),
+        }))
     })
+}
+
+/// How a read of the codex store at `profiles/<holder>/auth.json` ended.
+enum StoredCodexLogin {
+    Usable(crate::codex_auth::CodexAuth),
+    Absent,
+    Unreadable,
+    Unparsable,
+    NoRefreshToken,
+}
+
+fn read_stored_codex_login(store: &std::path::Path) -> StoredCodexLogin {
+    let raw = match std::fs::read(store) {
+        Ok(raw) => raw,
+        Err(e) if no_such_path(&e) => return StoredCodexLogin::Absent,
+        Err(_) => return StoredCodexLogin::Unreadable,
+    };
+    let Ok(auth) = crate::codex_auth::CodexAuth::parse(&raw) else {
+        return StoredCodexLogin::Unparsable;
+    };
+    if auth.refresh_token().is_some() {
+        StoredCodexLogin::Usable(auth)
+    } else {
+        StoredCodexLogin::NoRefreshToken
+    }
+}
+
+/// Whether the codex store at `store` holds a login the retry can claim:
+/// readable, parseable, and carrying a refresh token.
+fn codex_store_holds_usable_login(store: &std::path::Path) -> bool {
+    matches!(read_stored_codex_login(store), StoredCodexLogin::Usable(_))
+}
+
+/// How long a store that does not parse yet is re-read before it is judged:
+/// codex writes `auth.json` in place, so a read landing mid-write can catch a
+/// half-written body the write completes moments later.
+const CODEX_STORE_SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
+const CODEX_STORE_REREAD_GAP: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Read the codex store at `store`, re-reading a body that does not parse yet
+/// for [`CODEX_STORE_SETTLE`]; an absent, unreadable or chainless store
+/// settles at once.
+fn read_stored_codex_login_settling(store: &std::path::Path) -> StoredCodexLogin {
+    let deadline = std::time::Instant::now() + CODEX_STORE_SETTLE;
+    loop {
+        match read_stored_codex_login(store) {
+            StoredCodexLogin::Unparsable if std::time::Instant::now() < deadline => {
+                #[cfg(all(test, unix))]
+                run_store_reread_seam();
+                std::thread::sleep(CODEX_STORE_REREAD_GAP);
+            }
+            settled => return settled,
+        }
+    }
+}
+
+/// [`codex_store_holds_usable_login`] with the shared bounded re-read for a
+/// body that does not parse yet; an absent, unreadable or chainless store
+/// refuses at once.
+fn codex_store_holds_usable_login_settling(store: &std::path::Path) -> bool {
+    matches!(
+        read_stored_codex_login_settling(store),
+        StoredCodexLogin::Usable(_)
+    )
 }
 
 /// The capture's first read: the operator home, refused unless its store mode
@@ -4874,12 +5170,28 @@ fn codex_operator_capture_home() -> Result<std::path::PathBuf> {
     Ok(operator)
 }
 
-/// The clauth profile whose store the operator's `auth.json` slot already
-/// links into, or `None` for any other shape (a plain file, a foreign link).
-fn operator_auth_slot_holder(auth_path: &std::path::Path) -> Option<String> {
-    std::fs::read_link(auth_path)
-        .ok()
-        .and_then(|target| clauth_auth_store_owner(&target))
+/// What the operator's `auth.json` slot links to: a clauth store this home
+/// owns (`Owned`), or one only shaped like `profiles/<holder>/auth.json`
+/// somewhere else (`Foreign`). A plain file or any other link shape names
+/// nothing.
+enum OperatorAuthSlot {
+    Owned(String),
+    Foreign(String),
+}
+
+/// Read the operator slot's link once and judge it by the shared adoption
+/// rule: a target resolves under this home's profiles root lexically, so a
+/// relative link onto our store counts and one that leaves this root is
+/// foreign.
+fn operator_auth_slot(auth_path: &std::path::Path) -> Option<OperatorAuthSlot> {
+    let target = std::fs::read_link(auth_path).ok()?;
+    let codex_home = auth_path.parent()?;
+    let profiles = crate::profile::profiles_root().ok()?;
+    if let Some(holder) = crate::which::adopted_codex_profile_target(&profiles, codex_home, &target)
+    {
+        return Some(OperatorAuthSlot::Owned(holder));
+    }
+    clauth_auth_store_owner(&target).map(OperatorAuthSlot::Foreign)
 }
 
 /// Read and parse the operator's `auth.json` into a chain-bearing auth, or the
@@ -4913,21 +5225,34 @@ fn read_codex_operator_auth(auth_path: &std::path::Path) -> Result<crate::codex_
 }
 
 /// Whether the operator's own codex login is capturable right now: the
-/// operator home resolves, its store mode is the file default, `auth.json`
-/// exists and parses with a refresh token, and the slot is not already a link
-/// into a clauth profile store. The read-only half of
-/// [`codex_login_capture_at`]'s refusals, sharing its reads — the row's
-/// visibility and the capture run on one predicate, so the row can never show
-/// where the capture would refuse.
+/// operator home resolves, its store mode is the file default, and either
+/// `auth.json` is a login parsing with a refresh token, or the slot links a
+/// clauth profile store the codex roster holds no row for (an interrupted
+/// capture's leftover) that still holds a usable login under a name the
+/// capture can claim. A claimed holder is captured, never capturable. The
+/// read-only half of [`codex_login_capture_at`]'s refusals, sharing its reads
+/// — the row's visibility and the capture run on one predicate, so the row
+/// can never show where the capture would refuse.
 pub(crate) fn codex_operator_login_capturable() -> bool {
     let Ok(operator) = codex_operator_capture_home() else {
         return false;
     };
     let auth_path = operator.join("auth.json");
-    // A slot already adopted (a link into a clauth profile store) is captured,
-    // never capturable.
-    if operator_auth_slot_holder(&auth_path).is_some() {
-        return false;
+    if let Some(slot) = operator_auth_slot(&auth_path) {
+        let OperatorAuthSlot::Owned(holder) = slot else {
+            return false;
+        };
+        let Ok(state) = crate::codex_profiles::CodexState::load() else {
+            return false;
+        };
+        if codex_row_owning_folder(&state, &holder).is_ok_and(|row| row.is_some()) {
+            return false;
+        }
+        let Ok(dir) = profile_dir(&ProfileName::from(holder.as_str())) else {
+            return false;
+        };
+        return codex_store_holds_usable_login(&dir.join("auth.json"))
+            && validate_profile_name(&holder, Harness::Codex, None).is_ok();
     }
     read_codex_operator_auth(&auth_path).is_ok()
 }
@@ -4959,26 +5284,126 @@ fn refuse_codex_account_swap(canonical: &str, incoming: Option<&str>) -> Result<
     Ok(())
 }
 
+/// Stamp the self-describing `harness = "codex"` marker into a profile dir's
+/// `config.toml` when the file is absent; an existing file is left as it is.
+fn stamp_codex_harness_marker(dir: &std::path::Path) -> Result<()> {
+    let config_path = dir.join("config.toml");
+    if !config_path.exists() {
+        crate::profile::atomic_write_600(&config_path, "harness = \"codex\"\n")
+            .with_context(|| format!("failed to write {}", config_path.display()))?;
+    }
+    Ok(())
+}
+
+/// The login a create would write over `profiles/<name>/auth.json`, as
+/// [`codex_leftover_would_be_lost`] compares it against the leftover there.
+#[derive(Clone, Copy)]
+pub(crate) enum IncomingCodexLogin<'a> {
+    /// A capture of the operator's file, as the file held it before the
+    /// capture stamps `last_refresh`.
+    Capture(&'a crate::codex_auth::CodexAuth),
+    /// A browser login that minted its own chain: only the very login already
+    /// written into the folder (the same refresh token) may be replaced.
+    Browser(&'a crate::codex_auth::CodexAuth),
+}
+
+/// Whether two logins are one ChatGPT login: the same refresh token, or the
+/// same workspace (`account_id`) and the same person (`chatgpt_user_id` in the
+/// id_token) with the incoming chain's own `last_refresh` not older than the
+/// leftover's. A login that names no user, or whose id_token does not decode,
+/// is not the same person.
+fn same_codex_login(
+    leftover: &crate::codex_auth::CodexAuth,
+    incoming: &crate::codex_auth::CodexAuth,
+) -> bool {
+    if leftover.refresh_token() == incoming.refresh_token() {
+        return true;
+    }
+    let (Some(left_workspace), Some(right_workspace)) =
+        (leftover.account_id(), incoming.account_id())
+    else {
+        return false;
+    };
+    if left_workspace != right_workspace {
+        return false;
+    }
+    let same_person = matches!(
+        (leftover.chatgpt_user_id(), incoming.chatgpt_user_id()),
+        (Some(left), Some(right)) if left == right
+    );
+    same_person
+        && matches!(
+            (leftover.last_refresh_ms(), incoming.last_refresh_ms()),
+            (Some(left_at), Some(incoming_at)) if incoming_at >= left_at
+        )
+}
+
+/// Whether writing a create's login over the codex store at `store` would lose
+/// a usable login. A leftover is usable only when the store parses carrying a
+/// refresh token; a body that does not parse is read again for the settle
+/// window first (codex writes `auth.json` in place), and a file that cannot be
+/// read for another reason than being absent is treated as lost, never
+/// overwritten. `incoming` is what the create brings: `None` (a twin folder or
+/// a pre-browser check) matches any usable leftover. A capture keeps the same
+/// refresh token, or the same workspace (`account_id`) and same person
+/// (`chatgpt_user_id`) with a chain not older than the leftover's; a missing
+/// or unreadable stamp on either side, or a login naming no user, cannot prove
+/// the same login and refuses. A browser create replaces only the very same
+/// refresh token.
+fn codex_leftover_would_be_lost(
+    store: &std::path::Path,
+    incoming: Option<IncomingCodexLogin<'_>>,
+) -> bool {
+    let leftover = match read_stored_codex_login_settling(store) {
+        StoredCodexLogin::Usable(auth) => auth,
+        StoredCodexLogin::Unreadable => return true,
+        StoredCodexLogin::Absent
+        | StoredCodexLogin::Unparsable
+        | StoredCodexLogin::NoRefreshToken => return false,
+    };
+    let Some(incoming) = incoming else {
+        return true;
+    };
+    let same_login = match incoming {
+        IncomingCodexLogin::Capture(login) => same_codex_login(&leftover, login),
+        IncomingCodexLogin::Browser(login) => leftover.refresh_token() == login.refresh_token(),
+    };
+    !same_login
+}
+
 /// Land a codex chain into `profiles/<name>/auth.json` (atomic, 0600), stamp
 /// the self-describing harness marker, and add the name to the roster —
 /// returning the store path. The shared core of every codex-profile creation
 /// (adopt-capture and browser login), always called inside a
 /// [`CodexState::update`] closure so the roster write and the store write
-/// land under one lock.
+/// land under one lock. A create refuses over a usable codex login already in
+/// the dir that it may not replace: a capture passes the operator's login as
+/// its file held it, a browser create its minted login (which replaces only
+/// the very same refresh token already written there). A re-auth keeps its own
+/// account-swap rule.
 fn write_codex_profile_store(
     state: &mut crate::codex_profiles::CodexState,
     name: &str,
     raw: &[u8],
+    captured_login: Option<&crate::codex_auth::CodexAuth>,
 ) -> Result<std::path::PathBuf> {
     let profile_name = ProfileName::from(name);
+    let incoming = crate::codex_auth::CodexAuth::parse(raw).ok();
+    if state.canonical_name(name).is_none() {
+        let incoming_login = match captured_login {
+            Some(captured) => Some(IncomingCodexLogin::Capture(captured)),
+            None => incoming.as_ref().map(IncomingCodexLogin::Browser),
+        };
+        refuse_unowned_codex_login(&profile_name, incoming_login)?;
+    }
     // `refuse_codex_account_swap` blocks a different account on re-auth, so only
     // a fresh capture moves the codex identity. `before` reads the stored
     // `auth.json` guard-free, so an unreadable one reads `None` and a
     // same-account re-capture over it drops the shared cache once; the next poll
     // refills it.
     let before = read_codex_identity(&profile_name);
-    let after = crate::codex_auth::CodexAuth::parse(raw)
-        .ok()
+    let after = incoming
+        .as_ref()
         .and_then(|a| a.account_id().map(str::to_string));
     // Forget-first: the shared cache drops before the `auth.json` write below, so
     // a failed write leaves the old account's identity on disk with its reading
@@ -4992,11 +5417,7 @@ fn write_codex_profile_store(
     let store = dir.join("auth.json");
     crate::profile::atomic_write_600(&store, raw)
         .with_context(|| format!("failed to write {}", store.display()))?;
-    let config_path = dir.join("config.toml");
-    if !config_path.exists() {
-        crate::profile::atomic_write_600(&config_path, "harness = \"codex\"\n")
-            .with_context(|| format!("failed to write {}", config_path.display()))?;
-    }
+    stamp_codex_harness_marker(&dir)?;
     state.add_profile(name)?;
     // The account change already dropped the shared cache above, so the re-seed
     // finds nothing.
@@ -5083,7 +5504,7 @@ pub(crate) fn land_codex_login(
         if account.is_some() {
             refuse_codex_account_swap(name, account_id.as_deref())?;
         }
-        write_codex_profile_store(state, name, &outcome.auth_json)?;
+        write_codex_profile_store(state, name, &outcome.auth_json, None)?;
         Ok(name.to_string())
     })
 }
@@ -5120,6 +5541,7 @@ pub(crate) fn codex_browser_login_with(
     let (canonical, account) = codex_browser_preflight(name)?;
     if account.is_none() {
         validate_new_name(&canonical)?;
+        refuse_unowned_codex_login(&ProfileName::from(canonical.as_str()), None)?;
     }
     let outcome = trip()?;
     let canonical = land_codex_login(&canonical, &outcome, account.as_ref())?;
@@ -5351,9 +5773,9 @@ pub(crate) fn create_blank_profile(
 /// What a create found before its first write into `profiles/<name>/`: only
 /// what the create itself made is its undo's to remove, and a file it
 /// overwrote is its undo's to put back. A path that cannot be stat'ed reads as
-/// present, bar one under a file. A leftover `credentials.json` refuses the create before it writes
-/// anything: no account owns that login, and a successful create would delete
-/// or replace it.
+/// present, bar one under a file. A leftover `credentials.json` or codex
+/// `auth.json` refuses the create before it writes anything: no account owns
+/// that login, and a successful create would delete or replace it.
 struct CreateFootprint {
     dir: std::path::PathBuf,
     dir_was_absent: bool,
@@ -5464,10 +5886,114 @@ impl CreateFootprint {
     }
 }
 
+/// Why a create refused before writing over a codex login, in a shape a TUI
+/// toast can shorten: the CLI prints the full [`Display`](std::fmt::Display),
+/// the TUI shows [`Self::short_text`] so the reason and the way out fit.
+#[derive(Debug)]
+pub(crate) enum CreateRefusal {
+    /// `profiles/<name>/` already holds a codex login (`auth.json`).
+    LeftoverCodexLogin {
+        name: ProfileName,
+        dir: std::path::PathBuf,
+    },
+    /// The retry found the linked store without a usable login.
+    UnusableSavedLogin {
+        holder: String,
+        slot: std::path::PathBuf,
+        store: std::path::PathBuf,
+    },
+    /// A capture under another name while the slot links an unclaimed holder.
+    UnfinishedCodexCapture {
+        holder: String,
+        slot: std::path::PathBuf,
+    },
+}
+
+impl CreateRefusal {
+    /// The short TUI toast detail: two rows, the reason then the way out.
+    pub(crate) fn short_text(&self) -> String {
+        match self {
+            Self::LeftoverCodexLogin { .. } => {
+                "that name's folder holds a codex login\npick another name".to_string()
+            }
+            Self::UnusableSavedLogin { holder, .. } => format!(
+                "the saved codex login is not usable\nrun `clauth login {holder} --codex` to see the fix"
+            ),
+            Self::UnfinishedCodexCapture { holder, .. } => format!(
+                "finish creating '{holder}' first\nits codex login is saved, its account is not"
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for CreateRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LeftoverCodexLogin { name, dir } => write!(
+                f,
+                "profile '{name}' not created: {} holds a codex login no account owns, pick \
+                 another name or move that directory first",
+                dir.display()
+            ),
+            Self::UnusableSavedLogin { slot, store, .. } => write!(
+                f,
+                "{slot} links to {store}, which holds no usable codex login. Remove the link \
+                 (`rm {slot}`), run `codex login`, then run this again",
+                slot = slot.display(),
+                store = store.display()
+            ),
+            Self::UnfinishedCodexCapture { holder, slot } => write!(
+                f,
+                "{slot} links to a codex login saved as '{holder}', whose account was never \
+                 created. Finish that one first: `clauth login {holder} --codex`",
+                slot = slot.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CreateRefusal {}
+
+/// Profile folders whose names differ from `name` in letter case only, that no
+/// account of either harness owns, and that are not `name`'s own folder: on a
+/// file system that ignores letter case two spellings name one folder, so the
+/// exact folder and an owner under either spelling exclude it.
+fn unowned_case_twin_dirs(name: &ProfileName) -> Result<Vec<std::path::PathBuf>> {
+    let root = crate::profile::profiles_root()?;
+    let exact = root.join(name.as_str());
+    let owned: Vec<std::path::PathBuf> = crate::profile::claude_roster_names()?
+        .into_iter()
+        .chain(
+            crate::codex_profiles::CodexState::load()?
+                .profiles()
+                .iter()
+                .cloned(),
+        )
+        .map(|row| root.join(row.as_str()))
+        .collect();
+    Ok(crate::profile::profile_names_on_disk()
+        .into_iter()
+        .filter(|entry| {
+            entry.as_str() != name.as_str() && entry.as_str().eq_ignore_ascii_case(name.as_str())
+        })
+        .map(|entry| root.join(entry.as_str()))
+        .filter(|dir| {
+            !same_profile_folder(dir, &exact)
+                && !owned
+                    .iter()
+                    .any(|row_dir| same_profile_folder(dir, row_dir))
+        })
+        .collect())
+}
+
 /// A create's refusal over a leftover login: `profiles/<name>/` holds a
-/// `credentials.json` no account owns, which the create would delete or
-/// replace. A caller that writes before its create (a detach, a browser
-/// login) asks first, so the refusal changes nothing.
+/// `credentials.json` or a codex `auth.json` no account owns, which the create
+/// would delete or replace — an `auth.json` is the operator's only carrier of
+/// a single-use chain whenever the operator slot links it. A codex `auth.json`
+/// in an unowned folder whose name differs from `<name>` in letter case only
+/// refuses too, naming that folder; a `credentials.json` stays exact-folder.
+/// A caller that writes before its create (a detach, a browser login) asks
+/// first, so the refusal changes nothing.
 pub(crate) fn refuse_leftover_login(name: &ProfileName) -> Result<()> {
     let dir = profile_dir(name)?;
     if dir.join("credentials.json").symlink_metadata().is_ok() {
@@ -5476,6 +6002,55 @@ pub(crate) fn refuse_leftover_login(name: &ProfileName) -> Result<()> {
              or delete that directory first",
             dir.display()
         );
+    }
+    if dir.join("auth.json").symlink_metadata().is_ok() {
+        return Err(CreateRefusal::LeftoverCodexLogin {
+            name: name.clone(),
+            dir,
+        }
+        .into());
+    }
+    if let Some(dir) = unowned_case_twin_dirs(name)?
+        .into_iter()
+        .find(|twin| twin.join("auth.json").symlink_metadata().is_ok())
+    {
+        return Err(CreateRefusal::LeftoverCodexLogin {
+            name: name.clone(),
+            dir,
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// Refuse a create over a usable codex login that it may not replace: one
+/// already at `profiles/<name>/auth.json`, compared through `incoming`, or one
+/// in an unowned folder whose name differs from `<name>` in letter case only,
+/// which refuses any usable login. `None` as `incoming` matches any usable
+/// leftover (a pre-browser check). A leftover holding no usable login
+/// (absent, unparsable or without a refresh token) refuses nothing; one that
+/// cannot be read for a reason other than being absent is refused as lost.
+pub(crate) fn refuse_unowned_codex_login(
+    name: &ProfileName,
+    incoming: Option<IncomingCodexLogin<'_>>,
+) -> Result<()> {
+    let dir = profile_dir(name)?;
+    if codex_leftover_would_be_lost(&dir.join("auth.json"), incoming) {
+        return Err(CreateRefusal::LeftoverCodexLogin {
+            name: name.clone(),
+            dir,
+        }
+        .into());
+    }
+    if let Some(dir) = unowned_case_twin_dirs(name)?
+        .into_iter()
+        .find(|twin| codex_leftover_would_be_lost(&twin.join("auth.json"), None))
+    {
+        return Err(CreateRefusal::LeftoverCodexLogin {
+            name: name.clone(),
+            dir,
+        }
+        .into());
     }
     Ok(())
 }

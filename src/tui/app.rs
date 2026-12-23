@@ -19693,6 +19693,20 @@ fn first_account_refusal_text(err: &anyhow::Error) -> Option<String> {
         .map(crate::actions::FirstAccountRefusal::short_text)
 }
 
+/// A typed create refusal's short rows for a toast: each row escaped on its
+/// own, so the short form's own line breaks stay separate toast rows.
+fn create_refusal_toast_detail(err: &anyhow::Error) -> Option<String> {
+    err.downcast_ref::<crate::actions::CreateRefusal>()
+        .map(|refusal| {
+            refusal
+                .short_text()
+                .lines()
+                .map(escape_control)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+}
+
 /// A compact toast detail from an `anyhow::Error`: the root cause first (it
 /// must stay on screen), then the rest of the chain outermost-first, joined by
 /// ` · `. Paths stay in full there — they may clip, the cause may not. Logs
@@ -19712,6 +19726,12 @@ pub(super) fn error_toast_detail(err: &anyhow::Error) -> String {
             parts.join(" · ")
         }
     }
+}
+
+/// [`error_toast_detail`] with a typed create refusal's short rows taking
+/// precedence, escaped for the toast.
+fn create_failure_detail(err: &anyhow::Error) -> String {
+    create_refusal_toast_detail(err).unwrap_or_else(|| escape_control(&error_toast_detail(err)))
 }
 
 /// The clause an outdated plugin install's version line carries; the services
@@ -29312,6 +29332,15 @@ fn start_codex_new_login(app: &mut App) {
         focus_name_row(app);
         return;
     }
+    if let Err(e) =
+        crate::actions::refuse_unowned_codex_login(&ProfileName::from(typed.as_str()), None)
+    {
+        app.toast(
+            ToastKind::Danger,
+            format!("create failed\n{}", create_failure_detail(&e)),
+        );
+        return;
+    }
     app.codex_login_generation += 1;
     let generation = app.codex_login_generation;
     let cancel = crate::codex_login::LoginCancel::new();
@@ -29443,16 +29472,22 @@ fn commit_codex_account(app: &mut App) {
     };
     let name = d.name.trimmed().to_string();
     let stash = d.captured_login.clone();
-    let result = match stash {
+    let result: anyhow::Result<(String, Option<String>)> = match stash {
         Some(DraftLogin::CodexMint(outcome)) => {
-            crate::actions::land_codex_login(&name, &outcome, None).map(|_| None)
+            crate::actions::land_codex_login(&name, &outcome, None)
+                .map(|canonical| (canonical, None))
         }
         Some(DraftLogin::CodexCapture) => crate::actions::codex_login_capture_at(
             &name,
             &chrono::Utc::now().to_rfc3339(),
             crate::actions::CodexLandMode::CreateOnly,
         )
-        .map(|outcome| codex_separate_copy_warning(&outcome)),
+        .map(|outcome| {
+            (
+                outcome.canonical().to_string(),
+                codex_separate_copy_warning(&outcome),
+            )
+        }),
         _ => {
             if let Some(d) = app.config_draft.as_mut() {
                 d.create_refusal = Some("log in or capture a login first".to_string());
@@ -29461,17 +29496,18 @@ fn commit_codex_account(app: &mut App) {
         }
     };
     match result {
-        Ok(warning) => {
-            finish_created_codex(app, &name);
-            app.toast(ToastKind::Success, format!("created '{name}'"));
+        Ok((canonical, warning)) => {
+            finish_created_codex(app, &canonical);
+            app.toast(ToastKind::Success, format!("created '{canonical}'"));
             if let Some(warning) = warning {
                 app.toast(ToastKind::Warning, warning);
             }
         }
-        Err(e) => app.toast(
-            ToastKind::Danger,
-            format!("create failed\n{}", escape_control(&format!("{e:#}"))),
-        ),
+        Err(e) => {
+            let detail = create_refusal_toast_detail(&e)
+                .unwrap_or_else(|| escape_control(&format!("{e:#}")));
+            app.toast(ToastKind::Danger, format!("create failed\n{detail}"));
+        }
     }
 }
 
@@ -30403,7 +30439,7 @@ fn commit_new_account(app: &mut App) {
                 finish_created_profile(app, &name);
                 app.toast(
                     ToastKind::Danger,
-                    format!("create failed\n{}", escape_control(&error_toast_detail(&e))),
+                    format!("create failed\n{}", create_failure_detail(&e)),
                 );
                 land_failed_install(app, &profile, unproven, lookup_failed.as_ref());
                 return;
@@ -30413,7 +30449,7 @@ fn commit_new_account(app: &mut App) {
                     Some(skipped) => app.toast(ToastKind::Warning, skipped),
                     None => app.toast(
                         ToastKind::Danger,
-                        format!("create failed\n{}", escape_control(&error_toast_detail(&e))),
+                        format!("create failed\n{}", create_failure_detail(&e)),
                     ),
                 }
                 if landed {
@@ -30425,10 +30461,11 @@ fn commit_new_account(app: &mut App) {
             // that fails names the token left stored, and any dir the undo
             // left beside it.
             match crate::gateway_tokens::remove_client_token(&mint.record, &name) {
-                Ok(_) => app.toast(
-                    ToastKind::Danger,
-                    format!("create failed\n{}", escape_control(&format!("{e:#}"))),
-                ),
+                Ok(_) => {
+                    let detail = create_refusal_toast_detail(&e)
+                        .unwrap_or_else(|| escape_control(&format!("{e:#}")));
+                    app.toast(ToastKind::Danger, format!("create failed\n{detail}"));
+                }
                 Err(removal) => {
                     let left = e
                         .downcast_ref::<crate::actions::CreateUndoIncomplete>()
@@ -32063,10 +32100,7 @@ fn duplicate_profile_into(app: &mut App, source: &ProfileName, new_name: &Profil
         }
         Err(e) => app.toast(
             ToastKind::Danger,
-            format!(
-                "duplicate failed\n{}",
-                escape_control(&error_toast_detail(&e))
-            ),
+            format!("duplicate failed\n{}", create_failure_detail(&e)),
         ),
     }
 }
@@ -35190,10 +35224,7 @@ fn commit_capture_name(
                 Some(skipped) => app.toast(ToastKind::Warning, skipped),
                 None => app.toast(
                     ToastKind::Danger,
-                    format!(
-                        "capture failed\n{}",
-                        escape_control(&error_toast_detail(&e))
-                    ),
+                    format!("capture failed\n{}", create_failure_detail(&e)),
                 ),
             }
             // A create that landed before its later step failed still owes its

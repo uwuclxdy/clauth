@@ -1218,8 +1218,21 @@ fn command_basename(program: &str) -> Option<&str> {
 /// target names no profile.
 fn adopted_codex_profile(profiles: &Path, codex_home: &Path) -> Option<String> {
     let target = std::fs::read_link(codex_home.join("auth.json")).ok()?;
+    adopted_codex_profile_target(profiles, codex_home, &target)
+}
+
+/// The profile an [`adopted_codex_profile`] link names when its target
+/// resolves under `profiles`: a relative target resolves against
+/// `codex_home`, and `..` folds lexically so a link spelled either way lands
+/// on the same profile. Shared with the capture retry, which must only finish
+/// a link onto this home's store.
+pub(crate) fn adopted_codex_profile_target(
+    profiles: &Path,
+    codex_home: &Path,
+    target: &Path,
+) -> Option<String> {
     let target = if target.is_absolute() {
-        target
+        target.to_path_buf()
     } else {
         codex_home.join(target)
     };

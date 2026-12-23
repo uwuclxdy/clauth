@@ -56352,6 +56352,707 @@ fn the_codex_capture_create_moves_the_operator_login_and_writes_no_stdout() {
     );
 }
 
+/// A codex capture create whose roster save failed leaves the store, the link
+/// and the marker in place; pressing create again with the same name finishes
+/// the account over them.
+#[cfg(unix)]
+#[test]
+fn a_codex_capture_create_that_failed_on_the_roster_save_finishes_on_retry() {
+    use super::DraftLogin;
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = crate::testutil::HomeSandbox::new();
+    let codex_home = home.home().join("operator-codex");
+    crate::profile::mkdir_700(&codex_home).expect("mkdir codex home");
+    let operator_auth = codex_home.join("auth.json");
+    std::fs::write(
+        &operator_auth,
+        crate::testutil::codex_auth_body("acc.op", "refresh.op"),
+    )
+    .expect("write the operator's codex login");
+    let _codex = crate::testutil::CodexHomeSandbox::new(&home, &codex_home);
+    let mut app = b3_setup_app(&home, b3_claude_pool());
+    app.refresh_form_predicates();
+    assert!(
+        app.codex_operator_capturable,
+        "the plain operator login is capturable"
+    );
+
+    let clauth = home.home().join(".clauth");
+    crate::profile::mkdir_700(&clauth.join("rotation-locks")).expect("mkdir rotation locks");
+    if !clauth.join(".lock").exists() {
+        std::fs::write(clauth.join(".lock"), b"").expect("create the state lock file");
+    }
+
+    b3_new_from_overview(&mut app, 2); // codex form
+    b3_focus_detail_row(&mut app, &["name"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    for c in "b".chars() {
+        super::handle_key(&mut app, crate::testutil::key(KeyCode::Char(c)));
+    }
+    b3_press(&mut app, KeyCode::Enter, 1);
+    b3_focus_detail_row(&mut app, &["+", "capture"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    assert!(
+        app.config_draft
+            .as_ref()
+            .is_some_and(|d| matches!(d.captured_login, Some(DraftLogin::CodexCapture))),
+        "the capture marker is staged"
+    );
+
+    b3_focus_detail_row(&mut app, &["create", "account"]);
+    std::fs::set_permissions(&clauth, std::fs::Permissions::from_mode(0o555))
+        .expect("read-only ~/.clauth");
+    b3_press(&mut app, KeyCode::Enter, 1);
+    std::fs::set_permissions(&clauth, std::fs::Permissions::from_mode(0o700))
+        .expect("writable ~/.clauth again");
+    assert!(
+        app.toasts
+            .iter()
+            .any(|t| t.kind == super::ToastKind::Danger && t.body.contains("create failed")),
+        "the roster save fails the create: {:?}",
+        app.toasts
+    );
+    let store = crate::profile::profile_dir(&crate::profile::ProfileName::from("b"))
+        .expect("dir")
+        .join("auth.json");
+    let bytes_left = std::fs::read(&store).expect("the failed save left the store");
+    assert_eq!(
+        std::fs::read_link(&operator_auth).expect("the failed save left the link"),
+        store,
+        "the operator slot follows the unclaimed store"
+    );
+    assert!(
+        !crate::codex_profiles::CodexState::load()
+            .expect("load")
+            .holds("b"),
+        "the failed save wrote no roster row"
+    );
+
+    app.toasts.clear();
+    b3_focus_detail_row(&mut app, &["create", "account"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    assert!(
+        app.toasts
+            .iter()
+            .any(|t| t.kind == super::ToastKind::Success && t.body.contains("created 'b'")),
+        "the retry finishes the account: {:?}",
+        app.toasts
+    );
+    let state = crate::codex_profiles::CodexState::load().expect("load");
+    assert!(state.holds("b"), "the retry writes the roster row");
+    assert_eq!(
+        std::fs::read(&store).expect("store"),
+        bytes_left,
+        "the retry leaves the store's bytes alone"
+    );
+    assert_eq!(
+        std::fs::read_to_string(store.with_file_name("config.toml")).expect("marker"),
+        "harness = \"codex\"\n",
+        "the account carries the harness marker"
+    );
+    assert_eq!(
+        std::fs::read_link(&operator_auth).expect("link"),
+        store,
+        "the link stays put"
+    );
+}
+
+/// A codex browser login staged by the form's `+ login`, whose create failed on
+/// the roster save, is finished when create is pressed again with the same
+/// name: the saved login is that very login (the same refresh token).
+#[cfg(unix)]
+#[test]
+fn a_codex_browser_login_create_that_failed_on_the_roster_save_finishes_on_retry() {
+    use super::DraftLogin;
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = crate::testutil::HomeSandbox::new();
+    let mut app = b3_setup_app(&home, b3_claude_pool());
+    pin_codex_mint_worker(&mut app);
+    pin_codex_form(&mut app, "b");
+    b3_focus_detail_row(&mut app, &["+", "login"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    super::join_test_workers();
+    super::on_tick(&mut app);
+    assert!(
+        app.config_draft
+            .as_ref()
+            .is_some_and(|d| matches!(d.captured_login, Some(DraftLogin::CodexMint(_)))),
+        "the minted login is staged"
+    );
+
+    let clauth = home.home().join(".clauth");
+    crate::profile::mkdir_700(&clauth.join("rotation-locks")).expect("mkdir rotation locks");
+    if !clauth.join(".lock").exists() {
+        std::fs::write(clauth.join(".lock"), b"").expect("create the state lock file");
+    }
+
+    b3_focus_detail_row(&mut app, &["create", "account"]);
+    std::fs::set_permissions(&clauth, std::fs::Permissions::from_mode(0o555))
+        .expect("read-only ~/.clauth");
+    b3_press(&mut app, KeyCode::Enter, 1);
+    std::fs::set_permissions(&clauth, std::fs::Permissions::from_mode(0o700))
+        .expect("writable ~/.clauth again");
+    assert!(
+        app.toasts
+            .iter()
+            .any(|t| t.kind == super::ToastKind::Danger && t.body.contains("create failed")),
+        "the roster save fails the create: {:?}",
+        app.toasts
+    );
+    let store = crate::profile::profile_dir(&crate::profile::ProfileName::from("b"))
+        .expect("dir")
+        .join("auth.json");
+    let bytes_left = std::fs::read(&store).expect("the failed save left the store");
+    assert!(
+        String::from_utf8_lossy(&bytes_left).contains("refresh.new"),
+        "the failed save left the minted login in the store"
+    );
+    assert!(
+        !crate::codex_profiles::CodexState::load()
+            .expect("load")
+            .holds("b"),
+        "the failed save wrote no roster row"
+    );
+
+    app.toasts.clear();
+    b3_focus_detail_row(&mut app, &["create", "account"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    assert!(
+        app.toasts
+            .iter()
+            .any(|t| t.kind == super::ToastKind::Success && t.body.contains("created 'b'")),
+        "the retry finishes the account: {:?}",
+        app.toasts
+    );
+    let state = crate::codex_profiles::CodexState::load().expect("load");
+    assert!(state.holds("b"), "the retry writes the roster row");
+    assert_eq!(
+        std::fs::read(&store).expect("store"),
+        bytes_left,
+        "the retry leaves the store's bytes alone"
+    );
+    assert_eq!(
+        std::fs::read_to_string(store.with_file_name("config.toml")).expect("marker"),
+        "harness = \"codex\"\n",
+        "the account carries the harness marker"
+    );
+}
+
+/// After a TUI restart the codex form still offers `+ capture current login`
+/// when the operator slot links an unclaimed usable store, and creating under
+/// that name finishes the account.
+#[cfg(unix)]
+#[test]
+fn a_codex_capture_row_offers_an_unclaimed_linked_login_and_create_claims_it() {
+    use super::DraftLogin;
+
+    let home = crate::testutil::HomeSandbox::new();
+    let codex_home = home.home().join("operator-codex");
+    crate::profile::mkdir_700(&codex_home).expect("mkdir codex home");
+    let operator_auth = codex_home.join("auth.json");
+    let _codex = crate::testutil::CodexHomeSandbox::new(&home, &codex_home);
+    let store = crate::profile::profile_dir(&crate::profile::ProfileName::from("b"))
+        .expect("dir")
+        .join("auth.json");
+    crate::profile::mkdir_700(store.parent().expect("dir")).expect("mkdir store dir");
+    std::fs::write(
+        &store,
+        crate::testutil::codex_auth_body("acc.b", "refresh.b"),
+    )
+    .expect("write the unclaimed store");
+    std::os::unix::fs::symlink(&store, &operator_auth).expect("link the operator slot");
+
+    let mut app = b3_setup_app(&home, b3_claude_pool());
+    app.refresh_form_predicates();
+    assert!(
+        app.codex_operator_capturable,
+        "an unclaimed usable linked login is capturable after a restart"
+    );
+    b3_new_from_overview(&mut app, 2);
+    let rows = render_rows(&app);
+    assert!(
+        rows.iter().any(|r| r.contains("+ capture current login")),
+        "the codex form offers the capture row: {rows:#?}"
+    );
+    b3_focus_detail_row(&mut app, &["name"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    for c in "b".chars() {
+        super::handle_key(&mut app, crate::testutil::key(KeyCode::Char(c)));
+    }
+    b3_press(&mut app, KeyCode::Enter, 1);
+    b3_focus_detail_row(&mut app, &["+", "capture"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    assert!(
+        app.config_draft
+            .as_ref()
+            .is_some_and(|d| matches!(d.captured_login, Some(DraftLogin::CodexCapture))),
+        "the capture marker is staged"
+    );
+    let bytes = std::fs::read(&store).expect("posed store bytes");
+    b3_focus_detail_row(&mut app, &["create", "account"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    assert!(
+        app.toasts
+            .iter()
+            .any(|t| t.kind == super::ToastKind::Success && t.body.contains("created 'b'")),
+        "the retry finishes the account: {:?}",
+        app.toasts
+    );
+    let state = crate::codex_profiles::CodexState::load().expect("load");
+    assert!(state.holds("b"), "the roster gains the row");
+    assert_eq!(
+        std::fs::read_to_string(store.with_file_name("config.toml")).expect("marker"),
+        "harness = \"codex\"\n",
+        "the harness marker lands"
+    );
+    assert_eq!(
+        std::fs::read(&store).expect("store"),
+        bytes,
+        "the retry leaves the store's bytes alone"
+    );
+    assert_eq!(
+        std::fs::read_link(&operator_auth).expect("link"),
+        store,
+        "the link stays put"
+    );
+    app.refresh_form_predicates();
+    assert!(
+        !app.codex_operator_capturable,
+        "once claimed, the capture row is no longer offered"
+    );
+}
+
+/// A claude `+ new` create over a directory holding only a codex `auth.json`
+/// refuses with the short toast rows and changes nothing.
+#[test]
+fn a_claude_new_form_over_a_leftover_codex_login_refuses_and_keeps_its_bytes() {
+    let home = crate::testutil::HomeSandbox::new();
+    let mut app = b3_setup_app(&home, b3_claude_pool());
+    let dir = crate::profile::profile_dir(&crate::profile::ProfileName::from("b")).expect("dir");
+    std::fs::create_dir_all(&dir).expect("mkdir the leftover");
+    let login = br#"{"tokens":{"refresh_token":"rt.x"},"last_refresh":"2026-08-13T00:00:00Z"}"#;
+    std::fs::write(dir.join("auth.json"), login).expect("codex login");
+    b3_new_from_overview(&mut app, 0);
+    b3_focus_detail_row(&mut app, &["name"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    for c in "b".chars() {
+        super::handle_key(&mut app, crate::testutil::key(KeyCode::Char(c)));
+    }
+    b3_press(&mut app, KeyCode::Enter, 1);
+    b3_focus_detail_row(&mut app, &["create", "account"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    let refusal = "create failed\nthat name's folder holds a codex login\npick another name";
+    assert_eq!(
+        app.toasts.back().map(|t| (t.kind, t.body.as_str())),
+        Some((super::ToastKind::Danger, refusal)),
+        "the refusal is the short toast text"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("auth.json")).expect("the chain survives"),
+        login,
+        "the chain keeps its bytes"
+    );
+    assert!(
+        !dir.join("config.toml").exists(),
+        "no claude record lands over the leftover"
+    );
+    assert!(
+        app.config()
+            .find(&crate::profile::ProfileName::from("b"))
+            .is_none(),
+        "memory never gains the account"
+    );
+}
+
+/// A codex capture retry typed in another case creates the store's holder and
+/// lands the toast, Setup and the Overview on that holder's own row.
+#[cfg(unix)]
+#[test]
+fn a_codex_capture_retry_in_another_case_lands_on_the_stores_name() {
+    use super::{DraftLogin, MainItemKind, SetupItem, ToastKind};
+
+    let home = crate::testutil::HomeSandbox::new();
+    let mut app = b3_setup_app(&home, b3_claude_pool());
+    crate::testutil::write_codex_roster(&["a"]);
+    crate::testutil::write_codex_store(
+        "a",
+        &crate::testutil::codex_auth_body("acc.a", "refresh.a"),
+    );
+    let store = crate::profile::profile_dir(&ProfileName::from("b"))
+        .expect("dir")
+        .join("auth.json");
+    crate::profile::mkdir_700(store.parent().expect("dir")).expect("mkdir store dir");
+    std::fs::write(
+        &store,
+        crate::testutil::codex_auth_body("acc.b", "refresh.b"),
+    )
+    .expect("write the unclaimed store");
+    let operator_auth = home.home().join(".codex").join("auth.json");
+    crate::profile::mkdir_700(operator_auth.parent().expect("parent")).expect("mkdir .codex");
+    std::os::unix::fs::symlink(&store, &operator_auth).expect("link the operator slot");
+
+    app.refresh_form_predicates();
+    assert!(
+        app.codex_operator_capturable,
+        "the unclaimed login is capturable"
+    );
+    b3_new_from_overview(&mut app, 2);
+    b3_focus_detail_row(&mut app, &["name"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    for c in "B".chars() {
+        super::handle_key(&mut app, crate::testutil::key(KeyCode::Char(c)));
+    }
+    b3_press(&mut app, KeyCode::Enter, 1);
+    b3_focus_detail_row(&mut app, &["+", "capture"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    assert!(
+        app.config_draft
+            .as_ref()
+            .is_some_and(|d| matches!(d.captured_login, Some(DraftLogin::CodexCapture))),
+        "the capture marker is staged"
+    );
+    b3_focus_detail_row(&mut app, &["create", "account"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    assert_eq!(
+        app.toasts.back().map(|t| (t.kind, t.body.as_str())),
+        Some((ToastKind::Success, "created 'b'")),
+        "the toast names the store's holder"
+    );
+    assert_eq!(
+        app.setup.item,
+        Some(SetupItem::Codex(ProfileName::from("b"))),
+        "Setup lands on the holder's row"
+    );
+    assert_eq!(
+        app.overview_remembered,
+        Some(MainItemKind::Codex(1)),
+        "Overview lands on the holder's row"
+    );
+    let state = crate::codex_profiles::CodexState::load().expect("load");
+    assert_eq!(
+        state.profiles(),
+        ["a", "b"],
+        "the holder's row lands beside a"
+    );
+}
+
+/// Codex capture refusals reach the TUI as their short toast rows, not the
+/// long CLI wording.
+#[cfg(unix)]
+#[test]
+fn codex_capture_refusals_show_their_short_toast_rows() {
+    use super::{DraftLogin, ToastKind};
+    use crate::tui::render::prose::mark_commands;
+
+    let pose = |home: &crate::testutil::HomeSandbox| {
+        let store = crate::profile::profile_dir(&ProfileName::from("b"))
+            .expect("dir")
+            .join("auth.json");
+        crate::profile::mkdir_700(store.parent().expect("dir")).expect("mkdir store dir");
+        std::fs::write(
+            &store,
+            crate::testutil::codex_auth_body("acc.b", "refresh.b"),
+        )
+        .expect("write usable store");
+        let operator_auth = home.home().join(".codex").join("auth.json");
+        crate::profile::mkdir_700(operator_auth.parent().expect("parent")).expect("mkdir .codex");
+        std::os::unix::fs::symlink(&store, &operator_auth).expect("link the slot");
+        store
+    };
+
+    // The saved login is unusable at create time.
+    {
+        let home = crate::testutil::HomeSandbox::new();
+        let mut app = b3_setup_app(&home, b3_claude_pool());
+        let store = pose(&home);
+        app.refresh_form_predicates();
+        b3_new_from_overview(&mut app, 2);
+        b3_focus_detail_row(&mut app, &["name"]);
+        b3_press(&mut app, KeyCode::Enter, 1);
+        for c in "b".chars() {
+            super::handle_key(&mut app, crate::testutil::key(KeyCode::Char(c)));
+        }
+        b3_press(&mut app, KeyCode::Enter, 1);
+        b3_focus_detail_row(&mut app, &["+", "capture"]);
+        b3_press(&mut app, KeyCode::Enter, 1);
+        assert!(
+            app.config_draft
+                .as_ref()
+                .is_some_and(|d| matches!(d.captured_login, Some(DraftLogin::CodexCapture))),
+            "the capture marker is staged"
+        );
+        std::fs::write(&store, r#"{"auth_mode":"chatgpt"}"#).expect("store loses its login");
+        b3_focus_detail_row(&mut app, &["create", "account"]);
+        b3_press(&mut app, KeyCode::Enter, 1);
+        let expected = mark_commands(
+            "create failed\nthe saved codex login is not usable\nrun `clauth login b --codex` to see the fix",
+        );
+        assert_eq!(
+            app.toasts.back().map(|t| (t.kind, t.body.as_str())),
+            Some((ToastKind::Danger, expected.as_str())),
+            "the unusable-store refusal takes its short toast rows"
+        );
+        assert!(
+            !crate::codex_profiles::CodexState::load()
+                .expect("load")
+                .holds("b"),
+            "nothing is claimed"
+        );
+    }
+
+    // Another name while the slot links an unclaimed holder.
+    {
+        let home = crate::testutil::HomeSandbox::new();
+        let mut app = b3_setup_app(&home, b3_claude_pool());
+        pose(&home);
+        app.refresh_form_predicates();
+        b3_new_from_overview(&mut app, 2);
+        b3_focus_detail_row(&mut app, &["name"]);
+        b3_press(&mut app, KeyCode::Enter, 1);
+        for c in "c".chars() {
+            super::handle_key(&mut app, crate::testutil::key(KeyCode::Char(c)));
+        }
+        b3_press(&mut app, KeyCode::Enter, 1);
+        b3_focus_detail_row(&mut app, &["+", "capture"]);
+        b3_press(&mut app, KeyCode::Enter, 1);
+        b3_focus_detail_row(&mut app, &["create", "account"]);
+        b3_press(&mut app, KeyCode::Enter, 1);
+        let expected = "create failed\nfinish creating 'b' first\nits codex login is saved, its account is not";
+        assert_eq!(
+            app.toasts.back().map(|t| (t.kind, t.body.as_str())),
+            Some((ToastKind::Danger, expected)),
+            "the other-name refusal takes its short toast rows"
+        );
+        let state = crate::codex_profiles::CodexState::load().expect("load");
+        assert!(!state.holds("b") && !state.holds("c"), "nothing is claimed");
+    }
+}
+
+/// The TUI tells a create refusal by its typed error, never by its message:
+/// a plain error carrying the same wording is not shortened.
+#[test]
+fn a_create_refusal_is_recognised_by_type_never_by_message() {
+    use crate::actions::CreateRefusal;
+
+    let typed = anyhow::Error::new(CreateRefusal::UnfinishedCodexCapture {
+        holder: "b".to_string(),
+        slot: std::path::PathBuf::from("/h/.codex/auth.json"),
+    });
+    assert!(
+        super::create_refusal_toast_detail(&typed).is_some(),
+        "the typed refusal selects its short rows"
+    );
+    let untyped = anyhow::anyhow!(typed.to_string());
+    assert!(
+        super::create_refusal_toast_detail(&untyped).is_none(),
+        "a message alone never selects the short rows"
+    );
+}
+
+/// A codex `+ login` refuses a usable unowned codex login in the name's
+/// folder before the browser login starts, with the short toast text, and
+/// leaves the leftover's bytes and the rosters untouched.
+#[cfg(unix)]
+#[test]
+fn a_codex_browser_login_refuses_an_unowned_leftover_before_the_browser_opens() {
+    use super::ToastKind;
+
+    let home = crate::testutil::HomeSandbox::new();
+    let mut app = b3_setup_app(&home, b3_claude_pool());
+    let dir = crate::profile::profile_dir(&ProfileName::from("b")).expect("dir");
+    crate::profile::mkdir_700(&dir).expect("mkdir the leftover dir");
+    let leftover = crate::testutil::codex_auth_body("at.old", "refresh.old");
+    std::fs::write(dir.join("auth.json"), &leftover).expect("write the leftover");
+    pin_codex_form(&mut app, "b");
+    b3_focus_detail_row(&mut app, &["+", "login"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    assert_eq!(
+        app.toasts.back().map(|t| (t.kind, t.body.as_str())),
+        Some((
+            ToastKind::Danger,
+            "create failed\nthat name's folder holds a codex login\npick another name"
+        )),
+        "the browser login refuses before starting, with the short toast text"
+    );
+    assert!(
+        app.codex_login.is_none(),
+        "no browser login session started"
+    );
+    assert!(
+        !app.modals
+            .iter()
+            .any(|m| matches!(m, super::Modal::CodexLogin)),
+        "no browser login modal opened"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("auth.json")).expect("leftover"),
+        leftover.as_bytes(),
+        "the leftover keeps its bytes"
+    );
+    assert!(
+        !crate::codex_profiles::CodexState::load()
+            .expect("load")
+            .holds("b"),
+        "no roster row is written"
+    );
+}
+
+/// In the codex form a login minted for one name can be landed under a name
+/// typed later: over a different unowned codex login the create refuses with
+/// the short toast text and keeps the minted login staged, so another name
+/// saves it.
+#[cfg(unix)]
+#[test]
+fn a_codex_create_refuses_a_different_unowned_login_and_keeps_the_login_for_another_name() {
+    use super::{DraftLogin, ToastKind};
+
+    let home = crate::testutil::HomeSandbox::new();
+    let mut app = b3_setup_app(&home, b3_claude_pool());
+    let leftover = r#"{"tokens":{"id_token":"id.x","access_token":"at.old","refresh_token":"refresh.old","account_id":"acc.old"},"auth_mode":"chatgpt","last_refresh":"2026-08-13T00:00:00Z"}"#;
+    let dir = crate::profile::profile_dir(&ProfileName::from("b")).expect("dir");
+    crate::profile::mkdir_700(&dir).expect("mkdir the leftover dir");
+    std::fs::write(dir.join("auth.json"), leftover).expect("write the leftover");
+
+    pin_codex_mint_worker(&mut app);
+    pin_codex_form(&mut app, "c");
+    b3_focus_detail_row(&mut app, &["+", "login"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    super::join_test_workers();
+    super::on_tick(&mut app);
+    assert!(
+        app.config_draft
+            .as_ref()
+            .is_some_and(|d| matches!(d.captured_login, Some(DraftLogin::CodexMint(_)))),
+        "the minted login is staged"
+    );
+
+    b3_focus_detail_row(&mut app, &["name"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    b3_press(&mut app, KeyCode::Backspace, 1);
+    super::handle_key(&mut app, crate::testutil::key(KeyCode::Char('b')));
+    b3_press(&mut app, KeyCode::Enter, 1);
+    b3_focus_detail_row(&mut app, &["create", "account"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    assert_eq!(
+        app.toasts.back().map(|t| (t.kind, t.body.as_str())),
+        Some((
+            ToastKind::Danger,
+            "create failed\nthat name's folder holds a codex login\npick another name"
+        )),
+        "the create over a different leftover refuses with the short toast text"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("auth.json")).expect("leftover"),
+        leftover.as_bytes(),
+        "the leftover keeps its bytes"
+    );
+    assert!(
+        app.config_draft
+            .as_ref()
+            .is_some_and(|d| matches!(d.captured_login, Some(DraftLogin::CodexMint(_)))),
+        "the fresh login stays in the form"
+    );
+    assert!(
+        !crate::codex_profiles::CodexState::load()
+            .expect("load")
+            .holds("b"),
+        "no row lands on b"
+    );
+
+    b3_focus_detail_row(&mut app, &["name"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    b3_press(&mut app, KeyCode::Backspace, 1);
+    super::handle_key(&mut app, crate::testutil::key(KeyCode::Char('d')));
+    b3_press(&mut app, KeyCode::Enter, 1);
+    b3_focus_detail_row(&mut app, &["create", "account"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    assert_eq!(
+        app.toasts.back().map(|t| (t.kind, t.body.as_str())),
+        Some((ToastKind::Success, "created 'd'")),
+        "another name saves the staged login"
+    );
+    assert!(
+        crate::testutil::read_codex_store("d").contains("refresh.new"),
+        "the fresh login lands under the new name"
+    );
+    assert!(
+        crate::codex_profiles::CodexState::load()
+            .expect("load")
+            .holds("d"),
+        "the roster gains d"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("auth.json")).expect("leftover"),
+        leftover.as_bytes(),
+        "the leftover b keeps its bytes"
+    );
+}
+
+/// The TUI codex capture create over a directory holding a different unowned
+/// codex login refuses with the short toast text and keeps the leftover and
+/// the operator's login as they were.
+#[cfg(unix)]
+#[test]
+fn a_codex_capture_create_over_a_different_unowned_login_refuses_with_text_4() {
+    use super::{DraftLogin, ToastKind};
+
+    let home = crate::testutil::HomeSandbox::new();
+    let codex_home = home.home().join("operator-codex");
+    crate::profile::mkdir_700(&codex_home).expect("mkdir codex home");
+    let operator_body = crate::testutil::codex_auth_body("at.op", "refresh.op");
+    std::fs::write(codex_home.join("auth.json"), &operator_body)
+        .expect("write the operator's codex login");
+    let _codex = crate::testutil::CodexHomeSandbox::new(&home, &codex_home);
+    let leftover = r#"{"tokens":{"id_token":"id.x","access_token":"at.old","refresh_token":"refresh.old","account_id":"acc.old"},"auth_mode":"chatgpt","last_refresh":"2026-08-13T00:00:00Z"}"#;
+    let dir = crate::profile::profile_dir(&ProfileName::from("b")).expect("dir");
+    crate::profile::mkdir_700(&dir).expect("mkdir the leftover dir");
+    std::fs::write(dir.join("auth.json"), leftover).expect("write the leftover");
+    let mut app = b3_setup_app(&home, b3_claude_pool());
+    app.refresh_form_predicates();
+    assert!(
+        app.codex_operator_capturable,
+        "the operator login is capturable"
+    );
+    pin_codex_form(&mut app, "b");
+    b3_focus_detail_row(&mut app, &["+", "capture"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    assert!(
+        app.config_draft
+            .as_ref()
+            .is_some_and(|d| matches!(d.captured_login, Some(DraftLogin::CodexCapture))),
+        "the capture marker is staged"
+    );
+    b3_focus_detail_row(&mut app, &["create", "account"]);
+    b3_press(&mut app, KeyCode::Enter, 1);
+    assert_eq!(
+        app.toasts.back().map(|t| (t.kind, t.body.as_str())),
+        Some((
+            ToastKind::Danger,
+            "create failed\nthat name's folder holds a codex login\npick another name"
+        )),
+        "the create over a different leftover refuses with the short toast text"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("auth.json")).expect("leftover"),
+        leftover.as_bytes(),
+        "the leftover keeps its bytes"
+    );
+    assert_eq!(
+        std::fs::read(codex_home.join("auth.json")).expect("operator login"),
+        operator_body.as_bytes(),
+        "the operator's login is unchanged"
+    );
+    assert!(
+        !crate::codex_profiles::CodexState::load()
+            .expect("load")
+            .holds("b"),
+        "no row lands on b"
+    );
+    assert!(!dir.join("config.toml").exists(), "no marker lands");
+}
+
 /// Cycling the Services `+ new profile` form off claude disarms its client-token
 /// mint through the one `mint_armed` predicate.
 #[test]

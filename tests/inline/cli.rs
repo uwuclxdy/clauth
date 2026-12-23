@@ -11040,6 +11040,38 @@ mod a_cli_login_lands_on_its_own_account {
     }
 
     #[test]
+    fn a_new_login_over_a_leftover_codex_login_refuses_before_the_browser_trip() {
+        let _home = HomeSandbox::new();
+        let name = ProfileName::from("left");
+        let dir = profile::profile_dir(&name).expect("dir");
+        std::fs::create_dir_all(&dir).expect("leftover dir");
+        let login = br#"{"tokens":{"refresh_token":"rt.x"},"last_refresh":"2026-08-13T00:00:00Z"}"#;
+        std::fs::write(dir.join("auth.json"), login).expect("leftover codex login");
+        let err = capture_new_profile(&name, profile::ModelSettings::default(), || {
+            panic!("no browser trip runs")
+        })
+        .err()
+        .expect("the leftover codex login refuses the login");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "profile 'left' not created: {} holds a codex login no account owns, pick \
+                 another name or move that directory first",
+                dir.display()
+            )
+        );
+        assert_eq!(
+            std::fs::read(dir.join("auth.json")).expect("read"),
+            login,
+            "the leftover keeps its bytes"
+        );
+        assert!(
+            !dir.join("config.toml").exists(),
+            "no claude record lands over the leftover"
+        );
+    }
+
+    #[test]
     fn a_console_login_lands_nothing_on_an_account_recreated_on_the_same_front() {
         let _home = HomeSandbox::new();
         create("qwen", Some(INTL));

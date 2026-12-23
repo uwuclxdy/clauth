@@ -139,6 +139,21 @@ impl CodexAuth {
         )
     }
 
+    /// The person behind the ChatGPT workspace `account_id` names: the
+    /// id_token's `chatgpt_user_id` claim, else its `user_id`, in the order
+    /// codex reads them (`login/src/token_data.rs`), nested where
+    /// [`id_token_plan`](Self::id_token_plan) reads its claim. `None` when the
+    /// id_token does not decode or names no user.
+    pub(crate) fn chatgpt_user_id(&self) -> Option<String> {
+        let payload = jwt_payload(self.token_str("id_token")?)?;
+        let auth = payload.get("https://api.openai.com/auth")?;
+        ["chatgpt_user_id", "user_id"]
+            .into_iter()
+            .find_map(|claim| auth.get(claim)?.as_str())
+            .filter(|user| !user.is_empty())
+            .map(str::to_string)
+    }
+
     /// `last_refresh` as epoch ms — codex writes it as an RFC-3339 stamp. The
     /// fallback schedule signal when the access token's JWT `exp` is
     /// unreadable, exactly as codex's own manager falls back to it.

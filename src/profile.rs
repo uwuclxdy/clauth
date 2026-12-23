@@ -3158,7 +3158,7 @@ pub(crate) fn reload_fingerprint() -> ReloadFingerprint {
     }
 }
 
-fn profiles_root() -> Result<PathBuf> {
+pub(crate) fn profiles_root() -> Result<PathBuf> {
     Ok(clauth_dir()?.join("profiles"))
 }
 

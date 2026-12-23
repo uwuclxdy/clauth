@@ -9488,6 +9488,35 @@ fn parsed(path: &std::path::Path) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(path).expect("read")).expect("parses")
 }
 
+/// The id_token a login carries when it names `user` as its ChatGPT person
+/// (`chatgpt_user_id` in the `https://api.openai.com/auth` claims).
+fn codex_user_id_token(user: &str) -> String {
+    crate::testutil::codex_jwt(&format!(
+        r#"{{"https://api.openai.com/auth":{{"chatgpt_user_id":"{user}"}}}}"#
+    ))
+}
+
+/// A codex login body with `id_token`, `account` in `tokens` when given,
+/// `refresh` as its refresh token, and `last_refresh` when given.
+fn codex_login_body(
+    id_token: &str,
+    account: Option<&str>,
+    refresh: &str,
+    last_refresh: Option<&str>,
+) -> String {
+    let account = account.map_or_else(String::new, |a| format!(r#","account_id":"{a}""#));
+    let stamp = last_refresh.map_or_else(String::new, |t| format!(r#","last_refresh":"{t}""#));
+    format!(
+        r#"{{"tokens":{{"id_token":"{id_token}","access_token":"at.x","refresh_token":"{refresh}"{account}}},"auth_mode":"chatgpt"{stamp}}}"#
+    )
+}
+
+/// A codex login body with `account` in `tokens` when given and `refresh` as
+/// its refresh token, its id_token naming no user.
+fn codex_login_json(account: Option<&str>, refresh: &str) -> String {
+    codex_login_body("id.x", account, refresh, Some("2026-08-13T00:00:00Z"))
+}
+
 /// The capture ADOPTS: the chain into the store (every key codex wrote,
 /// unknown ones included, 0600) with `last_refresh` re-stamped to the capture
 /// time — a capture is a chain event, and the stamp is what the store
@@ -9565,6 +9594,1960 @@ fn codex_capture_adopts_the_operator_slot() {
         ["cx"],
         "no second roster entry, no case twin"
     );
+}
+
+/// Pose the state a capture killed between its store write and its roster
+/// save leaves: `profiles/<holder>/auth.json` with `bytes` (absent when
+/// `None`), the operator slot linked onto it, no roster row and no
+/// `config.toml`.
+#[cfg(unix)]
+fn pose_unclaimed_codex_capture(
+    home: &HomeSandbox,
+    holder: &str,
+    bytes: Option<&[u8]>,
+) -> std::path::PathBuf {
+    let dir = profile_dir(&crate::profile::ProfileName::from(holder)).expect("dir");
+    std::fs::create_dir_all(&dir).expect("mkdir store dir");
+    let store = dir.join("auth.json");
+    if let Some(bytes) = bytes {
+        std::fs::write(&store, bytes).expect("write store");
+    }
+    let operator_auth = home.home().join(".codex").join("auth.json");
+    std::fs::create_dir_all(operator_auth.parent().expect("parent")).expect("mkdir .codex");
+    std::os::unix::fs::symlink(&store, &operator_auth).expect("link slot");
+    store
+}
+
+/// A roster save that fails AFTER the store landed leaves the operator slot
+/// linked into a store no row claims; the `already follows` retry then reports
+/// success and still claims nothing. The retry must finish the row instead,
+/// without touching the login's bytes, the link, the belt, the memo or the
+/// quarantine record. A read-only `~/.clauth` fails the roster write alone,
+/// since the profile dir and the rotation locks sit in subdirectories the
+/// capture can still write.
+#[cfg(unix)]
+#[test]
+fn a_capture_whose_roster_save_failed_is_finished_by_the_retry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = HomeSandbox::new();
+    write_operator_codex(&home, Some(OPERATOR_AUTH), None);
+    let operator_auth = home.home().join(".codex").join("auth.json");
+    let clauth = home.home().join(".clauth");
+    // Everything the capture writes before the roster save is present and
+    // writable, so `codex-profiles.toml`'s write is the one that can fail.
+    std::fs::create_dir_all(clauth.join("profiles")).expect("profiles root");
+    std::fs::create_dir_all(clauth.join("rotation-locks")).expect("rotation locks");
+    std::fs::write(clauth.join(".lock"), b"").expect("state lock file");
+    // The capture a retry completes ends the switch-off record: arm it first,
+    // so the retry's roster save has to clear it.
+    crate::codex_profiles::CodexState::update(|state| {
+        state.mark_switched_off();
+        Ok(())
+    })
+    .expect("arm the switch-off record");
+
+    std::fs::set_permissions(&clauth, std::fs::Permissions::from_mode(0o555))
+        .expect("read-only ~/.clauth");
+    let Err(err) = codex_login_capture_at(
+        "b",
+        "2026-11-11T00:00:00Z",
+        crate::actions::CodexLandMode::CreateOrReauth,
+    ) else {
+        panic!("the roster write fails on a read-only ~/.clauth");
+    };
+    std::fs::set_permissions(&clauth, std::fs::Permissions::from_mode(0o700))
+        .expect("writable ~/.clauth again");
+    assert!(
+        format!("{err:#}").contains("codex-profiles.toml"),
+        "the failure is the roster save: {err:#}"
+    );
+
+    let stored = profile_dir(&crate::profile::ProfileName::from("b"))
+        .expect("dir")
+        .join("auth.json");
+    let bytes_left = std::fs::read(&stored).expect("the failed save left the store behind");
+    assert_eq!(
+        parsed(&stored),
+        captured_at(OPERATOR_AUTH, "2026-11-11T00:00:00Z")
+    );
+    assert_eq!(
+        std::fs::read_link(&operator_auth).expect("the slot is the link the capture made"),
+        stored,
+        "the operator slot follows the unclaimed store"
+    );
+    assert!(
+        !crate::codex_profiles::CodexState::load()
+            .expect("load")
+            .holds("b"),
+        "the failed save left no roster row"
+    );
+    let dir = stored.parent().expect("profile dir").to_path_buf();
+    // Records the retry has no new login to rewrite or retire.
+    std::fs::write(dir.join("auth.lkg.json"), b"sentinel-belt").expect("belt sentinel");
+    std::fs::write(dir.join("auth.attempt"), b"sentinel-attempt").expect("memo sentinel");
+    std::fs::write(dir.join("auth.quarantine.json"), b"sentinel-verdict")
+        .expect("quarantine sentinel");
+
+    let outcome = codex_login_capture_at(
+        "b",
+        "2026-11-11T00:01:00Z",
+        crate::actions::CodexLandMode::CreateOrReauth,
+    )
+    .expect("the retry completes the claim");
+    match &outcome {
+        crate::actions::CodexCaptureOutcome::Captured {
+            canonical,
+            reauth,
+            adopted,
+            auth_path,
+        } => {
+            assert_eq!(canonical.as_str(), "b", "the claimed row's name");
+            assert!(!reauth, "a first capture, not a re-auth");
+            assert!(*adopted, "the slot is already the adopted link");
+            assert_eq!(auth_path, &operator_auth, "the retry's slot path");
+        }
+        crate::actions::CodexCaptureOutcome::AlreadyFollows { .. } => {
+            panic!("the retry prints a fresh capture, not already follows")
+        }
+    }
+    let state = crate::codex_profiles::CodexState::load().expect("load");
+    assert!(
+        state.holds("b"),
+        "the retry writes the row the failed save dropped"
+    );
+    assert!(
+        !state.switched_off(),
+        "the completed capture ended the switch-off record, as the uncut capture would have"
+    );
+    assert_eq!(
+        std::fs::read(&stored).expect("store"),
+        bytes_left,
+        "the retry leaves the login's bytes byte-identical"
+    );
+    assert_eq!(
+        std::fs::read_link(&operator_auth).expect("still one carrier"),
+        stored,
+        "the retry leaves the operator slot on the store it claims"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.toml")).expect("marker"),
+        "harness = \"codex\"\n",
+        "the account carries the harness marker"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("auth.lkg.json")).expect("belt sentinel survives"),
+        b"sentinel-belt",
+        "the retry does not rewrite the belt"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("auth.attempt")).expect("memo sentinel survives"),
+        b"sentinel-attempt",
+        "the retry does not retire the no-replay memo"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("auth.quarantine.json")).expect("quarantine sentinel survives"),
+        b"sentinel-verdict",
+        "the retry does not clear a quarantine verdict"
+    );
+
+    let again = codex_login_capture_at(
+        "b",
+        "2026-11-11T00:02:00Z",
+        crate::actions::CodexLandMode::CreateOrReauth,
+    )
+    .expect("a claimed holder keeps the already-follows answer");
+    match again {
+        crate::actions::CodexCaptureOutcome::AlreadyFollows {
+            canonical,
+            auth_path,
+        } => {
+            assert_eq!(canonical, "b");
+            assert_eq!(auth_path, operator_auth);
+        }
+        crate::actions::CodexCaptureOutcome::Captured { .. } => {
+            panic!("a third run answers already follows")
+        }
+    }
+}
+
+/// A capture killed between its store write and its roster save leaves the
+/// slot linked onto a store no row claims. Both landing modes finish that
+/// claim — the CLI's re-auth and the TUI's create-only — under the
+/// directory's own name even when the command names it in another casing, and
+/// the unrelated roster row and switch-off record keep their own updates.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_capture_is_finished_on_the_retry_under_the_stores_name() {
+    use crate::actions::CodexCaptureOutcome;
+    use crate::actions::CodexLandMode;
+
+    for mode in [CodexLandMode::CreateOrReauth, CodexLandMode::CreateOnly] {
+        let home = HomeSandbox::new();
+        let store = pose_unclaimed_codex_capture(&home, "b", Some(OPERATOR_AUTH.as_bytes()));
+        let operator_auth = home.home().join(".codex").join("auth.json");
+        let bytes = std::fs::read(&store).expect("store bytes");
+        crate::codex_profiles::CodexState::update(|state| {
+            state.add_profile("other")?;
+            state.mark_switched_off();
+            Ok(())
+        })
+        .expect("pose another row and the switch-off record");
+
+        let outcome = codex_login_capture_at("B", "2026-11-11T00:01:00Z", mode)
+            .expect("the retry completes the claim");
+        match &outcome {
+            CodexCaptureOutcome::Captured {
+                canonical,
+                reauth,
+                adopted,
+                auth_path,
+            } => {
+                assert_eq!(
+                    canonical.as_str(),
+                    "b",
+                    "{mode:?}: claims under the store's directory name"
+                );
+                assert!(!reauth, "{mode:?}: a first capture, not a re-auth");
+                assert!(*adopted, "{mode:?}: the slot is already the adopted link");
+                assert_eq!(auth_path, &operator_auth, "{mode:?}: the retry's slot path");
+            }
+            CodexCaptureOutcome::AlreadyFollows { .. } => {
+                panic!("{mode:?}: the retry reports a fresh capture")
+            }
+        }
+        let state = crate::codex_profiles::CodexState::load().expect("load");
+        assert!(state.holds("b"), "{mode:?}: row for the store's name");
+        assert!(!state.holds("B"), "{mode:?}: never a case twin");
+        assert!(
+            state.holds("other"),
+            "{mode:?}: the unrelated roster row survives"
+        );
+        assert!(
+            !state.switched_off(),
+            "{mode:?}: the switch-off record is cleared"
+        );
+        assert_eq!(
+            std::fs::read_to_string(store.parent().expect("dir").join("config.toml"))
+                .expect("marker"),
+            "harness = \"codex\"\n",
+            "{mode:?}: the harness marker lands"
+        );
+        assert_eq!(
+            std::fs::read(&store).expect("store"),
+            bytes,
+            "{mode:?}: the retry leaves the login's bytes byte-identical"
+        );
+        assert_eq!(
+            std::fs::read_link(&operator_auth).expect("link"),
+            store,
+            "{mode:?}: the link is not moved"
+        );
+    }
+}
+
+/// On a file system that tells `b` and `B` apart, a roster row `B` with a
+/// folder of its own does not claim an unclaimed linked `profiles/b/`: the
+/// retry refuses with the leftover wording for `b` and changes nothing,
+/// rather than answering that the slot already follows `B`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_retry_beside_a_case_twin_row_refuses_the_unclaimed_link() {
+    use crate::actions::CodexLandMode;
+
+    for mode in [CodexLandMode::CreateOrReauth, CodexLandMode::CreateOnly] {
+        let home = HomeSandbox::new();
+        let store = pose_unclaimed_codex_capture(&home, "b", Some(OPERATOR_AUTH.as_bytes()));
+        let dir_big = profile_dir(&ProfileName::from("B")).expect("dir");
+        std::fs::create_dir_all(&dir_big).expect("mkdir B's folder");
+        let big_store = codex_login_json(Some("acc.big"), "rt.big");
+        std::fs::write(dir_big.join("auth.json"), &big_store).expect("write B's store");
+        crate::codex_profiles::CodexState::update(|state| state.add_profile("B")).expect("row B");
+        let operator_auth = home.home().join(".codex").join("auth.json");
+
+        let err = codex_login_capture_at("b", "2026-11-11T00:00:00Z", mode)
+            .expect_err("the retry answers for the link's folder, never already follows B");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "profile 'b' not created: {} holds a codex login no account owns, pick another \
+                 name or move that directory first",
+                store.parent().expect("dir").display()
+            ),
+            "{mode:?}: the leftover wording for the link's holder"
+        );
+        let state = crate::codex_profiles::CodexState::load().expect("load");
+        assert_eq!(state.profiles(), ["B"], "{mode:?}: the roster keeps only B");
+        assert_eq!(
+            std::fs::read(&store).expect("store"),
+            OPERATOR_AUTH.as_bytes(),
+            "{mode:?}: the unclaimed store keeps its bytes"
+        );
+        assert_eq!(
+            std::fs::read_link(&operator_auth).expect("link"),
+            store,
+            "{mode:?}: the link stays put"
+        );
+        assert!(
+            !store.with_file_name("config.toml").exists(),
+            "{mode:?}: no marker is written on b"
+        );
+        assert_eq!(
+            std::fs::read(dir_big.join("auth.json")).expect("B's store"),
+            big_store.as_bytes(),
+            "{mode:?}: B's store keeps its bytes"
+        );
+        assert!(
+            !crate::actions::codex_operator_login_capturable(),
+            "{mode:?}: the form offers no capture the create refuses"
+        );
+    }
+}
+
+/// A claude account whose folder holds a linked codex login is not finished by
+/// the retry under that name: the name check refuses and writes no codex row.
+#[cfg(unix)]
+#[test]
+fn an_unclaimed_capture_retry_refuses_a_claude_held_name() {
+    let home = HomeSandbox::new();
+    save_app_state(&crate::profile::AppState {
+        profiles: vec!["b".into()],
+        ..Default::default()
+    })
+    .expect("claude roster holds b");
+    let store = pose_unclaimed_codex_capture(&home, "b", Some(OPERATOR_AUTH.as_bytes()));
+    let operator_auth = home.home().join(".codex").join("auth.json");
+
+    let err = codex_login_capture_at(
+        "b",
+        "2026-11-11T00:00:00Z",
+        crate::actions::CodexLandMode::CreateOrReauth,
+    )
+    .expect_err("a claude-held name refuses the retry");
+    assert_eq!(
+        err.to_string(),
+        "'b' is a claude profile. Profile names span both harnesses, so pick another",
+        "the name check's refusal"
+    );
+    assert!(
+        !crate::codex_profiles::CodexState::load()
+            .expect("load")
+            .holds("b"),
+        "no codex row is written"
+    );
+    assert_eq!(
+        std::fs::read(&store).expect("store"),
+        OPERATOR_AUTH.as_bytes(),
+        "the login keeps its bytes"
+    );
+    assert_eq!(
+        std::fs::read_link(&operator_auth).expect("link"),
+        store,
+        "the link stays put"
+    );
+    assert!(
+        !store.with_file_name("config.toml").exists(),
+        "no codex marker is written"
+    );
+}
+
+/// The retry claims only a store that holds a usable login. An absent store,
+/// an unreadable one, a body that does not parse and one without a refresh
+/// token each refuse with the exact wording and change nothing.
+#[cfg(unix)]
+#[test]
+fn an_unclaimed_capture_retry_refuses_a_store_without_a_usable_login() {
+    use crate::actions::CodexLandMode;
+
+    #[derive(Clone, Copy)]
+    enum Store {
+        Missing,
+        Body(&'static str),
+        Unreadable,
+    }
+    for (case, store_kind, expected_store) in [
+        ("missing", Store::Missing, None),
+        (
+            "unparseable",
+            Store::Body("{ half a wri"),
+            Some("{ half a wri"),
+        ),
+        (
+            "no refresh token",
+            Store::Body(r#"{"auth_mode":"chatgpt","tokens":{"access_token":"at.x"}}"#),
+            Some(r#"{"auth_mode":"chatgpt","tokens":{"access_token":"at.x"}}"#),
+        ),
+        (
+            "empty refresh token",
+            Store::Body(r#"{"tokens":{"refresh_token":"","access_token":"at.x"}}"#),
+            Some(r#"{"tokens":{"refresh_token":"","access_token":"at.x"}}"#),
+        ),
+        ("unreadable", Store::Unreadable, Some(OPERATOR_AUTH)),
+    ] {
+        let home = HomeSandbox::new();
+        let dir = profile_dir(&crate::profile::ProfileName::from("b")).expect("dir");
+        let store = dir.join("auth.json");
+        let operator_auth = home.home().join(".codex").join("auth.json");
+        std::fs::create_dir_all(operator_auth.parent().expect("parent")).expect("mkdir .codex");
+        match store_kind {
+            Store::Missing => {}
+            Store::Body(body) => {
+                std::fs::create_dir_all(&dir).expect("mkdir store dir");
+                std::fs::write(&store, body).expect("write store");
+            }
+            Store::Unreadable => {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::create_dir_all(&dir).expect("mkdir store dir");
+                std::fs::write(&store, OPERATOR_AUTH).expect("write store");
+                std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o000))
+                    .expect("make the store unreadable");
+            }
+        }
+        std::os::unix::fs::symlink(&store, &operator_auth).expect("link slot");
+
+        let Err(err) =
+            codex_login_capture_at("b", "2026-11-11T00:00:00Z", CodexLandMode::CreateOrReauth)
+        else {
+            panic!("{case}: a store without a usable login is never claimed");
+        };
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{slot} links to {store}, which holds no usable codex login. Remove the link \
+                 (`rm {slot}`), run `codex login`, then run this again",
+                slot = operator_auth.display(),
+                store = store.display()
+            ),
+            "{case}: the refusal wording"
+        );
+        assert!(
+            !crate::codex_profiles::CodexState::load()
+                .expect("load")
+                .holds("b"),
+            "{case}: nothing claimed"
+        );
+        assert!(
+            !dir.join("config.toml").exists(),
+            "{case}: no marker written"
+        );
+        if matches!(store_kind, Store::Unreadable) {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o600))
+                .expect("restore store mode");
+        }
+        if let Some(expected) = expected_store {
+            assert_eq!(
+                std::fs::read_to_string(&store).expect("store survives"),
+                expected,
+                "{case}: the store keeps its bytes"
+            );
+        } else {
+            assert!(!dir.exists(), "{case}: no profile dir invented");
+        }
+    }
+}
+
+/// While the operator slot links an unclaimed holder's store, capture under
+/// another name refuses with the exact wording and changes nothing.
+#[cfg(unix)]
+#[test]
+fn a_capture_under_another_name_refuses_an_unclaimed_linked_login() {
+    use crate::actions::CodexLandMode;
+
+    for mode in [CodexLandMode::CreateOrReauth, CodexLandMode::CreateOnly] {
+        let home = HomeSandbox::new();
+        let store = pose_unclaimed_codex_capture(&home, "b", Some(OPERATOR_AUTH.as_bytes()));
+        let dir = store.parent().expect("profile dir").to_path_buf();
+        let operator_auth = home.home().join(".codex").join("auth.json");
+
+        let Err(err) = codex_login_capture_at("c", "2026-11-11T00:00:00Z", mode) else {
+            panic!("{mode:?}: another name cannot capture over the unclaimed login");
+        };
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{slot} links to a codex login saved as 'b', whose account was never created. \
+                 Finish that one first: `clauth login b --codex`",
+                slot = operator_auth.display()
+            ),
+            "{mode:?}: the refusal wording"
+        );
+        let state = crate::codex_profiles::CodexState::load().expect("load");
+        assert!(
+            !state.holds("b") && !state.holds("c"),
+            "{mode:?}: nothing claimed"
+        );
+        assert_eq!(
+            std::fs::read(&store).expect("store"),
+            OPERATOR_AUTH.as_bytes(),
+            "{mode:?}: the login keeps its bytes"
+        );
+        assert_eq!(
+            std::fs::read_link(&operator_auth).expect("link"),
+            store,
+            "{mode:?}: the link stays put"
+        );
+        assert!(
+            !dir.join("config.toml").exists(),
+            "{mode:?}: no marker written"
+        );
+    }
+}
+
+/// On a file system that tells `b` and `B` apart, a create typed `B` finds an
+/// unclaimed codex login in `profiles/b/` and refuses with the leftover
+/// wording naming that folder — before any browser opens — and writes
+/// nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_create_typed_in_another_case_refuses_an_unclaimed_codex_login() {
+    let leftover = codex_login_json(Some("acc.left"), "rt.left");
+
+    // A codex capture create.
+    {
+        let home = HomeSandbox::new();
+        let dir_b = profile_dir(&ProfileName::from("b")).expect("dir");
+        let dir_big = profile_dir(&ProfileName::from("B")).expect("dir");
+        let operator = codex_login_json(Some("acc.op"), "rt.op");
+        write_operator_codex(&home, Some(&operator), None);
+        std::fs::create_dir_all(&dir_b).expect("mkdir the leftover dir");
+        std::fs::write(dir_b.join("auth.json"), &leftover).expect("write the leftover");
+        let err = codex_login_capture_at(
+            "B",
+            "2026-11-11T00:00:00Z",
+            crate::actions::CodexLandMode::CreateOrReauth,
+        )
+        .expect_err("an unclaimed login in a case-twin folder refuses the capture");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "profile 'B' not created: {} holds a codex login no account owns, pick another \
+                 name or move that directory first",
+                dir_b.display()
+            ),
+            "the leftover refusal wording names the folder that holds it"
+        );
+        assert!(
+            !dir_big.exists(),
+            "no case-twin profile directory is invented"
+        );
+        assert!(
+            !crate::codex_profiles::CodexState::load()
+                .expect("load")
+                .profiles()
+                .iter()
+                .any(|n| n.as_str().eq_ignore_ascii_case("b")),
+            "no roster row is written"
+        );
+        assert_eq!(
+            std::fs::read(dir_b.join("auth.json")).expect("leftover"),
+            leftover.as_bytes(),
+            "the leftover keeps its bytes"
+        );
+        assert_eq!(
+            std::fs::read(home.home().join(".codex").join("auth.json")).expect("operator"),
+            operator.as_bytes(),
+            "the operator's login is unchanged"
+        );
+        assert!(
+            !dir_b.join("config.toml").exists(),
+            "no harness marker is written"
+        );
+    }
+
+    // A codex browser create refuses before the browser trip.
+    {
+        let _home = HomeSandbox::new();
+        let dir_b = profile_dir(&ProfileName::from("b")).expect("dir");
+        let dir_big = profile_dir(&ProfileName::from("B")).expect("dir");
+        std::fs::create_dir_all(&dir_b).expect("mkdir the leftover dir");
+        std::fs::write(dir_b.join("auth.json"), &leftover).expect("write the leftover");
+        let err = crate::actions::codex_browser_login_with("B", || {
+            panic!("the leftover refusal must come before the browser trip");
+        })
+        .expect_err("an unclaimed login in a case-twin folder refuses the browser create");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "profile 'B' not created: {} holds a codex login no account owns, pick another \
+                 name or move that directory first",
+                dir_b.display()
+            ),
+            "the leftover refusal wording"
+        );
+        assert!(
+            !dir_big.exists(),
+            "no case-twin profile directory is invented"
+        );
+        assert!(
+            !crate::codex_profiles::CodexState::load()
+                .expect("load")
+                .profiles()
+                .iter()
+                .any(|n| n.as_str().eq_ignore_ascii_case("b")),
+            "no roster row is written"
+        );
+        assert_eq!(
+            std::fs::read(dir_b.join("auth.json")).expect("leftover"),
+            leftover.as_bytes(),
+            "the leftover keeps its bytes"
+        );
+        assert!(
+            !dir_b.join("config.toml").exists(),
+            "no harness marker is written"
+        );
+    }
+}
+
+/// On a file system that tells `b` and `B` apart, a create typed `B` over an
+/// unclaimed usable login in `profiles/b/` refuses even when it is the very
+/// same login: the same-login allowance holds for the exact folder only.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_same_login_in_a_case_twin_folder_still_refuses_the_create() {
+    let login = codex_login_body(
+        &codex_user_id_token("user.same"),
+        Some("acc.same"),
+        "rt.same",
+        Some("2026-08-13T00:00:00Z"),
+    );
+
+    // A codex capture of the very same login.
+    {
+        let home = HomeSandbox::new();
+        write_operator_codex(&home, Some(&login), None);
+        let dir_b = profile_dir(&ProfileName::from("b")).expect("dir");
+        let dir_big = profile_dir(&ProfileName::from("B")).expect("dir");
+        std::fs::create_dir_all(&dir_b).expect("mkdir the leftover dir");
+        std::fs::write(dir_b.join("auth.json"), &login).expect("write the leftover");
+        let err = codex_login_capture_at(
+            "B",
+            "2026-11-11T00:00:00Z",
+            crate::actions::CodexLandMode::CreateOrReauth,
+        )
+        .expect_err("the same login in a case-twin folder still refuses the capture");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "profile 'B' not created: {} holds a codex login no account owns, pick another \
+                 name or move that directory first",
+                dir_b.display()
+            ),
+            "the refusal names the folder that holds it"
+        );
+        assert!(!dir_big.exists(), "no case-twin directory is invented");
+        assert_eq!(
+            std::fs::read(dir_b.join("auth.json")).expect("leftover"),
+            login.as_bytes(),
+            "the leftover keeps its bytes"
+        );
+        assert!(
+            !crate::codex_profiles::CodexState::load()
+                .expect("load")
+                .profiles()
+                .iter()
+                .any(|n| n.as_str().eq_ignore_ascii_case("b")),
+            "no roster row is written"
+        );
+        assert!(!dir_b.join("config.toml").exists(), "no marker is written");
+    }
+
+    // A codex browser create refuses before the browser trip.
+    {
+        let _home = HomeSandbox::new();
+        let dir_b = profile_dir(&ProfileName::from("b")).expect("dir");
+        std::fs::create_dir_all(&dir_b).expect("mkdir the leftover dir");
+        std::fs::write(dir_b.join("auth.json"), &login).expect("write the leftover");
+        let err = crate::actions::codex_browser_login_with("B", || {
+            panic!("the leftover refusal must come before the browser trip");
+        })
+        .expect_err("a same login in a case-twin folder refuses the browser create");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "profile 'B' not created: {} holds a codex login no account owns, pick another \
+                 name or move that directory first",
+                dir_b.display()
+            ),
+            "the refusal names the folder that holds it"
+        );
+        assert!(
+            !crate::codex_profiles::CodexState::load()
+                .expect("load")
+                .holds("B"),
+            "no roster row is written"
+        );
+        assert_eq!(
+            std::fs::read(dir_b.join("auth.json")).expect("leftover"),
+            login.as_bytes(),
+            "the leftover keeps its bytes"
+        );
+    }
+}
+
+/// The leftover guards count no folder an account of either harness owns,
+/// and a `credentials.json` leftover keeps its exact-folder answer.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_leftover_guard_counts_no_folder_an_account_owns() {
+    for (harness, name, typed) in [("codex", "b", "B"), ("claude", "c", "C")] {
+        let _home = HomeSandbox::new();
+        let dir = profile_dir(&ProfileName::from(name)).expect("dir");
+        std::fs::create_dir_all(&dir).expect("mkdir the owned folder");
+        std::fs::write(dir.join("auth.json"), OPERATOR_AUTH).expect("owned store");
+        if harness == "codex" {
+            crate::testutil::write_codex_roster(&[name]);
+        } else {
+            save_app_state(&AppState {
+                profiles: vec![name.into()],
+                ..Default::default()
+            })
+            .expect("claude roster holds the name");
+        }
+        let typed_name = ProfileName::from(typed);
+        assert!(
+            crate::actions::refuse_unowned_codex_login(&typed_name, None).is_ok(),
+            "{harness}: an owned folder is no leftover for the codex create guard"
+        );
+        assert!(
+            crate::actions::refuse_leftover_login(&typed_name).is_ok(),
+            "{harness}: an owned folder is no leftover for the claude create guard"
+        );
+    }
+
+    let _home = HomeSandbox::new();
+    let dir = profile_dir(&ProfileName::from("d")).expect("dir");
+    std::fs::create_dir_all(&dir).expect("mkdir the leftover");
+    std::fs::write(dir.join("credentials.json"), b"{}").expect("claude leftover");
+    assert!(
+        crate::actions::refuse_leftover_login(&ProfileName::from("D")).is_ok(),
+        "a credentials.json leftover keeps today's exact-folder answer"
+    );
+}
+
+/// A capture create refuses to write over an unowned codex login in the target
+/// dir that is a different login: another ChatGPT account, or, where a file
+/// names no account, another refresh token. The leftover's bytes, the
+/// operator's file, the roster and its records all stay as they were.
+#[cfg(unix)]
+#[test]
+fn a_capture_refuses_to_overwrite_a_different_unowned_codex_login() {
+    use crate::actions::CodexLandMode;
+
+    for (case, leftover_account, incoming_account) in [
+        ("different account", Some("acc.old"), Some("acc.new")),
+        ("neither names an account", None, None),
+        ("only the leftover names an account", Some("acc.old"), None),
+    ] {
+        for mode in [CodexLandMode::CreateOrReauth, CodexLandMode::CreateOnly] {
+            let home = HomeSandbox::new();
+            let incoming = codex_login_json(incoming_account, "rt.incoming");
+            write_operator_codex(&home, Some(&incoming), None);
+            let operator_auth = home.home().join(".codex").join("auth.json");
+            let dir = profile_dir(&crate::profile::ProfileName::from("b")).expect("dir");
+            std::fs::create_dir_all(&dir).expect("mkdir the leftover dir");
+            let store = dir.join("auth.json");
+            let leftover = codex_login_json(leftover_account, "rt.leftover");
+            std::fs::write(&store, &leftover).expect("write the leftover");
+            std::fs::write(dir.join("auth.lkg.json"), b"belt-sentinel").expect("belt sentinel");
+            std::fs::write(dir.join("auth.quarantine.json"), b"verdict-sentinel")
+                .expect("quarantine sentinel");
+
+            let err = codex_login_capture_at("b", "2026-11-11T00:00:00Z", mode)
+                .expect_err("a different unowned login is never overwritten");
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "profile 'b' not created: {} holds a codex login no account owns, pick another \
+                     name or move that directory first",
+                    dir.display()
+                ),
+                "{case}/{mode:?}: the leftover refusal wording"
+            );
+            let refusal = err
+                .downcast_ref::<crate::actions::CreateRefusal>()
+                .expect("the refusal is typed for the short toast");
+            assert!(
+                matches!(
+                    refusal,
+                    crate::actions::CreateRefusal::LeftoverCodexLogin { .. }
+                ),
+                "{case}/{mode:?}: the leftover refusal is typed"
+            );
+            assert_eq!(
+                std::fs::read(&store).expect("leftover"),
+                leftover.as_bytes(),
+                "{case}/{mode:?}: the leftover keeps its bytes"
+            );
+            assert_eq!(
+                std::fs::read(&operator_auth).expect("operator login"),
+                incoming.as_bytes(),
+                "{case}/{mode:?}: the operator's file is unchanged"
+            );
+            assert!(
+                !operator_auth
+                    .symlink_metadata()
+                    .expect("slot")
+                    .file_type()
+                    .is_symlink(),
+                "{case}/{mode:?}: no link is installed over the operator's file"
+            );
+            assert!(
+                !crate::codex_profiles::CodexState::load()
+                    .expect("load")
+                    .holds("b"),
+                "{case}/{mode:?}: no roster row is written"
+            );
+            assert!(
+                !dir.join("config.toml").exists(),
+                "{case}/{mode:?}: no harness marker is written"
+            );
+            assert_eq!(
+                std::fs::read(dir.join("auth.lkg.json")).expect("belt sentinel survives"),
+                b"belt-sentinel",
+                "{case}/{mode:?}: the belt is not rewritten"
+            );
+            assert_eq!(
+                std::fs::read(dir.join("auth.quarantine.json")).expect("quarantine survives"),
+                b"verdict-sentinel",
+                "{case}/{mode:?}: the quarantine verdict is not cleared"
+            );
+        }
+    }
+}
+
+/// A capture create still lands over a leftover that holds the same login —
+/// the same ChatGPT person in the same workspace across a rotation, or the
+/// same refresh token whatever a file names — and over one that holds no
+/// usable login.
+#[cfg(unix)]
+#[test]
+fn a_capture_lands_over_the_same_or_unusable_leftover_codex_login() {
+    use crate::actions::CodexLandMode;
+
+    let now = "2026-11-11T00:00:00Z";
+    let same_no_account = codex_login_json(None, "rt.same");
+    let same_user = codex_user_id_token("user.same");
+    let cases: [(&str, String, String); 4] = [
+        (
+            "same workspace and person, rotated token",
+            codex_login_body(
+                &same_user,
+                Some("acc.same"),
+                "rt.old",
+                Some("2026-08-13T00:00:00Z"),
+            ),
+            codex_login_body(
+                &same_user,
+                Some("acc.same"),
+                "rt.new",
+                Some("2026-08-13T00:00:00Z"),
+            ),
+        ),
+        (
+            "same refresh token, no account",
+            same_no_account.clone(),
+            same_no_account,
+        ),
+        (
+            "leftover has no refresh token",
+            r#"{"auth_mode":"chatgpt","tokens":{"access_token":"at.old"}}"#.to_string(),
+            codex_login_json(Some("acc.new"), "rt.new"),
+        ),
+        (
+            "leftover is half-written",
+            "{ half a wri".to_string(),
+            codex_login_json(Some("acc.new"), "rt.new"),
+        ),
+    ];
+    for (case, leftover, incoming) in cases {
+        for mode in [CodexLandMode::CreateOrReauth, CodexLandMode::CreateOnly] {
+            let home = HomeSandbox::new();
+            write_operator_codex(&home, Some(&incoming), None);
+            let dir = profile_dir(&crate::profile::ProfileName::from("b")).expect("dir");
+            std::fs::create_dir_all(&dir).expect("mkdir the leftover dir");
+            let store = dir.join("auth.json");
+            std::fs::write(&store, &leftover).expect("write the leftover");
+
+            let outcome = codex_login_capture_at("b", now, mode)
+                .unwrap_or_else(|e| panic!("{case}/{mode:?}: capture must land: {e:#}"));
+            assert_eq!(outcome.canonical(), "b", "{case}/{mode:?}: the row's name");
+            let stored = parsed(&store);
+            let incoming_json: serde_json::Value =
+                serde_json::from_str(&incoming).expect("incoming body parses");
+            assert_eq!(
+                stored["last_refresh"], now,
+                "{case}/{mode:?}: the capture lands with its stamp"
+            );
+            assert_eq!(
+                stored["tokens"]["refresh_token"], incoming_json["tokens"]["refresh_token"],
+                "{case}/{mode:?}: the store holds the incoming login"
+            );
+            assert!(
+                crate::codex_profiles::CodexState::load()
+                    .expect("load")
+                    .holds("b"),
+                "{case}/{mode:?}: the roster gains the row"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("config.toml")).expect("marker"),
+                "harness = \"codex\"\n",
+                "{case}/{mode:?}: the harness marker lands"
+            );
+            assert_eq!(
+                std::fs::read_link(home.home().join(".codex").join("auth.json"))
+                    .expect("the operator slot is adopted"),
+                store,
+                "{case}/{mode:?}: the slot links the store"
+            );
+        }
+    }
+}
+
+/// A capture over a leftover of the same ChatGPT workspace with a different
+/// refresh token lands only when the id_tokens name the same person
+/// (`chatgpt_user_id`) and the captured login's own `last_refresh`, as its file
+/// held it before the capture stamps it, is not older than the leftover's. Two
+/// people of one workspace, a login that names no user or whose id_token does
+/// not decode, and a missing, unreadable or older stamp all refuse; the same
+/// refresh token is one login whatever the stamps and whatever the id_token
+/// holds. Times decide, never the text: an offset stamp can read newer as text
+/// while its instant is older.
+#[cfg(unix)]
+#[test]
+fn a_capture_weighs_same_workspace_person_and_refresh_times() {
+    use crate::actions::CodexLandMode;
+
+    let alice = codex_user_id_token("user.alice");
+    let bob = codex_user_id_token("user.bob");
+    let nameless = crate::testutil::codex_jwt(r#"{"https://api.openai.com/auth":{}}"#);
+    let undecodable = "id.x";
+    let login = |id_token: &str, refresh: &str, last_refresh: Option<&str>| {
+        codex_login_body(id_token, Some("acc.same"), refresh, last_refresh)
+    };
+    let now = "2026-11-11T00:00:00Z";
+    let alice_older_claim =
+        crate::testutil::codex_jwt(r#"{"https://api.openai.com/auth":{"user_id":"user.alice"}}"#);
+    let empty_user = codex_user_id_token("");
+    let cases: [(&str, String, String, bool); 15] = [
+        (
+            "neither names a user",
+            login(&nameless, "rt.old", Some("2026-08-13T00:00:00Z")),
+            login(&nameless, "rt.new", Some("2026-09-01T00:00:00Z")),
+            false,
+        ),
+        (
+            "both name an empty user",
+            login(&empty_user, "rt.old", Some("2026-08-13T00:00:00Z")),
+            login(&empty_user, "rt.new", Some("2026-09-01T00:00:00Z")),
+            false,
+        ),
+        (
+            "one person, named by the older user_id claim",
+            login(&alice_older_claim, "rt.old", Some("2026-08-13T00:00:00Z")),
+            login(&alice, "rt.new", Some("2026-09-01T00:00:00Z")),
+            true,
+        ),
+        (
+            "same token, older stamp, no user id",
+            login(&nameless, "rt.same", Some("2026-09-01T00:00:00Z")),
+            login(&nameless, "rt.same", Some("2026-08-01T00:00:00Z")),
+            true,
+        ),
+        (
+            "same token, undecodable id_token",
+            login(undecodable, "rt.same", Some("2026-09-01T00:00:00Z")),
+            login(undecodable, "rt.same", Some("2026-08-01T00:00:00Z")),
+            true,
+        ),
+        (
+            "two people in one workspace",
+            login(&alice, "rt.old", Some("2026-08-13T00:00:00Z")),
+            login(&bob, "rt.new", Some("2026-09-01T00:00:00Z")),
+            false,
+        ),
+        (
+            "one person, newer stamp",
+            login(&alice, "rt.old", Some("2026-08-13T00:00:00Z")),
+            login(&alice, "rt.new", Some("2026-08-12T23:30:00-02:00")),
+            true,
+        ),
+        (
+            "one person, older stamp",
+            login(&alice, "rt.old", Some("2026-08-13T00:00:00Z")),
+            login(&alice, "rt.new", Some("2026-08-13T00:30:00+02:00")),
+            false,
+        ),
+        (
+            "one person, incoming has no stamp",
+            login(&alice, "rt.old", Some("2026-08-13T00:00:00Z")),
+            login(&alice, "rt.new", None),
+            false,
+        ),
+        (
+            "one person, leftover has no stamp",
+            login(&alice, "rt.old", None),
+            login(&alice, "rt.new", Some("2026-09-01T00:00:00Z")),
+            false,
+        ),
+        (
+            "one person, unreadable stamp",
+            login(&alice, "rt.old", Some("2026-08-13T00:00:00Z")),
+            login(&alice, "rt.new", Some("yesterday")),
+            false,
+        ),
+        (
+            "leftover names no user",
+            login(&nameless, "rt.old", Some("2026-08-13T00:00:00Z")),
+            login(&alice, "rt.new", Some("2026-09-01T00:00:00Z")),
+            false,
+        ),
+        (
+            "incoming names no user",
+            login(&alice, "rt.old", Some("2026-08-13T00:00:00Z")),
+            login(&nameless, "rt.new", Some("2026-09-01T00:00:00Z")),
+            false,
+        ),
+        (
+            "leftover id_token does not decode",
+            login(undecodable, "rt.old", Some("2026-08-13T00:00:00Z")),
+            login(&alice, "rt.new", Some("2026-09-01T00:00:00Z")),
+            false,
+        ),
+        (
+            "incoming id_token does not decode",
+            login(&alice, "rt.old", Some("2026-08-13T00:00:00Z")),
+            login(undecodable, "rt.new", Some("2026-09-01T00:00:00Z")),
+            false,
+        ),
+    ];
+    for (case, leftover, incoming, lands) in cases {
+        let home = HomeSandbox::new();
+        write_operator_codex(&home, Some(&incoming), None);
+        let operator_auth = home.home().join(".codex").join("auth.json");
+        let dir = profile_dir(&crate::profile::ProfileName::from("b")).expect("dir");
+        std::fs::create_dir_all(&dir).expect("mkdir the leftover dir");
+        let store = dir.join("auth.json");
+        std::fs::write(&store, &leftover).expect("write the leftover");
+        std::fs::write(dir.join("auth.lkg.json"), b"belt-sentinel").expect("belt sentinel");
+        std::fs::write(dir.join("auth.quarantine.json"), b"verdict-sentinel")
+            .expect("quarantine sentinel");
+
+        let result = codex_login_capture_at("b", now, CodexLandMode::CreateOrReauth);
+        if lands {
+            let outcome = result.unwrap_or_else(|e| panic!("{case}: capture must land: {e:#}"));
+            assert_eq!(outcome.canonical(), "b", "{case}: the row's name");
+            let stored = parsed(&store);
+            assert_eq!(
+                stored["last_refresh"], now,
+                "{case}: the capture stamps the store"
+            );
+            let incoming_json: serde_json::Value =
+                serde_json::from_str(&incoming).expect("incoming parses");
+            assert_eq!(
+                stored["tokens"]["refresh_token"], incoming_json["tokens"]["refresh_token"],
+                "{case}: the store holds the incoming login"
+            );
+            assert!(
+                crate::codex_profiles::CodexState::load()
+                    .expect("load")
+                    .holds("b"),
+                "{case}: the roster gains the row"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("config.toml")).expect("marker"),
+                "harness = \"codex\"\n",
+                "{case}: the harness marker lands"
+            );
+            assert_eq!(
+                std::fs::read_link(&operator_auth).expect("the operator slot is adopted"),
+                store,
+                "{case}: the slot links the store"
+            );
+        } else {
+            let err = result.expect_err(case);
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "profile 'b' not created: {} holds a codex login no account owns, pick \
+                     another name or move that directory first",
+                    dir.display()
+                ),
+                "{case}: the leftover refusal wording"
+            );
+            assert!(
+                matches!(
+                    err.downcast_ref::<crate::actions::CreateRefusal>(),
+                    Some(crate::actions::CreateRefusal::LeftoverCodexLogin { .. })
+                ),
+                "{case}: the leftover refusal is typed"
+            );
+            assert_eq!(
+                std::fs::read(&store).expect("leftover"),
+                leftover.as_bytes(),
+                "{case}: the leftover keeps its bytes"
+            );
+            assert_eq!(
+                std::fs::read(&operator_auth).expect("operator login"),
+                incoming.as_bytes(),
+                "{case}: the operator's file is unchanged"
+            );
+            assert!(
+                !operator_auth
+                    .symlink_metadata()
+                    .expect("slot")
+                    .file_type()
+                    .is_symlink(),
+                "{case}: no link is installed over the operator's file"
+            );
+            assert!(
+                !crate::codex_profiles::CodexState::load()
+                    .expect("load")
+                    .holds("b"),
+                "{case}: no roster row is written"
+            );
+            assert!(
+                !dir.join("config.toml").exists(),
+                "{case}: no harness marker is written"
+            );
+            assert_eq!(
+                std::fs::read(dir.join("auth.lkg.json")).expect("belt sentinel survives"),
+                b"belt-sentinel",
+                "{case}: the belt is not rewritten"
+            );
+            assert_eq!(
+                std::fs::read(dir.join("auth.quarantine.json")).expect("quarantine survives"),
+                b"verdict-sentinel",
+                "{case}: the quarantine verdict is not cleared"
+            );
+        }
+    }
+}
+
+/// A browser create refuses a usable unowned codex login in its target dir
+/// before the browser trip, whatever account the leftover names, and changes
+/// nothing; an unusable leftover is no login to keep, so the login lands.
+#[test]
+fn a_browser_create_refuses_an_unowned_codex_login_before_the_trip() {
+    for leftover in [
+        codex_login_json(Some("acc.old"), "rt.old"),
+        codex_login_json(None, "rt.old"),
+    ] {
+        let _home = HomeSandbox::new();
+        let dir = profile_dir(&crate::profile::ProfileName::from("b")).expect("dir");
+        std::fs::create_dir_all(&dir).expect("mkdir the leftover dir");
+        let store = dir.join("auth.json");
+        std::fs::write(&store, &leftover).expect("write the leftover");
+        let err = crate::actions::codex_browser_login_with("b", || {
+            panic!("the leftover refusal must come before the browser trip");
+        })
+        .expect_err("a usable unowned login refuses the create");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "profile 'b' not created: {} holds a codex login no account owns, pick another \
+                 name or move that directory first",
+                dir.display()
+            ),
+            "the leftover refusal wording"
+        );
+        assert_eq!(
+            std::fs::read(&store).expect("leftover"),
+            leftover.as_bytes(),
+            "the leftover keeps its bytes"
+        );
+        assert!(
+            !crate::codex_profiles::CodexState::load()
+                .expect("load")
+                .holds("b"),
+            "no roster row is written"
+        );
+        assert!(!dir.join("config.toml").exists(), "no marker is written");
+    }
+
+    let _home = HomeSandbox::new();
+    let dir = profile_dir(&crate::profile::ProfileName::from("b")).expect("dir");
+    std::fs::create_dir_all(&dir).expect("mkdir the leftover dir");
+    std::fs::write(dir.join("auth.json"), r#"{"auth_mode":"chatgpt"}"#).expect("write chainless");
+    let (name, _) = crate::actions::codex_browser_login_with("b", || Ok(cli_codex_mint()))
+        .expect("a leftover without a usable login lands");
+    assert_eq!(name, "b");
+    assert!(crate::testutil::read_codex_store("b").contains("refresh.new"));
+    assert!(
+        crate::codex_profiles::CodexState::load()
+            .expect("load")
+            .holds("b"),
+        "the roster gains the row"
+    );
+}
+
+/// A browser create refuses any usable leftover that appeared during the
+/// browser trip, whatever account or person it names, keeping its bytes; a
+/// leftover without a usable login that appeared there still lands over.
+#[test]
+fn a_browser_create_judges_a_leftover_that_appeared_during_the_trip() {
+    // A different account appeared during the trip: refused, bytes kept.
+    {
+        let _home = HomeSandbox::new();
+        let dir = profile_dir(&crate::profile::ProfileName::from("b")).expect("dir");
+        let leftover = codex_login_json(Some("acc.old"), "rt.old");
+        let written = leftover.clone();
+        let visible_dir = dir.clone();
+        let err = crate::actions::codex_browser_login_with("b", move || {
+            std::fs::create_dir_all(&visible_dir).expect("mkdir leftover dir");
+            std::fs::write(visible_dir.join("auth.json"), &written).expect("write leftover");
+            Ok(cli_codex_mint())
+        })
+        .expect_err("a different leftover that appeared during the trip refuses the save");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "profile 'b' not created: {} holds a codex login no account owns, pick another \
+                 name or move that directory first",
+                dir.display()
+            ),
+            "the leftover refusal wording"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("auth.json")).expect("leftover"),
+            leftover.as_bytes(),
+            "the leftover keeps its bytes"
+        );
+        assert!(
+            !crate::testutil::read_codex_store("b").contains("refresh.new"),
+            "the minted login never reaches the leftover's store"
+        );
+        assert!(
+            !crate::codex_profiles::CodexState::load()
+                .expect("load")
+                .holds("b"),
+            "no roster row is written"
+        );
+        assert!(!dir.join("config.toml").exists(), "no marker is written");
+    }
+
+    // The same account appeared during the trip: refused too, bytes kept.
+    {
+        let _home = HomeSandbox::new();
+        let dir = profile_dir(&crate::profile::ProfileName::from("b")).expect("dir");
+        let leftover = codex_login_json(Some("acc"), "rt.old");
+        let written = leftover.clone();
+        let visible_dir = dir.clone();
+        let err = crate::actions::codex_browser_login_with("b", move || {
+            std::fs::create_dir_all(&visible_dir).expect("mkdir leftover dir");
+            std::fs::write(visible_dir.join("auth.json"), &written).expect("write leftover");
+            Ok(cli_codex_mint())
+        })
+        .expect_err("the same account that appeared during the trip refuses the save");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "profile 'b' not created: {} holds a codex login no account owns, pick another \
+                 name or move that directory first",
+                dir.display()
+            ),
+            "the leftover refusal wording"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("auth.json")).expect("leftover"),
+            leftover.as_bytes(),
+            "the leftover keeps its bytes"
+        );
+        assert!(
+            !crate::testutil::read_codex_store("b").contains("refresh.new"),
+            "the minted login never reaches the leftover's store"
+        );
+        assert!(
+            !crate::codex_profiles::CodexState::load()
+                .expect("load")
+                .holds("b"),
+            "no roster row is written"
+        );
+        assert!(!dir.join("config.toml").exists(), "no marker is written");
+    }
+
+    // A newer login of the same ChatGPT person appeared during the trip: a
+    // browser create still refuses, because only the very same refresh token
+    // it already wrote into the folder may be replaced.
+    {
+        let _home = HomeSandbox::new();
+        let dir = profile_dir(&crate::profile::ProfileName::from("b")).expect("dir");
+        let id_token = codex_user_id_token("user.same");
+        let leftover = codex_login_body(
+            &id_token,
+            Some("acc"),
+            "rt.old",
+            Some("2026-08-13T00:00:00Z"),
+        );
+        let minted = codex_login_body(
+            &id_token,
+            Some("acc"),
+            "refresh.new",
+            Some("2026-09-01T00:00:00Z"),
+        );
+        let written = leftover.clone();
+        let visible_dir = dir.clone();
+        let err = crate::actions::codex_browser_login_with("b", move || {
+            std::fs::create_dir_all(&visible_dir).expect("mkdir leftover dir");
+            std::fs::write(visible_dir.join("auth.json"), &written).expect("write leftover");
+            Ok(crate::codex_login::CodexLoginOutcome {
+                auth_json: minted.into_bytes(),
+                account_id: Some("acc".to_string()),
+            })
+        })
+        .expect_err("a newer login of the same person still refuses the browser save");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "profile 'b' not created: {} holds a codex login no account owns, pick another \
+                 name or move that directory first",
+                dir.display()
+            ),
+            "the leftover refusal wording"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("auth.json")).expect("leftover"),
+            leftover.as_bytes(),
+            "the leftover keeps its bytes"
+        );
+        assert!(
+            !crate::testutil::read_codex_store("b").contains("refresh.new"),
+            "the minted login never reaches the leftover's store"
+        );
+        assert!(
+            !crate::codex_profiles::CodexState::load()
+                .expect("load")
+                .holds("b"),
+            "no roster row is written"
+        );
+        assert!(!dir.join("config.toml").exists(), "no marker is written");
+    }
+
+    // A leftover without a usable login appeared during the trip: the save lands.
+    {
+        let _home = HomeSandbox::new();
+        let dir = profile_dir(&crate::profile::ProfileName::from("b")).expect("dir");
+        let (name, _) = crate::actions::codex_browser_login_with("b", move || {
+            std::fs::create_dir_all(&dir).expect("mkdir leftover dir");
+            std::fs::write(dir.join("auth.json"), r#"{"auth_mode":"chatgpt"}"#)
+                .expect("write chainless");
+            Ok(cli_codex_mint())
+        })
+        .expect("a leftover without a usable login lands");
+        assert_eq!(name, "b");
+        assert!(crate::testutil::read_codex_store("b").contains("refresh.new"));
+    }
+}
+
+/// The codex form's capture row and the capture share one predicate: a plain
+/// operator login or an unclaimed linked store holding a usable login someone
+/// can claim is offered; a claimed holder, a store without a usable login, and
+/// an unclaimed holder whose name the claude roster holds are refused.
+#[cfg(unix)]
+#[test]
+fn the_codex_capture_predicate_offers_only_a_claimable_login() {
+    {
+        let home = HomeSandbox::new();
+        write_operator_codex(&home, Some(OPERATOR_AUTH), None);
+        assert!(
+            crate::actions::codex_operator_login_capturable(),
+            "a plain operator login is capturable"
+        );
+    }
+    {
+        let home = HomeSandbox::new();
+        pose_unclaimed_codex_capture(&home, "b", Some(OPERATOR_AUTH.as_bytes()));
+        assert!(
+            crate::actions::codex_operator_login_capturable(),
+            "an unclaimed usable linked login is capturable"
+        );
+    }
+    for (case, store, claimed, claude_held) in [
+        ("missing store", None, false, false),
+        (
+            "chainless store",
+            Some(r#"{"auth_mode":"chatgpt"}"#),
+            false,
+            false,
+        ),
+        ("claimed holder", Some(OPERATOR_AUTH), true, false),
+        ("claude-held holder", Some(OPERATOR_AUTH), false, true),
+    ] {
+        let home = HomeSandbox::new();
+        pose_unclaimed_codex_capture(&home, "b", store.map(str::as_bytes));
+        if claimed {
+            crate::codex_profiles::CodexState::update(|state| state.add_profile("b"))
+                .expect("claim b");
+        }
+        if claude_held {
+            save_app_state(&AppState {
+                profiles: vec!["b".into()],
+                ..Default::default()
+            })
+            .expect("claude roster holds b");
+        }
+        assert!(
+            !crate::actions::codex_operator_login_capturable(),
+            "{case}: never offered"
+        );
+    }
+}
+
+/// `profiles/<name>/auth.json` is a codex login, not a claude store: a create
+/// that adopted the directory would put a claude record over the only copy of
+/// the operator's chain (the slot links at that file), and a later delete
+/// would take it. Every claude create refuses before writing anything — a
+/// directory holding only an unclaimed codex `auth.json`, and on a
+/// case-sensitive file system the same store under a folder whose name differs
+/// in letter case only, naming the folder that holds it, with the leftover
+/// refusal wording; nothing is written.
+#[test]
+fn a_claude_create_refuses_a_directory_holding_an_unclaimed_codex_login() {
+    type Create = fn(&mut AppConfig, &str) -> Result<()>;
+    let creates: [(&str, Create); 5] = [
+        ("blank", |config, name| {
+            create_blank_profile(
+                config,
+                name.to_string(),
+                None,
+                None,
+                ModelSettings::default(),
+                None,
+            )
+        }),
+        ("duplicate", |config, name| {
+            create_blank_profile(
+                config,
+                "src".to_string(),
+                None,
+                None,
+                ModelSettings::default(),
+                None,
+            )?;
+            duplicate_profile(config, &ProfileName::from("src"), name.to_string())
+        }),
+        ("capture", |config, name| {
+            capture_into_profile(
+                config,
+                name.to_string(),
+                ModelSettings::default(),
+                None,
+                login_snapshot("minted", None),
+            )
+        }),
+        ("login", |config, name| {
+            create_profile_from_login(
+                config,
+                name.to_string(),
+                ModelSettings::default(),
+                None,
+                oauth_pair("minted"),
+                None,
+                None,
+            )
+        }),
+        ("proxy", |config, name| {
+            create_proxy_profile(
+                config,
+                name.to_string(),
+                crate::profile::ProxyAccount {
+                    service: crate::proxy::Service::parse("stub").expect("service"),
+                    account: "acct-left".to_string(),
+                },
+                "http://127.0.0.1:9141".to_string(),
+                "clp_left-key".to_string(),
+                None,
+            )
+        }),
+    ];
+    #[cfg(target_os = "linux")]
+    let cases: &[(&str, &str)] = &[("left", "left"), ("LEFT", "left")];
+    #[cfg(not(target_os = "linux"))]
+    let cases: &[(&str, &str)] = &[("left", "left")];
+    for &(typed, holder) in cases {
+        for (label, create) in creates {
+            let _home = HomeSandbox::new();
+            let mut config = empty_config();
+            let dir = profile_dir(&ProfileName::from(holder)).expect("dir");
+            std::fs::create_dir_all(&dir).expect("mkdir the leftover");
+            std::fs::write(dir.join("auth.json"), OPERATOR_AUTH).expect("codex login");
+            let err = create(&mut config, typed).expect_err(label);
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "profile '{typed}' not created: {} holds a codex login no account owns, pick \
+                     another name or move that directory first",
+                    dir.display()
+                ),
+                "{typed}/{label}: the leftover refusal wording"
+            );
+            assert_eq!(
+                std::fs::read(dir.join("auth.json")).expect("the chain survives"),
+                OPERATOR_AUTH.as_bytes(),
+                "{typed}/{label}: the chain keeps its bytes"
+            );
+            assert!(
+                !dir.join("config.toml").exists(),
+                "{typed}/{label}: no claude record written"
+            );
+            assert!(
+                !crate::profile::load_app_state()
+                    .expect("state")
+                    .profiles
+                    .contains(&ProfileName::from(holder)),
+                "{typed}/{label}: the roster never gains it"
+            );
+            assert!(
+                config.find(&ProfileName::from(holder)).is_none(),
+                "{typed}/{label}: memory never gains it"
+            );
+            if typed != holder {
+                assert!(
+                    !profile_dir(&ProfileName::from(typed))
+                        .expect("dir")
+                        .exists(),
+                    "{typed}/{label}: no case-twin directory invented"
+                );
+            }
+        }
+    }
+}
+
+/// A retry reads the operator slot before the state lock; a switch or a
+/// `codex login` that moves the slot in that window must not be claimed from
+/// the stale read: the retry answers as if it had started after the move.
+#[cfg(unix)]
+#[test]
+fn a_retry_whose_slot_moved_before_the_lock_answers_for_the_link_read_now() {
+    use crate::actions::CodexLandMode;
+    use crate::actions::plant_capture_slot_seam;
+
+    // A switch repoints the slot onto a claimed profile's store while the
+    // retry waits for the state lock.
+    {
+        let home = HomeSandbox::new();
+        let b_store = pose_unclaimed_codex_capture(&home, "b", Some(OPERATOR_AUTH.as_bytes()));
+        let a_dir = profile_dir(&crate::profile::ProfileName::from("a")).expect("dir");
+        std::fs::create_dir_all(&a_dir).expect("mkdir a");
+        let a_store = a_dir.join("auth.json");
+        std::fs::write(&a_store, OPERATOR_AUTH).expect("write a store");
+        crate::codex_profiles::CodexState::update(|state| state.add_profile("a")).expect("claim a");
+        let operator_auth = home.home().join(".codex").join("auth.json");
+        let slot = operator_auth.clone();
+        let target = a_store.clone();
+        let _seam = plant_capture_slot_seam(move || {
+            let staged = slot.with_extension("auth-switched");
+            std::os::unix::fs::symlink(&target, &staged).expect("stage the moved link");
+            std::fs::rename(&staged, &slot).expect("move the slot");
+        });
+
+        let err =
+            codex_login_capture_at("b", "2026-11-11T00:00:00Z", CodexLandMode::CreateOrReauth)
+                .expect_err("a slot moved to a's store is never claimed from the stale read");
+        assert!(
+            err.to_string()
+                .contains("is already captured as codex profile 'a'"),
+            "answers as if it had started after the move: {err:#}"
+        );
+        let state = crate::codex_profiles::CodexState::load().expect("load");
+        assert_eq!(state.profiles(), ["a"], "no row for the stale holder");
+        assert_eq!(
+            std::fs::read_link(&operator_auth).expect("link"),
+            a_store,
+            "the link stays where the switch put it"
+        );
+        assert_eq!(
+            std::fs::read(&b_store).expect("b store"),
+            OPERATOR_AUTH.as_bytes(),
+            "the unclaimed store keeps its bytes"
+        );
+        assert!(
+            !b_store.with_file_name("config.toml").exists(),
+            "no marker lands on the stale holder"
+        );
+    }
+
+    // `codex login` replaces the slot with a plain file holding a fresh login
+    // of the same ChatGPT person, stamped since the leftover: the command
+    // captures that login as a fresh capture would.
+    {
+        let home = HomeSandbox::new();
+        let same_user = OPERATOR_AUTH.replace(
+            "\"id.x\"",
+            &format!(r#""{}""#, codex_user_id_token("user.x")),
+        );
+        let b_store = pose_unclaimed_codex_capture(&home, "b", Some(same_user.as_bytes()));
+        let operator_auth = home.home().join(".codex").join("auth.json");
+        let fresh = same_user
+            .replace("rt.x", "rt.fresh")
+            .replace("2026-08-13T00:00:00Z", "2026-09-01T00:00:00Z");
+        let slot = operator_auth.clone();
+        let _seam = plant_capture_slot_seam(move || {
+            std::fs::remove_file(&slot).expect("drop the link");
+            std::fs::write(&slot, &fresh).expect("write a fresh plain login");
+        });
+
+        let outcome =
+            codex_login_capture_at("b", "2026-11-11T00:00:00Z", CodexLandMode::CreateOrReauth)
+                .expect("the fresh plain login is captured");
+        assert_eq!(
+            outcome.canonical(),
+            "b",
+            "the account takes the requested name"
+        );
+        let stored = parsed(&b_store);
+        assert_eq!(
+            stored["tokens"]["refresh_token"], "rt.fresh",
+            "the store holds the login read after the move"
+        );
+        assert_eq!(
+            std::fs::read_link(&operator_auth).expect("adopted"),
+            b_store,
+            "the slot becomes the profile store link"
+        );
+        let state = crate::codex_profiles::CodexState::load().expect("load");
+        assert!(state.holds("b"), "the roster gains the account");
+    }
+}
+
+/// A retry finishes only a link that resolves onto this home's own store: a
+/// link shaped like a clauth store under another root keeps the answer it
+/// always had and claims nothing here, while a relative link onto this home's
+/// store is finished.
+#[cfg(unix)]
+#[test]
+fn a_retry_finishes_only_a_link_resolving_to_this_homes_store() {
+    use crate::actions::CodexCaptureOutcome;
+    use crate::actions::CodexLandMode;
+
+    for (label, relative) in [("absolute", false), ("relative", true)] {
+        let home = HomeSandbox::new();
+        let store = profile_dir(&crate::profile::ProfileName::from("b"))
+            .expect("dir")
+            .join("auth.json");
+        std::fs::create_dir_all(store.parent().expect("dir")).expect("mkdir store dir");
+        std::fs::write(&store, OPERATOR_AUTH).expect("write the local store");
+        let foreign = home
+            .home()
+            .join("otherroot")
+            .join("profiles")
+            .join("b")
+            .join("auth.json");
+        std::fs::create_dir_all(foreign.parent().expect("dir")).expect("mkdir foreign dir");
+        std::fs::write(&foreign, OPERATOR_AUTH).expect("write the foreign store");
+        let operator_auth = home.home().join(".codex").join("auth.json");
+        std::fs::create_dir_all(operator_auth.parent().expect("parent")).expect("mkdir .codex");
+        let target = if relative {
+            std::path::PathBuf::from("../otherroot/profiles/b/auth.json")
+        } else {
+            foreign
+        };
+        std::os::unix::fs::symlink(&target, &operator_auth).expect("link the slot");
+
+        let outcome =
+            codex_login_capture_at("b", "2026-11-11T00:00:00Z", CodexLandMode::CreateOrReauth)
+                .expect("the foreign-shaped link keeps its answer");
+        match outcome {
+            CodexCaptureOutcome::AlreadyFollows {
+                canonical,
+                auth_path,
+            } => {
+                assert_eq!(canonical, "b", "{label}: the link's holder");
+                assert_eq!(auth_path, operator_auth, "{label}: the slot path");
+            }
+            CodexCaptureOutcome::Captured { .. } => {
+                panic!("{label}: a foreign store is never claimed")
+            }
+        }
+        assert!(
+            !crate::codex_profiles::CodexState::load()
+                .expect("load")
+                .holds("b"),
+            "{label}: nothing is claimed"
+        );
+        assert_eq!(
+            std::fs::read(&store).expect("local store"),
+            OPERATOR_AUTH.as_bytes(),
+            "{label}: the local store is untouched"
+        );
+        assert_eq!(
+            std::fs::read_link(&operator_auth).expect("link"),
+            target,
+            "{label}: the link is untouched"
+        );
+        assert!(
+            !store.with_file_name("config.toml").exists(),
+            "{label}: no marker written"
+        );
+    }
+
+    let home = HomeSandbox::new();
+    let store = profile_dir(&crate::profile::ProfileName::from("b"))
+        .expect("dir")
+        .join("auth.json");
+    std::fs::create_dir_all(store.parent().expect("dir")).expect("mkdir store dir");
+    std::fs::write(&store, OPERATOR_AUTH).expect("write the local store");
+    let operator_auth = home.home().join(".codex").join("auth.json");
+    std::fs::create_dir_all(operator_auth.parent().expect("parent")).expect("mkdir .codex");
+    std::os::unix::fs::symlink("../.clauth/profiles/b/auth.json", &operator_auth)
+        .expect("link the slot relatively");
+    let outcome =
+        codex_login_capture_at("b", "2026-11-11T00:00:00Z", CodexLandMode::CreateOrReauth)
+            .expect("a relative link onto this home's store is finished");
+    assert_eq!(outcome.canonical(), "b");
+    assert!(
+        crate::codex_profiles::CodexState::load()
+            .expect("load")
+            .holds("b"),
+        "the row lands"
+    );
+    assert_eq!(
+        std::fs::read(&store).expect("store"),
+        OPERATOR_AUTH.as_bytes(),
+        "the store keeps its bytes"
+    );
+    assert_eq!(
+        std::fs::read_link(&operator_auth).expect("link"),
+        std::path::PathBuf::from("../.clauth/profiles/b/auth.json"),
+        "the link stays put"
+    );
+}
+
+/// A retry that reads the store while codex is rewriting it in place reads
+/// again once the body completes, instead of refusing with the destructive
+/// recovery steps.
+#[cfg(unix)]
+#[test]
+fn a_half_written_store_is_read_again_before_the_refusal() {
+    use crate::actions::CodexLandMode;
+    use crate::actions::plant_store_reread_seam;
+
+    let home = HomeSandbox::new();
+    let store = pose_unclaimed_codex_capture(&home, "b", Some(b"{ half a wri"));
+    let completed = store.clone();
+    let _seam = plant_store_reread_seam(move || {
+        std::fs::write(&completed, OPERATOR_AUTH).expect("complete the in-place write");
+    });
+    let outcome =
+        codex_login_capture_at("b", "2026-11-11T00:00:00Z", CodexLandMode::CreateOrReauth)
+            .expect("the completed login is claimed");
+    assert_eq!(outcome.canonical(), "b");
+    assert_eq!(
+        std::fs::read(&store).expect("store"),
+        OPERATOR_AUTH.as_bytes(),
+        "the retry claims the completed bytes"
+    );
+    assert_eq!(
+        std::fs::read_link(home.home().join(".codex").join("auth.json")).expect("link"),
+        store,
+        "the link stays put"
+    );
+    assert!(
+        crate::codex_profiles::CodexState::load()
+            .expect("load")
+            .holds("b"),
+        "the row lands"
+    );
+}
+
+/// A capture that meets a leftover caught mid-write re-reads it for the
+/// retry's settle window before judging it; once the write completes, the
+/// different login is refused and keeps its bytes.
+#[cfg(unix)]
+#[test]
+fn a_capture_refuses_a_half_written_leftover_that_completes_on_the_reread() {
+    use crate::actions::{CodexLandMode, plant_store_reread_seam};
+
+    let home = HomeSandbox::new();
+    let incoming = codex_login_body(
+        &codex_user_id_token("user.new"),
+        Some("acc.new"),
+        "rt.new",
+        Some("2026-08-13T00:00:00Z"),
+    );
+    write_operator_codex(&home, Some(&incoming), None);
+    let operator_auth = home.home().join(".codex").join("auth.json");
+    let dir = profile_dir(&crate::profile::ProfileName::from("b")).expect("dir");
+    std::fs::create_dir_all(&dir).expect("mkdir the leftover dir");
+    let store = dir.join("auth.json");
+    std::fs::write(&store, b"{ half a wri").expect("write the half-written leftover");
+    let completed = codex_login_body(
+        &codex_user_id_token("user.old"),
+        Some("acc.old"),
+        "rt.old",
+        Some("2026-08-13T00:00:00Z"),
+    );
+    let completed_bytes = completed.as_bytes().to_vec();
+    let completed_path = store.clone();
+    let _seam = plant_store_reread_seam(move || {
+        std::fs::write(&completed_path, &completed_bytes).expect("complete the in-place write");
+    });
+
+    let err = codex_login_capture_at("b", "2026-11-11T00:00:00Z", CodexLandMode::CreateOrReauth)
+        .expect_err("the completed different login is never overwritten");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "profile 'b' not created: {} holds a codex login no account owns, pick another \
+             name or move that directory first",
+            dir.display()
+        ),
+        "the leftover refusal wording"
+    );
+    assert_eq!(
+        std::fs::read(&store).expect("the completed leftover"),
+        completed.as_bytes(),
+        "the completed login keeps its bytes"
+    );
+    assert_eq!(
+        std::fs::read(&operator_auth).expect("operator login"),
+        incoming.as_bytes(),
+        "the operator's login is unchanged"
+    );
+    assert!(
+        !crate::codex_profiles::CodexState::load()
+            .expect("load")
+            .holds("b"),
+        "no roster row is written"
+    );
+    assert!(!dir.join("config.toml").exists(), "no marker is written");
+}
+
+/// A leftover that exists but cannot be read for a reason other than being
+/// absent is refused, never overwritten: a capture and a browser create both
+/// leave its bytes and the rosters alone.
+#[cfg(unix)]
+#[test]
+fn a_capture_refuses_an_unreadable_leftover() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let incoming = codex_login_body(
+        &codex_user_id_token("user.new"),
+        Some("acc.new"),
+        "rt.new",
+        Some("2026-08-13T00:00:00Z"),
+    );
+
+    // A codex capture.
+    {
+        let home = HomeSandbox::new();
+        write_operator_codex(&home, Some(&incoming), None);
+        let dir = profile_dir(&crate::profile::ProfileName::from("b")).expect("dir");
+        std::fs::create_dir_all(&dir).expect("mkdir the leftover dir");
+        let store = dir.join("auth.json");
+        std::fs::write(&store, OPERATOR_AUTH).expect("write the leftover");
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o000))
+            .expect("make the leftover unreadable");
+        let err = codex_login_capture_at(
+            "b",
+            "2026-11-11T00:00:00Z",
+            crate::actions::CodexLandMode::CreateOrReauth,
+        )
+        .expect_err("an unreadable leftover is never overwritten");
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o600))
+            .expect("restore the leftover mode");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "profile 'b' not created: {} holds a codex login no account owns, pick another \
+                 name or move that directory first",
+                dir.display()
+            ),
+            "the leftover refusal wording"
+        );
+        assert_eq!(
+            std::fs::read(&store).expect("unreadable leftover"),
+            OPERATOR_AUTH.as_bytes(),
+            "the unreadable leftover keeps its bytes"
+        );
+        assert!(
+            !crate::codex_profiles::CodexState::load()
+                .expect("load")
+                .holds("b"),
+            "no roster row is written"
+        );
+        assert!(!dir.join("config.toml").exists(), "no marker is written");
+    }
+
+    // A codex browser create refuses before the browser trip.
+    {
+        let _home = HomeSandbox::new();
+        let dir = profile_dir(&crate::profile::ProfileName::from("b")).expect("dir");
+        std::fs::create_dir_all(&dir).expect("mkdir the leftover dir");
+        let store = dir.join("auth.json");
+        std::fs::write(&store, OPERATOR_AUTH).expect("write the leftover");
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o000))
+            .expect("make the leftover unreadable");
+        let err = crate::actions::codex_browser_login_with("b", || {
+            panic!("the leftover refusal must come before the browser trip");
+        })
+        .expect_err("an unreadable leftover refuses the browser create");
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o600))
+            .expect("restore the leftover mode");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "profile 'b' not created: {} holds a codex login no account owns, pick another \
+                 name or move that directory first",
+                dir.display()
+            ),
+            "the leftover refusal wording"
+        );
+        assert_eq!(
+            std::fs::read(&store).expect("unreadable leftover"),
+            OPERATOR_AUTH.as_bytes(),
+            "the unreadable leftover keeps its bytes"
+        );
+    }
+}
+
+/// The three create refusals are typed errors: each prints the full CLI
+/// wording and carries its short two-row TUI text.
+#[test]
+fn create_refusals_keep_the_full_wording_and_a_short_tui_form() {
+    use crate::actions::CreateRefusal;
+
+    let dir = std::path::PathBuf::from("/h/.clauth/profiles/b");
+    let slot = std::path::PathBuf::from("/h/.codex/auth.json");
+    let cases = [
+        (
+            CreateRefusal::LeftoverCodexLogin {
+                name: ProfileName::from("b"),
+                dir,
+            },
+            "profile 'b' not created: /h/.clauth/profiles/b holds a codex login no account \
+             owns, pick another name or move that directory first"
+                .to_string(),
+            "that name's folder holds a codex login\npick another name".to_string(),
+        ),
+        (
+            CreateRefusal::UnusableSavedLogin {
+                holder: "b".to_string(),
+                slot: slot.clone(),
+                store: std::path::PathBuf::from("/h/.clauth/profiles/b/auth.json"),
+            },
+            "/h/.codex/auth.json links to /h/.clauth/profiles/b/auth.json, which holds no \
+             usable codex login. Remove the link (`rm /h/.codex/auth.json`), run `codex \
+             login`, then run this again"
+                .to_string(),
+            "the saved codex login is not usable\nrun `clauth login b --codex` to see the fix"
+                .to_string(),
+        ),
+        (
+            CreateRefusal::UnfinishedCodexCapture {
+                holder: "b".to_string(),
+                slot,
+            },
+            "/h/.codex/auth.json links to a codex login saved as 'b', whose account was never \
+             created. Finish that one first: `clauth login b --codex`"
+                .to_string(),
+            "finish creating 'b' first\nits codex login is saved, its account is not".to_string(),
+        ),
+    ];
+    for (refusal, full, short) in cases {
+        assert_eq!(refusal.to_string(), full, "the CLI wording");
+        assert_eq!(refusal.short_text(), short, "the short TUI rows");
+    }
 }
 
 /// A shell with no `CODEX_HOME` that still carries the operator's home: the
@@ -9783,15 +11766,13 @@ fn a_create_only_capture_refuses_an_existing_codex_name() {
         "the first refusal runs while the slot still follows 'cx'"
     );
     let err = codex_login_capture_at("cx", "2026-10-25T00:00:00Z", CodexLandMode::CreateOnly)
-        .err()
-        .expect("the slot still follows 'cx'");
+        .expect_err("the slot still follows 'cx'");
     assert_eq!(err.to_string(), refusal);
 
     std::fs::remove_file(&operator_auth).expect("drop link");
     std::fs::write(&operator_auth, OPERATOR_AUTH).expect("write a fresh login");
     let err = codex_login_capture_at("cx", "2026-10-25T00:00:00Z", CodexLandMode::CreateOnly)
-        .err()
-        .expect("the roster already holds 'cx'");
+        .expect_err("the roster already holds 'cx'");
     assert_eq!(err.to_string(), refusal);
 }
 
