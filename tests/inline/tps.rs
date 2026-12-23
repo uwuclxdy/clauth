@@ -11049,3 +11049,255 @@ fn conversations_cache_skips_absent_and_unchanged_settled_records() {
         "modified record must be re-read"
     );
 }
+
+#[test]
+fn settled_metadata_guard_holds_for_two_second_steps() {
+    let base = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    assert!(!settled_at(base, base), "a fresh timestamp is not settled");
+    assert!(
+        !settled_at(base + Duration::from_millis(1_500), base),
+        "1.5 s is inside a 2 s timestamp bucket and must not be trusted"
+    );
+    assert!(
+        !settled_at(base + Duration::from_millis(1_999), base),
+        "one tick short of 2 s is not settled"
+    );
+    assert!(
+        settled_at(base + Duration::from_secs(2), base),
+        "2 s is settled for a 2 s-step filesystem"
+    );
+    assert!(
+        !settled_at(base, base + Duration::from_secs(1)),
+        "a future timestamp is not settled"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_transient_record_read_error_is_not_cached_for_a_settled_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = HomeSandbox::new();
+    reg(None);
+    let now = ms("2026-09-22T12:05:00.000Z");
+    let store = global_store(home.home());
+    write_lines(
+        &store.join("s1.jsonl"),
+        &[
+            user(&iso(now - 5_000), "s1"),
+            assistant(&iso(now - 3_000), "s1", "msg_1", 300),
+        ],
+    );
+    let conv_dir = home.home().join(".clauth/conversations");
+    std::fs::create_dir_all(&conv_dir).unwrap();
+    let rec = conv_dir.join("s1.json");
+    std::fs::write(&rec, br#"{"resolved":"alpha"}"#).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&rec)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(60))
+        .unwrap();
+    // Metadata succeeds; the read fails with EACCES.
+    std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let mut p = Producer::new();
+    p.tick(now);
+    assert_eq!(p.current.get("s1").and_then(|o| o.as_deref()), None);
+    // Restore readability without touching mtime, length or inode.
+    std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o600)).unwrap();
+    p.tick(now + 1_000);
+    assert_eq!(
+        p.current.get("s1").and_then(|o| o.as_deref()),
+        Some("alpha"),
+        "a record whose read failed must be retried on the next tick"
+    );
+}
+
+/// A watch that is active and delivers no event: a session that keeps writing
+/// is still read every tick, a new transcript by the next safety walk.
+#[test]
+fn a_silent_watch_delays_no_active_session_and_a_new_one_by_one_walk() {
+    let home = HomeSandbox::new();
+    reg(None);
+    let start = ms("2026-09-22T12:05:00.000Z");
+    let store = global_store(home.home());
+    let turn = |file: &str, id: &str, at: u64| {
+        let path = store.join(format!("{file}.jsonl"));
+        let lines = [
+            user(&iso(at - 900), file),
+            assistant(&iso(at - 100), file, id, 300),
+        ];
+        if path.exists() {
+            append_lines(&path, &lines);
+        } else {
+            write_lines(&path, &lines);
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_millis(at - 100))
+            .unwrap();
+    };
+    let (_silent, rx) = crossbeam_channel::bounded(1);
+    let mut p = Producer::new();
+    p.watch.watched_root = Some(home.home().join(".claude/projects"));
+    p.watch.rx = Some(rx);
+    turn("active", "msg_0", start);
+    p.tick(start);
+
+    let walk = start + WATCHED_DISCOVER_INTERVAL_MS;
+    let mut now = start;
+    while now + 1_000 < walk {
+        now += 1_000;
+        let id = format!("msg_{}", now - start);
+        turn("active", &id, now);
+        if now == start + 200_000 {
+            turn("new", "msg_new", now);
+        }
+        p.tick(now);
+        assert!(
+            p.responses.contains_key(&id),
+            "{id} waited for a later tick"
+        );
+    }
+    assert_eq!(p.discover_count, 1, "no walk before the safety interval");
+    assert!(!p.responses.contains_key("msg_new"));
+    p.tick(walk);
+    assert!(p.responses.contains_key("msg_new"));
+}
+
+#[test]
+fn watch_arm_step_rearms_on_a_replaced_root_and_on_the_safety_walk() {
+    let home = HomeSandbox::new();
+    let projects = home.home().join(".claude/projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let ident = RootIdentity::of_dir(&projects).expect("directory identity");
+    let (_tx, rx) = crossbeam_channel::bounded(1);
+    let watch = TranscriptWatch {
+        enabled: true,
+        watched_root: Some(projects.clone()),
+        canonical_root: ident.canonical.clone(),
+        watched_ident: Some(ident),
+        rx: Some(rx),
+        ..TranscriptWatch::default()
+    };
+    assert_eq!(
+        watch.arm_step(&projects, false),
+        ArmStep::Keep,
+        "unchanged directory keeps the armed watch"
+    );
+    // Creation time is the identity off unix, and two directories made within
+    // one tick of the Windows clock (about 16 ms) share it.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let old = home.home().join(".claude/projects-old");
+    std::fs::rename(&projects, &old).unwrap();
+    std::fs::create_dir_all(&projects).unwrap();
+    let replaced = RootIdentity::of_dir(&projects).expect("replacement identity");
+    assert_eq!(
+        watch.arm_step(&projects, false),
+        ArmStep::Arm(replaced),
+        "same path spelling naming another directory must arm again"
+    );
+    assert_eq!(
+        watch.arm_step(&projects, true),
+        ArmStep::Arm(RootIdentity::of_dir(&projects).unwrap()),
+        "the 5-min safety walk arms a fresh watcher even when nothing moved"
+    );
+    std::fs::remove_dir_all(&projects).unwrap();
+    assert_eq!(
+        watch.arm_step(&projects, false),
+        ArmStep::Disarm,
+        "a path naming no directory must disarm and fall back to the 5 s walk"
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[test]
+fn watched_producer_rearms_when_the_projects_dir_is_replaced() {
+    let home = HomeSandbox::new();
+    reg(None);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let projects = home.home().join(".claude/projects");
+    let store = global_store(home.home());
+    // A seed transcript makes `files` non-empty, so the next tick cannot
+    // discover the new tree through the empty-store shortcut.
+    write_lines(
+        &store.join("seed.jsonl"),
+        &[
+            user(&iso(now - 5_000), "seed"),
+            assistant(&iso(now - 3_000), "seed", "msg_seed", 300),
+        ],
+    );
+    let mut p = Producer::new_watched();
+    p.tick(now);
+    assert!(p.watch.is_active(), "watcher must arm on macOS/Windows");
+    assert_eq!(p.discover_count, 1, "initial tick runs baseline discover");
+    let armed = p.watch.watched_ident.clone();
+    // Replace the root while the daemon runs, keeping the same path spelling.
+    let old = home.home().join(".claude/projects-old");
+    std::fs::rename(&projects, &old).unwrap();
+    std::fs::create_dir_all(&projects).unwrap();
+    write_lines(
+        &store.join("new.jsonl"),
+        &[
+            user(&iso(now - 5_000), "new"),
+            assistant(&iso(now - 3_000), "new", "msg_new", 500),
+        ],
+    );
+    p.tick(now + 1_000);
+    assert_ne!(
+        p.watch.watched_ident, armed,
+        "the watch must re-arm on the replaced directory"
+    );
+    assert!(
+        p.responses.contains_key("msg_new"),
+        "the walk that follows re-arming must find the new transcript"
+    );
+    assert_eq!(p.discover_count, 2, "re-arming runs a baseline walk");
+    drop(p);
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[test]
+fn watched_producer_rearms_the_watch_at_each_safety_walk() {
+    let home = HomeSandbox::new();
+    reg(None);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let store = global_store(home.home());
+    write_lines(
+        &store.join("seed.jsonl"),
+        &[
+            user(&iso(now - 5_000), "seed"),
+            assistant(&iso(now - 3_000), "seed", "msg_seed", 300),
+        ],
+    );
+    let mut p = Producer::new_watched();
+    p.tick(now);
+    assert!(p.watch.is_active(), "watcher must arm on macOS/Windows");
+    assert_eq!(p.watch.arm_count, 1);
+    // Before the safety interval the same watcher stays armed.
+    p.tick(now + WATCHED_DISCOVER_INTERVAL_MS - 1_000);
+    assert_eq!(
+        p.watch.arm_count, 1,
+        "the watch must not re-arm before the safety walk"
+    );
+    // The 5-min safety walk arms the watch again before walking, recovering
+    // a backend that stopped without reporting it.
+    p.tick(now + WATCHED_DISCOVER_INTERVAL_MS);
+    assert_eq!(
+        p.watch.arm_count, 2,
+        "the 5-min safety walk must arm the watch again"
+    );
+    p.tick(now + 2 * WATCHED_DISCOVER_INTERVAL_MS);
+    assert_eq!(
+        p.watch.arm_count, 3,
+        "each safety walk must arm the watch again"
+    );
+    drop(p);
+}

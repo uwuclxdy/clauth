@@ -38,6 +38,7 @@ use crate::logline::logline;
 use crate::profile::{
     AccountId, atomic_write_600, clauth_dir, home_dir, mkdir_700, open_state_file,
 };
+use crate::tps::SettledFileSig;
 
 /// Account-specific keys that must never propagate between profiles.
 const PER_PROFILE_FIELDS: &[&str] = &[
@@ -97,50 +98,6 @@ const PER_PROFILE_FIELDS: &[&str] = &[
 /// [`crate::jsonsync::run_with_cache`]'s fast path.
 static LAST_SYNCED: Mutex<Option<Vec<crate::jsonsync::MemberSnapshot>>> = Mutex::new(None);
 
-/// File identity of a settled `.claude.json` (one whose mtime is at least a
-/// second in the past, so a same-tick rewrite cannot collide with it).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CreditFlagSig {
-    #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
-    len: u64,
-    mtime_secs: u64,
-    mtime_nanos: u32,
-}
-
-impl CreditFlagSig {
-    /// Extract a cacheable signature from metadata already stat'd for a file.
-    /// Returns `None` for non-files, future mtimes, or files modified within
-    /// the last second (racy-write guard on coarse-mtime filesystems).
-    fn of_settled(meta: &std::fs::Metadata) -> Option<Self> {
-        if !meta.is_file() {
-            return None;
-        }
-        let modified = meta.modified().ok()?;
-        let age = SystemTime::now().duration_since(modified).ok()?;
-        if age < Duration::from_secs(1) {
-            return None;
-        }
-        let since_epoch = modified.duration_since(SystemTime::UNIX_EPOCH).ok()?;
-        #[cfg(unix)]
-        let (dev, ino) = {
-            use std::os::unix::fs::MetadataExt;
-            (meta.dev(), meta.ino())
-        };
-        Some(Self {
-            #[cfg(unix)]
-            dev,
-            #[cfg(unix)]
-            ino,
-            len: meta.len(),
-            mtime_secs: since_epoch.as_secs(),
-            mtime_nanos: since_epoch.subsec_nanos(),
-        })
-    }
-}
-
 /// Cached result of the last successful `credit_billed_families` parse for a
 /// `.claude.json` path.
 struct CachedFamilies {
@@ -148,7 +105,7 @@ struct CachedFamilies {
     /// Settled file signature the cached parse came from; `None` when the file
     /// was too fresh to cache on stat alone (still serves as the torn-read
     /// fallback).
-    sig: Option<CreditFlagSig>,
+    sig: Option<SettledFileSig>,
 }
 
 /// The last good credit-billed family set per `.claude.json` path, so a file
@@ -1111,7 +1068,7 @@ pub(crate) fn credit_billed_families() -> Vec<String> {
         return credit_billed_families_from(None);
     };
     let settled_sig = match std::fs::metadata(&path) {
-        Ok(meta) => CreditFlagSig::of_settled(&meta),
+        Ok(meta) => SettledFileSig::of_settled(&meta),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return credit_billed_families_from(None);
         }

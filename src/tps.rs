@@ -94,6 +94,13 @@ const DISCOVER_INTERVAL_MS: u64 = 5_000;
 /// so the full walk only heals a dropped event.
 const WATCHED_DISCOVER_INTERVAL_MS: u64 = 5 * 60_000;
 
+/// True when a watched producer owes the 5-min safety walk this tick: the
+/// interval elapsed since the last full walk, or the clock stepped back. That
+/// walk arms the watch again before walking.
+fn watched_safety_walk_due(now_ms: u64, last_discover_ms: u64) -> bool {
+    now_ms < last_discover_ms || now_ms - last_discover_ms >= WATCHED_DISCOVER_INTERVAL_MS
+}
+
 /// In watched mode, hot files whose mtime sits within this window of `now_ms`
 /// are still stat'd every 1 s tick as a zero-lag backstop beside watcher
 /// events; older hot files (up to 48 h) are swept on
@@ -786,9 +793,24 @@ struct Observed {
     swap_seed: Option<(String, u64)>,
 }
 
+/// Coarse-mtime settle window every metadata cache shares: a cached file or
+/// directory signature is trusted only once its timestamp (and its ctime on
+/// unix) is at least this old, covering filesystems whose timestamps step in
+/// 2 s (FAT/exFAT, some SMB mounts): a write after the stat then carries a
+/// different timestamp, so a cache hit cannot serve the old bytes.
+const SETTLED_METADATA_AGE: Duration = Duration::from_secs(2);
+
+/// True when `t` is at least [`SETTLED_METADATA_AGE`] behind `now`; a future
+/// timestamp is not settled.
+fn settled_at(now: SystemTime, t: SystemTime) -> bool {
+    now.duration_since(t)
+        .is_ok_and(|age| age >= SETTLED_METADATA_AGE)
+}
+
 /// Settled directory metadata for `~/.clauth/conversations/`: only `Some` when
-/// the directory's mtime (and ctime on unix) is at least 1 s in the past, so a
-/// same-tick create/rename/delete on a coarse-mtime filesystem cannot collide.
+/// the directory's mtime (and ctime on unix) is [`SETTLED_METADATA_AGE`] old,
+/// so a same-tick create/rename/delete on a coarse-mtime filesystem cannot
+/// collide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ConvDirSig {
     #[cfg(unix)]
@@ -810,7 +832,7 @@ impl ConvDirSig {
         }
         let now = SystemTime::now();
         let modified = meta.modified().ok()?;
-        if now.duration_since(modified).ok()? < Duration::from_secs(1) {
+        if !settled_at(now, modified) {
             return None;
         }
         let since_epoch = modified.duration_since(UNIX_EPOCH).ok()?;
@@ -824,7 +846,7 @@ impl ConvDirSig {
             }
             let ctime =
                 UNIX_EPOCH + Duration::new(ctime_secs as u64, (ctime_nsec as u32).min(999_999_999));
-            if now.duration_since(ctime).ok()? < Duration::from_secs(1) {
+            if !settled_at(now, ctime) {
                 return None;
             }
             (meta.dev(), meta.ino(), ctime_secs, ctime_nsec)
@@ -844,25 +866,26 @@ impl ConvDirSig {
     }
 }
 
-/// Settled file metadata for one `~/.clauth/conversations/<sid>.json` record.
+/// Settled file metadata shared by the conversation-record cache and the
+/// `.claude.json` credit-flag cache: the file's length and timestamp, plus
+/// `(dev, ino)` on unix. Only `Some` once its timestamp is
+/// [`SETTLED_METADATA_AGE`] old, so a write after the stat on a coarse-mtime
+/// filesystem carries a different timestamp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ConvFileSig {
+pub(crate) struct SettledFileSig {
     #[cfg(unix)]
     dev: u64,
     #[cfg(unix)]
     ino: u64,
-    len: u64,
+    pub(crate) len: u64,
     mtime_secs: u64,
     mtime_nanos: u32,
 }
 
-impl ConvFileSig {
-    fn of_settled(meta: &std::fs::Metadata) -> Option<Self> {
-        if !meta.is_file() {
-            return None;
-        }
+impl SettledFileSig {
+    pub(crate) fn of_settled(meta: &std::fs::Metadata) -> Option<Self> {
         let modified = meta.modified().ok()?;
-        if SystemTime::now().duration_since(modified).ok()? < Duration::from_secs(1) {
+        if !meta.is_file() || !settled_at(SystemTime::now(), modified) {
             return None;
         }
         let since_epoch = modified.duration_since(UNIX_EPOCH).ok()?;
@@ -887,7 +910,7 @@ type ResolvedAccount = (String, Option<u64>);
 
 #[derive(Debug)]
 struct CachedConvRecord {
-    sig: Option<ConvFileSig>,
+    sig: Option<SettledFileSig>,
     value: Option<ResolvedAccount>,
 }
 
@@ -947,7 +970,11 @@ impl ConversationsCache {
         {
             return;
         }
-        let Ok(entries) = std::fs::read_dir(&conv_dir) else {
+        // A listing that fails part-way is a failed listing: a short one kept
+        // as whole would hide the sessions it misses.
+        let Ok(entries) =
+            std::fs::read_dir(&conv_dir).and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
+        else {
             self.dir = None;
             self.dir_sig = None;
             self.dir_absent = false;
@@ -956,7 +983,7 @@ impl ConversationsCache {
             return;
         };
         self.present.clear();
-        for entry in entries.flatten() {
+        for entry in entries {
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
                 continue;
@@ -980,7 +1007,9 @@ impl ConversationsCache {
             {
                 self.record_reads += 1;
             }
-            return crate::hook_note::resolved_account_at(session);
+            return crate::hook_note::resolved_account_at(session)
+                .ok()
+                .flatten();
         };
         if !self.present.contains(session) {
             return None;
@@ -990,7 +1019,7 @@ impl ConversationsCache {
             self.records.remove(session);
             return None;
         };
-        let fsig = ConvFileSig::of_settled(&meta);
+        let fsig = SettledFileSig::of_settled(&meta);
         if fsig.is_some()
             && let Some(cached) = self.records.get(session)
             && cached.sig == fsig
@@ -1001,16 +1030,62 @@ impl ConversationsCache {
         {
             self.record_reads += 1;
         }
-        let val = crate::hook_note::resolved_account_at(session);
+        let (sig, val) = match crate::hook_note::resolved_account_at(session) {
+            Ok(val) => (fsig, val),
+            // A record that could not be read or parsed is not cached: store
+            // no signature so the next tick retries it. A record read cleanly,
+            // naming no account included, keeps its signature.
+            Err(_) => (None, None),
+        };
         self.records.insert(
             session.to_owned(),
             CachedConvRecord {
-                sig: fsig,
+                sig,
                 value: val.clone(),
             },
         );
         val
     }
+}
+
+/// What the watched root directory is: its canonical target spelling (for
+/// mapping event paths) and what the directory itself is on disk (`(dev, ino)`
+/// on unix, creation time elsewhere). The path spelling alone cannot tell a
+/// deleted-and-recreated directory, or a symlink pointed elsewhere, from the
+/// one the watch was armed on.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RootIdentity {
+    canonical: Option<PathBuf>,
+    ident: FileIdent,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+impl RootIdentity {
+    /// The identity of the directory `projects` names now, or `None` when the
+    /// path names no directory (missing, dangling, or not a directory).
+    fn of_dir(projects: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(projects).ok()?;
+        if !meta.is_dir() {
+            return None;
+        }
+        Some(Self {
+            canonical: crate::canonical::identity(projects).ok(),
+            ident: ident_of(&meta),
+        })
+    }
+}
+
+/// What [`TranscriptWatch::ensure_armed`] has to do for `projects` this tick.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ArmStep {
+    /// The armed watch already covers this directory.
+    Keep,
+    /// Arm a watcher on the directory with this identity.
+    Arm(RootIdentity),
+    /// The path names no directory: disarm and fall back to the 5 s walk.
+    Disarm,
 }
 
 /// Optional recursive OS watcher over `~/.claude/projects` (macOS FSEvents and
@@ -1031,10 +1106,17 @@ struct TranscriptWatch {
     /// when `watched_root` starts with `/var/...`), used to map OS event paths
     /// back into `Producer::files`'s key space without creating duplicates.
     canonical_root: Option<PathBuf>,
+    /// Identity of `watched_root` when it was armed, compared each tick so a
+    /// replaced or retargeted root arms again (or disarms).
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
+    watched_ident: Option<RootIdentity>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     _watcher: Option<notify::RecommendedWatcher>,
     rx: Option<crossbeam_channel::Receiver<PathBuf>>,
     rescan: Arc<AtomicBool>,
+    /// Count of watchers armed since the producer was created.
+    #[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
+    arm_count: u64,
     /// Last time `discover_isolated` checked `~/.clauth/profiles`.
     last_isolated_discover_ms: u64,
     /// Last time `tail_all` swept all dormant hot files in watched mode.
@@ -1066,6 +1148,10 @@ impl TranscriptWatch {
     fn disarm(&mut self) {
         self.watched_root = None;
         self.canonical_root = None;
+        #[cfg(any(target_os = "macos", target_os = "windows", test))]
+        {
+            self.watched_ident = None;
+        }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             self._watcher = None;
@@ -1073,24 +1159,46 @@ impl TranscriptWatch {
         self.rx = None;
     }
 
-    /// Arm a recursive watcher on `projects` when enabled and not already
-    /// watching that path. Returns `true` if a watcher was newly armed (so the
+    /// Decide whether the armed watch still covers `projects`: the same path
+    /// spelling and the same directory identity as when armed. `rearm` forces
+    /// a replacement even when nothing moved (the 5-min safety walk's periodic
+    /// re-arm, for a backend that stopped silently).
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
+    fn arm_step(&self, projects: &Path, rearm: bool) -> ArmStep {
+        let Some(ident) = RootIdentity::of_dir(projects) else {
+            return ArmStep::Disarm;
+        };
+        if !rearm
+            && self.is_active()
+            && self.watched_root.as_deref() == Some(projects)
+            && self.watched_ident.as_ref() == Some(&ident)
+        {
+            ArmStep::Keep
+        } else {
+            ArmStep::Arm(ident)
+        }
+    }
+
+    /// Arm a recursive watcher on `projects` when enabled, replacing the
+    /// current one when the path names another directory or `rearm` asks for
+    /// a fresh watcher. Returns `true` if a watcher was newly armed (so the
     /// caller runs one baseline `discover` after arming, closing the race
     /// between the walk and event delivery).
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    fn ensure_armed(&mut self, projects: &Path) -> bool {
+    fn ensure_armed(&mut self, projects: &Path, rearm: bool) -> bool {
         use notify::{EventKind, RecursiveMode, Watcher as _};
 
         if !self.enabled {
             return false;
         }
-        if self.is_active() && self.watched_root.as_deref() == Some(projects) {
-            return false;
-        }
-        if !projects.is_dir() {
-            self.disarm();
-            return false;
-        }
+        let ident = match self.arm_step(projects, rearm) {
+            ArmStep::Keep => return false,
+            ArmStep::Disarm => {
+                self.disarm();
+                return false;
+            }
+            ArmStep::Arm(ident) => ident,
+        };
         self.disarm();
         let (tx, rx) = crossbeam_channel::bounded::<PathBuf>(WATCH_CHANNEL_CAP);
         let rescan = Arc::new(AtomicBool::new(false));
@@ -1120,15 +1228,20 @@ impl TranscriptWatch {
             return false;
         }
         self.watched_root = Some(projects.to_path_buf());
-        self.canonical_root = crate::canonical::identity(projects).ok();
+        self.canonical_root = ident.canonical.clone();
+        self.watched_ident = Some(ident);
         self._watcher = Some(watcher);
         self.rx = Some(rx);
         self.rescan = rescan;
+        #[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
+        {
+            self.arm_count += 1;
+        }
         true
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    fn ensure_armed(&mut self, _projects: &Path) -> bool {
+    fn ensure_armed(&mut self, _projects: &Path, _rearm: bool) -> bool {
         false
     }
 
@@ -1530,10 +1643,17 @@ impl Producer {
         // `whole_since` to the new cutoff. A rebuild of owed days re-reads
         // every file touched since its floor the same way.
         let reread = self.whole_since.is_some_and(|w| cutoff < w) || floor < cutoff;
-        let armed_now = crate::profile::claude_dir()
+        let projects = crate::profile::claude_dir()
             .ok()
-            .map(|d| d.join("projects"))
-            .is_some_and(|projects| self.watch.ensure_armed(&projects));
+            .map(|d| d.join("projects"));
+        // The 5-min safety walk arms the watch again before it walks: a
+        // backend that stopped without reporting it (Windows notify unwatches
+        // on an error it does not know) lives at most one safety interval.
+        let safety_walk_due =
+            self.watch.is_active() && watched_safety_walk_due(now_ms, self.last_discover_ms);
+        let armed_now = projects
+            .as_deref()
+            .is_some_and(|projects| self.watch.ensure_armed(projects, safety_walk_due));
         let (watch_rescan, event_paths) = if self.watch.is_active() {
             self.watch.drain()
         } else {
@@ -1545,6 +1665,9 @@ impl Producer {
         } else {
             DISCOVER_INTERVAL_MS
         };
+        // `armed_now` is true for a freshly armed or re-armed watch, so the
+        // walk below runs after the new watcher starts and sees anything
+        // written between the old watch's end and the new one's start.
         let full_discover = reread
             || armed_now
             || watch_rescan
@@ -2086,7 +2209,9 @@ impl Producer {
                     _ => {}
                 }
             } else {
-                match std::fs::metadata(path) {
+                // `symlink_metadata`: the full walk follows no linked
+                // directory, so an event must not count one either.
+                match std::fs::symlink_metadata(path) {
                     Ok(meta) if meta.is_dir() => {
                         // A directory was created, renamed in, or had entries
                         // moved: walk ONLY this subtree (not all of `projects/`).
@@ -2260,6 +2385,9 @@ impl Producer {
             let Some(e) = self.files.get_mut(&path) else {
                 continue;
             };
+            // Keeps a growing file inside the recent window with no event and
+            // no walk to move it.
+            e.mtime_ms = mtime;
             let mut fresh = false;
             if e.ident.is_some_and(|known| known != ident) {
                 e.rank = Arc::new(FileRank {
