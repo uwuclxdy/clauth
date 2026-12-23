@@ -696,10 +696,43 @@ fn cert_and_key_are_required_together_and_only_with_listen() {
 /// `rename` takes the profile then the new name, both positional.
 #[test]
 fn rename_takes_the_profile_then_the_new_name() {
-    let Command::Rename { profile, new_name } = command(&["rename", "acme", "work"]) else {
+    let Command::Rename {
+        profile,
+        new_name,
+        dry_run,
+        force,
+    } = command(&["rename", "acme", "work"])
+    else {
         panic!("must parse");
     };
     assert_eq!((profile.as_str(), new_name.as_str()), ("acme", "work"));
+    assert!(!dry_run && !force, "both flags are off unless passed");
+}
+
+/// `--dry-run` and `--force` each set only themselves, before or after the
+/// positionals.
+#[test]
+fn rename_takes_dry_run_and_force_independently_in_any_order() {
+    for (args, want) in [
+        (&["rename", "--dry-run", "acme", "work"][..], (true, false)),
+        (&["rename", "acme", "work", "--force"][..], (false, true)),
+        (
+            &["rename", "--force", "acme", "work", "--dry-run"][..],
+            (true, true),
+        ),
+    ] {
+        let Command::Rename {
+            profile,
+            new_name,
+            dry_run,
+            force,
+        } = command(args)
+        else {
+            panic!("{args:?} must parse");
+        };
+        assert_eq!((profile.as_str(), new_name.as_str()), ("acme", "work"));
+        assert_eq!((dry_run, force), want, "{args:?}");
+    }
 }
 
 #[test]
@@ -6971,7 +7004,7 @@ fn each_claude_only_verb_names_itself_in_the_codex_refusal() {
     let cases = [
         ("disable", cmd_disable("cx", true)),
         ("enable", cmd_enable("cx")),
-        ("rename", cmd_rename("cx", "work")),
+        ("rename", cmd_rename("cx", "work", false, false)),
         ("rolling-token", cmd_rolling_token("cx")),
         ("static-token", cmd_static_token("cx")),
         ("static-token", cmd_static_token_clear("cx", true)),
@@ -7011,7 +7044,7 @@ fn cmd_rename_moves_the_record_and_a_same_name_rename_writes_nothing() {
     let epoch = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5_000);
     crate::testutil::set_mtime(&state_path, epoch);
 
-    cmd_rename("SPARE", "spare").expect("a same-name rename is a no-op");
+    cmd_rename("SPARE", "spare", false, false).expect("a same-name rename is a no-op");
     assert_eq!(
         crate::profile::load_app_state()
             .expect("reload")
@@ -7030,7 +7063,7 @@ fn cmd_rename_moves_the_record_and_a_same_name_rename_writes_nothing() {
         "a same-name rename wrote the roster it promised to leave alone"
     );
 
-    cmd_rename("SPARE", " work ").expect("rename spare to work");
+    cmd_rename("SPARE", " work ", false, false).expect("rename spare to work");
     let after = crate::profile::load_app_state().expect("reload");
     assert_eq!(
         after

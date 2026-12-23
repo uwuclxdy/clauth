@@ -7300,6 +7300,19 @@ pub(crate) fn load_config_without_rewrite() -> Result<AppConfig> {
     load_config_with(false)
 }
 
+/// [`load_config`]'s reads alone: no directory made, no permission tightened,
+/// no `config.toml` rewritten, no flock taken. For a dry run, which must leave
+/// the tree as it found it.
+pub(crate) fn read_config() -> Result<AppConfig> {
+    let state = load_app_state()?;
+    let profiles = state
+        .profiles
+        .iter()
+        .map(read_profile)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(AppConfig { state, profiles })
+}
+
 fn load_config_with(rewrite: bool) -> Result<AppConfig> {
     mkdir_700(&profiles_root()?)?;
     // Every entry point loads config early, so this is the tree-wide chokepoint
