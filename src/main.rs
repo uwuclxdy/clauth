@@ -166,6 +166,13 @@ fn main() {
     // parse error to stderr and exits 2 — which is already the usage-error half
     // of the exit contract [`exit_code`] owns for the rest.
     let cli = Cli::try_parse_from(std::env::args_os()).unwrap_or_else(|e| e.exit());
+    // A dry run writes no file: with stderr a terminal, an unstamped `logline!`
+    // would create or rotate `~/.clauth/clauth.log`. The router's existing
+    // stderr switch is the daemon's timestamp flag, flipped before any command
+    // work (host_token included) can log.
+    if matches!(&cli.command, Some(Command::Rename { dry_run: true, .. })) {
+        crate::logline::enable_timestamps();
+    }
     // Warm the once-per-process host-token cache before any command runs: a
     // command may read it inside a state-flock hold (`clauth delete`, a
     // runtime rename, the macOS orphan check), and the macOS first read is a
@@ -384,8 +391,7 @@ fn dispatch(cli: Cli) -> Result<()> {
             profile,
             new_name,
             dry_run,
-            force,
-        } => cmd_rename(&profile, &new_name, dry_run, force),
+        } => cmd_rename(&profile, &new_name, dry_run),
         Command::Disable { profile, yes } => cmd_disable(&profile, yes),
         Command::StaticToken {
             profile,
@@ -3736,12 +3742,11 @@ fn refuse_if_disabled(config: &AppConfig, name: &ProfileName) -> Result<()> {
     Ok(())
 }
 
-/// `clauth rename <profile> <new> [--dry-run] [--force]` — the Setup tab's
-/// rename from the shell. No confirm gate, same as the Setup tab: nothing is
-/// removed. A name that `validate_new_name` now refuses can't be renamed back
-/// to, though. `--force` meets the guards the way `delete --force` does;
+/// `clauth rename <profile> <new> [--dry-run]` — the Setup tab's rename from
+/// the shell. No confirm gate, same as the Setup tab: nothing is removed. A
+/// name that `validate_new_name` now refuses can't be renamed back to, though.
 /// `--dry-run` prints the plan and refuses the same way, changing nothing.
-fn cmd_rename(name: &str, new_name: &str, dry_run: bool, force: bool) -> Result<()> {
+fn cmd_rename(name: &str, new_name: &str, dry_run: bool) -> Result<()> {
     platform::init();
     let mut config = if dry_run {
         crate::profile::read_config()?
@@ -3765,10 +3770,9 @@ fn cmd_rename(name: &str, new_name: &str, dry_run: bool, force: bool) -> Result<
     )?;
     let new = ProfileName::from(new_name);
     let new_shown = crate::format::escape_unless(new.as_str(), crate::actions::is_name_char);
-    let gate = actions::guard_gate(force, true);
 
     if dry_run {
-        let plan = actions::plan_rename(&old, &new, gate)?;
+        let plan = actions::plan_rename(&old, &new)?;
         print_rename_plan(&old_shown, &new_shown, &plan);
         return Ok(());
     }
@@ -3793,38 +3797,55 @@ fn cmd_rename(name: &str, new_name: &str, dry_run: bool, force: bool) -> Result<
         placed
     };
     let rotation = actions::rotation_guard_for_mutation(&old)?;
-    actions::rename_profile_gated(&mut config, &old, &new, &rotation, gate)?;
+    actions::rename_profile(&mut config, &old, &new, &rotation)?;
     outln!("clauth: renamed '{old_shown}' to '{new_shown}'.");
     Ok(())
+}
+
+/// A path as a dry run's plan line shows it: each component goes through
+/// [`crate::format::escape_unless`] with the same [`crate::actions::is_name_char`]
+/// keep set the plan head spells an account name with, while roots, drive
+/// prefixes and separators stay path syntax.
+fn plan_path(path: &std::path::Path) -> String {
+    use std::path::Component;
+    let mut shown = String::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => {
+                shown.push_str(&component.as_os_str().to_string_lossy());
+            }
+            _ => {
+                if !shown.is_empty() && !shown.ends_with(std::path::MAIN_SEPARATOR) {
+                    shown.push(std::path::MAIN_SEPARATOR);
+                }
+                shown.push_str(&crate::format::escape_unless(
+                    &component.as_os_str().to_string_lossy(),
+                    crate::actions::is_name_char,
+                ));
+            }
+        }
+    }
+    shown
 }
 
 /// `clauth rename --dry-run`'s report: one line per step the rename would
 /// take, under a head that says nothing changed.
 fn print_rename_plan(old_shown: &str, new_shown: &str, plan: &actions::RenamePlan) {
     outln!("clauth: dry run, would rename '{old_shown}' to '{new_shown}' (nothing changed):");
-    if plan.forced_past_live_session {
-        outln!("  go past a live session (--force); it keeps reading the old path");
-    }
-    for supervisor in &plan.supervisors {
-        match supervisor {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            crate::runtime::TreeStopPreview::Stop(tree) => {
-                outln!("  stop the background supervisor of {}", tree.display());
-            }
-            crate::runtime::TreeStopPreview::LeftRunning(tree) => {
-                outln!(
-                    "  leave running the supervisor of {} it cannot stop (--force)",
-                    tree.display()
-                );
-            }
-        }
+    for tree in &plan.supervisors {
+        outln!("  stop the background supervisor of {}", plan_path(tree));
     }
     if plan.gateway_token {
         outln!("  move the gateway client token to '{new_shown}'");
     }
-    match &plan.moved_dir {
-        Some((from, to)) => outln!("  move {} to {}", from.display(), to.display()),
-        None => outln!("  no directory to move; finish the record of an earlier move"),
+    match &plan.dir_move {
+        actions::DirMove::Move { from, to } => {
+            outln!("  move {} to {}", plan_path(from), plan_path(to));
+        }
+        actions::DirMove::AlreadyMoved => {
+            outln!("  finish an earlier rename whose directory already moved");
+        }
+        actions::DirMove::Nothing => {}
     }
     if plan.repoints_link {
         outln!("  repoint the live credentials link into the moved directory");

@@ -143,27 +143,18 @@ pub(crate) enum Command {
     ///
     /// The same rename as the TUI's Setup tab. Stops the profile's background
     /// supervisors first. Refused while a live `clauth start` session holds the
-    /// profile or a supervisor can't be stopped (unless --force), and for a
-    /// codex profile.
+    /// profile or a supervisor can't be stopped, and for a codex profile.
     Rename {
         /// Profile to rename.
         profile: String,
         /// The new name.
         new_name: String,
-        /// Print what the rename would do and change nothing: no file written,
-        /// no state or rotation lock taken (session markers are probed
-        /// read-only), no supervisor stopped. Exits non-zero with the same
-        /// refusal a real rename would give, the live-credentials relink's
-        /// included. It checks the guards and refusals but can't promise the
-        /// run: a token rotation, a supervisor that survives SIGTERM or the
-        /// macOS settle can still make the real rename fail.
+        /// Print what the rename would do and change nothing. Exits non-zero
+        /// with the refusal the real rename would give. A token rotation, a
+        /// supervisor that survives SIGTERM or the macOS Keychain check can
+        /// still stop the real rename after a clean dry run.
         #[arg(long)]
         dry_run: bool,
-        /// Rename even while a live `clauth start` session or a background job
-        /// holds the profile, or a supervisor can't be stopped; the same guard
-        /// `delete --force` waives. The session keeps reading the old path.
-        #[arg(long)]
-        force: bool,
     },
 
     /// Hide a profile from auto-switch, usage polling, and the status feed

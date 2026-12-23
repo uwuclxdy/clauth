@@ -434,6 +434,38 @@ fn singleton_held_separates_a_missing_lock_a_free_one_and_a_held_one() {
     );
 }
 
+/// The probe takes a SHARED try-lock: the daemon's exclusive claim still reads
+/// held, while another shared probe is not mistaken for a daemon.
+#[test]
+fn singleton_held_shares_the_lock_so_a_probe_is_not_a_daemon() {
+    let _home = HomeSandbox::new();
+    let dir = sandbox_dir();
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join(super::super::LOCK_FILE);
+    let holder = crate::profile::open_state_file(&path).expect("open the lock");
+    holder.try_lock().expect("exclusive claim");
+    assert!(
+        singleton_held().expect("held exclusive lock"),
+        "a daemon's exclusive lock reads held"
+    );
+    drop(holder);
+
+    let probe = std::fs::OpenOptions::new()
+        .read(true)
+        .open(&path)
+        .expect("open the lock read-only");
+    probe.try_lock_shared().expect("shared probe lock");
+    assert!(
+        !singleton_held().expect("shared probe lock"),
+        "a concurrent shared probe must read free, not a daemon"
+    );
+    drop(probe);
+    assert!(
+        !singleton_held().expect("free lock"),
+        "a free lock reads free"
+    );
+}
+
 // ── claim_by_replacing (--replace, #57) ───────────────────────────────────────
 
 /// `--replace` with nothing running is just a normal start: it takes the free

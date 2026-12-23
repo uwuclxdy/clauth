@@ -3648,6 +3648,39 @@ pub(crate) fn atomic_write(path: &Path, content: impl AsRef<[u8]>) -> std::io::R
     })
 }
 
+/// What stops a write that publishes or removes the entry `path`, such as an
+/// [`atomic_write`], as far as a look can tell, with nothing opened: whether
+/// its directory takes a new entry, or the nearest directory there is when the
+/// write has to create that one. That is the directory holding `path` even
+/// when `path` is a link, since such a write replaces the link and never
+/// follows it. `access(2)` answers for the mode, an ACL and a read-only mount
+/// alike.
+#[cfg(unix)]
+pub(crate) fn refuse_unwritable(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = path
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.symlink_metadata().is_ok())
+        .unwrap_or_else(|| Path::new("."));
+    let dir = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
+    // SAFETY: `dir` is a live NUL-terminated string, which `access` only reads.
+    #[expect(unsafe_code, reason = "std has no call that asks for write access")]
+    let answer = unsafe { libc::access(dir.as_ptr(), libc::W_OK | libc::X_OK) };
+    if answer == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Windows has no such look: a directory's read-only attribute does not stop a
+/// new entry, and only an open tells what its ACL allows.
+#[cfg(not(unix))]
+pub(crate) fn refuse_unwritable(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// [`atomic_write`] with the content written by `write` into the temp file
 /// once it is open. The temp is removed when `write` or the rename fails.
 pub(crate) fn atomic_write_with(
@@ -3984,6 +4017,34 @@ pub(crate) fn open_state_file(path: &Path) -> std::io::Result<std::fs::File> {
         opts.mode(0o600);
     }
     opts.open(path)
+}
+
+/// Open a lock file [`open_state_file`] made, to test its lock and nothing
+/// else: read-only, never created, and an error for anything but a regular
+/// file. A read-only open takes a directory, which a read-write one refuses,
+/// and waits on a FIFO nobody writes; the first would pass for a lock nobody
+/// holds.
+pub(crate) fn open_state_file_to_probe(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = opts.open(path)?;
+    let meta = file.metadata()?;
+    #[cfg(unix)]
+    if meta.is_dir() {
+        return Err(std::io::Error::from_raw_os_error(libc::EISDIR));
+    }
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
 }
 
 /// Retighten an existing `~/.clauth` tree to the owner-only invariant (0o700
@@ -7259,6 +7320,31 @@ fn recover_pending_credentials(
     } else {
         resolved
     }
+}
+
+/// What [`load_profile`]'s pending-credential landing would leave in the
+/// profile's `credentials.json`, read without writing: the sidecar login
+/// merged over the store's extra blocks when an adoptable
+/// `credentials.json.pending` exists and no live `.staged` pair supersedes it.
+/// `None` when the landing leaves the store's bytes as they are, or when the
+/// profile's install source is its `session-token.json`, which the landing
+/// does not touch.
+pub(crate) fn pending_landed_credentials_body(name: &ProfileName) -> Option<String> {
+    if crate::claude::has_session_token(name) {
+        return None;
+    }
+    let (Ok(pending_path), Ok(cred_path)) = (
+        profile_credentials_pending_path(name),
+        profile_credentials_path(name),
+    ) else {
+        return None;
+    };
+    let loaded = read_json_file::<ClaudeCredentials>(&cred_path).ok();
+    if crate::oauth::live_stage_credentials(name, loaded.as_ref()).is_some() {
+        return None;
+    }
+    let pending = adoptable_pending(&pending_path, &cred_path)?;
+    serialize_credentials_preserving_extra(&pending, &cred_path).ok()
 }
 
 /// The legacy sidecar's login when it is at least as new as the store (a

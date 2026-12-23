@@ -4687,7 +4687,7 @@ fn checked_store_at(path: &Path) -> Result<serde_json::Value> {
 
 #[cfg(unix)]
 pub(crate) fn create_symlink(target: &Path, link: &Path) -> Result<()> {
-    std::os::unix::fs::symlink(target, link).context("failed to create credential symlink")
+    std::os::unix::fs::symlink(target, link).context(LINK_CREATE_FAILED)
 }
 
 #[cfg(windows)]
@@ -6517,6 +6517,33 @@ fn live_link_is_unreadable(link: &Path) -> bool {
         && read_json_file::<ClaudeCredentials>(link).is_err()
 }
 
+/// The install source the relink refusal judges against: a file on disk, or
+/// the bytes a real load's pending-credential landing is about to write there.
+enum RelinkTarget<'a> {
+    File(&'a Path),
+    Bytes(&'a [u8]),
+}
+
+impl RelinkTarget<'_> {
+    fn login(&self) -> Option<String> {
+        let credentials: ClaudeCredentials = match self {
+            Self::File(path) => read_json_file(path).ok()?,
+            Self::Bytes(bytes) => serde_json::from_slice(bytes).ok()?,
+        };
+        credentials
+            .access_token()
+            .map(str::to_string)
+            .filter(|t| !t.is_empty())
+    }
+
+    fn bytes(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::File(path) => std::fs::read(path).ok(),
+            Self::Bytes(bytes) => Some(bytes.to_vec()),
+        }
+    }
+}
+
 /// The refusal [`link_profile_credentials`] gives for a REGULAR live file
 /// before it touches anything: one whose login is not `target`'s is a Claude
 /// Code re-login the user has not resolved, and replacing it would drop it.
@@ -6530,18 +6557,22 @@ fn live_link_is_unreadable(link: &Path) -> bool {
 /// replaced, so a file too torn to parse and one holding no login block at all
 /// keep refusing exactly as before. Without that fallback both sides read
 /// `None`, compare equal, and the live file is removed with nothing to relink.
-fn refuse_unresolved_live_file(link: &Path, target: &Path, name: &ProfileName) -> Result<()> {
+fn refuse_unresolved_live_file(
+    link: &Path,
+    target: &RelinkTarget<'_>,
+    name: &ProfileName,
+) -> Result<()> {
     let login_of = |p: &Path| {
         read_json_file::<ClaudeCredentials>(p)
             .ok()
             .and_then(|c| c.access_token().map(str::to_string))
             .filter(|t| !t.is_empty())
     };
-    let logins_match = match (login_of(link), login_of(target)) {
+    let logins_match = match (login_of(link), target.login()) {
         (Some(live), Some(stored)) => live == stored,
         _ => false,
     };
-    if !logins_match && std::fs::read(link).ok() != std::fs::read(target).ok() {
+    if !logins_match && std::fs::read(link).ok() != target.bytes() {
         anyhow::bail!(
             "refusing to replace .credentials.json: live file differs from profile '{name}'; {} first",
             crate::format::RESOLVE_IN_TUI
@@ -6554,10 +6585,17 @@ fn refuse_unresolved_live_file(link: &Path, target: &Path, name: &ProfileName) -
 /// for a dry run: the same refusal [`link_profile_credentials`] would give for
 /// `named`, judged against `source`'s install source: the old profile's before
 /// the move (the move keeps its bytes), or `named`'s own when an earlier attempt
-/// already moved the directory. No lock is taken and nothing is written.
-/// The macOS Keychain mirror's refusal is not read here: only the real relink
-/// can see it.
-pub(crate) fn relink_precheck(source: &ProfileName, named: &ProfileName) -> Result<()> {
+/// already moved the directory. With `land_pending`, the real rename's
+/// `load_config` lands an adoptable `credentials.json.pending` into the old
+/// profile's store before the move, so the check reads the login that landing
+/// would write through the same preserving serializer, without writing it. No
+/// lock is taken and nothing is written. The macOS Keychain mirror's refusal
+/// is not read here: only the real relink can see it.
+pub(crate) fn relink_precheck(
+    source: &ProfileName,
+    named: &ProfileName,
+    land_pending: bool,
+) -> Result<()> {
     let link = claude_credentials_path()?;
     let Ok(meta) = link.symlink_metadata() else {
         return Ok(());
@@ -6565,8 +6603,49 @@ pub(crate) fn relink_precheck(source: &ProfileName, named: &ProfileName) -> Resu
     if meta.file_type().is_symlink() {
         return Ok(());
     }
-    refuse_unresolved_live_file(&link, &install_source_path(source)?, named)
+    if land_pending && let Some(landed) = crate::profile::pending_landed_credentials_body(source) {
+        return refuse_unresolved_live_file(&link, &RelinkTarget::Bytes(landed.as_bytes()), named);
+    }
+    refuse_unresolved_live_file(
+        &link,
+        &RelinkTarget::File(&install_source_path(source)?),
+        named,
+    )
 }
+
+/// Refuse what [`publish_credential_link`] at `link` would fail on, as far as
+/// a look can tell ([`crate::profile::refuse_unwritable`]).
+pub(crate) fn refuse_unwritable_link(link: &Path) -> Result<()> {
+    crate::profile::refuse_unwritable(link).context(LINK_CREATE_FAILED)
+}
+
+/// Refuse the write [`link_profile_credentials`] would make at the live link
+/// and fail on, as far as a look can tell. Arguments as [`relink_precheck`]'s;
+/// a live file that check refuses stops the relink before any write, and an
+/// account with no login and no live file has none to make.
+pub(crate) fn refuse_unwritable_relink(
+    source: &ProfileName,
+    named: &ProfileName,
+    land_pending: bool,
+) -> Result<()> {
+    if relink_precheck(source, named, land_pending).is_err() {
+        return Ok(());
+    }
+    let link = claude_credentials_path()?;
+    let linkable = (land_pending
+        && crate::profile::pending_landed_credentials_body(source).is_some())
+        || linkable_install_source(&install_source_path(source)?);
+    if linkable {
+        refuse_unwritable_link(&link)
+    } else if link.symlink_metadata().is_ok() {
+        crate::profile::refuse_unwritable(&link).context(LINK_REMOVE_FAILED)
+    } else {
+        Ok(())
+    }
+}
+
+const LINK_CREATE_FAILED: &str = "failed to create credential symlink";
+const LINK_REMOVE_FAILED: &str = "failed to remove old .credentials.json";
 
 /// Symlink `~/.claude/.credentials.json` → profile's `credentials.json` (copy on
 /// Windows). Refuses to overwrite a non-matching regular file — that would silently
@@ -6588,7 +6667,7 @@ pub(crate) fn link_profile_credentials(name: &ProfileName) -> Result<()> {
 
         if let Ok(meta) = link.symlink_metadata() {
             if !meta.file_type().is_symlink() {
-                refuse_unresolved_live_file(&link, &target, name)?;
+                refuse_unresolved_live_file(&link, &RelinkTarget::File(&target), name)?;
             }
             // The live file is this account's when its login is the target's,
             // which is the daemon's and the TUI's boot reconcile: keep what
@@ -6621,7 +6700,7 @@ pub(crate) fn link_profile_credentials(name: &ProfileName) -> Result<()> {
             keep_repoint_visible(&link, &target, name)?;
             publish_credential_link(&link, &target)?;
         } else if link.symlink_metadata().is_ok() {
-            std::fs::remove_file(&link).context("failed to remove old .credentials.json")?;
+            std::fs::remove_file(&link).context(LINK_REMOVE_FAILED)?;
         }
 
         Ok(())
@@ -7130,6 +7209,93 @@ pub(crate) fn refuse_live_apply_build(profile: &Profile, prev_env_keys: &[String
     Ok(())
 }
 
+/// Point the live `settings.json`'s `apiKeyHelper` at `new` once a rename of
+/// the active account `old` has landed, and nothing else: an account's name
+/// reaches the live file only there, and the account itself does not change.
+/// A full [`apply_profile_to_claude_settings`] would also write its `[models]`
+/// and `[env]` rows over what the user changed since the switch.
+pub(crate) fn rename_live_api_key_helper(
+    old: &ProfileName,
+    new: &ProfileName,
+    roster: &[ProfileName],
+    _held: &StateLockHeld,
+) -> Result<()> {
+    let path = claude_settings_path()?;
+    match live_settings_for_rename(&path, new, old, new, roster)? {
+        Some(content) => write_live_settings(&path, content),
+        None => Ok(()),
+    }
+}
+
+/// Refuse what [`rename_live_api_key_helper`] would refuse before it writes,
+/// from reads alone, so a rename decides it before its first move. `stored`
+/// is the name the account's directory still sits under.
+pub(crate) fn refuse_live_helper_rename(
+    stored: &ProfileName,
+    old: &ProfileName,
+    new: &ProfileName,
+    roster: &[ProfileName],
+) -> Result<()> {
+    let path = claude_settings_path()?;
+    if live_settings_for_rename(&path, stored, old, new, roster)?.is_some() {
+        crate::profile::refuse_unwritable(&path).context(LIVE_SETTINGS_WRITE_FAILED)?;
+    }
+    Ok(())
+}
+
+/// The live settings with the `apiKeyHelper` clauth wrote for `old` naming
+/// `new`, or `None` when the file needs no change. A clauth helper naming an
+/// account off `roster` counts too: it is what an earlier rename left behind.
+/// One naming another account on it, compared the way a name resolves, in any
+/// letter case, or a helper of the user's, stays. The answer is the same
+/// whether `roster` holds `old` or already `new`.
+///
+/// An unreadable file is an error only for an account with a usable api key,
+/// whose helper it holds; for any other the rename has nothing to change in it.
+fn live_settings_for_rename(
+    path: &Path,
+    stored: &ProfileName,
+    old: &ProfileName,
+    new: &ProfileName,
+    roster: &[ProfileName],
+) -> Result<Option<String>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let mut settings: serde_json::Value = match read_json_file(path) {
+        Ok(settings) => settings,
+        Err(e) => {
+            let holds_helper =
+                crate::profile::read_profile(stored).is_ok_and(|p| has_usable_api_key(&p));
+            return if holds_helper { Err(e) } else { Ok(None) };
+        }
+    };
+    let Some(helper) = settings
+        .get_mut("apiKeyHelper")
+        .filter(|helper| helper.is_string())
+    else {
+        return Ok(None);
+    };
+    let names_the_account = helper
+        .as_str()
+        .and_then(account_in_clauth_helper)
+        .is_some_and(|name| {
+            name != *new
+                && !roster
+                    .iter()
+                    .filter(|other| *other != old && *other != new)
+                    .any(|other| other.eq_ignore_ascii_case(&name))
+        });
+    if !names_the_account {
+        return Ok(None);
+    }
+    let exe = env::current_exe().context("resolving current_exe for apiKeyHelper")?;
+    *helper = build_api_key_helper_command(&exe, new).into();
+    serde_json::to_string_pretty(&settings)
+        .context("failed to serialize settings.json")
+        .map(Some)
+}
+
 /// Switch-off's half of a switch away, run after the credentials and the active
 /// marker are cleared: each custom key `prev_env_keys` (the
 /// departing activation's) or the record names goes back to the user's saved
@@ -7250,16 +7416,7 @@ fn land_live_settings(path: &Path, content: Option<String>, record: &RecordPlan)
         write_saved_base_env(&record.captured)?;
     }
     if let Some(content) = content {
-        #[cfg(test)]
-        if FAIL_LIVE_SETTINGS_WRITE.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(anyhow::anyhow!(
-                "failed to write settings.json: Permission denied (os error 13)"
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        atomic_write(path, content).context("failed to write settings.json")?;
+        write_live_settings(path, content)?;
     }
     if !matches!(record.found, Found::Unread)
         && record.landed != record.captured
@@ -7270,6 +7427,21 @@ fn land_live_settings(path: &Path, content: Option<String>, record: &RecordPlan)
     }
     Ok(())
 }
+
+fn write_live_settings(path: &Path, content: String) -> Result<()> {
+    #[cfg(test)]
+    if FAIL_LIVE_SETTINGS_WRITE.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(anyhow::anyhow!(
+            "failed to write settings.json: Permission denied (os error 13)"
+        ));
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    atomic_write(path, content).context(LIVE_SETTINGS_WRITE_FAILED)
+}
+
+const LIVE_SETTINGS_WRITE_FAILED: &str = "failed to write settings.json";
 
 /// What clauth knows about one key it writes into `~/.claude/settings.json`: a
 /// custom env key a profile's `[env]` covers, or a recorded top-level key
@@ -8632,6 +8804,45 @@ fn build_api_key_helper_command(exe: &Path, profile_name: &ProfileName) -> Strin
         shell_quote(API_KEY_HELPER_SUBCMD),
         shell_quote(profile_name),
     )
+}
+
+/// The account a command [`build_api_key_helper_command`] wrote names, for any
+/// path of clauth's: the parts are read back and built again, and only a
+/// command equal to the result byte for byte is one. Any other command that
+/// ends the same way (`ssh host clauth __api-key x`) is the user's, and so is
+/// one with no absolute path, which `current_exe()` always gives.
+fn account_in_clauth_helper(command: &str) -> Option<ProfileName> {
+    let (exe, name) = command.rsplit_once(&format!(" {API_KEY_HELPER_SUBCMD} "))?;
+    let exe = PathBuf::from(shell_unquote(exe));
+    let name = ProfileName::from(shell_unquote(name));
+    (exe.is_absolute() && build_api_key_helper_command(&exe, &name) == command).then_some(name)
+}
+
+/// [`shell_quote`] undone. Defined for its output alone: any other input comes
+/// back as some string that does not quote to it again.
+fn shell_unquote(word: &str) -> String {
+    #[cfg(windows)]
+    {
+        let Some(quoted) = word
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+        else {
+            return word.to_string();
+        };
+        let mut out = String::with_capacity(quoted.len());
+        let mut chars = quoted.chars();
+        while let Some(c) = chars.next() {
+            // A `\` with nothing after it is dropped: `shell_quote` pairs each.
+            out.extend(if c == '\\' { chars.next() } else { Some(c) });
+        }
+        out
+    }
+    #[cfg(not(windows))]
+    {
+        word.strip_prefix('\'')
+            .and_then(|rest| rest.strip_suffix('\''))
+            .map_or_else(|| word.to_string(), |quoted| quoted.replace("'\\''", "'"))
+    }
 }
 
 /// Quote `s` for the shell CC runs `apiKeyHelper` under. A safe-char run

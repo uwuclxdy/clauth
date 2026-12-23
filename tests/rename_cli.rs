@@ -37,6 +37,20 @@ fn seed_roster(home: &Path) {
     .unwrap();
 }
 
+/// [`seed_roster`] with `main` on a claude login and no api key, its live
+/// credentials link in place.
+#[cfg(target_os = "linux")]
+fn seed_oauth_main(home: &Path) {
+    seed_roster(home);
+    let main = profile_dir(home, "main");
+    std::fs::write(main.join("config.toml"), "").unwrap();
+    let store = main.join("credentials.json");
+    std::fs::write(&store, r#"{"claudeAiOauth":{"accessToken":"main-access"}}"#).unwrap();
+    let claude = home.join(".claude");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::os::unix::fs::symlink(&store, claude.join(".credentials.json")).unwrap();
+}
+
 fn run(home: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_clauth"));
     command
@@ -255,6 +269,328 @@ fn a_dry_run_of_an_active_rename_reports_the_relink_refusal() {
     );
 }
 
+/// The live `apiKeyHelper` names the active account, so a rename moves it to
+/// the new name: the command still prints the key, and everything else in the
+/// file stays, a model picked since the switch included.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_active_rename_keeps_plain_claude_code_on_its_api_key() {
+    let home = tempfile::tempdir().unwrap();
+    seed_roster(home.path());
+    std::fs::write(
+        profile_dir(home.path(), "spare").join("config.toml"),
+        format!("{API_KEY_CONFIG}\n[env]\nTEAM = \"blue\"\n\n[models]\ndefault = \"row\"\n"),
+    )
+    .unwrap();
+    let switched = run(home.path(), &["switch", "spare"]);
+    assert_eq!(
+        switched.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&switched.stderr)
+    );
+    let path = home.path().join(".claude").join("settings.json");
+    let read =
+        || -> serde_json::Value { serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap() };
+    let mut before = read();
+    before["model"] = "picked".into();
+    std::fs::write(&path, before.to_string()).unwrap();
+
+    let out = run(home.path(), &["rename", "spare", "work"]);
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut after = read();
+    let helper = after["apiKeyHelper"].take();
+    assert_eq!(helper_output(home.path(), &helper), "sk-fixture");
+    before["apiKeyHelper"].take();
+    assert_eq!(after, before);
+}
+
+/// What Claude Code gets from running `helper`: its stdout, then its stderr.
+#[cfg(target_os = "linux")]
+fn helper_output(home: &Path, helper: &serde_json::Value) -> String {
+    let out = Command::new("/bin/sh")
+        .args(["-c", helper.as_str().unwrap()])
+        .env_clear()
+        .env("HOME", home)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()
+}
+
+/// A rename rewrites only a helper clauth wrote for the renamed account: one
+/// from another install, one an earlier rename left on a name no account has,
+/// one whose name needed quoting. A command of the user's that ends the same
+/// way, and a helper on another account in any letter case, keep every byte.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_active_rename_rewrites_only_a_helper_clauth_wrote_for_the_account() {
+    let cases = [
+        ("main", "/usr/bin/clauth __api-key main", true),
+        ("main", r"'/opt/it'\''s here/clauth' __api-key main", true),
+        ("main", "/usr/bin/clauth __api-key left-behind", true),
+        ("my acct", "/usr/bin/clauth __api-key 'my acct'", true),
+        ("main", "/usr/bin/clauth __api-key Spare", false),
+        ("main", "ssh vault clauth __api-key team", false),
+        ("main", "env X=1 clauth __api-key main", false),
+        ("main", "vault __api-key main", false),
+    ];
+    for (old, helper, rewritten) in cases {
+        let home = tempfile::tempdir().unwrap();
+        seed_roster(home.path());
+        seed(home.path(), old);
+        std::fs::write(
+            profile_dir(home.path(), old).join("config.toml"),
+            API_KEY_CONFIG.replace("sk-fixture", "sk-renamed"),
+        )
+        .unwrap();
+        std::fs::write(
+            home.path().join(".clauth").join("profiles.toml"),
+            format!("active_profile = \"{old}\"\nprofiles = [\"{old}\", \"spare\"]\n"),
+        )
+        .unwrap();
+        let path = home.path().join(".claude").join("settings.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let live = serde_json::json!({ "apiKeyHelper": helper }).to_string();
+        std::fs::write(&path, &live).unwrap();
+
+        let out = run(home.path(), &["rename", old, "work"]);
+
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{helper}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let after = std::fs::read_to_string(&path).unwrap();
+        if rewritten {
+            let after: serde_json::Value = serde_json::from_str(&after).unwrap();
+            assert_eq!(
+                helper_output(home.path(), &after["apiKeyHelper"]),
+                "sk-renamed",
+                "{helper}"
+            );
+        } else {
+            assert_eq!(after, live);
+        }
+    }
+}
+
+/// A `~/.claude` that takes no write refuses, before anything moves and in the
+/// dry run's own words, a rename that must change the live helper, move the
+/// live link along or put one there. A rename with nothing to write there runs,
+/// and a live link still resolves either way.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_read_only_claude_dir_refuses_only_the_rename_that_must_write_there() {
+    use std::os::unix::fs::PermissionsExt;
+    const CLAUTHS: &str = "/usr/bin/clauth __api-key main";
+    const LINK: Option<&str> = Some("failed to create credential symlink");
+    // `main` is active. Each row: the account renamed, the live helper, the
+    // account holding a login, whether the live link points at that login,
+    // and the write that refuses the rename.
+    let cases = [
+        (
+            "main",
+            CLAUTHS,
+            None,
+            false,
+            Some("failed to write settings.json"),
+        ),
+        ("main", "vault read main", Some("main"), true, LINK),
+        ("main", "vault read main", Some("main"), false, LINK),
+        ("spare", CLAUTHS, Some("spare"), true, LINK),
+        ("main", "vault read main", None, false, None),
+        ("spare", CLAUTHS, Some("main"), true, None),
+    ];
+    for case in cases {
+        let (old, helper, login, linked, refusal) = case;
+        let home = tempfile::tempdir().unwrap();
+        seed_roster(home.path());
+        let claude = home.path().join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::write(
+            claude.join("settings.json"),
+            serde_json::json!({ "apiKeyHelper": helper }).to_string(),
+        )
+        .unwrap();
+        let link = claude.join(".credentials.json");
+        if let Some(login) = login {
+            let store = profile_dir(home.path(), login).join("credentials.json");
+            std::fs::write(&store, r#"{"claudeAiOauth":{"accessToken":"live"}}"#).unwrap();
+            if linked {
+                std::os::unix::fs::symlink(&store, &link).unwrap();
+            }
+        }
+        let mode = |mode| {
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o500);
+        if std::fs::write(claude.join("probe"), "").is_ok() {
+            eprintln!("skipped: this user (root?) writes past permission bits");
+            return;
+        }
+        let before = roster(home.path());
+
+        for args in [
+            &["rename", old, "work", "--dry-run"][..],
+            &["rename", old, "work"],
+        ] {
+            let out = run(home.path(), args);
+            let stderr = refusal.map_or(String::new(), |write| {
+                format!("Error: {write}\n\nCaused by:\n    Permission denied (os error 13)\n")
+            });
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                stderr,
+                "{case:?}: {args:?}"
+            );
+            assert_eq!(
+                out.status.code(),
+                Some(i32::from(refusal.is_some())),
+                "{case:?}: {args:?}"
+            );
+        }
+        assert_eq!(roster(home.path()) == before, refusal.is_some(), "{case:?}");
+        assert_eq!(
+            profile_dir(home.path(), old).exists(),
+            refusal.is_some(),
+            "{case:?}"
+        );
+        assert_eq!(std::fs::read(&link).is_ok(), linked, "{case:?}");
+        mode(0o700);
+    }
+}
+
+/// An OAuth account's live settings never name it, so a rename leaves the file
+/// byte for byte, a helper of the user's own that ends in the old name
+/// included.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_active_rename_leaves_an_oauth_accounts_live_settings_alone() {
+    let home = tempfile::tempdir().unwrap();
+    seed_oauth_main(home.path());
+    let path = home.path().join(".claude").join("settings.json");
+    let live = r#"{"model":"picked", "apiKeyHelper":"vault read main","env":{"TEAM":"blue"}}"#;
+    std::fs::write(&path, live).unwrap();
+
+    let out = run(home.path(), &["rename", "main", "work"]);
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), live);
+}
+
+/// A live `settings.json` that does not parse refuses the rename of an active
+/// api-key account before anything moves, in the dry run's own words; an OAuth
+/// account has nothing to change in it and still renames.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unreadable_settings_file_refuses_only_the_rename_that_must_change_it() {
+    let home = tempfile::tempdir().unwrap();
+    seed_roster(home.path());
+    let path = home.path().join(".claude").join("settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "{ torn").unwrap();
+    let before = roster(home.path());
+
+    let planned = run(home.path(), &["rename", "main", "work", "--dry-run"]);
+    let real = run(home.path(), &["rename", "main", "work"]);
+
+    assert_eq!(planned.status.code(), Some(1));
+    assert_eq!(real.status.code(), Some(1));
+    let refusal = String::from_utf8_lossy(&real.stderr);
+    assert!(
+        refusal.contains(&path.display().to_string()),
+        "stderr: {refusal}"
+    );
+    assert_eq!(String::from_utf8_lossy(&planned.stderr), refusal);
+    assert_eq!(roster(home.path()), before);
+    assert!(profile_dir(home.path(), "main").exists());
+
+    let home = tempfile::tempdir().unwrap();
+    seed_oauth_main(home.path());
+    std::fs::write(home.path().join(".claude").join("settings.json"), "{ torn").unwrap();
+    for args in [
+        &["rename", "main", "work", "--dry-run"][..],
+        &["rename", "main", "work"],
+    ] {
+        let out = run(home.path(), args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// Any entry at the new name refuses the rename before the gateway token
+/// moves, in the dry run's own words: a dangling link, a link to the old
+/// directory under a name that differs only in letter case, and a second link
+/// to the place the old name links to. Linux only: the second entry needs a
+/// disk that tells letter case apart.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_at_the_new_name_refuses_the_rename_and_its_dry_run() {
+    use std::os::unix::fs::symlink;
+    type Seed = fn(&Path, &Path);
+    let cases: &[(&str, Seed)] = &[
+        ("work", |_, new| symlink("gone", new).unwrap()),
+        ("Spare", |old, new| symlink(old, new).unwrap()),
+        ("work", |old, new| {
+            let elsewhere = old.with_file_name(".elsewhere");
+            std::fs::rename(old, &elsewhere).unwrap();
+            symlink(&elsewhere, old).unwrap();
+            symlink(&elsewhere, new).unwrap();
+        }),
+    ];
+    for (index, (name, seed_entry)) in cases.iter().enumerate() {
+        let home = tempfile::tempdir().unwrap();
+        seed_roster(home.path());
+        let tokens = home
+            .path()
+            .join(".clauth")
+            .join("gateway-client-tokens.toml");
+        let token = "[tokens]\nspare = \"fixture-token\"\n";
+        std::fs::write(&tokens, token).unwrap();
+        let entry = profile_dir(home.path(), name);
+        seed_entry(&profile_dir(home.path(), "spare"), &entry);
+        let target = std::fs::read_link(&entry).unwrap();
+        let before = roster(home.path());
+        let refusal = format!(
+            "Error: '{name}' already has a directory at {} with no account behind it, \
+             delete the directory or pick another name\n",
+            entry.display()
+        );
+
+        for args in [
+            &["rename", "spare", name, "--dry-run"][..],
+            &["rename", "spare", name],
+        ] {
+            let out = run(home.path(), args);
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                refusal,
+                "case {index}: {args:?}"
+            );
+            assert_eq!(out.status.code(), Some(1), "case {index}: {args:?}");
+        }
+        assert_eq!(std::fs::read_to_string(&tokens).unwrap(), token);
+        assert_eq!(roster(home.path()), before, "case {index}");
+        assert_eq!(std::fs::read_link(&entry).unwrap(), target, "case {index}");
+    }
+}
+
 /// A retry of an active rename whose first attempt moved the directory to
 /// `work` and stopped before the record landed, after the live file was
 /// brought back in line with the moved store: the dry run judges the live file
@@ -294,7 +630,7 @@ fn a_retried_active_rename_dry_runs_and_runs_clean() {
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("  no directory to move; finish the record of an earlier move\n"),
+        stdout.contains("  finish an earlier rename whose directory already moved\n"),
         "stdout: {stdout}"
     );
     assert_eq!(snapshot(home.path()), before, "the dry run wrote nothing");
@@ -547,11 +883,10 @@ fn a_dry_run_lists_the_token_roster_references_and_live_link() {
 }
 
 #[test]
-fn a_dry_run_reports_an_unverifiable_supervisor_and_the_forced_plan() {
+fn a_dry_run_reports_an_unverifiable_supervisor() {
     let home = tempfile::tempdir().unwrap();
     seed_roster(home.path());
     let spare = profile_dir(home.path(), "spare");
-    let work = profile_dir(home.path(), "work");
     let tree = spare.join("runtime-4242-0");
     std::fs::create_dir(&tree).unwrap();
     std::fs::write(tree.join("daemon.lock"), "{").unwrap();
@@ -564,126 +899,308 @@ fn a_dry_run_reports_an_unverifiable_supervisor_and_the_forced_plan() {
         String::from_utf8_lossy(&refused.stderr),
         format!(
             "Error: 'spare': runtime tree {} still has a background supervisor \
-             clauth cannot stop on this host; retry once it has exited, or pass --force to rename it anyway\n",
+             clauth cannot stop on this host; retry once it has exited\n",
             tree.display(),
-        )
-    );
-    assert_eq!(snapshot(home.path()), before);
-
-    let forced = run(
-        home.path(),
-        &["rename", "spare", "work", "--dry-run", "--force"],
-    );
-    assert_eq!(
-        forced.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&forced.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&forced.stdout),
-        format!(
-            "clauth: dry run, would rename 'spare' to 'work' (nothing changed):\n  \
-             leave running the supervisor of {} it cannot stop (--force)\n  \
-             move {} to {}\n  \
-             update profiles.toml: roster\n",
-            tree.display(),
-            spare.display(),
-            work.display(),
         )
     );
     assert_eq!(snapshot(home.path()), before);
 }
 
 /// A dry run refuses with the real rename's words and exit code, and writes
-/// nothing: a live session, a taken name.
+/// nothing: a live session, then a taken name once the session has closed.
 #[test]
 fn a_dry_run_reports_the_refusal_a_real_rename_gives() {
     let home = tempfile::tempdir().unwrap();
     seed_roster(home.path());
-    let _live = hold_live_session(home.path(), "spare");
+    let live = hold_live_session(home.path(), "spare");
     let before = snapshot(home.path());
 
-    for (args, stderr) in [
-        (
-            &["rename", "spare", "work", "--dry-run"][..],
-            "Error: 'spare' has a live session, close it first or pass --force to rename it anyway\n",
-        ),
-        (
-            &["rename", "spare", "MAIN", "--dry-run", "--force"][..],
-            "Error: a profile named 'MAIN' already exists\n",
-        ),
-    ] {
-        let out = run(home.path(), args);
+    let out = run(home.path(), &["rename", "spare", "work", "--dry-run"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "Error: 'spare' has a live session, close it first\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert_eq!(snapshot(home.path()), before, "the refusal wrote nothing");
+    drop(live);
 
-        assert_eq!(out.status.code(), Some(1), "{args:?}");
-        assert_eq!(String::from_utf8_lossy(&out.stderr), stderr, "{args:?}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "", "{args:?}");
-        assert_eq!(snapshot(home.path()), before, "{args:?} wrote nothing");
-    }
+    let out = run(home.path(), &["rename", "spare", "MAIN", "--dry-run"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "Error: a profile named 'MAIN' already exists\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert_eq!(snapshot(home.path()), before, "the refusal wrote nothing");
 }
 
-/// Without `--force` a live session still refuses the rename, naming the flag;
-/// with it the rename lands, the same way `delete --force` goes past the guard.
-/// `--dry-run --force` says it would go past the session and changes nothing.
+/// A dry run on a home with an adopted gateway and a client token for the old
+/// profile reads `~/.clauth/clauthd.lock` read-only: an unwritable lock file
+/// still answers, the gateway's unmanaged-name refusal still runs, and nothing
+/// under the home changes.
 #[test]
-fn force_renames_past_a_live_session_and_plain_rename_still_refuses() {
+fn a_dry_run_with_an_adopted_gateway_reads_the_daemon_lock_read_only() {
+    use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     seed_roster(home.path());
-    let _live = hold_live_session(home.path(), "spare");
-    let before = roster(home.path());
+    let clauth = home.path().join(".clauth");
+    std::fs::write(
+        clauth.join("gateway-client-tokens.toml"),
+        "[tokens]\nspare = \"fixture-token\"\n",
+    )
+    .unwrap();
+    let shunt = home.path().join("shunt.toml");
+    std::fs::write(&shunt, "[server]\n").unwrap();
+    let env_file = home.path().join("gateway.env");
+    std::fs::write(&env_file, "SHUNT_CLIENT_TOKENS=work:unmanaged-fixture\n").unwrap();
+    std::fs::write(
+        clauth.join("gateway.toml"),
+        format!(
+            "config = {:?}\nenv_file = {:?}\n",
+            shunt.to_string_lossy(),
+            env_file.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let lock = clauth.join("clauthd.lock");
+    std::fs::write(&lock, "").unwrap();
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let before = snapshot(home.path());
 
-    let refused = run(home.path(), &["rename", "spare", "work"]);
+    let refused = run(home.path(), &["rename", "spare", "work", "--dry-run"]);
     assert_eq!(refused.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8_lossy(&refused.stderr),
-        "Error: 'spare' has a live session, close it first or pass --force to rename it anyway\n"
-    );
-    assert_eq!(roster(home.path()), before, "the refusal moved nothing");
-    assert!(profile_dir(home.path(), "spare").exists());
-
-    let snapshot_before = snapshot(home.path());
-    let previewed = run(
-        home.path(),
-        &["rename", "spare", "work", "--dry-run", "--force"],
-    );
-    assert_eq!(
-        previewed.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&previewed.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&previewed.stdout);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
-        stdout.contains("  go past a live session (--force); it keeps reading the old path\n"),
-        "stdout: {stdout}"
+        stderr.contains("cannot rename profile \"spare\" to \"work\""),
+        "stderr: {stderr}"
     );
+    assert!(stderr.contains("SHUNT_CLIENT_TOKENS"), "stderr: {stderr}");
     assert_eq!(
         snapshot(home.path()),
-        snapshot_before,
-        "the dry run wrote nothing"
+        before,
+        "the refused dry run wrote nothing"
     );
 
-    let forced = run(home.path(), &["rename", "spare", "work", "--force"]);
+    let planned = run(home.path(), &["rename", "spare", "plain", "--dry-run"]);
     assert_eq!(
-        forced.status.code(),
+        planned.status.code(),
         Some(0),
         "stderr: {}",
-        String::from_utf8_lossy(&forced.stderr)
+        String::from_utf8_lossy(&planned.stderr)
     );
+    let stdout = String::from_utf8_lossy(&planned.stdout);
+    assert!(
+        stdout.contains("  move the gateway client token to 'plain'\n"),
+        "stdout: {stdout}"
+    );
+    assert_eq!(snapshot(home.path()), before, "the dry run wrote nothing");
+}
+
+/// An account still holding a legacy `credentials.json.pending` sidecar: the
+/// real rename's `load_config` lands that login before moving, so the dry run
+/// judges the live file against the landed login, refusing and passing on the
+/// same states the real rename's relink does, and writes nothing itself.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pending_login_dry_run_judges_the_login_the_real_rename_would_land() {
+    let home = tempfile::tempdir().unwrap();
+    seed_roster(home.path());
+    let login = |token: &str| format!(r#"{{"claudeAiOauth":{{"accessToken":"{token}"}}}}"#);
+    let dir = profile_dir(home.path(), "main");
+    let store = dir.join("credentials.json");
+    std::fs::write(&store, login("stored")).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&store)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000))
+        .unwrap();
+    std::fs::write(dir.join("credentials.json.pending"), login("pending")).unwrap();
+    let claude = home.path().join(".claude");
+    std::fs::create_dir_all(&claude).unwrap();
+    let live = claude.join(".credentials.json");
+
+    // A live file holding the pre-landing login: the real rename would land
+    // the pending login and then refuse the relink, so the dry run refuses.
+    std::fs::write(&live, login("stored")).unwrap();
+    let before = snapshot(home.path());
+    let out = run(home.path(), &["rename", "main", "work", "--dry-run"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
     assert_eq!(
-        String::from_utf8_lossy(&forced.stdout),
-        "clauth: renamed 'spare' to 'work'.\n"
+        String::from_utf8_lossy(&out.stderr),
+        "Error: renaming 'main' to 'work' would rename it but not relink the live \
+         credentials, and exit 1\n\
+         \n\
+         Caused by:\n    \
+         refusing to replace .credentials.json: live file differs from profile 'work'; \
+         resolve the divergence in the `clauth` TUI first\n"
     );
-    let roster = roster(home.path());
+    assert_eq!(snapshot(home.path()), before, "the dry run wrote nothing");
+
+    // A live file holding the pending login: the real rename lands it and
+    // relinks cleanly, so the dry run passes and still writes nothing.
+    std::fs::write(&live, login("pending")).unwrap();
+    let before = snapshot(home.path());
+    let out = run(home.path(), &["rename", "main", "work", "--dry-run"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(
-        roster.contains("\"work\"") && !roster.contains("\"spare\""),
-        "roster: {roster}"
+        String::from_utf8_lossy(&out.stdout).contains("  relink the live credentials to 'work'\n"),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(snapshot(home.path()), before, "the dry run wrote nothing");
+}
+
+/// A dry run with stderr on a real terminal: an unreadable live-sessions row
+/// makes the liveness check log, and that line lands on stderr without
+/// creating or rotating `~/.clauth/clauth.log`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_dry_run_on_a_terminal_writes_no_log_file() {
+    let home = tempfile::tempdir().unwrap();
+    seed_roster(home.path());
+    let row = home
+        .path()
+        .join(".clauth")
+        .join("live_sessions")
+        .join("99999-0.json");
+    std::fs::create_dir_all(&row).unwrap();
+    let before = snapshot(home.path());
+
+    let (out, terminal) =
+        run_with_terminal_stderr(home.path(), &["rename", "spare", "work", "--dry-run"]);
+
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert!(
+        terminal.contains("live-sessions row"),
+        "the logline must reach stderr: {terminal:?}"
     );
     assert!(
-        profile_dir(home.path(), "work")
-            .join("config.toml")
-            .exists()
+        terminal.contains("'spare' has a live session, close it first"),
+        "the refusal must reach stderr: {terminal:?}"
     );
-    assert!(!profile_dir(home.path(), "spare").exists());
+    assert!(
+        !home.path().join(".clauth").join("clauth.log").exists(),
+        "a dry run must not create clauth.log"
+    );
+    assert_eq!(snapshot(home.path()), before, "the dry run wrote nothing");
+}
+
+/// `clauth` with stderr attached to a fresh pseudo-terminal, returning its
+/// captured output and everything the terminal received.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[expect(unsafe_code, reason = "std opens no pseudo-terminal")]
+fn run_with_terminal_stderr(home: &Path, args: &[&str]) -> (Output, String) {
+    use std::io::{Read as _, Write as _};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    const END: &[u8] = b"<end of the child's output>";
+    let (mut master, mut slave) = (-1, -1);
+    let mut size = libc::winsize {
+        ws_row: 24,
+        ws_col: 80,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: `openpty` writes two open fds into the out-params; it gets no
+    // name buffer, the default termios and a winsize that outlives the call.
+    let opened = unsafe {
+        libc::openpty(
+            &raw mut master,
+            &raw mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &raw mut size,
+        )
+    };
+    assert_eq!(opened, 0, "openpty: {}", std::io::Error::last_os_error());
+    // SAFETY: `openpty` just returned `master` open, and nothing else owns it.
+    let master = unsafe { OwnedFd::from_raw_fd(master) };
+    // SAFETY: `openpty` just returned `slave` open, and nothing else owns it.
+    let slave = unsafe { OwnedFd::from_raw_fd(slave) };
+    for fd in [&master, &slave] {
+        // SAFETY: `fd` is open for the call; F_SETFD only sets its flags.
+        let set = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+        assert_ne!(set, -1, "fcntl: {}", std::io::Error::last_os_error());
+    }
+    let mut master = std::fs::File::from(master);
+    // macOS drops what the terminal still holds once its last slave closes, so
+    // this one stays open until all of it is read.
+    let mut held = std::fs::File::from(slave.try_clone().expect("clone the slave"));
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_clauth"));
+    command
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("CLAUTH_NO_UPDATE", "1")
+        .env("CLAUTH_NO_COMPLETIONS", "1")
+        .env("LC_ALL", "C");
+    if let Some(profile_file) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile_file);
+    }
+    let output = command
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::from(slave))
+        .output()
+        .expect("run clauth on a terminal");
+
+    // The child is gone, so everything it wrote lies ahead of this mark.
+    held.write_all(END).expect("mark the end");
+    let mut terminal = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !terminal.ends_with(END) {
+        match master.read(&mut buf) {
+            Ok(0) => panic!("the terminal closed ahead of the mark"),
+            Ok(n) => terminal.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => panic!("reading the terminal: {e}"),
+        }
+    }
+    terminal.truncate(terminal.len() - END.len());
+    (output, String::from_utf8_lossy(&terminal).into_owned())
+}
+
+/// A stored name holding a control byte still dry-runs, and every plan path
+/// that holds the name spells the byte escaped like the plan head does.
+#[test]
+fn a_dry_run_escapes_a_control_byte_in_the_plan_paths() {
+    let home = tempfile::tempdir().unwrap();
+    seed(home.path(), "a\u{1b}x");
+    std::fs::write(
+        home.path().join(".clauth").join("profiles.toml"),
+        r#"profiles = ["a\u001bx"]"#,
+    )
+    .unwrap();
+    let before = snapshot(home.path());
+
+    let out = run(home.path(), &["rename", "a\u{1b}x", "b", "--dry-run"]);
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let profiles = home.path().join(".clauth").join("profiles");
+    let escaped_from = format!("{}/a\\u{{001b}}x", profiles.display());
+    let escaped_to = format!("{}/b", profiles.display());
+    assert!(
+        stdout.contains(&format!("  move {escaped_from} to {escaped_to}\n")),
+        "stdout: {stdout:?}"
+    );
+    assert!(
+        !stdout.contains('\u{1b}'),
+        "a raw control byte reached stdout: {stdout:?}"
+    );
+    assert_eq!(snapshot(home.path()), before, "the dry run wrote nothing");
 }

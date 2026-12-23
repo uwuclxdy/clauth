@@ -845,6 +845,32 @@ fn build_settings_api_key_helper_strips_deleted_exe_marker() {
     assert_eq!(cmd, "/home/uwuclxdy/.cargo/bin/clauth __api-key acme");
 }
 
+/// The Windows spelling of a helper reads back to its account, and a command
+/// of the user's that ends the same way does not. The Unix spellings run
+/// through the real rename in `tests/rename_cli.rs`.
+#[cfg(windows)]
+#[test]
+fn a_windows_helper_reads_back_to_its_account() {
+    for (command, account) in [
+        (
+            r#""C:\\Program Files\\clauth\\clauth.exe" __api-key main"#,
+            Some("main"),
+        ),
+        (
+            r#""C:\\it's\\clauth.exe" __api-key "my acct""#,
+            Some("my acct"),
+        ),
+        (r#"ssh vault "C:\\bin\\clauth.exe" __api-key main"#, None),
+        (r#"cmd /c "C:\\bin\\clauth.exe" __api-key main"#, None),
+    ] {
+        assert_eq!(
+            account_in_clauth_helper(command).as_deref(),
+            account,
+            "{command}"
+        );
+    }
+}
+
 // ── profile_name_from_helper: structural parse of the helper command string ──
 //
 // `read_claude_endpoint_config` derives the live api_key by parsing the

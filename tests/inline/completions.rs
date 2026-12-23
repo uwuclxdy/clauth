@@ -296,19 +296,18 @@ fn every_shell_completes_renames_profile_position_only() {
     );
 }
 
-/// `rename`'s two flags, `--dry-run` and `--force`, in every shell, and no
-/// other flag: bash and zsh once the word starts with a dash, fish as rename's
-/// flag lines.
+/// `rename`'s one flag, `--dry-run`, in every shell, and no other: bash and
+/// zsh once the word starts with a dash, fish as rename's flag lines.
 #[test]
-fn every_shell_completes_renames_dry_run_and_force() {
+fn every_shell_completes_renames_dry_run_only() {
     let bash = guarded_arms(&BASH, |guard| {
         guard.contains(r#"[ "${COMP_WORDS[1]}" = "rename" ]"#)
             && guard.contains(r#"[ "${cur:0:2}" = "--" ]"#)
     })
     .expect("bash must have a rename flag arm");
     assert!(
-        bash.contains(r#"compgen -W "--dry-run --force""#),
-        "bash must offer exactly --dry-run and --force: {bash}"
+        bash.contains(r#"compgen -W "--dry-run""#) && !bash.contains("--force"),
+        "bash must offer exactly --dry-run: {bash}"
     );
 
     let zsh = guarded_arms(&ZSH, |guard| {
@@ -316,8 +315,8 @@ fn every_shell_completes_renames_dry_run_and_force() {
     })
     .expect("zsh must have a rename flag arm");
     assert!(
-        zsh.contains("'--dry-run[") && zsh.contains("'--force["),
-        "zsh must offer --dry-run and --force: {zsh}"
+        zsh.contains("'--dry-run[") && !zsh.contains("--force"),
+        "zsh must offer --dry-run alone: {zsh}"
     );
 
     let fish_flags: Vec<&str> = FISH
@@ -336,11 +335,7 @@ fn every_shell_completes_renames_dry_run_and_force() {
                 .unwrap_or("")
         })
         .collect();
-    assert_eq!(
-        fish_flags,
-        ["--dry-run", "--force"],
-        "fish must offer both flags"
-    );
+    assert_eq!(fish_flags, ["--dry-run"], "fish must offer the one flag");
 }
 
 /// After `clauth switch --list` fish offers neither a profile (the CLI refuses

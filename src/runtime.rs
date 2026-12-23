@@ -11307,10 +11307,10 @@ fn runtime_trees_under(profile_dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Whether a delete/rename caller offers `--force` as the way past a
-/// supervisor refusal. The CLI's delete and rename do — `--force` still stops
-/// every verifiable supervisor and waives the refusal for any supervisor it
-/// cannot stop (unverifiable, or verified but still alive after SIGTERM); the
-/// TUI has no such flag, so its refusal names only the retry.
+/// supervisor refusal. The CLI's delete does — `--force` still stops every verifiable
+/// supervisor and waives the refusal for any supervisor it cannot stop
+/// (unverifiable, or verified but still alive after SIGTERM); rename has no
+/// such flag, so its refusal names only the retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SupervisorStopGate {
     /// `--force` was passed: stop every verifiable supervisor, remove every
@@ -11318,8 +11318,8 @@ pub(crate) enum SupervisorStopGate {
     /// after SIGTERM, spares with no signal or a skipped re-wait).
     Forced,
     /// No `--force`: stop each tree; refuse naming the tree. `offers_force`
-    /// selects the message tail — the CLI's delete and rename append the
-    /// `--force` clause; the TUI's delete and rename (no such flag) do not.
+    /// selects the message tail — the CLI's delete appends the `--force`
+    /// clause; rename and the TUI's delete (which have no such flag) do not.
     Refused { offers_force: bool },
 }
 
@@ -11346,7 +11346,6 @@ pub(crate) fn stop_profile_tree_supervisors(
     name: &ProfileName,
     profile_dir: &Path,
     gate: SupervisorStopGate,
-    op: crate::actions::GuardedOp,
 ) -> Result<()> {
     match gate {
         SupervisorStopGate::Refused { offers_force } => {
@@ -11365,7 +11364,7 @@ pub(crate) fn stop_profile_tree_supervisors(
                     }
                 };
                 if spare {
-                    return Err(supervisor_refusal(name, &tree, offers_force, op));
+                    return Err(supervisor_refusal(name, &tree, offers_force));
                 }
             }
             Ok(())
@@ -11380,19 +11379,13 @@ pub(crate) fn stop_profile_tree_supervisors(
 }
 
 /// The refusal for a tree whose supervisor clauth cannot stop: shared by the
-/// stop itself and a dry run's preview, so both spell it the same way. The
-/// `--force` tail names the action `op` would take: delete removes the tree,
-/// rename moves it.
-fn supervisor_refusal(
-    name: &ProfileName,
-    tree: &Path,
-    offers_force: bool,
-    op: crate::actions::GuardedOp,
-) -> anyhow::Error {
-    let tail = match (offers_force, op) {
-        (false, _) => "",
-        (true, crate::actions::GuardedOp::Delete) => ", or pass --force to remove it anyway",
-        (true, crate::actions::GuardedOp::Rename) => ", or pass --force to rename it anyway",
+/// stop itself and a dry run's preview, so both spell it the same way. Only
+/// delete's CLI offers `--force`, as the way past the refusal.
+fn supervisor_refusal(name: &ProfileName, tree: &Path, offers_force: bool) -> anyhow::Error {
+    let tail = if offers_force {
+        ", or pass --force to remove it anyway"
+    } else {
+        ""
     };
     anyhow::anyhow!(
         "'{name}': runtime tree {} still has a background supervisor \
@@ -11401,44 +11394,36 @@ fn supervisor_refusal(
     )
 }
 
-/// What [`stop_profile_tree_supervisors`] would do to one runtime tree, read
-/// without signalling, waiting or taking the state flock.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TreeStopPreview {
-    /// A verified supervisor the stop would SIGTERM and wait on (linux/macOS).
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    Stop(PathBuf),
-    /// A supervisor clauth cannot verify or stop; only a forced gate goes
-    /// past it, leaving it running.
-    LeftRunning(PathBuf),
-}
-
-/// The read-only half of [`stop_profile_tree_supervisors`] for a dry run: each
-/// runtime tree under `profile_dir` that records a live supervisor, and the
+/// The read-only half of [`stop_profile_tree_supervisors`] for a dry run: the
+/// runtime trees under `profile_dir` whose verified supervisor the stop would
+/// SIGTERM and wait on (none on a host that verifies no supervisor), or the
 /// same refusal the stop gives for one it cannot stop under
-/// [`SupervisorStopGate::Refused`]. A verified supervisor that would outlive
-/// its SIGTERM is only found by the real stop.
+/// [`SupervisorStopGate::Refused`]. Nothing is signalled, waited on or locked.
+/// A verified supervisor that would outlive its SIGTERM is only found by the
+/// real stop.
 pub(crate) fn preview_profile_tree_supervisors(
     name: &ProfileName,
     profile_dir: &Path,
-    gate: SupervisorStopGate,
-    op: crate::actions::GuardedOp,
-) -> Result<Vec<TreeStopPreview>> {
-    let mut previews = Vec::new();
+) -> Result<Vec<PathBuf>> {
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        allow(
+            unused_mut,
+            reason = "only linux and macOS recognise a verified supervisor to stop"
+        )
+    )]
+    let mut stops = Vec::new();
     for tree in runtime_trees_under(profile_dir) {
         match supervisor_state(&tree) {
             SupervisorState::None | SupervisorState::Gone => {}
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            SupervisorState::Ours { .. } => previews.push(TreeStopPreview::Stop(tree)),
-            SupervisorState::Unverifiable { .. } => match gate {
-                SupervisorStopGate::Refused { offers_force } => {
-                    return Err(supervisor_refusal(name, &tree, offers_force, op));
-                }
-                SupervisorStopGate::Forced => previews.push(TreeStopPreview::LeftRunning(tree)),
-            },
+            SupervisorState::Ours { .. } => stops.push(tree),
+            SupervisorState::Unverifiable { .. } => {
+                return Err(supervisor_refusal(name, &tree, false));
+            }
         }
     }
-    Ok(previews)
+    Ok(stops)
 }
 
 /// Re-check under a fresh flock hold that the tree's supervisor is gone, the
@@ -12186,7 +12171,7 @@ fn is_session_alive(pid_file: &Path) -> bool {
     // ([`claim_session_marker`]), so a shared try fails exactly while it runs,
     // and the probe never opens the marker for writing or takes it exclusively
     // (a dry run reads markers and must leave them as it found them).
-    let file = match OpenOptions::new().read(true).open(pid_file) {
+    let file = match crate::profile::open_state_file_to_probe(pid_file) {
         Ok(file) => file,
         Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
     };

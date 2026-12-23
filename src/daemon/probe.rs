@@ -905,7 +905,12 @@ pub(crate) fn holder_pid() -> Option<u32> {
 pub(crate) fn singleton_held() -> Result<bool> {
     let dir = clauth_dir()?;
     let path = dir.join(super::LOCK_FILE);
-    let file = match OpenOptions::new().read(true).write(true).open(&path) {
+    // Read-only, with a SHARED try-lock: the daemon holds `clauthd.lock`
+    // exclusively for life (`claim_once`), so a shared try fails exactly while
+    // it runs, and a probe — a dry run's included — never opens the lock for
+    // writing or takes it exclusively. A concurrent shared probe still succeeds
+    // and reads free, never a false daemon.
+    let file = match crate::profile::open_state_file_to_probe(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => {
@@ -917,7 +922,7 @@ pub(crate) fn singleton_held() -> Result<bool> {
             });
         }
     };
-    match file.try_lock() {
+    match file.try_lock_shared() {
         // We took it → nobody holds it. Dropping releases it.
         Ok(()) => Ok(false),
         Err(std::fs::TryLockError::WouldBlock) => Ok(true),
