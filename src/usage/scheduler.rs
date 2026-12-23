@@ -6953,10 +6953,24 @@ fn row_placement(
 /// before it read off a live claimant, asked of the row's own processes. Its
 /// `claude`, else the launcher it inherited from, must run on no login of its
 /// own ([`runs_on_own_login`]), and its `claude` must not run under Claude
-/// Code's background service. Only a pid the row owns here has its ancestry
-/// read: a foreign row's recorded pid number may name any local process.
+/// Code's background service. A delegate row joins nothing unless its recorded
+/// child may still run and a process it owns here has a readable environment: a
+/// caller's `CLAUDE_CODE_OAUTH_TOKEN` reaches the delegate's child, so a child
+/// that is gone, its pid perhaps another program's by now, or an environment
+/// this host cannot read leaves its login unknown. Only a pid the row owns here
+/// has its environment or ancestry read: a foreign row's recorded pid number
+/// may name any local process.
 fn row_join_admits(row: &crate::live_sessions::LiveSession) -> bool {
     let owned: Vec<u32> = row.owned_pids().collect();
+    let child_environ_reads = || {
+        row.claude_child_may_run()
+            && owned
+                .iter()
+                .any(|&pid| crate::runtime::process_environ(pid).is_some())
+    };
+    if row.is_delegate && !child_environ_reads() {
+        return false;
+    }
     !runs_on_own_login(owned.iter().copied())
         && !row
             .claude_pid
@@ -7049,7 +7063,11 @@ fn descends_from_claude_service(pid: u32) -> bool {
 
 /// The live rows holding one pid: none, one, or more than one, as two
 /// delegates whose re-keys both failed both hold their `clauth mcp`'s pid. A
-/// pid more than one row holds names no account.
+/// pid more than one row holds names no account. So does a pid a row records
+/// while this host cannot rule out that the row holds it: a row whose host
+/// token this host cannot check (it may hold a process here or one on another
+/// host sharing its pid number), or a row another host wrote whose recorded
+/// child is this process, pid and start time both.
 enum Holding {
     None,
     /// Boxed: a row dwarfs the other variants (clippy::large_enum_variant).
@@ -7133,8 +7151,26 @@ impl<'a> CreditAttribution<'a> {
     }
 
     fn row_holding(&mut self, pid: u32) -> Holding {
-        let mut holding = self
-            .rows()
+        let live = self.rows();
+        // A row whose host token this host cannot check may hold `pid` or share
+        // its number with a process elsewhere, so the pid names no account. A
+        // row another host wrote that records this process as its child, pid
+        // and start time both, may have run here too: a chance pid match
+        // records another start time and leaves the stages below to place the
+        // event.
+        if live.iter().any(|row| match row.host_reads_local() {
+            Some(true) => false,
+            None => row.pid == pid || row.claude_pid == Some(pid),
+            Some(false) => {
+                row.claude_pid == Some(pid)
+                    && row.claude_proc_start.as_deref().is_some_and(|start| {
+                        crate::runtime::child_start_time(pid).as_deref() == Some(start)
+                    })
+            }
+        }) {
+            return Holding::Many;
+        }
+        let mut holding = live
             .iter()
             .filter(|row| row.owned_pids().any(|owned| owned == pid));
         match (holding.next(), holding.next()) {
@@ -7169,7 +7205,8 @@ impl<'a> CreditAttribution<'a> {
     /// ([`crate::session_record::process_matches_record`]: anything but Linux
     /// and macOS). A row whose processes say the session runs on a login of
     /// its own or under Claude Code's background service joins nothing, as
-    /// the stages before it read those claimants.
+    /// the stages before it read those claimants; neither does a delegate row
+    /// whose processes here have no readable environment.
     fn row_joining(&mut self, conv: &str) -> Holding {
         if self.joins.is_none() {
             let mut joins: HashMap<String, Vec<crate::live_sessions::LiveSession>> = HashMap::new();

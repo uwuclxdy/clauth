@@ -91,34 +91,36 @@ pub(crate) struct LiveSession {
     pub(crate) harness: crate::harness::Harness,
     pub(crate) pid: u32,
     /// The spawned `claude` child's pid, written by `clauth start` once the
-    /// child exists, in the same update as `launch_families`. `None` until
-    /// then, and for a row written by a clauth that predates the field (or a
-    /// delegate row): such a row carries neither field, so the scheduler can
-    /// join no spend-cap 429 to it and reads no launch demand off it, and no
-    /// credit-cap trigger moves it. `serde` omits the key when absent, so a
+    /// child exists, in the same update as `launch_families`, and by a delegate
+    /// once its child exists, in the update re-keying `pid` and `cwd` onto it
+    /// (its `launch_families` stays absent: a delegate never follows the
+    /// chain). `None` until then, and for a row written by a clauth that
+    /// predates the field: such a row carries neither field, so the scheduler
+    /// can join no spend-cap 429 to it and reads no launch demand off it, and
+    /// no credit-cap trigger moves it. `serde` omits the key when absent, so a
     /// row the older clauth wrote round-trips byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) claude_pid: Option<u32>,
-    /// The spawned child's process start time, written by `clauth start` in the
-    /// same update as `claude_pid`. The pair is what tells THAT child from a
-    /// later process holding a recycled pid: a launcher killed without teardown
-    /// frees its marker at once, and every probe reading markers alone would
-    /// collect the tree, its sessions dir and this row out from under a child
-    /// still running in it. `serde` omits the key when absent, so a row the
-    /// older clauth wrote round-trips byte-identical. Such a row (or one whose
-    /// read failed) reads dead in [`LiveSession::claude_child_may_run`], as
-    /// before the field existed, when its host token is absent or names this
-    /// host; a row another host wrote, or one this host cannot place because
-    /// its own token is unreadable, reads may-run whatever it recorded. macOS
-    /// resolves this to one second,
-    /// so a pid recycled within the same second reads as the same child — an
+    /// The spawned child's process start time, written by `clauth start` and by
+    /// a delegate in the same update as `claude_pid`. The pair is what tells
+    /// THAT child from a later process holding a recycled pid: a launcher
+    /// killed without teardown frees its marker at once, and every probe
+    /// reading markers alone would collect the tree, its sessions dir and this
+    /// row out from under a child still running in it. `serde` omits the key
+    /// when absent, so a row the older clauth wrote round-trips byte-identical.
+    /// Such a row (or one whose read failed) reads dead in
+    /// [`LiveSession::claude_child_may_run`], as before the field existed, when
+    /// its host token is absent or names this host; a row another host wrote,
+    /// or one this host cannot place because its own token is unreadable, reads
+    /// may-run whatever it recorded. macOS resolves this to one second, so a
+    /// pid recycled within the same second reads as the same child — an
     /// accepted window (reuse inside one second needs a full pid wrap).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) claude_proc_start: Option<String>,
-    /// This host's identity token, written by `clauth start` in the same
-    /// update as `claude_proc_start` (linux: the machine id plus the pid
-    /// namespace's inode, the boot id standing in where the machine id reads
-    /// absent; macOS: the host uuid; Windows: the machine guid). A row
+    /// This host's identity token, written by `clauth start` and by a delegate
+    /// in the same update as `claude_proc_start` (linux: the machine id plus
+    /// the pid namespace's inode, the boot id standing in where the machine id
+    /// reads absent; macOS: the host uuid; Windows: the machine guid). A row
     /// another host or pid namespace wrote names a child this host cannot
     /// probe, so it reads as may-run at every site and only the stale-runtime
     /// GC collects it, once its session record and the transcript that
@@ -128,9 +130,10 @@ pub(crate) struct LiveSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) host_token: Option<String>,
     /// The launch demand's resolved model families, written by `clauth start`
-    /// in the same update as `claude_pid`. `None` exactly when `claude_pid` is
-    /// (see there). `serde` omits the key when absent, so an older row
-    /// round-trips byte-identical.
+    /// in the same update as `claude_pid`. `None` on a delegate row, which
+    /// never follows the chain, and on a row an older clauth wrote (see
+    /// there). `serde` omits the key when absent, so an older row round-trips
+    /// byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) launch_families: Option<Vec<String>>,
     pub(crate) started_at: u64,
@@ -512,11 +515,12 @@ impl SessionFields<'_> {
         self.0.cwd = Some(cwd.into());
     }
 
-    /// Record the spawned `claude` child's pid, once `clauth start` has it, and
-    /// the start time that keeps a later process on the same pid from reading
-    /// as this child: both land in ONE row update, so a crash can never leave
-    /// the pid without the start time that makes it safe. The daemon's join of
-    /// the session's own spend-cap 429 keys off the pid: it reads the child's
+    /// Record the spawned `claude` child's pid, once the spawning path has it
+    /// (`clauth start`, or the delegate re-key onto its child), and the start
+    /// time that keeps a later process on the same pid from reading as this
+    /// child: both land in ONE row update, so a crash can never leave the pid
+    /// without the start time that makes it safe. The daemon's join of the
+    /// session's own spend-cap 429 keys off the pid: it reads the child's
     /// session record and matches its `sessionId` to a transcript conversation
     /// id.
     pub(crate) fn set_claude_pid(&mut self, pid: u32) {

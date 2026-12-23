@@ -2779,8 +2779,9 @@ fn seed_own_running_record(sb: &HomeSandbox, transcript: &str) {
     .unwrap();
 }
 
-/// A delegate's row names its Claude Code process by the row's own `pid` (its
-/// `claude_pid` stays unset), so its record is that session, not a plain one.
+/// A delegate's row names its Claude Code process by the row's own `pid`, with
+/// `claude_pid` equal to it, its start time and its host token recorded in the
+/// same update, so its record is that session, not a plain one.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_delegate_row_names_its_record_by_the_rows_own_pid() {
@@ -2791,6 +2792,9 @@ fn a_delegate_row_names_its_record_by_the_rows_own_pid() {
     let mut delegate = live_fixture_row("920-0", "D1", 30);
     delegate.is_delegate = true;
     delegate.pid = std::process::id();
+    delegate.claude_pid = Some(std::process::id());
+    delegate.claude_proc_start = crate::testutil::proc_start_of(std::process::id());
+    delegate.host_token = crate::runtime::host_token();
     let _held = register_live(&delegate, "D1");
     assert_eq!(plain_claude_count(), 0);
 }

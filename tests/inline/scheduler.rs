@@ -7436,6 +7436,46 @@ fn a_429_from_a_delegate_lands_on_the_delegates_member() {
     );
 }
 
+/// A delegate row records its child the way `clauth start` does (`claude_pid`
+/// equal to `pid`, its start time and this host's token) and leaves
+/// `launch_families` unset. With the `clauth mcp` marker gone while that child
+/// still runs, the row holds the child through its recorded pid alone: a 429
+/// from it lands on the delegate's own member, never the global active, and
+/// the decision leg never writes the delegate a switch intent.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_429_from_a_dead_mcps_running_delegate_lands_on_the_delegates_member() {
+    let home = crate::testutil::HomeSandbox::new();
+    let child = LiveChild::spawn();
+    let mut row = session_row("8462-0", "b");
+    row.follows_chain = false;
+    row.is_delegate = true;
+    row.pid = child.pid();
+    row.claude_pid = Some(child.pid());
+    row.claude_proc_start = crate::testutil::proc_start_of(child.pid());
+    row.host_token = crate::runtime::host_token();
+    // No marker: the `clauth mcp` is dead while its recorded child runs on.
+    crate::live_sessions::register(&row).expect("register the delegate row");
+    refuse_bare_session(
+        &home,
+        &child,
+        "conv-dead-mcp",
+        &session_config_models(&["a", "b"], &[], &[]),
+        &session_store(&[("a", 10.0), ("b", 10.0)]),
+        &all_fresh(&["a", "b"]),
+    );
+    assert_eq!(
+        (refusal_on("b").is_some(), refusal_on("a").is_some()),
+        (true, false),
+        "the running delegate's 429 lands on the account it runs on, never the global active"
+    );
+    assert_eq!(
+        decision_of("8462-0"),
+        (None, None),
+        "no switch intent is ever written for a delegate row"
+    );
+}
+
 /// The same for the child a `clauth start` row names as its `claude_pid`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
@@ -8454,6 +8494,125 @@ fn a_session_whose_claude_exited_places_its_refusal_through_its_row() {
     append_and_tail(&home, "conv-d", &[served_row(0, "msg_after")]);
     scan_sessions(&config, &store, &status);
     assert!(refusal_on("a").is_none(), "a later turn on a clears it");
+}
+
+/// The refusals `(on the delegate row's member b, on the global active a)`
+/// after a delegate's `claude` exited while its `clauth mcp` marker is still
+/// held and its session record still names the conversation: the caller gave
+/// the child `CLAUDE_CODE_OAUTH_TOKEN`, and no live process is left whose
+/// environment tells whether it ran on that login.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn refusals_after_an_exited_delegate() -> (bool, bool) {
+    let home = crate::testutil::HomeSandbox::new();
+    let child = LiveChild::spawn_with_env("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-TEST-own");
+    let mut row = session_row("8480-0", "b");
+    row.follows_chain = false;
+    row.is_delegate = true;
+    row.pid = child.pid();
+    row.claude_pid = Some(child.pid());
+    row.claude_proc_start = crate::testutil::proc_start_of(child.pid());
+    row.host_token = crate::runtime::host_token();
+    let _marker = register_live_row(&row);
+    let config = session_config_models(&["a", "b"], &[], &[]);
+    let store = session_store(&[("a", 10.0), ("b", 10.0)]);
+    let status = all_fresh(&["a", "b"]);
+    seed_bare_session_record(
+        &home,
+        "conv-exited-delegate",
+        &child,
+        Some(crate::usage::now_ms() - 60_000),
+    );
+    drop(child);
+    drain_bare_rows(
+        &home,
+        "conv-exited-delegate",
+        &[spend_cap_row(1_000)],
+        &config,
+        &store,
+        &status,
+    );
+    (refusal_on("b").is_some(), refusal_on("a").is_some())
+}
+
+/// A delegate row whose child exited places no refusal: with no live process
+/// left to read, its environment cannot tell whether the caller's
+/// `CLAUDE_CODE_OAUTH_TOKEN` sent it to another login, so neither its member
+/// nor the global active may take the 429.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn an_exited_delegates_unreadable_environment_places_on_no_account() {
+    assert_eq!(
+        refusals_after_an_exited_delegate(),
+        (false, false),
+        "an exited delegate's unreadable environment places on no account"
+    );
+}
+
+/// The refusals `(on the delegate row's member b, on the global active a)`
+/// while the delegate's marker is held and the pid its row records names a
+/// live process whose environment reads and sets no login of its own.
+/// `recorded_start` turns that process's start time into the one the row
+/// records. The session record names another start time, so no live process
+/// claims the conversation and only the row join can place its 429.
+#[cfg(target_os = "linux")]
+fn refusals_through_a_delegate_row(
+    recorded_start: impl FnOnce(Option<String>) -> Option<String>,
+) -> (bool, bool) {
+    let home = crate::testutil::HomeSandbox::new();
+    let config = session_config_models(&["a", "b"], &[], &[]);
+    let child = LiveChild::spawn();
+    let mut row = session_row("8481-0", "b");
+    row.follows_chain = false;
+    row.is_delegate = true;
+    row.pid = child.pid();
+    row.claude_pid = Some(child.pid());
+    row.claude_proc_start = recorded_start(crate::testutil::proc_start_of(child.pid()));
+    row.host_token = crate::runtime::host_token();
+    let _marker = register_live_row(&row);
+    let sessions = home.home().join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join(format!("{}.json", child.pid())),
+        serde_json::json!({
+            "sessionId": "conv-delegate-live",
+            "pid": child.pid(),
+            "procStart": "1",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    append_and_tail(&home, "conv-delegate-live", &[spend_cap_row(2_000)]);
+    scan_sessions(
+        &config,
+        &session_store(&[("a", 10.0), ("b", 10.0)]),
+        &all_fresh(&["a", "b"]),
+    );
+    (refusal_on("b").is_some(), refusal_on("a").is_some())
+}
+
+/// The control: a live delegate whose environment reads and sets no login of
+/// its own places its 429 on the delegate's member.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_live_delegates_readable_environment_places_through_its_row() {
+    assert_eq!(
+        refusals_through_a_delegate_row(|start| start),
+        (true, false),
+        "a live delegate whose environment reads and sets no login places on its member"
+    );
+}
+
+/// A delegate that is gone and whose pid another program reuses places no
+/// refusal: that program's environment says nothing about the login the
+/// delegate ran on.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_exited_delegates_reused_pid_places_on_no_account() {
+    assert_eq!(
+        refusals_through_a_delegate_row(|_| Some("1".to_string())),
+        (false, false),
+        "another program's environment places no refusal for the delegate before it"
+    );
 }
 
 /// Where a live process cannot be matched to its record — every platform but
@@ -9869,6 +10028,235 @@ fn an_unreadable_own_token_never_reads_a_local_pids_ancestry() {
         refusal_on("a").map(|r| r.at_ms),
         Some(under_the_service),
         "an unreadable own token reads no local pid's ancestry"
+    );
+}
+
+/// The refusals `(on the row's member b, on the global active a)` after a live
+/// bare `claude` on `a` is refused while this host cannot read its own token,
+/// with a live row on `b` filled in by `shape` from the claimant's pid and
+/// carrying the host token this host read before the fault.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn refusals_under_an_unreadable_own_token(
+    marker_held: bool,
+    shape: impl FnOnce(&mut crate::live_sessions::LiveSession, u32),
+) -> (bool, bool) {
+    let home = crate::testutil::HomeSandbox::new();
+    let child = LiveChild::spawn();
+    let token = crate::runtime::host_token();
+    assert!(
+        token.is_some(),
+        "fixture control: this host reads its own token before the fault"
+    );
+    let mut row = session_row("8470-0", "b");
+    row.follows_chain = false;
+    shape(&mut row, child.pid());
+    row.host_token = token;
+    let _marker = marker_held.then(|| register_live_row(&row));
+    if !marker_held {
+        crate::live_sessions::register(&row).expect("register the row");
+    }
+    let unreadable = crate::runtime::HostTokenUnreadableGuard::set();
+    refuse_bare_session(
+        &home,
+        &child,
+        "conv-unreadable-own-token",
+        &session_config_models(&["a", "b"], &[], &[]),
+        &session_store(&[("a", 10.0), ("b", 10.0)]),
+        &all_fresh(&["a", "b"]),
+    );
+    drop(unreadable);
+    (refusal_on("b").is_some(), refusal_on("a").is_some())
+}
+
+/// A 429 under a process a live delegate row records, while this host cannot
+/// read its own token, places on no account: the row may hold that process or
+/// one on another host sharing its pid number, so neither its member nor the
+/// global active may take the refusal. The marker held.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_429_under_an_unreadable_own_tokens_held_delegate_row_places_on_no_account() {
+    assert_eq!(
+        refusals_under_an_unreadable_own_token(true, |row, child| {
+            row.is_delegate = true;
+            row.pid = child;
+            row.claude_pid = Some(child);
+            row.claude_proc_start = crate::testutil::proc_start_of(child);
+        }),
+        (false, false),
+        "the held delegate row's recorded pid places on no account"
+    );
+}
+
+/// The same for a delegate row whose `clauth mcp` marker is gone: a live row
+/// through its recorded child alone, recording the same pid, still places on
+/// no account while this host cannot read its own token.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_429_under_an_unreadable_own_tokens_dead_mcps_delegate_row_places_on_no_account() {
+    assert_eq!(
+        refusals_under_an_unreadable_own_token(false, |row, child| {
+            row.is_delegate = true;
+            row.pid = child;
+            row.claude_pid = Some(child);
+            row.claude_proc_start = crate::testutil::proc_start_of(child);
+        }),
+        (false, false),
+        "the dead mcp's delegate row records the claimant's pid and places on no account"
+    );
+}
+
+/// A 429 under a descendant of a `clauth start` row's launcher, while this host
+/// cannot read its own token, places on no account: the held row records its
+/// launcher's pid, and that row may hold a process here or one elsewhere.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_429_under_an_unreadable_own_tokens_held_start_rows_ancestor_places_on_no_account() {
+    assert_eq!(
+        refusals_under_an_unreadable_own_token(true, |row, _child| {
+            let [dead] = crate::testutil::dead_pids();
+            row.pid = std::process::id();
+            row.claude_pid = Some(dead);
+        }),
+        (false, false),
+        "the held clauth start row's recorded launcher pid places on no account"
+    );
+}
+
+/// A 429 under the child a `clauth start` row records, with the launcher's
+/// marker gone, places on no account while this host cannot read its own token.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_429_under_an_unreadable_own_tokens_orphan_start_rows_child_places_on_no_account() {
+    assert_eq!(
+        refusals_under_an_unreadable_own_token(false, |row, child| {
+            row.claude_pid = Some(child);
+            row.claude_proc_start = crate::testutil::proc_start_of(child);
+        }),
+        (false, false),
+        "the orphan clauth start row's recorded child places on no account"
+    );
+}
+
+/// The refusals `(on the row's member b, on the global active a)` after a live
+/// bare `claude` on `a` is refused, with a row on `b` whose host token names
+/// another host and whose recorded child is that claimant at `own_start`: the
+/// live child's own start time when true, another process's when false, as a
+/// row from another host sharing the pid number by chance carries.
+/// `delegate` shapes it as a delegate row re-keyed onto the child, else a
+/// `clauth start` row.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn refusals_under_a_foreign_row(
+    marker_held: bool,
+    delegate: bool,
+    own_start: bool,
+) -> (bool, bool) {
+    let home = crate::testutil::HomeSandbox::new();
+    let child = LiveChild::spawn();
+    let mut row = session_row("8471-0", "b");
+    row.follows_chain = false;
+    row.is_delegate = delegate;
+    if delegate {
+        row.pid = child.pid();
+    }
+    row.claude_pid = Some(child.pid());
+    row.claude_proc_start = if own_start {
+        crate::testutil::proc_start_of(child.pid())
+    } else {
+        Some("1".to_string())
+    };
+    row.host_token = Some("another-host".to_string());
+    let _marker = marker_held.then(|| register_live_row(&row));
+    if !marker_held {
+        crate::live_sessions::register(&row).expect("register the row");
+    }
+    refuse_bare_session(
+        &home,
+        &child,
+        "conv-foreign-row-pid",
+        &session_config_models(&["a", "b"], &[], &[]),
+        &session_store(&[("a", 10.0), ("b", 10.0)]),
+        &all_fresh(&["a", "b"]),
+    );
+    (refusal_on("b").is_some(), refusal_on("a").is_some())
+}
+
+/// A foreign row whose recorded child shares the live claimant's pid number by
+/// chance — its recorded start time is another process's — leaves the
+/// refusal's placement on the global active account alone: the row cannot be
+/// shown to record this process. The marker held.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_held_foreign_rows_recorded_pid_leaves_the_global_placement_alone() {
+    assert_eq!(
+        refusals_under_a_foreign_row(true, false, false),
+        (false, true),
+        "a marker-held foreign row's chance pid collision keeps the global placement"
+    );
+}
+
+/// The same with the foreign row's marker gone.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn an_unheld_foreign_rows_recorded_pid_leaves_the_global_placement_alone() {
+    assert_eq!(
+        refusals_under_a_foreign_row(false, false, false),
+        (false, true),
+        "a marker-gone foreign row's chance pid collision keeps the global placement"
+    );
+}
+
+/// A foreign `clauth start` row whose recorded child is the live claimant
+/// itself — its pid and its recorded start time are that process's own —
+/// places the refusal on no account: the row may have run this process, so
+/// neither its member nor the global active may take it. The marker held.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_held_foreign_start_rows_matching_child_places_on_no_account() {
+    assert_eq!(
+        refusals_under_a_foreign_row(true, false, true),
+        (false, false),
+        "a foreign start row recording the claimant's pid and start time places on no account"
+    );
+}
+
+/// The same for a delegate row re-keyed onto its child, whose recorded child
+/// is the live claimant itself. The marker held.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_held_foreign_delegate_rows_matching_child_places_on_no_account() {
+    assert_eq!(
+        refusals_under_a_foreign_row(true, true, true),
+        (false, false),
+        "a foreign delegate row recording the claimant's pid and start time places on no account"
+    );
+}
+
+/// A foreign row whose recorded child is the live claimant's parent — its pid
+/// and recorded start time are that ancestor's own — places the refusal on no
+/// account too: the ancestor stage reads the same row. The marker held.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_held_foreign_rows_recorded_child_as_ancestor_places_on_no_account() {
+    let home = crate::testutil::HomeSandbox::new();
+    let child = LiveChild::spawn();
+    let mut row = session_row("8472-0", "b");
+    row.follows_chain = false;
+    row.claude_pid = Some(std::process::id());
+    row.claude_proc_start = crate::testutil::proc_start_of(std::process::id());
+    row.host_token = Some("another-host".to_string());
+    let _marker = register_live_row(&row);
+    refuse_bare_session(
+        &home,
+        &child,
+        "conv-foreign-row-ancestor",
+        &session_config_models(&["a", "b"], &[], &[]),
+        &session_store(&[("a", 10.0), ("b", 10.0)]),
+        &all_fresh(&["a", "b"]),
+    );
+    assert_eq!(
+        (refusal_on("b").is_some(), refusal_on("a").is_some()),
+        (false, false),
+        "a foreign row recording the claimant's parent places on no account"
     );
 }
 

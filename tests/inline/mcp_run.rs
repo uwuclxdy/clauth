@@ -849,6 +849,248 @@ fn a_delegates_relative_cwd_lands_on_its_row_absolute() {
     );
 }
 
+/// A delegate's live row records its child the way a `clauth start` row does:
+/// `claude_pid` equal to the row's `pid`, the child's start time and this
+/// host's token, while `launch_families` and `credit_leave_aware` stay absent
+/// (a delegate never follows the chain). The sweep and the tally read that
+/// recorded child as the session's liveness once the `clauth mcp` marker is
+/// gone.
+#[cfg(unix)]
+#[test]
+fn a_delegates_live_row_records_its_child_like_a_clauth_start_row() {
+    let cwd = tempfile::tempdir().expect("delegate cwd");
+    let row = delegate_live_row(cwd.path().to_str().expect("utf-8 tempdir"));
+    let pid = row["pid"].as_u64().expect("the row carries a pid");
+    assert_eq!(
+        row["claude_pid"].as_u64(),
+        Some(pid),
+        "the row records the delegate child's pid beside the re-keyed pid"
+    );
+    assert!(
+        row["claude_proc_start"]
+            .as_str()
+            .is_some_and(|start| !start.is_empty()),
+        "the row records the child's start time"
+    );
+    assert!(
+        row["host_token"]
+            .as_str()
+            .is_some_and(|token| !token.is_empty()),
+        "the row records this host's token"
+    );
+    let obj = row.as_object().expect("the row is an object");
+    assert!(
+        !obj.contains_key("launch_families"),
+        "a delegate never follows the chain, so it records no launch demand"
+    );
+    assert!(
+        !obj.contains_key("credit_leave_aware"),
+        "a delegate never follows the chain, so it records no credit-leave awareness"
+    );
+    assert_eq!(row["is_delegate"], true, "the delegate mark stays");
+}
+
+/// Stops a held delegate shim's process group and joins its delegate thread on
+/// drop, so a red assertion never leaves the delegate running under a cleared
+/// sandbox.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct StopDelegateShim {
+    pid: u32,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl StopDelegateShim {
+    fn stop(&mut self) {
+        // Once only: the group's pid may name another process after the join.
+        if let Some(thread) = self.thread.take() {
+            jobs::signal_group(self.pid, libc::SIGTERM);
+            drop(thread.join());
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Drop for StopDelegateShim {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// A running delegate records its child on the row the way `clauth start`
+/// does, and that recorded child alone keeps the session live once the
+/// `clauth mcp` marker is gone: the row's `claude_child_may_run`, the live
+/// listing, the tally and a sweep's tree, sessions-dir, spawn-settings and row
+/// spares all read it, and once the child exits the teardown leaves none of
+/// them behind.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_running_delegates_recorded_child_keeps_its_tree_after_the_markers_loss() {
+    use crate::testutil::FakeClaude;
+
+    let home = HomeSandbox::new();
+    std::fs::create_dir_all(home.home().join(".claude")).expect("~/.claude");
+    let mut fake = FakeClaude::new(&home);
+    let hold = home.home().join("delegate-hold.log");
+    fake.set_signal_hold(&hold);
+    drop(seed_credit_spend_target(&home, None, false, true));
+    let cwd = tempfile::tempdir().expect("delegate cwd");
+    let cwd_path = cwd.path().to_str().expect("utf-8 tempdir").to_string();
+
+    let delegate = std::thread::spawn(move || {
+        drop(run_delegate(DelegateOpts {
+            profile: "capped",
+            prompt: "hello",
+            model: Some("opus"),
+            cwd: Some(cwd_path.as_str()),
+            env: HashMap::new(),
+            extra_args: Vec::new(),
+            resume: None,
+            subagent_type: None,
+            allowed_tools: None,
+            permission_mode: None,
+            isolation: Isolation::Shared,
+            depth: 0,
+            handoff: None,
+        }));
+    });
+    let (shim_pid, _grandchild_pid) = wait_for_hold(&hold);
+    let mut shim = StopDelegateShim {
+        pid: shim_pid,
+        thread: Some(delegate),
+    };
+
+    let mut found = None;
+    for _ in 0..100 {
+        found = crate::live_sessions::list()
+            .into_iter()
+            .find(|row| row.is_delegate && row.claude_pid == Some(shim_pid));
+        if found.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let row = found.expect("the delegate's row records its child");
+    let sid = row.session_id.clone();
+    #[cfg(target_os = "linux")]
+    let expected_token = {
+        use std::os::unix::fs::MetadataExt as _;
+        let machine = std::fs::read_to_string("/etc/machine-id").expect("read the machine id");
+        let ns_ino = std::fs::metadata("/proc/self/ns/pid")
+            .expect("stat the pid namespace")
+            .ino();
+        format!("machine:{}:{ns_ino}", machine.trim())
+    };
+    #[cfg(target_os = "macos")]
+    let expected_token = crate::runtime::host_token().expect("the host uuid token reads");
+    let proc_start = crate::testutil::proc_start_of(shim_pid);
+
+    let profile = crate::profile::ProfileName::from(row.start_profile.as_str());
+    let tree = crate::runtime::session_runtime_trees(&profile, row.isolated, &row.session_id)
+        .expect("the session's runtime tree candidates")
+        .into_iter()
+        .find(|tree| tree.is_dir())
+        .expect("the delegate's runtime tree");
+    let sessions = tree.with_file_name(format!(
+        "sessions{}",
+        tree.file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("runtime"))
+            .expect("runtime tree name")
+    ));
+    let marker = sessions.join(&row.session_id);
+    let marker_present = marker.is_file();
+    let settings = crate::runtime::spawn_settings_file(&tree, &row.session_id);
+
+    // The mcp's marker gone while the delegate's child still runs: the row's
+    // recorded child alone keeps the session live.
+    std::fs::remove_file(&marker).expect("drop the mcp's marker");
+    let orphaned = crate::live_sessions::get(&sid).expect("the row stays on disk");
+    let marker_held = orphaned.marker_is_held();
+    let child_may_run = orphaned.claude_child_may_run();
+    let row_is_live = orphaned.session_is_live();
+    let owns_child_pid = orphaned.owned_pids().any(|pid| pid == shim_pid);
+
+    crate::runtime::gc_stale_runtimes();
+
+    let sweep_kept_tree = tree.is_dir();
+    let sweep_kept_sessions = sessions.is_dir();
+    let sweep_kept_settings = settings.is_file();
+    let listed_after_sweep = crate::live_sessions::live_rows().map(|rows| {
+        rows.into_iter()
+            .map(|row| (row.session_id, row.is_delegate))
+            .collect::<Vec<_>>()
+    });
+    let tally =
+        crate::live_sessions::LiveTally::collect(&crate::profile::load_config().expect("config"));
+
+    shim.stop();
+    let child_gone = !process_alive(shim_pid);
+    let tree_after_end = tree.exists();
+    let sessions_after_end = sessions.exists();
+    let settings_after_end = settings.exists();
+    let row_after_end = crate::live_sessions::get(&sid).is_some();
+
+    assert_eq!(row.pid, shim_pid, "the row is re-keyed onto the child");
+    assert_eq!(
+        row.claude_pid,
+        Some(shim_pid),
+        "claude_pid names the same child as pid"
+    );
+    assert_eq!(
+        row.claude_proc_start, proc_start,
+        "the row records the running child's start time"
+    );
+    assert_eq!(
+        row.host_token.as_deref(),
+        Some(expected_token.as_str()),
+        "the row records this host's token"
+    );
+    assert!(
+        row.launch_families.is_none(),
+        "a delegate never follows the chain, so it records no launch demand"
+    );
+    assert!(
+        !row.credit_leave_aware,
+        "a delegate never follows the chain, so it records no credit-leave awareness"
+    );
+    assert!(marker_present, "the marker sits in the paired sessions dir");
+    assert!(!marker_held, "control: the marker now reads unheld");
+    assert!(child_may_run, "the recorded child still runs");
+    assert!(row_is_live, "the row is still live");
+    assert!(owns_child_pid, "the row owns its child's pid");
+    assert!(
+        sweep_kept_tree,
+        "a sweep spares the running delegate's tree"
+    );
+    assert!(sweep_kept_sessions, "and its sessions dir");
+    assert!(
+        sweep_kept_settings,
+        "and the spawn-settings file its child launched with"
+    );
+    assert_eq!(
+        listed_after_sweep,
+        Some(vec![(sid, true)]),
+        "the dead-mcp delegate stays listed once, as a delegate"
+    );
+    assert_eq!(
+        (tally.total(), tally.delegates()),
+        (Some(1), Some(1)),
+        "the running delegate is counted once, as a delegate"
+    );
+    assert!(child_gone, "the recorded child is gone");
+    assert!(
+        !tree_after_end,
+        "a delegate that ended leaves no runtime tree"
+    );
+    assert!(!sessions_after_end, "nor its sessions dir");
+    assert!(
+        !settings_after_end,
+        "nor the spawn-settings file it launched with"
+    );
+    assert!(!row_after_end, "nor its live-session row");
+}
+
 /// Run one admitted delegate under the fake `claude` and return the settings
 /// files its `claude` was handed, parsed.
 #[cfg(unix)]

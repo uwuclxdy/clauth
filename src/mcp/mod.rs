@@ -5084,10 +5084,15 @@ fn run_delegate(opts: DelegateOpts<'_>) -> std::result::Result<serde_json::Value
     // server's too, so move it onto the directory the child runs in when there
     // is one, made absolute since a reader of the row cannot resolve a relative
     // spelling against this server's cwd; a delegate with no cwd inherits the
-    // server's, which the row already holds. Best-effort like the register
-    // itself — a failed update leaves a wrong key, never a dead run.
+    // server's, which the row already holds. The same update records the child
+    // through the setter `clauth start` uses, so a SIGKILLed mcp frees only its
+    // marker while the row's recorded child keeps the tree, sessions dir and
+    // row live; `launch_families` and `credit_leave_aware` stay unset because a
+    // delegate never follows the chain. Best-effort like the register itself —
+    // a failed update leaves a wrong key, never a dead run.
     if let Err(e) = crate::live_sessions::update_as_session(runtime.session_id(), |fields| {
         fields.set_pid(child.id());
+        fields.set_claude_pid(child.id());
         if let Some(dir) = delegate_cwd
             .as_deref()
             .and_then(|dir| std::path::absolute(dir).ok())
