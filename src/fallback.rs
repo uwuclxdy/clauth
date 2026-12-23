@@ -1337,6 +1337,10 @@ pub(crate) struct ChainMember {
 /// profile name + ordered chain with each member's resolved threshold. Built
 /// under the `AppConfig` mutex by [`snapshot_chain`], then evaluated lock-free.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is one independent setting the walk reads alone, not state"
+)]
 pub(crate) struct ChainSnapshot {
     pub(crate) active: ProfileName,
     pub(crate) chain: Vec<ChainMember>,
@@ -1420,10 +1424,11 @@ pub(crate) struct ChainSnapshot {
     /// freshness `decision_fresh` gates the ACTIVE on. Not config state:
     /// [`snapshot_chain`] leaves it empty and the scheduler's scan fills it from
     /// the `StatusStore` (like `kick_rejected`). Drives the headroom walk's
-    /// fresh-PREFERENCE first pass — a PREFERENCE, never a gate: when no fresh
-    /// member has headroom the walk still accepts a stale-but-unexhausted one,
-    /// so an exhausted active never loses its escape (2026-06-28 target
-    /// asymmetry: the walk gates only the ACTIVE, never the target).
+    /// fresh-PREFERENCE first pass — a PREFERENCE for a spent or forced-leave
+    /// active: when no fresh member has headroom the walk still accepts a
+    /// stale-but-unexhausted one, so an exhausted active never loses its escape
+    /// (2026-06-28 target asymmetry). A GATE for a [`Self::reading_dead`] active
+    /// under its lines, which moves to a fresh member alone.
     pub(crate) fresh: Vec<ProfileName>,
     /// Members the per-session walk's strict swap-eligibility skip dropped ONLY
     /// because their `[models]` differ from the launch — re-admissible on a
@@ -1443,7 +1448,8 @@ pub(crate) struct ChainSnapshot {
     /// and home passes for a demand that may need credits, read in chain order
     /// by the serving-sink and spend-armed passes, and taken after the
     /// serving-sink pass, ahead of a spend-armed active or member, a dead sink
-    /// and the switch-off.
+    /// and the switch-off. A [`Self::reading_dead`] active under its lines takes
+    /// a fresh one with headroom right after the clear ones.
     /// A skip only: it never reads on the leave side and never sets the credit
     /// demand that widens the cap check.
     /// Not config state: each caller fills it off the disk once the config
@@ -3245,9 +3251,11 @@ fn next_auto_switch_target_core(
     // passes read chain order and ignore the record. After a serving sink the
     // record gives way: a refusing member still serves what its plan covers for
     // free, which ranks above spending and beats parking on a dead sink,
-    // staying on a spent active or signing every session out.
+    // staying on a spent active or signing every session out. A reading-dead
+    // active under its lines takes a fresh one ahead of any sink.
     let credit_skipped = |m: &ChainMember| snapshot.credit_skip.iter().any(|s| s == &m.name);
     let clear = |m: &ChainMember| headroom(m) && !credit_skipped(m);
+    let is_fresh = |m: &ChainMember| snapshot.fresh.iter().any(|n| n == &m.name);
 
     if !active_broken
         && !active_kick_rejected
@@ -3258,15 +3266,16 @@ fn next_auto_switch_target_core(
     {
         // Scoped active trigger: a per-model weekly line crossed on an
         // otherwise-healthy active (its `check_scoped` gate on) hops ONLY
-        // when a clear member exists. When every sibling is equally blocked
-        // the hop buys nothing and the chain would ping-pong — stay put.
+        // when a clear member exists, preferring a fresh clear one; with none,
+        // the first clear member in walk order. When every sibling is equally
+        // blocked the hop buys nothing and the chain would ping-pong — stay put.
         // A pinned sink stays parked: `last_resort` means "serve here for
         // free until dead", and a scoped hop off it re-enters the rotation
         // it was deliberately parked out of — oscillating on the sibling's
         // 5h period. Same precedence the serving-sink pass gives it below.
         if !active.last_resort
             && scoped_blocked_from_usage(active, usage)
-            && let Some(name) = walk(&clear)
+            && let Some(name) = walk(&|m| clear(m) && is_fresh(m)).or_else(|| walk(&clear))
         {
             return Some(SwitchAction::To(name));
         }
@@ -3278,18 +3287,22 @@ fn next_auto_switch_target_core(
         // preferred that is not the active means work drifted off it on
         // preferred's own exhaustion and can now come home. The one-shot nature
         // is structural, not timed: the moment it fires, the active IS preferred
-        // and the `pref != active.name` guard bars any re-fire.
+        // and the `!active_preferred` guard bars any re-fire. An active that is
+        // home itself is not left for another home account — two accounts that
+        // claim the same preferred weekday are both home, and neither moves to
+        // the other.
         //
         // Freshness is a HARD gate on BOTH sides here, unlike the exhaustion
-        // walk below where target freshness is only a PREFERENCE (2026-06-28
-        // asymmetry). That exemption exists to never strand an EXHAUSTED active
-        // without an escape; a HEALTHY active has no forced escape to preserve,
-        // so it does not transfer. A stale/Cached preferred (hydrated idle at
-        // the last read but really near-blocked) must not pull live work — and
-        // every following session — onto a near-dead account; and a
-        // stuck-RateLimited active, frozen at an idle-looking read and therefore
-        // never in `snapshot.fresh`, must not be moved on numbers the scheduler
-        // declared untrustworthy (mirrors the ACTIVE-side `decision_fresh` gate).
+        // walk below where target freshness is only a PREFERENCE for a spent or
+        // forced-leave active (2026-06-28 asymmetry). That exemption exists to
+        // never strand an EXHAUSTED active without an escape; a HEALTHY active
+        // has no forced escape to preserve, so it does not transfer. A
+        // stale/Cached preferred (hydrated idle at the last read but really
+        // near-blocked) must not pull live work — and every following session —
+        // onto a near-dead account; and a stuck-RateLimited active, frozen at
+        // an idle-looking read and therefore never in `snapshot.fresh`, must
+        // not be moved on numbers the scheduler declared untrustworthy
+        // (mirrors the ACTIVE-side `decision_fresh` gate).
         //
         // No `!active.last_resort` guard here, unlike the scoped trigger above:
         // a `last_resort` sink is a refuge ("serve here for free until dead"),
@@ -3299,7 +3312,8 @@ fn next_auto_switch_target_core(
         // name more than one account, and on a claimed day they all carry the
         // marker; taking `find`'s first and then failing the gates below would
         // bail the whole return pass while a later lister sits clear.
-        if snapshot.fresh.iter().any(|n| n == &active.name)
+        if !active_preferred
+            && snapshot.fresh.iter().any(|n| n == &active.name)
             && let Some(pref) = snapshot
                 .chain
                 .iter()
@@ -3374,11 +3388,38 @@ fn next_auto_switch_target_core(
         return None;
     }
 
-    // Freshness stays a preference, not a gate
-    // (2026-06-28 target asymmetry): prefer a member whose usage read we
-    // TRUST (`snapshot.fresh`, the same StatusStore liveness `decision_fresh`
-    // gates the ACTIVE on), but the any-freshness pass always runs.
-    let is_fresh = |m: &ChainMember| snapshot.fresh.iter().any(|n| n == &m.name);
+    // A reading-dead active is left only for a fresh member with headroom:
+    // never for a stale or unreadable one (whose next walk would leave it
+    // again, so the pair bounces) or an account that costs money. A
+    // `last_resort` sink goes last among them, because work parks there. One on
+    // record as refusing a paid request counts, after a clear one, because it
+    // still serves what its plan covers; under a credit demand `headroom` reads
+    // it as spent, or the session would hop there, be refused and walk back.
+    // An active at its per-model weekly line takes the first clear member when
+    // none is fresh, as the scoped trigger above does: it is not clear itself,
+    // so no walk returns to it. A forced leave (broken, kick-rejected,
+    // canceled, or a credit `must_leave`) and an active whose last figures
+    // still read exhausted take the whole ladder.
+    if active_reading_dead
+        && !active_broken
+        && !active_kick_rejected
+        && !active_canceled
+        && !active_exhausted
+        && !must_leave
+    {
+        let readable = |m: &ChainMember| headroom(m) && is_fresh(m);
+        let scoped_leave = !active.last_resort && scoped_blocked_from_usage(active, usage);
+        return walk(&|m| readable(m) && clear(m) && !m.last_resort)
+            .or_else(|| walk(&|m| readable(m) && !m.last_resort))
+            .or_else(|| walk(&readable))
+            .or_else(|| scoped_leave.then(|| walk(&clear)).flatten())
+            .map(SwitchAction::To);
+    }
+    // Freshness is a preference for a spent or forced-leave active, not a gate
+    // (2026-06-28 target asymmetry): prefer a member whose usage read we TRUST
+    // (`snapshot.fresh`, the same StatusStore liveness `decision_fresh` gates
+    // the ACTIVE on); with none, the first clear member in walk order is still
+    // taken, unreadable or not, so an exhausted active never loses its escape.
     if let Some(name) = walk(&|m| clear(m) && is_fresh(m)) {
         return Some(SwitchAction::To(name));
     }

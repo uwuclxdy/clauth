@@ -27308,12 +27308,14 @@ fn scan_auto_switch_records_the_cause_when_the_active_day_claim_reclaims_home() 
     );
 }
 
-/// Q1 (collision control): when the active's day claim and a sibling's day claim
-/// would BOTH be live without the rejection, the counterfactual run keeps the
-/// same first clear+fresh claimant ordering a real snapshot produces — the action
-/// is unchanged, so no cause is recorded.
+/// Q1 (collision): when the active's day claim and a sibling's day claim would
+/// both be live without the rejection, the counterfactual keeps the active home
+/// itself and the walk stays on it (an account home itself is not left for
+/// another home account), while the real snapshot's key rejection drops the
+/// active's claim so the sibling is the only home and the walk moves there —
+/// the action differs, so the cause is recorded.
 #[test]
-fn scan_auto_switch_does_not_label_a_two_claimant_day_collision_beside_key_rejection() {
+fn scan_auto_switch_labels_a_two_claimant_day_collision_beside_key_rejection() {
     use chrono::Weekday::*;
     let _home = crate::testutil::HomeSandbox::new();
     let (store, status, tp_status, tp_streaks) =
@@ -27347,9 +27349,9 @@ fn scan_auto_switch_does_not_label_a_two_claimant_day_collision_beside_key_rejec
         records,
         vec![super::PendingSwitchTarget {
             target: "b".to_string(),
-            key_rejected_cause: None,
+            key_rejected_cause: Some(("a".to_string(), entry_a.credential_fingerprint())),
         }],
-        "two live day claimants without the rejection keep the first clear+fresh claimant as the target, so the action is unchanged and no cause is recorded"
+        "without the rejection the active is home itself and stays, so the key rejection is what moves the walk to the sibling home"
     );
 }
 

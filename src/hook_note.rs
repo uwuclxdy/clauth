@@ -1551,7 +1551,8 @@ fn chain_would_act(
         crate::usage::switch_grade_kick_blocked_from_cache(&names, crate::usage::now_epoch_secs());
     // A member on record as refusing a credit-billed request is one the leg
     // passes over in its headroom and home passes and takes after its
-    // serving-sink pass, for the global account's unknown demand.
+    // serving-sink pass (before any sink for a reading-dead active), for the
+    // global account's unknown demand.
     snapshot.credit_skip = crate::fallback::credit_refused_members(&snapshot);
     let mut usage = std::collections::HashMap::new();
     let mut third_party_names = std::collections::HashSet::new();

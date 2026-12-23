@@ -11156,8 +11156,8 @@ pub(crate) fn fill_chain_snapshot_stores(
     );
     // Freshness lives in the status stores, not in config. Unions BOTH stores
     // (OAuth + third-party) via `decision_fresh_any`, so a fresh third-party
-    // member isn't invisible to this walk. A PREFERENCE for the headroom walk,
-    // never a gate — see `ChainSnapshot::fresh`.
+    // member isn't invisible to this walk. A PREFERENCE for the headroom walk, a
+    // gate only for a reading-dead active — see `ChainSnapshot::fresh`.
     snapshot.fresh = snapshot
         .chain
         .iter()
@@ -11369,7 +11369,8 @@ fn scan_auto_switch_leased(
     // and home passes and taken after its serving-sink pass, ahead of a
     // spend-armed active or member and a dead sink: its reading may read clear
     // while Claude Code refuses. A skip only, never the credit demand that
-    // would widen the cap check to every member.
+    // would widen the cap check to every member. A reading-dead active takes a
+    // fresh one ahead of any sink.
     snapshot.credit_skip = crate::fallback::credit_refused_members(&snapshot);
     without_snapshot.credit_skip = snapshot.credit_skip.clone();
     // A third-party member whose api KEY the provider rejected is dead like an

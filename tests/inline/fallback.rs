@@ -3424,6 +3424,9 @@ fn auto_switch_reading_dead_active_walks_away_despite_no_windows() {
     );
     let mut snap = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
     snap.reading_dead = vec![ProfileName::from("a")];
+    // Issue #83's sibling was polled fine (clear and Fresh); fresh is the
+    // walk's measure of a readable target.
+    snap.fresh = vec![ProfileName::from("b")];
     let store = store_with_infos(vec![
         // The dead channel's frozen read: the plan-only cold fill, no windows.
         ("a", usage_info(None)),
@@ -3466,7 +3469,7 @@ fn a_reading_dead_active_is_never_switched_off() {
 // `broken`/`kick_rejected`: a windowless member is the walk's only-safe
 // headroom guess (it may never have been polled), and the dead channel says
 // nothing about the account behind it. An exhausted active may still move
-// ONTO one.
+// ONTO one, as a target of last preference behind every readable clear member.
 #[test]
 fn a_reading_dead_member_remains_a_walk_target() {
     let (config, _readings) = config_with_chain(
@@ -3486,6 +3489,741 @@ fn a_reading_dead_member_remains_a_walk_target() {
         next_auto_switch_target(&snap, &store),
         Some(SwitchAction::To("b".into())),
     );
+}
+
+/// Walk from `active` over a frozen snapshot and usage map, with `fresh` and
+/// `reading_dead` as the scenario sets them.
+fn walk_as(
+    snapshot: &ChainSnapshot,
+    usage: &HashMap<String, UsageInfo>,
+    fresh: &[ProfileName],
+    reading_dead: &[&str],
+    active: &str,
+) -> Option<SwitchAction> {
+    let mut snap = snapshot.clone();
+    snap.active = ProfileName::from(active);
+    snap.fresh = fresh.to_vec();
+    snap.reading_dead = reading_dead
+        .iter()
+        .map(|name| ProfileName::from(*name))
+        .collect();
+    let store = Arc::new(RankedMutex::new(usage.clone()));
+    next_auto_switch_target(&snap, &store)
+}
+
+/// Issue #192's first incident: two unreadable members and a third that
+/// crosses its 5h line. The spent member may leave for one of the unreadable
+/// ones, and the next walk must stay there instead of bouncing back and forth.
+#[test]
+fn issue_192_two_unreadable_members_do_not_bounce() {
+    let (config, mut readings) = config_with_chain(
+        vec![
+            profile_with_usage("a", Some(95.0), Some(usage_info(None))),
+            profile_with_usage("b", Some(95.0), Some(usage_info(None))),
+            profile_with_util("c", Some(95.0), Some(94.0)),
+        ],
+        "c",
+    );
+    let snap = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
+    let dead = ["a", "b"];
+    assert_eq!(
+        walk_as(&snap, &readings.usage, &readings.fresh, &dead, "c"),
+        None,
+        "at 94 % the active is under its line and stays put"
+    );
+    readings.usage.insert(
+        "c".to_string(),
+        usage_info(Some(window(96.0, Some(live_reset())))),
+    );
+    let target = match walk_as(&snap, &readings.usage, &readings.fresh, &dead, "c") {
+        Some(SwitchAction::To(name)) => name,
+        other => panic!("expected a switch to an unreadable member, got {other:?}"),
+    };
+    assert!(
+        dead.contains(&target.as_str()),
+        "the switch target {target} must be one of the unreadable members"
+    );
+    assert_eq!(
+        walk_as(&snap, &readings.usage, &readings.fresh, &dead, &target),
+        None,
+        "the walk from {target} must stay put instead of bouncing to the other unreadable member"
+    );
+}
+
+/// Issue #192's second incident, on its real data: A sits at its `7d fable`
+/// line; B's polls are refused with no 5h window and room (`7d` 2 %); C's
+/// polls are refused with a lapsed 5h window and `7d fable` 92 %. C is not
+/// `reading_dead` (it still holds a window) and neither B nor C is fresh, so
+/// the walk takes the first clear member in chain order — B — and stays there.
+#[test]
+fn issue_192_second_incident_keeps_the_idle_unreadable_member() {
+    let (config, readings) = config_with_chain(
+        vec![
+            mark_fresh(profile_with_usage(
+                "a",
+                Some(95.0),
+                Some(usage_with_scoped(
+                    40.0,
+                    60.0,
+                    vec![scoped_window("7d fable", 99.0, Some(week_reset()))],
+                )),
+            )),
+            profile_with_usage(
+                "b",
+                Some(95.0),
+                Some(usage_both(None, Some(window(2.0, Some(week_reset()))))),
+            ),
+            profile_with_usage(
+                "c",
+                Some(95.0),
+                Some(UsageInfo {
+                    five_hour: Some(window(40.0, Some(expired_reset()))),
+                    seven_day: Some(window(2.0, Some(week_reset()))),
+                    weekly_scoped: vec![scoped_window("7d fable", 92.0, Some(week_reset()))],
+                    ..UsageInfo::default()
+                }),
+            ),
+        ],
+        "a",
+    );
+    let snap = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
+    let dead = ["b"];
+    assert_eq!(
+        walk_as(&snap, &readings.usage, &readings.fresh, &dead, "a"),
+        Some(SwitchAction::To("b".into())),
+        "A leaves its scoped line for the idle unreadable B, not the stale C"
+    );
+    assert_eq!(
+        walk_as(&snap, &readings.usage, &readings.fresh, &dead, "b"),
+        None,
+        "B is idle and unreadable: the walk must keep it rather than move to C"
+    );
+}
+
+/// Once A reads fresh and clear again, the unreadable active leaves for A —
+/// even with the stale C earlier in chain order — and A then stays put.
+#[test]
+fn issue_192_a_recovered_readable_member_is_preferred_over_a_stale_one() {
+    let (config, readings) = config_with_chain(
+        vec![
+            mark_fresh(profile_with_usage(
+                "a",
+                Some(95.0),
+                Some(usage_with_scoped(
+                    10.0,
+                    20.0,
+                    vec![scoped_window("7d fable", 10.0, Some(week_reset()))],
+                )),
+            )),
+            profile_with_usage(
+                "b",
+                Some(95.0),
+                Some(usage_both(None, Some(window(2.0, Some(week_reset()))))),
+            ),
+            profile_with_usage(
+                "c",
+                Some(95.0),
+                Some(UsageInfo {
+                    five_hour: Some(window(40.0, Some(expired_reset()))),
+                    seven_day: Some(window(2.0, Some(week_reset()))),
+                    weekly_scoped: vec![scoped_window("7d fable", 92.0, Some(week_reset()))],
+                    ..UsageInfo::default()
+                }),
+            ),
+        ],
+        "b",
+    );
+    let snap = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
+    let dead = ["b"];
+    assert_eq!(
+        walk_as(&snap, &readings.usage, &readings.fresh, &dead, "b"),
+        Some(SwitchAction::To("a".into())),
+        "the fresh clear A must outrank the stale C earlier in chain order"
+    );
+    assert_eq!(
+        walk_as(&snap, &readings.usage, &readings.fresh, &dead, "a"),
+        None,
+        "A is readable and clear: the walk stays on it"
+    );
+}
+
+/// The per-session walk and the global one move alike on the same facts: a
+/// spent active reaches the idle unreadable member from both, and an unreadable
+/// active stays put from both rather than moving to the stale sibling.
+#[test]
+fn issue_192_the_session_walk_and_the_global_walk_agree() {
+    let (config, readings) = config_with_chain(
+        vec![
+            profile_with_util("a", Some(95.0), Some(100.0)),
+            profile_with_usage(
+                "b",
+                Some(95.0),
+                Some(usage_both(None, Some(window(2.0, Some(week_reset()))))),
+            ),
+            profile_with_usage(
+                "c",
+                Some(95.0),
+                Some(UsageInfo {
+                    five_hour: Some(window(40.0, Some(expired_reset()))),
+                    seven_day: Some(window(2.0, Some(week_reset()))),
+                    weekly_scoped: vec![scoped_window("7d fable", 92.0, Some(week_reset()))],
+                    ..UsageInfo::default()
+                }),
+            ),
+        ],
+        "a",
+    );
+    let global = snapshot_chain(&config, &HashSet::new()).expect("global snapshot");
+    let launch = LaunchTransport::of(&profile_with_util("a", None, None).profile);
+    let session =
+        snapshot_session_chain(&config, &ProfileName::from("b"), &launch, &HashSet::new())
+            .expect("session snapshot");
+    let dead = ["b"];
+    for active in ["a", "b", "c"] {
+        assert_eq!(
+            walk_as(&session, &readings.usage, &readings.fresh, &dead, active),
+            walk_as(&global, &readings.usage, &readings.fresh, &dead, active),
+            "the session and global walks disagree starting from {active}"
+        );
+    }
+    assert_eq!(
+        walk_as(&session, &readings.usage, &readings.fresh, &dead, "a"),
+        Some(SwitchAction::To("b".into())),
+    );
+    assert_eq!(
+        walk_as(&session, &readings.usage, &readings.fresh, &dead, "b"),
+        None,
+    );
+}
+
+/// A fresh account with free quota that is on record as refusing a paid
+/// request is still a leave target for an unreadable active, in the global walk
+/// and in a session that needs no credits. A session with a credit demand
+/// stays: the account would refuse it, and the refusal would send it back.
+#[test]
+fn issue_192_an_unreadable_active_leaves_for_a_fresh_credit_refused_account() {
+    let (config, readings) = config_with_chain(
+        vec![
+            profile_with_usage(
+                "a",
+                Some(95.0),
+                Some(usage_both(None, Some(window(2.0, Some(week_reset()))))),
+            ),
+            mark_fresh(profile_with_util("b", Some(95.0), Some(10.0))),
+        ],
+        "a",
+    );
+    let mut global = snapshot_chain(&config, &HashSet::new()).expect("global snapshot");
+    global.credit_skip = vec![ProfileName::from("b")];
+    assert_eq!(
+        walk_as(&global, &readings.usage, &readings.fresh, &["a"], "a"),
+        Some(SwitchAction::To("b".into())),
+        "the global walk leaves the unreadable active for the fresh refusing account"
+    );
+
+    let launch = LaunchTransport::of(&profile_with_util("a", None, None).profile);
+    let mut session =
+        snapshot_session_chain(&config, &ProfileName::from("a"), &launch, &HashSet::new())
+            .expect("session snapshot");
+    session.fresh = readings.fresh.clone();
+    session.reading_dead = vec![ProfileName::from("a")];
+    session.credit_refused = vec![ProfileName::from("b")];
+    let nothing = HashSet::new();
+    assert_eq!(
+        next_auto_switch_target_with_usage(
+            &session,
+            &readings.usage,
+            &nothing,
+            ActiveBurnRate::FromDisk,
+            false,
+            true,
+        ),
+        None,
+        "a session with a credit demand never hops onto an account that refuses it"
+    );
+    session.credit_refused.clear();
+    assert_eq!(
+        next_auto_switch_target_with_usage(
+            &session,
+            &readings.usage,
+            &nothing,
+            ActiveBurnRate::FromDisk,
+            false,
+            false,
+        ),
+        Some(SwitchAction::To("b".into())),
+        "without a credit demand the session walk moves there as a plain fresh clear member"
+    );
+}
+
+/// A fresh, clear member always outranks an unreadable one that sits earlier
+/// in walk order, both on the hop off a spent account and on the hop off an
+/// account at its per-model weekly line.
+#[test]
+fn a_fresh_clear_member_outranks_a_reading_dead_one() {
+    let (config, readings) = config_with_chain(
+        vec![
+            profile_with_util("a", Some(95.0), Some(100.0)),
+            profile_with_usage(
+                "b",
+                Some(95.0),
+                Some(usage_both(None, Some(window(2.0, Some(week_reset()))))),
+            ),
+            mark_fresh(profile_with_util("c", Some(95.0), Some(10.0))),
+        ],
+        "a",
+    );
+    let snap = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
+    assert_eq!(
+        walk_as(&snap, &readings.usage, &readings.fresh, &["b"], "a"),
+        Some(SwitchAction::To("c".into())),
+        "the spent active prefers the fresh clear C over the unreadable B"
+    );
+
+    let (config, readings) = config_with_chain(
+        vec![
+            mark_fresh(profile_with_usage(
+                "a",
+                Some(95.0),
+                Some(usage_with_scoped(
+                    40.0,
+                    60.0,
+                    vec![scoped_window("7d fable", 99.0, Some(week_reset()))],
+                )),
+            )),
+            profile_with_usage(
+                "b",
+                Some(95.0),
+                Some(usage_both(None, Some(window(2.0, Some(week_reset()))))),
+            ),
+            mark_fresh(profile_with_util("c", Some(95.0), Some(10.0))),
+        ],
+        "a",
+    );
+    let snap = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
+    assert_eq!(
+        walk_as(&snap, &readings.usage, &readings.fresh, &["b"], "a"),
+        Some(SwitchAction::To("c".into())),
+        "the scoped-blocked active prefers the fresh clear C over the unreadable B"
+    );
+}
+
+/// An unreadable active is never left for a sink past its weekly line, a spent
+/// sink, an account that costs money, or another unreadable one: only a fresh
+/// member with headroom moves it.
+#[test]
+fn a_reading_dead_active_is_not_left_for_a_sink_or_a_costed_account() {
+    let dead_targets: [(&str, Fixture); 3] = [
+        (
+            "spend-armed",
+            mark_fresh(spend_member("c", 20.0, 0.0, Some(50.0))),
+        ),
+        (
+            "spent sink",
+            mark_fresh(mark_last_resort(profile_with_util(
+                "c",
+                Some(95.0),
+                Some(100.0),
+            ))),
+        ),
+        (
+            "serving sink",
+            mark_fresh(mark_last_resort(profile_with_usage(
+                "c",
+                Some(95.0),
+                Some(usage_both(
+                    Some(window(10.0, Some(live_reset()))),
+                    Some(window(99.0, Some(week_reset()))),
+                )),
+            ))),
+        ),
+    ];
+    for (label, target) in dead_targets {
+        let (mut config, readings) = config_with_chain(
+            vec![
+                profile_with_usage("b", Some(95.0), Some(usage_info(None))),
+                target,
+            ],
+            "b",
+        );
+        config.state.spend_budget_switching = true;
+        let snap = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
+        assert_eq!(
+            walk_as(&snap, &readings.usage, &readings.fresh, &["b"], "b"),
+            None,
+            "the unreadable active must stay put rather than move to the {label}"
+        );
+    }
+}
+
+/// A fresh sink with headroom is taken from an unreadable active only when no
+/// other fresh member has headroom, wherever the sink sits in the chain.
+#[test]
+fn a_reading_dead_active_takes_a_sink_with_headroom_last() {
+    for (third_util, expected) in [(10.0, "c"), (100.0, "sink")] {
+        let (config, readings) = config_with_chain(
+            vec![
+                profile_with_usage("b", Some(95.0), Some(usage_info(None))),
+                mark_fresh(mark_last_resort(profile_with_util(
+                    "sink",
+                    Some(95.0),
+                    Some(10.0),
+                ))),
+                mark_fresh(profile_with_util("c", Some(95.0), Some(third_util))),
+            ],
+            "b",
+        );
+        let snap = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
+        assert_eq!(
+            walk_as(&snap, &readings.usage, &readings.fresh, &["b"], "b"),
+            Some(SwitchAction::To(expected.into())),
+            "c at 5h {third_util} %"
+        );
+    }
+}
+
+/// An unreadable active at its per-model weekly line still leaves for a stale
+/// clear member when no fresh one has headroom: it refuses that model's
+/// requests, and no walk returns to it.
+#[test]
+fn a_reading_dead_active_at_its_scoped_line_leaves_for_a_stale_member() {
+    let (config, readings) = config_with_chain(
+        vec![
+            state_fixture("b", WalkAccountState::UnreadableScoped),
+            state_fixture("c", WalkAccountState::StaleClear),
+        ],
+        "b",
+    );
+    let snap = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
+    assert_eq!(
+        walk_as(&snap, &readings.usage, &readings.fresh, &["b"], "b"),
+        Some(SwitchAction::To("c".into())),
+    );
+}
+
+/// A forced leave still walks a reading-dead active through the full ladder,
+/// exactly as it did before the last-preference rule.
+#[test]
+fn a_forced_leave_still_walks_a_reading_dead_active() {
+    // Broken active: a spend-armed sibling is reachable only through the full
+    // ladder, and the broken flag keeps it reachable.
+    let (mut config, readings) = config_with_chain(
+        vec![
+            profile_with_usage("b", Some(95.0), Some(usage_info(None))),
+            mark_fresh(spend_member("c", 20.0, 0.0, Some(50.0))),
+        ],
+        "b",
+    );
+    config.state.spend_budget_switching = true;
+    config.set_auth_broken(&ProfileName::from("b"), true);
+    let snap = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
+    assert_eq!(
+        walk_as(&snap, &readings.usage, &readings.fresh, &["b"], "b"),
+        Some(SwitchAction::To("c".into())),
+        "a broken active still leaves for the spend-armed sibling"
+    );
+
+    // Kick-rejected active: the same full ladder.
+    let (mut config, readings) = config_with_chain(
+        vec![
+            profile_with_usage("b", Some(95.0), Some(usage_info(None))),
+            mark_fresh(spend_member("c", 20.0, 0.0, Some(50.0))),
+        ],
+        "b",
+    );
+    config.state.spend_budget_switching = true;
+    let mut snap = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
+    snap.kick_rejected = vec![ProfileName::from("b")];
+    assert_eq!(
+        walk_as(&snap, &readings.usage, &readings.fresh, &["b"], "b"),
+        Some(SwitchAction::To("c".into())),
+        "a kick-rejected active still leaves for the spend-armed sibling"
+    );
+
+    // Canceled active: the windowless canceled reading is both reading-dead and
+    // a service refusal, so the forced leave still reaches the sibling.
+    let canceled_windowless = UsageInfo {
+        plan: Some(PlanInfo {
+            tier: PlanTier::Free,
+            plan_display_name: None,
+            subscription_status: Some("canceled".to_string()),
+            codex_plan: None,
+            email: None,
+        }),
+        ..UsageInfo::default()
+    };
+    let (mut config, readings) = config_with_chain(
+        vec![
+            profile_with_usage("b", Some(95.0), Some(canceled_windowless)),
+            mark_fresh(spend_member("c", 20.0, 0.0, Some(50.0))),
+        ],
+        "b",
+    );
+    config.state.spend_budget_switching = true;
+    let snap = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
+    assert_eq!(
+        walk_as(&snap, &readings.usage, &readings.fresh, &["b"], "b"),
+        Some(SwitchAction::To("c".into())),
+        "a canceled active still leaves for the spend-armed sibling"
+    );
+
+    // A credit leave (must_leave): an unreadable sibling is reachable again.
+    let (config, readings) = config_with_chain(
+        vec![
+            profile_with_usage("b", Some(95.0), Some(usage_info(None))),
+            profile_with_usage(
+                "c",
+                Some(95.0),
+                Some(usage_both(None, Some(window(2.0, Some(week_reset()))))),
+            ),
+        ],
+        "b",
+    );
+    let mut snap = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
+    snap.active = ProfileName::from("b");
+    snap.reading_dead = vec![ProfileName::from("b"), ProfileName::from("c")];
+    let nothing = HashSet::new();
+    assert_eq!(
+        next_auto_switch_target_with_usage(
+            &snap,
+            &readings.usage,
+            &nothing,
+            ActiveBurnRate::FromDisk,
+            true,
+            true,
+        ),
+        Some(SwitchAction::To("c".into())),
+        "a credit-forced leave still takes the unreadable clear sibling"
+    );
+}
+
+/// An unreadable active whose last figures still prove it spent (a live 7d
+/// window at 100 %) counts as spent: the whole ladder applies, wrap-off `Off`
+/// included, exactly as at the base.
+#[test]
+fn issue_192_a_reading_dead_active_at_its_weekly_hard_cap_switches_off() {
+    let (mut config, readings) = config_with_chain(
+        vec![
+            profile_with_usage(
+                "a",
+                Some(95.0),
+                Some(usage_both(None, Some(window(100.0, Some(week_reset()))))),
+            ),
+            profile_with_util("b", Some(95.0), Some(100.0)),
+        ],
+        "a",
+    );
+    config.state.switch_off_when_spent = true;
+    let snap = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
+    assert_eq!(
+        walk_as(&snap, &readings.usage, &readings.fresh, &["a"], "a"),
+        Some(SwitchAction::Off),
+        "an unreadable active proving a hard-capped week still signs every session out"
+    );
+}
+
+/// Two accounts that both claim today (the same preferred weekday) and both
+/// read fresh and clear: the walk stays on whichever of them is active, and a
+/// third account still walks to one of them.
+#[test]
+fn issue_192_two_home_accounts_do_not_swap() {
+    use chrono::Datelike as _;
+    let today = chrono::Local::now().weekday();
+    let home = |name: &str| {
+        let mut fixture = profile_with_util(name, Some(95.0), Some(10.0));
+        fixture.profile.preferred_days = vec![today];
+        mark_fresh(fixture)
+    };
+    let (config, readings) = config_with_chain(
+        vec![
+            home("a"),
+            home("b"),
+            mark_fresh(profile_with_util("c", Some(95.0), Some(10.0))),
+        ],
+        "a",
+    );
+    let snap = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
+    for active in ["a", "b"] {
+        assert_eq!(
+            walk_as(&snap, &readings.usage, &readings.fresh, &[], active),
+            None,
+            "an active home account must not leave for the other home account"
+        );
+    }
+    let from_c = walk_as(&snap, &readings.usage, &readings.fresh, &[], "c");
+    assert!(
+        matches!(&from_c, Some(SwitchAction::To(name)) if name == "a" || name == "b"),
+        "a third account still walks to one of the home accounts, got {from_c:?}"
+    );
+}
+
+/// The reading shapes the walk-property enumeration draws from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WalkAccountState {
+    Clear,
+    StaleClear,
+    Spent,
+    Unreadable,
+    UnreadableSpent,
+    UnreadableScoped,
+    SinkWithRoom,
+    SinkPastSoftLine,
+    SpentSink,
+    SpendArmed,
+    Preferred,
+}
+
+impl WalkAccountState {
+    const ALL: [Self; 11] = [
+        Self::Clear,
+        Self::StaleClear,
+        Self::Spent,
+        Self::Unreadable,
+        Self::UnreadableSpent,
+        Self::UnreadableScoped,
+        Self::SinkWithRoom,
+        Self::SinkPastSoftLine,
+        Self::SpentSink,
+        Self::SpendArmed,
+        Self::Preferred,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Clear => "fresh clear",
+            Self::StaleClear => "stale clear",
+            Self::Spent => "spent",
+            Self::Unreadable => "unreadable",
+            Self::UnreadableSpent => "unreadable and proven spent",
+            Self::UnreadableScoped => "unreadable at its per-model line",
+            Self::SinkWithRoom => "sink with room",
+            Self::SinkPastSoftLine => "sink past its weekly line",
+            Self::SpentSink => "spent sink",
+            Self::SpendArmed => "spend-armed",
+            Self::Preferred => "preferred",
+        }
+    }
+}
+
+fn state_fixture(name: &str, state: WalkAccountState) -> Fixture {
+    match state {
+        WalkAccountState::Clear => mark_fresh(profile_with_util(name, Some(95.0), Some(10.0))),
+        WalkAccountState::StaleClear => profile_with_util(name, Some(95.0), Some(10.0)),
+        WalkAccountState::Spent => mark_fresh(profile_with_util(name, Some(95.0), Some(100.0))),
+        WalkAccountState::Unreadable => profile_with_usage(
+            name,
+            Some(95.0),
+            Some(usage_both(None, Some(window(2.0, Some(week_reset()))))),
+        ),
+        WalkAccountState::UnreadableSpent => profile_with_usage(
+            name,
+            Some(95.0),
+            Some(usage_both(None, Some(window(100.0, Some(week_reset()))))),
+        ),
+        WalkAccountState::UnreadableScoped => profile_with_usage(
+            name,
+            Some(95.0),
+            Some(UsageInfo {
+                weekly_scoped: vec![scoped_window("7d fable", 100.0, Some(week_reset()))],
+                ..usage_both(None, Some(window(20.0, Some(week_reset()))))
+            }),
+        ),
+        WalkAccountState::SinkWithRoom => mark_fresh(mark_last_resort(profile_with_util(
+            name,
+            Some(95.0),
+            Some(10.0),
+        ))),
+        WalkAccountState::SinkPastSoftLine => mark_fresh(mark_last_resort(profile_with_usage(
+            name,
+            Some(95.0),
+            Some(usage_both(
+                Some(window(10.0, Some(live_reset()))),
+                Some(window(99.0, Some(week_reset()))),
+            )),
+        ))),
+        WalkAccountState::SpentSink => mark_fresh(mark_last_resort(profile_with_util(
+            name,
+            Some(95.0),
+            Some(100.0),
+        ))),
+        WalkAccountState::SpendArmed => mark_fresh(spend_member(name, 20.0, 0.0, Some(50.0))),
+        WalkAccountState::Preferred => mark_fresh(mark_preferred(profile_with_util(
+            name,
+            Some(95.0),
+            Some(10.0),
+        ))),
+    }
+}
+
+/// Over every chain of three accounts drawn from the reading shapes,
+/// applying the walk again and again on unchanged facts with nothing forcing a
+/// leave never returns to an account it has left. No chain is exempt.
+#[test]
+fn a_walk_never_returns_to_a_member_it_left() {
+    let names = ["a", "b", "c"];
+    let mut bounces = Vec::new();
+    for first in WalkAccountState::ALL {
+        for second in WalkAccountState::ALL {
+            for third in WalkAccountState::ALL {
+                let states = [first, second, third];
+                let fixtures: Vec<Fixture> = names
+                    .iter()
+                    .zip(states)
+                    .map(|(name, state)| state_fixture(name, state))
+                    .collect();
+                let (mut config, readings) = config_with_chain(fixtures, "a");
+                config.state.spend_budget_switching = true;
+                let mut snapshot = snapshot_chain(&config, &HashSet::new()).expect("snapshot");
+                snapshot.fresh = readings.fresh;
+                snapshot.reading_dead = names
+                    .iter()
+                    .zip(states)
+                    .filter(|(_, state)| {
+                        matches!(
+                            state,
+                            WalkAccountState::Unreadable
+                                | WalkAccountState::UnreadableSpent
+                                | WalkAccountState::UnreadableScoped
+                        )
+                    })
+                    .map(|(name, _)| ProfileName::from(*name))
+                    .collect();
+                let store = Arc::new(RankedMutex::new(readings.usage));
+                for start in 0..names.len() {
+                    let mut visited = vec![start];
+                    let mut active = start;
+                    loop {
+                        let mut snap = snapshot.clone();
+                        snap.active = ProfileName::from(names[active]);
+                        let next = match next_auto_switch_target(&snap, &store) {
+                            Some(SwitchAction::To(target)) => names
+                                .iter()
+                                .position(|name| *name == target.as_str())
+                                .expect("the target is a chain member"),
+                            _ => break,
+                        };
+                        if let Some(seen) = visited.iter().position(|&i| i == next) {
+                            let labels: Vec<&str> =
+                                states.iter().map(|state| state.label()).collect();
+                            bounces.push(format!(
+                                "{labels:?} start={} cycle={:?}",
+                                names[start],
+                                visited[seen..]
+                                    .iter()
+                                    .chain(std::iter::once(&next))
+                                    .map(|&i| names[i])
+                                    .collect::<Vec<_>>()
+                            ));
+                            break;
+                        }
+                        visited.push(next);
+                        active = next;
+                    }
+                }
+            }
+        }
+    }
+    assert!(bounces.is_empty(), "bouncing chains: {bounces:?}");
 }
 
 // Fresh-PREFERENCE walk: `walk_config` folds the `mark_fresh` set into
