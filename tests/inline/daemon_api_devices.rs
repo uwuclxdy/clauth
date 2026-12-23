@@ -367,6 +367,59 @@ fn a_mistyped_store_names_the_position() {
     );
 }
 
+/// A digest that does not hex-decode into 32 bytes can never be the SHA-256 of
+/// any presented token, so a row holding one would skip its compare and refuse
+/// nobody: the store is refused at load, where every other unreadable shape
+/// goes, naming the row whose digest is bad and the reason.
+#[test]
+fn a_store_holding_a_malformed_digest_is_refused_at_load() {
+    let _home = HomeSandbox::new();
+    for bad in [
+        // Half of the 64 characters the digest of any token has.
+        &TOKEN[..32],
+        // The right length, but not hex.
+        "zz3456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0",
+    ] {
+        let path = store_path().expect("path");
+        crate::profile::mkdir_700(path.parent().expect("parent")).expect("mkdir");
+        let short = serde_json::json!({
+            "schema": 1,
+            "devices": [{
+                "name": "phone",
+                "tier": "view",
+                "digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "paired_at": "2026-01-02T03:04:05+00:00",
+                "joined": "add",
+            }, {
+                "name": "tray",
+                "tier": "view",
+                "digest": bad,
+                "paired_at": "2026-01-02T03:04:05+00:00",
+                "joined": "add",
+            }],
+        });
+        std::fs::write(&path, short.to_string()).expect("seed the bad store");
+
+        let Err(err) = read_store() else {
+            panic!("a digest of {bad:?} must refuse the read");
+        };
+        let rendered = format!("{err:#}");
+        assert_eq!(
+            rendered,
+            format!(
+                "{} is not a device list clauth can read: device \"tray\" holds a digest that \
+                 is not 64 lowercase hex characters",
+                path.display()
+            ),
+            "the refusal names the file and the bad row"
+        );
+        assert!(
+            authenticate(Some(TOKEN)).is_err(),
+            "nothing authenticates past a refused store: {rendered}"
+        );
+    }
+}
+
 /// A tier and a field this build does not know survive its rewrite: the row
 /// was written by a newer clauth, and a downgrade adding a device must not
 /// erase what that build meant.

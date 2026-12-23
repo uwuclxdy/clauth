@@ -67,6 +67,59 @@ pub(crate) fn write_chunk_result<W: Write>(
     }
 }
 
+/// Whether stdout was closed when this process started, and so writes to the
+/// `/dev/null` the runtime opened over it.
+///
+/// A run started with fd 1 closed — `clauth devices add x >&-` — writes
+/// successfully: the runtime opens `/dev/null` over any standard descriptor it
+/// found closed before `main` and keeps it for the process lifetime, so the
+/// write lands where nobody reads.
+///
+/// The reopened descriptor is told from every other stdout by two facts: it
+/// names `/dev/null` (fd 1's own device and inode match `/dev/null`'s) and its
+/// access mode is read-write, where a shell's `>/dev/null` redirect opens it
+/// write-only. A caller that opened `/dev/null` read-write itself is
+/// indistinguishable from that reopen. Windows reports false: std reports a
+/// write to a missing stdout handle as successful, so a run with no stdout
+/// handle keeps the device.
+pub(crate) fn stdout_was_closed() -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd as _;
+        use std::os::unix::fs::MetadataExt as _;
+        let dev_ino = |meta: &std::fs::Metadata| (meta.dev(), meta.ino());
+        let stdout = std::io::stdout()
+            .as_fd()
+            .try_clone_to_owned()
+            .map(std::fs::File::from)
+            .and_then(|file| file.metadata());
+        let names_null = match (stdout, std::fs::metadata("/dev/null")) {
+            (Ok(stdout), Ok(null)) => dev_ino(&stdout) == dev_ino(&null),
+            _ => false,
+        };
+        names_null && fd1_is_read_write()
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// Whether fd 1 is open read-write: the access mode the runtime's `/dev/null`
+/// reopen carries, where a shell's `>/dev/null` redirect is write-only.
+#[cfg(unix)]
+#[expect(
+    unsafe_code,
+    reason = "fcntl F_GETFL is the only probe for fd 1's access mode"
+)]
+fn fd1_is_read_write() -> bool {
+    // SAFETY: `fcntl` reads the kernel's flags for the integer descriptor 1;
+    // `F_GETFL` takes no pointer or buffer, so every descriptor value is sound
+    // input, and a closed fd returns -1, read here as not read-write.
+    let flags = unsafe { libc::fcntl(1, libc::F_GETFL) };
+    flags >= 0 && (flags & libc::O_ACCMODE) == libc::O_RDWR
+}
+
 /// [`write_chunk_result`] with the panic contract the emitters want: a write
 /// error that is not `EPIPE` — a full disk behind a redirect — panics exactly
 /// as `println!` did, because for them that one IS this run failing; `sink`

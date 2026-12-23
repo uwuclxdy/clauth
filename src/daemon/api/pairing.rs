@@ -13,7 +13,7 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use qrcode::render::unicode::Dense1x2;
@@ -26,7 +26,7 @@ use super::http::sanitize_for_log;
 use crate::daemon::status_json::ListenSlot;
 use crate::lock::with_state_lock;
 use crate::logline::logline;
-use crate::out::{Wrote, errln, write_chunk_result};
+use crate::out::{Wrote, errln, stdout_was_closed, write_chunk_result};
 use crate::profile::{
     ServeSettings, app_url_fault, atomic_write_600, clauth_dir, origin_entry_fault,
     public_address_fault,
@@ -152,7 +152,12 @@ fn pairing_path() -> Result<PathBuf> {
 /// The live code's record, or `None` when there is none. A file that does not
 /// parse is no code: redeeming against it could only guess.
 fn read_pairing(path: &Path) -> Result<Option<PairingFile>> {
-    match std::fs::read(path) {
+    read_pairing_until(path, Instant::now() + devices::READ_RETRY)
+}
+
+/// [`read_pairing`] against one deadline.
+fn read_pairing_until(path: &Path, deadline: Instant) -> Result<Option<PairingFile>> {
+    match devices::read_whole_file_until(path, deadline) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("failed to read {}", path.display())),
@@ -164,7 +169,26 @@ fn write_pairing(path: &Path, file: &PairingFile) -> Result<()> {
     atomic_write_600(path, bytes).with_context(|| format!("failed to write {}", path.display()))
 }
 
+/// Test seam: fail the next [`discard`] before it touches the disk, so a test
+/// can hold the redemption to answering a code file its delete stranded.
+/// One-shot; every test that arms it holds a sandbox, whose lock serializes
+/// them.
+#[cfg(test)]
+static FAIL_NEXT_DISCARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) fn fail_next_discard() {
+    FAIL_NEXT_DISCARD.store(true, std::sync::atomic::Ordering::Release);
+}
+
 fn discard(path: &Path) -> Result<()> {
+    #[cfg(test)]
+    if FAIL_NEXT_DISCARD.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return Err(anyhow::anyhow!(
+            "injected failure deleting the pairing code"
+        ))
+        .with_context(|| format!("failed to delete {}", path.display()));
+    }
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -293,19 +317,37 @@ pub(crate) fn redeem_at(code: &Code, now: i64) -> Result<Redeemed> {
             return Ok(Redeemed::Refused);
         }
         let token = devices::append_paired(held, &live.name, live.tier.clone(), live.sessions)?;
-        discard(&path)?;
+        let discard_err = discard(&path).err();
         match token {
-            Some(token) => Ok(Redeemed::Paired {
-                name: live.name,
-                tier: live.tier,
-                token,
-            }),
+            Some(token) => {
+                if let Some(e) = &discard_err {
+                    logline!(
+                        "clauth api: the pairing code for '{}' minted its device but could not \
+                         be deleted: {}",
+                        sanitize_for_log(&live.name),
+                        sanitize_for_log(&format!("{e:#}"))
+                    );
+                }
+                Ok(Redeemed::Paired {
+                    name: live.name,
+                    tier: live.tier,
+                    token,
+                })
+            }
             None => {
                 logline!(
                     "clauth api: the pairing code for '{}' was refused: a device took that name \
                      first",
                     sanitize_for_log(&live.name)
                 );
+                if let Some(e) = &discard_err {
+                    logline!(
+                        "clauth api: the pairing code for '{}' could not be deleted after a \
+                         device took its name: {}",
+                        sanitize_for_log(&live.name),
+                        sanitize_for_log(&format!("{e:#}"))
+                    );
+                }
                 Ok(Redeemed::Refused)
             }
         }
@@ -326,42 +368,104 @@ pub(crate) enum Outcome {
 }
 
 /// The outcome of `pending`'s wait, or `None` while the code is still live.
+/// Each of the two files gets its own five seconds of sharing-error retries.
+pub(crate) fn observe(pending: &Pending, now: i64) -> Result<Option<Outcome>> {
+    let on_disk = read_pairing(&pairing_path()?)?;
+    outcome_of(pending, now, on_disk, devices::read_store)
+}
+
+/// [`observe`] for the first look after a signal: the withdrawing notice waits
+/// for it, so both files share one five-second sharing-error retry allowance.
+fn observe_before_notice(pending: &Pending, now: i64) -> Result<Option<Outcome>> {
+    let deadline = Instant::now() + devices::READ_RETRY;
+    let on_disk = read_pairing_until(&pairing_path()?, deadline)?;
+    outcome_of(pending, now, on_disk, || {
+        devices::read_store_until(deadline)
+    })
+}
+
+/// What became of `pending`, given the code file as just read and the device
+/// list as `read_devices` finds it after that.
 ///
 /// Read without the state flock: every writer replaces the files whole, and a
 /// redemption writes the device before it deletes the code, so a code that is
 /// gone while a device that joined by pairing holds its name reads as paired.
-/// A second code for the same name, minted and redeemed between two polls,
+/// The code still on disk can mean the same: a delete that fails after the
+/// mint strands the code beside the device row it minted, so a live matching
+/// digest whose name a pairing device holds reads as paired too. A store read
+/// that fails there is not this poll's answer — the code itself is still live,
+/// and the wait looks again rather than ending on an error it can retry. A
+/// second code for the same name, minted and redeemed between two polls,
 /// would read the same; that takes two `pair` runs on one name inside one
 /// poll.
-pub(crate) fn observe(pending: &Pending, now: i64) -> Result<Option<Outcome>> {
-    match read_pairing(&pairing_path()?)? {
+fn outcome_of(
+    pending: &Pending,
+    now: i64,
+    on_disk: Option<PairingFile>,
+    read_devices: impl FnOnce() -> Result<devices::Store>,
+) -> Result<Option<Outcome>> {
+    match on_disk {
         Some(file) if file.digest == pending.digest => {
-            Ok((now >= pending.expires_at).then_some(Outcome::Expired))
+            if now >= pending.expires_at {
+                return Ok(Some(Outcome::Expired));
+            }
+            let Ok(store) = read_devices() else {
+                return Ok(None);
+            };
+            Ok(paired_tier(&store, &pending.name).map(Outcome::Paired))
         }
         Some(_) => Ok(Some(Outcome::Replaced)),
-        None => {
-            let store = devices::read_store()?;
-            Ok(Some(match store.named(pending.name.as_str()) {
-                Some(device) if device.joined == devices::Joined::Pair => {
-                    Outcome::Paired(device.tier.clone())
-                }
-                _ if now >= pending.expires_at => Outcome::Expired,
-                _ => Outcome::Burned,
-            }))
-        }
+        None => Ok(Some(match paired_tier(&read_devices()?, &pending.name) {
+            Some(tier) => Outcome::Paired(tier),
+            None if now >= pending.expires_at => Outcome::Expired,
+            None => Outcome::Burned,
+        })),
     }
 }
 
-/// Delete `pending`'s code if it is still the live one; a replacement belongs
-/// to whoever minted it. Whether it was.
-pub(crate) fn withdraw(pending: &Pending) -> Result<bool> {
+/// The tier of the device holding `name`, when it joined by pairing.
+fn paired_tier(store: &devices::Store, name: &DeviceName) -> Option<Tier> {
+    store
+        .named(name.as_str())
+        .filter(|device| device.joined == devices::Joined::Pair)
+        .map(|device| device.tier.clone())
+}
+
+/// What [`withdraw`] found in the code file.
+#[derive(Debug)]
+pub(crate) enum Withdrawn {
+    /// This run's own code.
+    Own {
+        /// The tier of the device the code had already minted: a redemption
+        /// whose delete failed leaves both. `None` when it minted none, or
+        /// when the device list could not be read.
+        minted: Option<Tier>,
+        /// Whether the code is gone now.
+        deleted: Result<()>,
+    },
+    /// No code, or another run's, which is left alone. Whose device holds the
+    /// name is not known from here.
+    NotOurs,
+}
+
+/// Delete `pending`'s code if it is still the one on disk; a replacement
+/// belongs to whoever minted it. An error means the code file was not read.
+///
+/// The device list is read inside the same flock hold, because only there is a
+/// pairing device under the name known to be this code's: [`begin`] refuses a
+/// taken name, and no other code can mint while this one is on disk. Once the
+/// hold ends another `pair` may take the name.
+pub(crate) fn withdraw(pending: &Pending) -> Result<Withdrawn> {
     with_state_lock(|_| {
         let path = pairing_path()?;
-        let live = read_pairing(&path)?.is_some_and(|file| file.digest == pending.digest);
-        if live {
-            discard(&path)?;
+        if read_pairing(&path)?.is_none_or(|file| file.digest != pending.digest) {
+            return Ok(Withdrawn::NotOurs);
         }
-        Ok(live)
+        let deleted = discard(&path);
+        let minted = devices::read_store()
+            .ok()
+            .and_then(|store| paired_tier(&store, &pending.name));
+        Ok(Withdrawn::Own { minted, deleted })
     })
 }
 
@@ -573,6 +677,7 @@ fn announce<W: Write>(
         code
     };
     let lost = match write_chunk_result(out, format_args!("{line}"), true) {
+        Ok(Wrote::Yes) if stdout_was_closed() => Some(None),
         Ok(Wrote::Yes) => None,
         Ok(Wrote::ReaderGone) => Some(None),
         Err(e) => Some(Some(e)),
@@ -646,20 +751,25 @@ fn announce<W: Write>(
 /// `Some(e)` when the line failed before reaching `out` — a full disk behind a
 /// redirect, an unencodable JSON line — rather than the reader closing the
 /// pipe, so the operator sees why.
-/// `Ok(false)` from [`withdraw`] means a newer `pair` already replaced the code
+/// [`Withdrawn::NotOurs`] means a newer `pair` already replaced the code
 /// before anyone read it, so the message says replaced, not withdrawn.
 fn withdraw_lost(pending: &Pending, cause: Option<std::io::Error>) -> Result<()> {
     let name = &pending.name;
     let cause = cause.map(|e| format!(" ({e})")).unwrap_or_default();
     match withdraw(pending) {
-        Ok(true) => {
+        Ok(Withdrawn::Own {
+            deleted: Ok(()), ..
+        }) => {
             bail!("the pairing code for '{name}' never reached its reader{cause}; it was withdrawn")
         }
-        Ok(false) => bail!(
+        Ok(Withdrawn::NotOurs) => bail!(
             "the pairing code for '{name}' never reached its reader{cause}; a newer `clauth \
              devices pair` had already replaced it"
         ),
-        Err(e) => bail!(
+        Ok(Withdrawn::Own {
+            deleted: Err(e), ..
+        })
+        | Err(e) => bail!(
             "the pairing code for '{name}' never reached its reader{cause} and could not be \
              withdrawn: {e:#}; it stays redeemable until it expires in {} minutes",
             CODE_TTL_SECS / 60
@@ -668,7 +778,8 @@ fn withdraw_lost(pending: &Pending, cause: Option<std::io::Error>) -> Result<()>
 }
 
 /// Turn a wait into what `pair` prints and exits with. Only a signal or an
-/// error can leave the code live, so those two withdraw it first.
+/// error can leave the code live, so those two withdraw it first. A withdraw
+/// that found this run's code beside the device it minted ends as that pairing.
 fn finish(pending: &Pending, waited: Result<Waited>) -> Result<()> {
     let name = &pending.name;
     match waited {
@@ -684,50 +795,89 @@ fn finish(pending: &Pending, waited: Result<Waited>) -> Result<()> {
              {name}` for a new one"
         ),
         Ok(Waited::Done(Outcome::Expired)) => {
-            withdraw_or_say(pending);
+            if let Some(Withdrawn::Own {
+                minted: Some(tier), ..
+            }) = withdraw_or_say(pending)
+            {
+                return finish(pending, Ok(Waited::Done(Outcome::Paired(tier))));
+            }
             bail!("the code expired unused; run `clauth devices pair {name}` for a new one")
         }
-        Ok(Waited::Interrupted(signal)) => match withdraw_or_say(pending) {
-            Some(true) => {
-                errln!("clauth: pairing code withdrawn");
-                Err(crate::Interrupted(signal).into())
-            }
-            // Already gone when the signal was read: the code reached an
-            // outcome between two polls, and that outcome is what happened.
-            Some(false) => match observe(pending, now_epoch_secs()) {
-                Ok(Some(outcome)) => finish(pending, Ok(Waited::Done(outcome))),
-                Ok(None) => Err(crate::Interrupted(signal).into()),
-                Err(e) => {
+        Ok(Waited::Interrupted(signal)) => {
+            let now = now_epoch_secs();
+            match observe_before_notice(pending, now) {
+                Ok(Some(Outcome::Expired)) => {}
+                Ok(Some(outcome)) => return finish(pending, Ok(Waited::Done(outcome))),
+                Ok(None) | Err(_) => {
+                    let secs_left = (pending.expires_at - now).max(0) as u64;
+                    let minutes_left = secs_left.div_ceil(60);
+                    let unit = if minutes_left == 1 {
+                        "minute"
+                    } else {
+                        "minutes"
+                    };
                     errln!(
-                        "clauth: the pairing code was no longer waiting, and what became of it \
-                         could not be read: {e:#}"
+                        "clauth: withdrawing the pairing code; Ctrl-C again quits now and leaves \
+                         it redeemable for {minutes_left} more {unit}"
                     );
+                }
+            }
+            match withdraw_or_say(pending) {
+                Some(Withdrawn::Own {
+                    minted: Some(tier), ..
+                }) => finish(pending, Ok(Waited::Done(Outcome::Paired(tier)))),
+                Some(Withdrawn::Own {
+                    minted: None,
+                    deleted: Ok(()),
+                }) => {
+                    errln!("clauth: pairing code withdrawn");
                     Err(crate::Interrupted(signal).into())
                 }
-            },
-            None => Err(crate::Interrupted(signal).into()),
-        },
-        Err(e) => {
-            withdraw_or_say(pending);
-            Err(e)
+                // Already gone when the withdraw looked: the code reached an
+                // outcome since the last look, and that outcome is what
+                // happened.
+                Some(Withdrawn::NotOurs) => match observe(pending, now_epoch_secs()) {
+                    Ok(Some(outcome)) => finish(pending, Ok(Waited::Done(outcome))),
+                    Ok(None) => Err(crate::Interrupted(signal).into()),
+                    Err(e) => {
+                        errln!(
+                            "clauth: the pairing code was no longer waiting, and what became of \
+                             it could not be read: {e:#}"
+                        );
+                        Err(crate::Interrupted(signal).into())
+                    }
+                },
+                Some(Withdrawn::Own {
+                    minted: None,
+                    deleted: Err(_),
+                })
+                | None => Err(crate::Interrupted(signal).into()),
+            }
         }
+        Err(e) => match withdraw_or_say(pending) {
+            Some(Withdrawn::Own {
+                minted: Some(tier), ..
+            }) => finish(pending, Ok(Waited::Done(Outcome::Paired(tier)))),
+            Some(Withdrawn::Own { minted: None, .. } | Withdrawn::NotOurs) | None => Err(e),
+        },
     }
 }
 
 /// [`withdraw`], saying so on stderr when it fails, since the code then stays
-/// redeemable until it expires. Whether it removed the code, or `None` when it
-/// could not tell.
-fn withdraw_or_say(pending: &Pending) -> Option<bool> {
-    match withdraw(pending) {
-        Ok(removed) => Some(removed),
-        Err(e) => {
-            errln!(
-                "clauth: could not withdraw the pairing code, which stays redeemable until it \
-                 expires: {e:#}"
-            );
-            None
-        }
+/// redeemable until it expires. `None` when the code file was not read.
+fn withdraw_or_say(pending: &Pending) -> Option<Withdrawn> {
+    let withdrawn = withdraw(pending);
+    if let Ok(Withdrawn::Own {
+        deleted: Err(e), ..
+    })
+    | Err(e) = &withdrawn
+    {
+        errln!(
+            "clauth: could not withdraw the pairing code, which stays redeemable until it \
+             expires: {e:#}"
+        );
     }
+    withdrawn.ok()
 }
 
 #[cfg(unix)]

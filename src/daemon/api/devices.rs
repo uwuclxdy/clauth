@@ -24,7 +24,8 @@ use subtle::ConstantTimeEq;
 use crate::format::{col_width, pad_cells};
 use crate::lock::{StateLockHeld, with_state_lock};
 use crate::logline::logline;
-use crate::out::{Wrote, errln, out, outln, write_chunk_result};
+use crate::out::{Wrote, errln, out, outln, stdout_was_closed, write_chunk_result};
+use crate::platform::is_sharing_violation;
 use crate::profile::{atomic_write_600, clauth_dir};
 use crate::usage::{epoch_secs_to_iso, iso_to_epoch_secs, now_epoch_secs};
 
@@ -310,15 +311,47 @@ pub(super) fn is_well_formed(token: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// How long a read rides out Windows sharing violations: each read's own
+/// budget, or the one allowance the two reads of a `pair` run's first look
+/// after a signal share.
+pub(super) const READ_RETRY: Duration = Duration::from_secs(5);
+
+/// Read a whole file, riding out a Windows rename replace landing under the
+/// open.
+///
+/// A `MoveFileEx` replace fails a concurrent OPEN of the file with
+/// `ERROR_SHARING_VIOLATION`, which [`is_sharing_violation`] tells apart from
+/// every other fault; POSIX renames never block an open, so there the loop is
+/// one read. Retries stop at `deadline`: reads handed one deadline share one
+/// [`READ_RETRY`] allowance between them, and one keeping its own passes
+/// `Instant::now() + READ_RETRY`, so a persistent fault still returns its own
+/// error after the deadline.
+pub(super) fn read_whole_file_until(path: &Path, deadline: Instant) -> std::io::Result<Vec<u8>> {
+    loop {
+        match std::fs::read(path) {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) if is_sharing_violation(&e) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// The store as it is on disk now.
 ///
 /// A missing file is an empty store, which is a legal start. A file that
-/// cannot be read or parsed is an error, never an empty store: a caller that
-/// took it for one would refuse nobody it should, or write a store over the
-/// rows it could not read.
+/// cannot be read, does not parse, or holds a digest [`generate`] never mints
+/// is an error, never an empty store: a caller that took it for one would
+/// refuse nobody it should, or write a store over the rows it could not read.
 pub(super) fn read_store() -> Result<Store> {
+    read_store_until(Instant::now() + READ_RETRY)
+}
+
+/// [`read_store`] with its file read bounded by `deadline`.
+pub(super) fn read_store_until(deadline: Instant) -> Result<Store> {
     let path = store_path()?;
-    let bytes = match std::fs::read(&path) {
+    let bytes = match read_whole_file_until(&path, deadline) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Store::empty()),
         Err(e) => return Err(e).with_context(|| format!("failed to read {}", path.display())),
@@ -329,6 +362,21 @@ pub(super) fn read_store() -> Result<Store> {
             crate::format::json_parse_position(&e),
         )
     })?;
+    if let Some(device) = store
+        .devices
+        .iter()
+        .find(|device| !is_well_formed(&device.digest))
+    {
+        return Err(crate::format::parse_refusal(
+            format!(
+                "{} is not a device list clauth can read: device {:?} holds a digest that is \
+                 not 64 lowercase hex characters",
+                path.display(),
+                device.name
+            ),
+            None,
+        ));
+    }
     store.schema = store.schema.max(SCHEMA);
     Ok(store)
 }
@@ -650,13 +698,14 @@ pub(crate) fn revoke(name: &str) -> Result<RevokeOutcome> {
         let Some(index) = store.index_named(name) else {
             return Err(missing_device(name));
         };
+        let legacy_file = legacy_path()?;
         let removed = store.devices.remove(index);
         write_store(held, &store)?;
 
         let name = removed.name.clone();
         let push_err = super::push::drop_device(held, &removed.name).err();
         let legacy = if store.legacy_digest.as_deref() == Some(removed.digest.as_str()) {
-            delete_legacy_if_holding(&removed)?
+            delete_legacy_if_holding(&removed, &legacy_file)
         } else {
             LegacyDelete::NotHeld
         };
@@ -940,28 +989,27 @@ enum LegacyDelete {
 /// file — or one holding another token — is never touched
 /// ([`LegacyDelete::NotHeld`]), so a revoke never touches a downgrade's fresh
 /// mint.
-fn delete_legacy_if_holding(device: &Device) -> Result<LegacyDelete> {
-    let path = legacy_path()?;
-    let body = match std::fs::read_to_string(&path) {
+fn delete_legacy_if_holding(device: &Device, path: &Path) -> LegacyDelete {
+    let body = match std::fs::read_to_string(path) {
         Ok(body) => body,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LegacyDelete::NotHeld),
-        Err(e) => return Ok(LegacyDelete::Unreadable(e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return LegacyDelete::NotHeld,
+        Err(e) => return LegacyDelete::Unreadable(e),
     };
     let Ok(legacy) = serde_json::from_str::<LegacyTokenFile>(&body) else {
-        return Ok(LegacyDelete::NotHeld);
+        return LegacyDelete::NotHeld;
     };
     if !is_well_formed(&legacy.token) || digest_hex(&legacy.token) != device.digest {
-        return Ok(LegacyDelete::NotHeld);
+        return LegacyDelete::NotHeld;
     }
     #[cfg(test)]
     if FAIL_NEXT_LEGACY_DELETE.swap(false, std::sync::atomic::Ordering::AcqRel) {
-        return Ok(LegacyDelete::Undeletable(std::io::Error::other(
+        return LegacyDelete::Undeletable(std::io::Error::other(
             "injected failure deleting auth_token.json",
-        )));
+        ));
     }
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(LegacyDelete::Deleted),
-        Err(e) => Ok(LegacyDelete::Undeletable(e)),
+    match std::fs::remove_file(path) {
+        Ok(()) => LegacyDelete::Deleted,
+        Err(e) => LegacyDelete::Undeletable(e),
     }
 }
 
@@ -1071,6 +1119,7 @@ pub(crate) fn run_add(name: &str, control: bool, sessions: bool) -> Result<()> {
     let token = add(&name, tier.clone(), sessions)?;
     let lost =
         match write_chunk_result(&mut std::io::stdout().lock(), format_args!("{token}"), true) {
+            Ok(Wrote::Yes) if stdout_was_closed() => Some(None),
             Ok(Wrote::Yes) => None,
             Ok(Wrote::ReaderGone) => Some(None),
             Err(e) => Some(Some(e)),
@@ -1132,36 +1181,24 @@ fn revoke_lost(name: &DeviceName, write_err: Option<std::io::Error>) -> Result<(
 
 /// `clauth devices revoke <name>`.
 pub(crate) fn run_revoke(name: &str) -> Result<()> {
-    match revoke(name) {
-        Ok(outcome) => {
-            outln!(
-                "clauth: revoked device '{}'; its next request is refused and its open streams \
-                 close within seconds.",
-                outcome.name
-            );
-            if outcome.legacy_deleted {
-                outln!("clauth: deleted ~/.clauth/{LEGACY_FILE}, which still held its token.");
-            }
-            Ok(())
-        }
-        Err(e) => {
+    let (device, legacy_deleted, push_left) = match revoke(name) {
+        Ok(outcome) => (outcome.name, outcome.legacy_deleted, None),
+        Err(e) => match e.downcast_ref::<super::push::SubscriptionLeft>() {
             // The push row's failure is named on stderr; when the plaintext copy
             // was deleted despite it, the device is revoked either way, so say
             // the revoke and that deletion on stdout before the push error.
-            if let Some(left) = e
-                .downcast_ref::<super::push::SubscriptionLeft>()
-                .filter(|left| left.legacy_deleted)
-            {
-                outln!(
-                    "clauth: revoked device '{}'; its next request is refused and its open \
-                     streams close within seconds.",
-                    left.device
-                );
-                outln!("clauth: deleted ~/.clauth/{LEGACY_FILE}, which still held its token.");
-            }
-            Err(e)
-        }
+            Some(left) if left.legacy_deleted => (left.device.clone(), true, Some(e)),
+            _ => return Err(e),
+        },
+    };
+    outln!(
+        "clauth: revoked device '{device}'; its next request is refused and its open streams \
+         close within seconds."
+    );
+    if legacy_deleted {
+        outln!("clauth: deleted ~/.clauth/{LEGACY_FILE}, which still held its token.");
     }
+    push_left.map_or(Ok(()), Err)
 }
 
 /// `clauth devices allow-sessions <name>`.

@@ -21,6 +21,23 @@ pub(crate) fn installed_exe_path(exe: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
+/// `ERROR_SHARING_VIOLATION`. `std::io::ErrorKind` maps it to `Uncategorized`,
+/// so the raw code is the only discriminator, and it is Windows-only: errno 32
+/// is `EPIPE` on Linux.
+///
+/// It names what an OPEN gets. A rename replace over a destination someone else
+/// holds open fails `ERROR_ACCESS_DENIED` (5) instead, measured on a real box,
+/// so this predicate does not carry to a publish.
+#[cfg(windows)]
+pub(crate) fn is_sharing_violation(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(32)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_sharing_violation(_: &std::io::Error) -> bool {
+    false
+}
+
 /// Open `url` in the operator's default browser. Used by the interactive OAuth
 /// login (`oauth_login`) to launch the authorize page. Detached (stdio nulled)
 /// so it never blocks or leaks output into clauth's own stdout/stderr.

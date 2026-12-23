@@ -14,6 +14,8 @@ use utoipa::openapi::schema::{
     AdditionalProperties, Array, ArrayItems, Components, Object, Schema, SchemaType, Type,
 };
 
+use crate::platform::is_sharing_violation;
+
 /// Every `.rs` file under `dir`, recursively: the walk the source-scan tests
 /// share (`out::tests::no_bare_print_macro_under_src`, the Keychain budget
 /// site scan). An unreadable dir yields nothing, so each caller asserts it
@@ -3133,23 +3135,6 @@ impl Drop for StampErrorHookGuard {
     fn drop(&mut self) {
         crate::jsonsync::set_stamp_error_hook(false);
     }
-}
-
-/// `ERROR_SHARING_VIOLATION`. `std::io::ErrorKind` maps it to `Uncategorized`,
-/// so the raw code is the only discriminator, and it is Windows-only: errno 32
-/// is `EPIPE` on Linux.
-///
-/// It names what an OPEN gets. A rename replace over a destination someone else
-/// holds open fails `ERROR_ACCESS_DENIED` (5) instead, measured on a real box,
-/// so this predicate does not carry to a publish.
-#[cfg(windows)]
-fn is_sharing_violation(e: &std::io::Error) -> bool {
-    e.raw_os_error() == Some(32)
-}
-
-#[cfg(not(windows))]
-fn is_sharing_violation(_: &std::io::Error) -> bool {
-    false
 }
 
 /// A `Press` key event with no modifiers.

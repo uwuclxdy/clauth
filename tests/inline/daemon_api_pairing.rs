@@ -457,6 +457,213 @@ fn a_failed_directory_sync_leaves_the_code_live() {
     );
 }
 
+/// A pending-code delete that fails after the mint still answers 201 with the
+/// device on disk and its token, and the failed delete reaches the daemon log.
+/// The leftover code file stays on disk beside the device row.
+#[test]
+fn a_failed_code_delete_after_the_mint_still_answers_201() {
+    let _home = HomeSandbox::new();
+    let ctx = ctx();
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    fail_next_discard();
+
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+    let resp = post_pair(&ctx, &pair_body(pending.code()));
+    drop(capture);
+
+    assert_eq!(
+        resp.status, 201,
+        "the mint answers even when its code delete fails"
+    );
+    let body = body_json(&resp);
+    let token = body["token"].as_str().expect("the 201 carries the token");
+    let found = devices::authenticate(Some(token))
+        .expect("read")
+        .expect("the minted token authenticates");
+    assert_eq!((found.name.as_str(), &found.tier), ("phone", &Tier::View));
+    // The line states only the failure and its error, and is pinned whole. The
+    // route's own success line is not this message.
+    let logged: Vec<String> = lines
+        .snapshot()
+        .into_iter()
+        .filter(|line| line.starts_with("clauth api: the pairing code for 'phone'"))
+        .collect();
+    assert_eq!(
+        logged,
+        vec![format!(
+            "clauth api: the pairing code for 'phone' minted its device but could not be \
+             deleted: {}",
+            logged_delete_failure()
+        )],
+        "the failed delete is logged"
+    );
+}
+
+/// The injected delete failure as a log line carries it: the log bounds an
+/// error's length, and a long temp path (Windows CI's) passes that bound.
+fn logged_delete_failure() -> String {
+    sanitize_for_log(&format!(
+        "failed to delete {}: injected failure deleting the pairing code",
+        pairing_path().expect("path").display()
+    ))
+}
+
+/// The same failed delete on the name-taken refusal logs that refusal's own
+/// path: nothing minted, so the line must not claim a redemption. The refusal
+/// line comes first, the leftover file second.
+#[test]
+fn a_code_whose_name_was_taken_logs_its_failed_delete_as_a_refusal() {
+    let _home = HomeSandbox::new();
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    devices::seed_for_tests(
+        "phone",
+        Tier::View,
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    )
+    .expect("seed");
+    fail_next_discard();
+    let lines = crate::logline::LogLines::new();
+    let _capture = lines.capture_here();
+
+    assert!(!paired(&redeem(pending.code()).expect("redeem")));
+
+    let logged: Vec<String> = lines
+        .snapshot()
+        .into_iter()
+        .filter(|line| line.starts_with("clauth api: the pairing code for 'phone'"))
+        .collect();
+    assert_eq!(
+        logged,
+        vec![
+            "clauth api: the pairing code for 'phone' was refused: a device took that name first"
+                .to_string(),
+            format!(
+                "clauth api: the pairing code for 'phone' could not be deleted after a device \
+                 took its name: {}",
+                logged_delete_failure()
+            ),
+        ],
+        "the failed delete is logged as the refusal it followed"
+    );
+}
+
+/// A HOME path holding a newline reaches each failed-delete log line through
+/// `POST /api/v1/pair`, and each line flattens it to one line. Unix only: a
+/// Windows file name cannot hold a control byte.
+#[cfg(unix)]
+#[test]
+fn a_control_byte_in_the_home_path_is_flattened_in_each_delete_failure_line() {
+    let _home = HomeSandbox::new();
+    let parent = tempfile::tempdir_in("/tmp").expect("parent");
+    let weird = parent.path().join("x\nclauth api: forged line");
+    std::fs::create_dir_all(&weird).expect("home");
+    crate::profile::mkdir_700(&weird.join(".clauth")).expect("clauth dir");
+    crate::profile::set_home_override(weird);
+    let ctx = ctx();
+    let flat_error = format!(
+        "failed to delete {}: injected failure deleting the pairing code",
+        pairing_path().expect("path").display()
+    )
+    .replace('\n', " ");
+
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    fail_next_discard();
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+    let resp = post_pair(&ctx, &pair_body(pending.code()));
+    drop(capture);
+    assert_eq!(
+        resp.status, 201,
+        "the mint answers despite the failed delete"
+    );
+    let logged: Vec<String> = lines
+        .snapshot()
+        .into_iter()
+        .filter(|line| line.starts_with("clauth api: the pairing code for 'phone'"))
+        .collect();
+    assert_eq!(
+        logged,
+        vec![format!(
+            "clauth api: the pairing code for 'phone' minted its device but could not be \
+             deleted: {flat_error}"
+        )],
+        "the minted line is one flattened line"
+    );
+
+    let pending = begin(&name("tablet"), Tier::View, false).expect("begin");
+    devices::seed_for_tests(
+        "tablet",
+        Tier::View,
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    )
+    .expect("seed");
+    fail_next_discard();
+    let lines = crate::logline::LogLines::new();
+    let capture = lines.capture_here();
+    assert_eq!(post_pair(&ctx, &pair_body(pending.code())).status, 403);
+    drop(capture);
+    let logged: Vec<String> = lines
+        .snapshot()
+        .into_iter()
+        .filter(|line| line.starts_with("clauth api: the pairing code for 'tablet'"))
+        .collect();
+    assert_eq!(
+        logged,
+        vec![
+            "clauth api: the pairing code for 'tablet' was refused: a device took that name first"
+                .to_string(),
+            format!(
+                "clauth api: the pairing code for 'tablet' could not be deleted after a device \
+                 took its name: {flat_error}"
+            ),
+        ],
+        "the name-taken line is one flattened line"
+    );
+}
+
+/// A pending-code delete that fails after the mint leaves both the device and
+/// the code file on disk: the wait must end at once saying what paired, not sit
+/// out the leftover code and then call it expired — the remedy that line offers
+/// is refused by then (the name is taken).
+#[test]
+fn a_failed_code_delete_after_the_mint_ends_the_wait_paired() {
+    let _home = HomeSandbox::new();
+    let ctx = ctx();
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    fail_next_discard();
+    assert_eq!(
+        post_pair(&ctx, &pair_body(pending.code())).status,
+        201,
+        "the mint answers even when its code delete fails"
+    );
+
+    // Bounded: the pre-fix wait sits out the code's five minutes, so a poll
+    // that never settles fails the test instead of parking the suite.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let waited = wait_for(
+        &pending,
+        || (std::time::Instant::now() > deadline).then_some(0),
+        Duration::from_millis(5),
+    )
+    .expect("the wait survives the leftover code file");
+
+    let captured = crate::out::ErrCapture::new();
+    let guard = captured.capture_here();
+    let outcome = finish(&pending, Ok(waited));
+    drop(guard);
+    assert!(outcome.is_ok(), "the paired wait exits 0: {outcome:?}");
+    assert_eq!(
+        String::from_utf8(captured.snapshot()).expect("utf8 stderr"),
+        "paired 'phone' (view)\n",
+        "the waiter's line names the paired device"
+    );
+    assert!(
+        live_pairing().is_some(),
+        "the code file left by the failed delete stays on disk"
+    );
+}
+
 // ── redemption over the route ───────────────────────────────────────────────
 
 /// PA-3: however many requests race one right code, exactly one mints.
@@ -795,6 +1002,197 @@ fn the_wait_ends_when_another_thread_redeems() {
     assert_eq!(waited, Waited::Done(Outcome::Paired(Tier::View)));
 }
 
+/// A rename replace landing while the wait's poll opens its files: on Windows
+/// the open inside the rename window answers `os error 32`, which used to end
+/// the wait and withdraw a live code. The host's own writers churn both files
+/// the poll reads — the live code, through the whole-file rewrite a wrong try
+/// lands, and the device list through `devices add` — while the waiter rides
+/// them out to its real outcome, which arrives inside the churn window so the
+/// polls after the code's delete read the device list under renames too.
+/// Windows only — a POSIX open succeeds silently through the same window (and
+/// Linux reads errno 32 as `EPIPE`), so the fixture proves nothing there.
+#[cfg(windows)]
+#[test]
+fn renames_under_the_poll_do_not_end_the_wait() {
+    let _home = HomeSandbox::new();
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    let code = pending.code().clone();
+    let churn_until = std::time::Instant::now() + Duration::from_millis(1500);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    // Scoped, so a failing wait still joins both writers before the sandbox
+    // HOME is restored underneath them.
+    let (waited, code_rewrites, store_rewrites, redeemed, redeemed_during_churn) =
+        std::thread::scope(|scope| {
+            // Each rewrite takes the state lock as the host's real writer does,
+            // so the churn can never resurrect the code the redemption deleted.
+            let churner = scope.spawn(move || {
+                let pairing = pairing_path().expect("path");
+                let mut code_rewrites = 0usize;
+                let mut store_rewrites = 0usize;
+                while std::time::Instant::now() < churn_until {
+                    let rewrote = with_state_lock(|_| {
+                        let Some(live) = read_pairing(&pairing)? else {
+                            return Ok::<bool, anyhow::Error>(false);
+                        };
+                        write_pairing(&pairing, &live)?;
+                        Ok(true)
+                    })
+                    .expect("rewrite the live code");
+                    if rewrote {
+                        code_rewrites += 1;
+                    }
+                    devices::add(&name(&format!("churn{store_rewrites}")), Tier::View, false)
+                        .expect("rewrite the device list");
+                    store_rewrites += 1;
+                }
+                (code_rewrites, store_rewrites)
+            });
+            let redeemer = scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(700));
+                let redeemed = redeem(&code);
+                (redeemed, std::time::Instant::now() < churn_until)
+            });
+            let waited = wait_for(
+                &pending,
+                || (std::time::Instant::now() > deadline).then_some(0),
+                Duration::from_millis(2),
+            )
+            .expect("the wait survives the rename churn");
+            let (code_rewrites, store_rewrites) = churner.join().expect("churner");
+            let (redeemed, redeemed_during_churn) = redeemer.join().expect("redeemer");
+            (
+                waited,
+                code_rewrites,
+                store_rewrites,
+                redeemed,
+                redeemed_during_churn,
+            )
+        });
+    assert_eq!(waited, Waited::Done(Outcome::Paired(Tier::View)));
+    assert!(
+        paired(&redeemed.expect("redeem")),
+        "the redemption minted inside the churn"
+    );
+    assert!(
+        redeemed_during_churn,
+        "the redemption must land inside the churn window the poll races"
+    );
+    assert!(
+        code_rewrites > 0,
+        "the churn must have rewritten the code file the poll reads"
+    );
+    assert!(
+        store_rewrites > 0,
+        "the churn must have rewritten the device list the poll reads"
+    );
+}
+
+/// Open `path` so that every other open of it fails with a sharing violation
+/// until the handle drops.
+#[cfg(windows)]
+fn hold_against_opens(path: &std::path::Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+        .expect("hold the file against other opens")
+}
+
+/// On Windows a file held against other opens fails their open with a sharing
+/// violation, so the code read waits out the hold and the device-list read
+/// then spends what the five-second allowance leaves instead of a fresh five
+/// seconds: the two reads of the first look after a signal share one
+/// allowance. The code is held two seconds, so reads with five seconds each
+/// cannot return before the seventh.
+#[cfg(windows)]
+#[test]
+fn the_reads_before_the_notice_share_one_sharing_deadline() {
+    let _home = HomeSandbox::new();
+    devices::add(&name("tablet"), Tier::View, false).expect("seed the device list");
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    let store = crate::profile::clauth_dir()
+        .expect("dir")
+        .join("devices.json");
+    let held_pairing = hold_against_opens(&pairing_path().expect("path"));
+    let _held_store = hold_against_opens(&store);
+    let (result, elapsed) = std::thread::scope(|scope| {
+        let (started, started_rx) = std::sync::mpsc::channel();
+        let reader = scope.spawn(move || {
+            let start = Instant::now();
+            started.send(start).expect("signal the read start");
+            let result = observe_before_notice(&pending, now_epoch_secs());
+            (result, start.elapsed())
+        });
+        let start = started_rx.recv().expect("the read started");
+        let release_at = start + Duration::from_secs(2);
+        std::thread::sleep(release_at.saturating_duration_since(Instant::now()));
+        drop(held_pairing);
+        reader.join().expect("the read returned")
+    });
+    assert!(
+        matches!(result, Ok(None)),
+        "the live code's list read failed over its sharing violation: {result:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_secs(4),
+        "the list read waited out the allowance, elapsed {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(7),
+        "the list read spent the shared allowance, not a fresh five seconds: elapsed {elapsed:?}"
+    );
+}
+
+/// A poll of the wait gives each file its own five seconds: with the code file
+/// held for three seconds and then deleted, and the device list held for six,
+/// the list read outlives five seconds from the poll's start and the wait still
+/// ends on the code's own outcome.
+#[cfg(windows)]
+#[test]
+fn a_code_burned_under_a_held_file_still_ends_the_wait_as_burned() {
+    let _home = HomeSandbox::new();
+    devices::add(&name("tablet"), Tier::View, false).expect("seed the device list");
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    let pairing = pairing_path().expect("path");
+    let store = crate::profile::clauth_dir()
+        .expect("dir")
+        .join("devices.json");
+    let held_pairing = hold_against_opens(&pairing);
+    let held_store = hold_against_opens(&store);
+    let waited = std::thread::scope(|scope| {
+        let (started, started_rx) = std::sync::mpsc::channel();
+        let pending = &pending;
+        let waiter = scope.spawn(move || {
+            started
+                .send(Instant::now())
+                .expect("signal the wait's start");
+            wait_for(pending, || None, Duration::from_millis(5))
+        });
+        let start = started_rx.recv().expect("the wait started");
+        let sleep_until = |at: Duration| {
+            std::thread::sleep((start + at).saturating_duration_since(Instant::now()));
+        };
+        sleep_until(Duration::from_secs(3));
+        drop(held_pairing);
+        std::fs::remove_file(&pairing).expect("burn the code");
+        sleep_until(Duration::from_secs(6));
+        drop(held_store);
+        waiter.join().expect("the wait returned")
+    });
+    assert_eq!(
+        ended(&pending, waited),
+        (
+            1,
+            String::new(),
+            "the code was dropped after 5 wrong tries; run `clauth devices pair phone` for a new \
+             one"
+            .to_string()
+        )
+    );
+}
+
 /// A signal ends the wait with the code still live; `finish` withdraws it and
 /// the run exits `128 + signal`.
 #[test]
@@ -811,6 +1209,140 @@ fn a_signal_withdraws_the_code_and_exits_128_plus_the_signal() {
     let err = finish(&pending, Ok(waited)).expect_err("a signal ends the run");
     assert!(live_pairing().is_none(), "finish withdraws the code");
     assert_eq!(crate::exit_code(Err(err)), 130);
+}
+
+/// The first Ctrl-C says what is happening and what a second one does, before
+/// the withdrawal can sit in the state-flock wait: the code stays redeemable
+/// for the rest of its five minutes if the second Ctrl-C quits first. The
+/// withdrawal itself follows the notice.
+#[test]
+fn the_first_interrupt_prints_the_withdrawing_notice() {
+    let _home = HomeSandbox::new();
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    let captured = crate::out::ErrCapture::new();
+    let guard = captured.capture_here();
+    let err = finish(&pending, Ok(Waited::Interrupted(2))).expect_err("a signal ends the run");
+    drop(guard);
+    assert_eq!(crate::exit_code(Err(err)), 130);
+    assert_eq!(
+        String::from_utf8(captured.snapshot()).expect("utf8 stderr"),
+        "clauth: withdrawing the pairing code; Ctrl-C again quits now and leaves it \
+         redeemable for 5 more minutes\nclauth: pairing code withdrawn\n",
+        "the notice comes first, then the withdrawal"
+    );
+}
+
+/// The notice's `<N>` is the ceiling of the seconds the code still has, not
+/// the TTL it started with, and its noun follows that count: `minute` at one
+/// minute left (one second short of it rounds up to one too), `minutes` from
+/// two on. A code already expired when the signal is read withdraws without a
+/// notice.
+#[test]
+fn the_withdrawing_notice_counts_the_minutes_left() {
+    let _home = HomeSandbox::new();
+    for (secs_left, rendered) in [
+        (90, "2 more minutes"),
+        (60, "1 more minute"),
+        (59, "1 more minute"),
+    ] {
+        let pending = begin_at(
+            &name("phone"),
+            Tier::View,
+            false,
+            now_epoch_secs() - (CODE_TTL_SECS - secs_left),
+        )
+        .expect("begin");
+        let captured = crate::out::ErrCapture::new();
+        let guard = captured.capture_here();
+        let err = finish(&pending, Ok(Waited::Interrupted(2))).expect_err("a signal ends the run");
+        drop(guard);
+        assert_eq!(crate::exit_code(Err(err)), 130);
+        assert_eq!(
+            String::from_utf8(captured.snapshot()).expect("utf8 stderr"),
+            format!(
+                "clauth: withdrawing the pairing code; Ctrl-C again quits now and leaves it \
+                 redeemable for {rendered}\nclauth: pairing code withdrawn\n"
+            ),
+            "at {secs_left} s left the notice renders {rendered}"
+        );
+    }
+}
+
+/// A signal read after the code expired between two polls withdraws it and
+/// exits `128 + signal` with no withdrawing notice.
+#[test]
+fn a_signal_after_the_code_expired_withdraws_without_the_notice() {
+    let _home = HomeSandbox::new();
+    let pending = begin_at(
+        &name("phone"),
+        Tier::View,
+        false,
+        now_epoch_secs() - CODE_TTL_SECS - 30,
+    )
+    .expect("begin");
+    assert!(
+        live_pairing().is_some(),
+        "the expired code is still on disk"
+    );
+    let captured = crate::out::ErrCapture::new();
+    let guard = captured.capture_here();
+    let result = finish(&pending, Ok(Waited::Interrupted(2)));
+    drop(guard);
+    let code = crate::exit_code(result);
+    assert_eq!(
+        (
+            code,
+            String::from_utf8(captured.snapshot())
+                .expect("utf8 stderr")
+                .as_str()
+        ),
+        (130, "clauth: pairing code withdrawn\n"),
+        "an expired code withdraws without the notice"
+    );
+    assert!(live_pairing().is_none(), "the expired code is withdrawn");
+}
+
+/// A signal whose lock-free read fails keeps the notice-then-withdraw path,
+/// and a code past its expiry renders the clamped `0 more minutes` rather than
+/// wrapping negative.
+#[test]
+fn a_signal_whose_read_fails_still_prints_the_notice() {
+    let _home = HomeSandbox::new();
+    let pending = begin_at(
+        &name("phone"),
+        Tier::View,
+        false,
+        now_epoch_secs() - CODE_TTL_SECS - 30,
+    )
+    .expect("begin");
+    let path = pairing_path().expect("path");
+    std::fs::remove_file(&path).expect("remove the pairing file");
+    std::fs::create_dir_all(&path).expect("replace it with a directory");
+    let os_error = crate::testutil::directory_read_error(&path);
+    let captured = crate::out::ErrCapture::new();
+    let guard = captured.capture_here();
+    let result = finish(&pending, Ok(Waited::Interrupted(2)));
+    drop(guard);
+    let code = crate::exit_code(result);
+    assert_eq!(
+        (
+            code,
+            String::from_utf8(captured.snapshot())
+                .expect("utf8 stderr")
+                .as_str()
+        ),
+        (
+            130,
+            format!(
+                "clauth: withdrawing the pairing code; Ctrl-C again quits now and leaves it \
+                 redeemable for 0 more minutes\nclauth: could not withdraw the pairing code, \
+                 which stays redeemable until it expires: failed to read {}: {os_error}\n",
+                path.display()
+            )
+            .as_str()
+        ),
+        "an unreadable code keeps the notice and the clamped count"
+    );
 }
 
 #[test]
@@ -838,21 +1370,115 @@ fn every_other_ending_exits_one_with_its_reason() {
     finish(&pending, Ok(Waited::Done(Outcome::Paired(Tier::View)))).expect("paired exits 0");
 }
 
-/// A signal read after the code already paired reports the pairing, never a
-/// withdrawal that did not happen: the wait looks for a signal before it looks
-/// at the files, so a redemption can land between two polls.
+/// A wait error over a stranded mint reports the device the code minted: the
+/// failed delete left the code beside that device row, so the pairing is the
+/// ending and the run exits 0.
+#[test]
+fn a_wait_error_after_a_stranded_mint_reports_the_pairing() {
+    let _home = HomeSandbox::new();
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    fail_next_discard();
+    assert!(paired(&redeem(pending.code()).expect("redeem")));
+    let captured = crate::out::ErrCapture::new();
+    let guard = captured.capture_here();
+    let result = finish(&pending, Err(anyhow::anyhow!("the wait failed")));
+    drop(guard);
+    assert_eq!(
+        (
+            crate::exit_code(result),
+            String::from_utf8(captured.snapshot())
+                .expect("utf8 stderr")
+                .as_str()
+        ),
+        (0, "paired 'phone' (view)\n"),
+        "the wait-error ending reports the stranded mint"
+    );
+    assert!(live_pairing().is_none(), "the leftover code is withdrawn");
+    assert!(
+        devices::read_store()
+            .expect("read")
+            .named("phone")
+            .is_some(),
+        "the minted device stays"
+    );
+}
+
+/// A wait error with no device minted keeps its error and exit code.
+#[test]
+fn a_wait_error_with_no_minted_device_keeps_its_error() {
+    let _home = HomeSandbox::new();
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    let captured = crate::out::ErrCapture::new();
+    let guard = captured.capture_here();
+    let result = finish(&pending, Err(anyhow::anyhow!("the wait failed")));
+    drop(guard);
+    let Err(err) = result else {
+        panic!("no device paired, so the wait error stands");
+    };
+    assert_eq!(err.to_string(), "the wait failed");
+    assert_eq!(crate::exit_code(Err(err)), 1);
+    assert_eq!(
+        String::from_utf8(captured.snapshot()).expect("utf8 stderr"),
+        "",
+        "the error ending prints nothing of its own"
+    );
+    assert!(live_pairing().is_none(), "the code is withdrawn");
+}
+
+/// An expired wait still names the device its code minted: the failed delete
+/// left the code stranded beside that row, and the expired ending's own remedy
+/// is refused by then — a device holds the name — so the ending must read the
+/// store once and say what paired instead.
+#[test]
+fn an_expired_wait_names_the_device_its_code_minted() {
+    let _home = HomeSandbox::new();
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    fail_next_discard();
+    assert!(paired(&redeem(pending.code()).expect("redeem")));
+    let expired_now = now_epoch_secs() + CODE_TTL_SECS;
+    assert_eq!(
+        observe(&pending, expired_now).expect("observe"),
+        Some(Outcome::Expired),
+        "the stranded code reads expired once its expiry passes"
+    );
+    let captured = crate::out::ErrCapture::new();
+    let guard = captured.capture_here();
+    let outcome = finish(&pending, Ok(Waited::Done(Outcome::Expired)));
+    drop(guard);
+    assert!(
+        outcome.is_ok(),
+        "the expired ending over a minted device exits 0: {outcome:?}"
+    );
+    assert_eq!(
+        String::from_utf8(captured.snapshot()).expect("utf8 stderr"),
+        "paired 'phone' (view)\n",
+        "the expired line names the paired device"
+    );
+}
+
+/// A signal read after the code already paired reports the pairing alone,
+/// never a withdrawal that did not happen: the wait looks for a signal before
+/// it looks at the files, so a redemption can land between two polls.
 #[test]
 fn a_signal_after_the_code_paired_reports_the_pairing() {
     let _home = HomeSandbox::new();
     let pending = begin(&name("phone"), Tier::Control, false).expect("begin");
     assert!(paired(&redeem(pending.code()).expect("redeem")));
 
+    let captured = crate::out::ErrCapture::new();
+    let guard = captured.capture_here();
     let result = finish(&pending, Ok(Waited::Interrupted(2)));
+    drop(guard);
 
     assert_eq!(
         crate::exit_code(result),
         0,
         "the device paired, so the run did too"
+    );
+    assert_eq!(
+        String::from_utf8(captured.snapshot()).expect("utf8 stderr"),
+        "paired 'phone' (control)\n",
+        "the ending alone"
     );
     assert!(
         devices::read_store()
@@ -862,23 +1488,558 @@ fn a_signal_after_the_code_paired_reports_the_pairing() {
     );
 }
 
-/// The same race with a newer code: the signal reports the replacement, and
-/// the newer code stays live for whoever minted it.
+/// The same race after a code-file delete failed beside its minted device:
+/// the signal reports the pairing the code minted, never a withdrawal of a
+/// code that already paired.
+#[test]
+fn a_signal_after_a_stranded_mint_reports_the_pairing() {
+    let _home = HomeSandbox::new();
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    fail_next_discard();
+    assert!(paired(&redeem(pending.code()).expect("redeem")));
+
+    let captured = crate::out::ErrCapture::new();
+    let guard = captured.capture_here();
+    let result = finish(&pending, Ok(Waited::Interrupted(2)));
+    drop(guard);
+    let code = crate::exit_code(result);
+
+    assert_eq!(
+        (
+            code,
+            String::from_utf8(captured.snapshot())
+                .expect("utf8 stderr")
+                .as_str()
+        ),
+        (0, "paired 'phone' (view)\n"),
+        "the stranded mint reports its pairing alone"
+    );
+    assert!(
+        devices::read_store()
+            .expect("read")
+            .named("phone")
+            .is_some(),
+        "the minted device stays"
+    );
+}
+
+/// A signal read after a stranded mint's code expired reports the pairing: the
+/// failed delete left the code beside the device row, and the device is the
+/// ending whether or not the leftover code has expired since.
+#[test]
+fn a_signal_after_an_expired_stranded_mint_reports_the_pairing() {
+    let _home = HomeSandbox::new();
+    let t0 = now_epoch_secs() - CODE_TTL_SECS - 30;
+    let pending = begin_at(&name("phone"), Tier::View, false, t0).expect("begin");
+    fail_next_discard();
+    assert!(paired(&redeem_at(pending.code(), t0).expect("redeem")));
+    assert!(live_pairing().is_some(), "the stranded code stays on disk");
+
+    let captured = crate::out::ErrCapture::new();
+    let guard = captured.capture_here();
+    let result = finish(&pending, Ok(Waited::Interrupted(2)));
+    drop(guard);
+
+    assert_eq!(
+        (
+            crate::exit_code(result),
+            String::from_utf8(captured.snapshot())
+                .expect("utf8 stderr")
+                .as_str()
+        ),
+        (0, "paired 'phone' (view)\n"),
+        "the expired stranded mint reports its pairing alone"
+    );
+    assert!(
+        live_pairing().is_none(),
+        "the expired leftover code is withdrawn"
+    );
+    assert!(
+        devices::read_store()
+            .expect("read")
+            .named("phone")
+            .is_some(),
+        "the minted device stays"
+    );
+}
+
+/// A stranded mint landing between the signal's lock-free read and its
+/// withdraw reports the pairing: the test holds the state flock while the
+/// waiter prints the notice and blocks on the withdraw, then redeems the code
+/// with its code-file delete failing, and releases.
+#[test]
+fn a_stranded_mint_inside_the_signal_window_reports_the_pairing() {
+    let _home = HomeSandbox::new();
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    let captured = crate::out::ErrCapture::new();
+    let notice = "clauth: withdrawing the pairing code; Ctrl-C again quits now and leaves it \
+                  redeemable for 5 more minutes\n";
+    let result = std::thread::scope(|scope| {
+        let waiter = crate::lock::with_state_lock(|_| {
+            let waiter = {
+                let pending = &pending;
+                let captured = &captured;
+                scope.spawn(move || {
+                    let guard = captured.capture_here();
+                    let result = finish(pending, Ok(Waited::Interrupted(2)));
+                    drop(guard);
+                    result
+                })
+            };
+            // Bounded: a waiter that never prints the notice fails the test
+            // instead of parking the suite under the held flock.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !captured
+                .snapshot()
+                .windows(notice.len())
+                .any(|window| window == notice.as_bytes())
+            {
+                assert!(Instant::now() < deadline, "the notice was never printed");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            fail_next_discard();
+            assert!(paired(&redeem(pending.code()).expect("redeem")));
+            Ok(waiter)
+        })
+        .expect("hold");
+        waiter.join().expect("waiter")
+    });
+    assert_eq!(
+        (
+            crate::exit_code(result),
+            String::from_utf8(captured.snapshot())
+                .expect("utf8 stderr")
+                .as_str()
+        ),
+        (0, format!("{notice}paired 'phone' (view)\n").as_str()),
+        "the stranded mint inside the window reports its pairing"
+    );
+    assert!(
+        devices::read_store()
+            .expect("read")
+            .named("phone")
+            .is_some(),
+        "the minted device stays"
+    );
+}
+
+/// A signal over a stranded mint whose withdraw fails still names the paired
+/// device: the failed delete's line comes first, then the pairing, and the
+/// run exits 0.
+#[test]
+fn a_signal_whose_withdraw_fails_over_a_minted_code_reports_the_pairing() {
+    let _home = HomeSandbox::new();
+    let t0 = now_epoch_secs() - CODE_TTL_SECS - 30;
+    let pending = begin_at(&name("phone"), Tier::View, false, t0).expect("begin");
+    fail_next_discard();
+    assert!(paired(&redeem_at(pending.code(), t0).expect("redeem")));
+    fail_next_discard();
+    let captured = crate::out::ErrCapture::new();
+    let guard = captured.capture_here();
+    let result = finish(&pending, Ok(Waited::Interrupted(2)));
+    drop(guard);
+    let withdrawn = pairing_path().expect("path");
+    assert_eq!(
+        (
+            crate::exit_code(result),
+            String::from_utf8(captured.snapshot())
+                .expect("utf8 stderr")
+                .as_str()
+        ),
+        (
+            0,
+            format!(
+                "clauth: could not withdraw the pairing code, which stays redeemable until it \
+                 expires: failed to delete {}: injected failure deleting the pairing code\n\
+                 paired 'phone' (view)\n",
+                withdrawn.display()
+            )
+            .as_str()
+        ),
+        "a failed withdraw still reports the device the code minted"
+    );
+    assert!(
+        live_pairing().is_some(),
+        "the expired code the failed withdraw left behind is still on disk"
+    );
+    assert!(
+        devices::read_store()
+            .expect("read")
+            .named("phone")
+            .is_some(),
+        "the minted device stays"
+    );
+}
+
+/// A signal over an expired stranded code whose device list cannot be read
+/// keeps the withdrawn line and exit code: the pairing cannot be named.
+#[test]
+fn a_signal_over_an_unreadable_store_keeps_the_withdrawn_ending() {
+    let _home = HomeSandbox::new();
+    let t0 = now_epoch_secs() - CODE_TTL_SECS - 30;
+    let pending = begin_at(&name("phone"), Tier::View, false, t0).expect("begin");
+    fail_next_discard();
+    assert!(paired(&redeem_at(pending.code(), t0).expect("redeem")));
+    let store = crate::profile::clauth_dir()
+        .expect("dir")
+        .join("devices.json");
+    std::fs::write(&store, "{ not json").expect("damage the store");
+    let captured = crate::out::ErrCapture::new();
+    let guard = captured.capture_here();
+    let result = finish(&pending, Ok(Waited::Interrupted(2)));
+    drop(guard);
+    assert_eq!(
+        (
+            crate::exit_code(result),
+            String::from_utf8(captured.snapshot())
+                .expect("utf8 stderr")
+                .as_str()
+        ),
+        (130, "clauth: pairing code withdrawn\n"),
+        "an unreadable store keeps the withdrawn ending"
+    );
+    assert!(live_pairing().is_none(), "the expired code is withdrawn");
+}
+
+/// Only a device that joined by pairing is a code's outcome: a device added
+/// under an expired code's name keeps the withdraw and exit 130.
+#[test]
+fn an_expired_signal_over_a_device_added_under_its_name_withdraws_and_exits_130() {
+    let _home = HomeSandbox::new();
+    let t0 = now_epoch_secs() - CODE_TTL_SECS - 30;
+    let pending = begin_at(&name("phone"), Tier::View, false, t0).expect("begin");
+    devices::add(&name("phone"), Tier::Control, false).expect("the expired code holds no name");
+
+    let captured = crate::out::ErrCapture::new();
+    let guard = captured.capture_here();
+    let result = finish(&pending, Ok(Waited::Interrupted(2)));
+    drop(guard);
+    let code = crate::exit_code(result);
+    assert_eq!(
+        (
+            code,
+            String::from_utf8(captured.snapshot())
+                .expect("utf8 stderr")
+                .as_str()
+        ),
+        (130, "clauth: pairing code withdrawn\n"),
+        "only a pairing device is a code's outcome"
+    );
+    assert!(live_pairing().is_none(), "the expired code is withdrawn");
+}
+
+/// The same race with a newer code: the signal reports the replacement error
+/// alone, and the newer code stays live for whoever minted it.
 #[test]
 fn a_signal_after_the_code_was_replaced_reports_the_replacement() {
     let _home = HomeSandbox::new();
     let first = begin(&name("phone"), Tier::View, false).expect("first");
     let _second = begin(&name("tablet"), Tier::View, false).expect("second");
 
-    let Err(err) = finish(&first, Ok(Waited::Interrupted(2))) else {
+    let captured = crate::out::ErrCapture::new();
+    let guard = captured.capture_here();
+    let result = finish(&first, Ok(Waited::Interrupted(2)));
+    drop(guard);
+    let Err(err) = result else {
         panic!("a replaced code is no pairing");
     };
 
+    assert_eq!(
+        String::from_utf8(captured.snapshot()).expect("utf8 stderr"),
+        "",
+        "the replacement error prints with no notice before it"
+    );
     assert_eq!(
         err.to_string(),
         "a newer `clauth devices pair` replaced this code before anyone entered it"
     );
     assert!(live_pairing().is_some(), "the newer code stays live");
+}
+
+/// What `finish` ends `pending`'s run with: its exit code, what it wrote to
+/// stderr, and the error it returned (empty when it returned none).
+fn ended(pending: &Pending, waited: Result<Waited>) -> (i32, String, String) {
+    ended_into(&crate::out::ErrCapture::new(), pending, waited)
+}
+
+/// [`ended`] writing stderr into `captured`, for a caller that reads it while
+/// `finish` still runs.
+fn ended_into(
+    captured: &crate::out::ErrCapture,
+    pending: &Pending,
+    waited: Result<Waited>,
+) -> (i32, String, String) {
+    let guard = captured.capture_here();
+    let result = finish(pending, waited);
+    drop(guard);
+    let error = result
+        .as_ref()
+        .err()
+        .map_or_else(String::new, ToString::to_string);
+    (
+        crate::exit_code(result),
+        String::from_utf8(captured.snapshot()).expect("utf8 stderr"),
+        error,
+    )
+}
+
+/// The notice a signal prints over a code minted moments ago.
+const FRESH_NOTICE: &str = "clauth: withdrawing the pairing code; Ctrl-C again quits now and \
+                            leaves it redeemable for 5 more minutes\n";
+
+/// [`ended`] for a signal, with `inside` run between the notice and the
+/// withdraw: this thread holds the state flock until `inside` returns, and the
+/// withdraw waits for it.
+fn signal_ended_around(pending: &Pending, inside: impl FnOnce()) -> (i32, String, String) {
+    let captured = crate::out::ErrCapture::new();
+    std::thread::scope(|scope| {
+        let waiter = with_state_lock(|_| {
+            let waiter = scope.spawn(|| ended_into(&captured, pending, Ok(Waited::Interrupted(2))));
+            // Bounded: a waiter that never prints the notice fails the test
+            // instead of parking the suite under the held flock.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while captured.snapshot() != FRESH_NOTICE.as_bytes() {
+                assert!(Instant::now() < deadline, "the notice was never printed");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            inside();
+            Ok(waiter)
+        })
+        .expect("hold");
+        waiter.join().expect("waiter")
+    })
+}
+
+/// Put a directory where the code file goes, which no read gets through, and
+/// answer the could-not-withdraw line that draws.
+fn block_the_code_file() -> String {
+    let path = pairing_path().expect("path");
+    std::fs::create_dir_all(&path).expect("put a directory in the code file's place");
+    format!(
+        "clauth: could not withdraw the pairing code, which stays redeemable until it expires: \
+         failed to read {}: {}\n",
+        path.display(),
+        crate::testutil::directory_read_error(&path)
+    )
+}
+
+/// A second `pair` for the same name replaced this code and minted its device:
+/// the device is that code's, so a wait error here stays the ending, with the
+/// other code's file still on disk.
+#[test]
+fn a_wait_error_after_another_codes_stranded_mint_keeps_its_error() {
+    let _home = HomeSandbox::new();
+    let first = begin(&name("phone"), Tier::View, false).expect("first");
+    let second = begin(&name("phone"), Tier::Control, false).expect("second");
+    fail_next_discard();
+    assert!(paired(&redeem(second.code()).expect("redeem")));
+
+    assert_eq!(
+        ended(&first, Err(anyhow::anyhow!("the wait failed"))),
+        (1, String::new(), "the wait failed".to_string())
+    );
+    assert!(live_pairing().is_some(), "the other code is left alone");
+}
+
+/// The same with the other code spent and gone.
+#[test]
+fn a_wait_error_after_another_codes_mint_keeps_its_error() {
+    let _home = HomeSandbox::new();
+    let first = begin(&name("phone"), Tier::View, false).expect("first");
+    let second = begin(&name("phone"), Tier::Control, false).expect("second");
+    assert!(paired(&redeem(second.code()).expect("redeem")));
+
+    assert_eq!(
+        ended(&first, Err(anyhow::anyhow!("the wait failed"))),
+        (1, String::new(), "the wait failed".to_string())
+    );
+}
+
+/// A code file nobody can read says nothing about whose device holds the name:
+/// the wait error stays the ending.
+#[test]
+fn a_wait_error_over_an_unreadable_code_file_keeps_its_error() {
+    let _home = HomeSandbox::new();
+    let first = begin(&name("phone"), Tier::View, false).expect("first");
+    let second = begin(&name("phone"), Tier::Control, false).expect("second");
+    assert!(paired(&redeem(second.code()).expect("redeem")));
+    let could_not = block_the_code_file();
+
+    assert_eq!(
+        ended(&first, Err(anyhow::anyhow!("the wait failed"))),
+        (1, could_not, "the wait failed".to_string())
+    );
+}
+
+/// The same for a signal: the could-not-withdraw line, and the signal's exit.
+#[test]
+fn a_signal_over_an_unreadable_code_file_reports_no_pairing() {
+    let _home = HomeSandbox::new();
+    let first = begin(&name("phone"), Tier::View, false).expect("first");
+    let second = begin(&name("phone"), Tier::Control, false).expect("second");
+    assert!(paired(&redeem(second.code()).expect("redeem")));
+    let could_not = block_the_code_file();
+
+    let (code, stderr, _) = ended(&first, Ok(Waited::Interrupted(2)));
+    assert_eq!((code, stderr), (130, format!("{FRESH_NOTICE}{could_not}")));
+}
+
+/// A code that expired is no more the owner of another code's device than a
+/// live one.
+#[test]
+fn an_expired_wait_after_another_codes_mint_reports_no_pairing() {
+    let _home = HomeSandbox::new();
+    let first = begin(&name("phone"), Tier::View, false).expect("first");
+    let second = begin(&name("phone"), Tier::Control, false).expect("second");
+    assert!(paired(&redeem(second.code()).expect("redeem")));
+
+    assert_eq!(
+        ended(&first, Ok(Waited::Done(Outcome::Expired))),
+        (
+            1,
+            String::new(),
+            "the code expired unused; run `clauth devices pair phone` for a new one".to_string()
+        )
+    );
+}
+
+/// A withdraw that cannot delete this run's own code still found it, so the
+/// device under the name is this code's: the failed delete is named, then the
+/// pairing, though the code has minutes left.
+#[test]
+fn a_signal_whose_withdraw_fails_over_a_live_minted_code_reports_the_pairing() {
+    let _home = HomeSandbox::new();
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    let got = signal_ended_around(&pending, || {
+        fail_next_discard();
+        assert!(paired(&redeem(pending.code()).expect("redeem")));
+        fail_next_discard();
+    });
+    let path = pairing_path().expect("path");
+    assert_eq!(
+        got,
+        (
+            0,
+            format!(
+                "{FRESH_NOTICE}clauth: could not withdraw the pairing code, which stays \
+                 redeemable until it expires: failed to delete {}: injected failure deleting the \
+                 pairing code\npaired 'phone' (view)\n",
+                path.display()
+            ),
+            String::new()
+        )
+    );
+    assert!(live_pairing().is_some(), "the undeleted code is on disk");
+}
+
+/// The wait-error ending over the same failed delete.
+#[test]
+fn a_wait_error_whose_withdraw_fails_over_a_minted_code_reports_the_pairing() {
+    let _home = HomeSandbox::new();
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    fail_next_discard();
+    assert!(paired(&redeem(pending.code()).expect("redeem")));
+    fail_next_discard();
+    let path = pairing_path().expect("path");
+    assert_eq!(
+        ended(&pending, Err(anyhow::anyhow!("the wait failed"))),
+        (
+            0,
+            format!(
+                "clauth: could not withdraw the pairing code, which stays redeemable until it \
+                 expires: failed to delete {}: injected failure deleting the pairing code\n\
+                 paired 'phone' (view)\n",
+                path.display()
+            ),
+            String::new()
+        )
+    );
+}
+
+/// The expired ending over the same failed delete.
+#[test]
+fn an_expired_wait_whose_withdraw_fails_over_a_minted_code_reports_the_pairing() {
+    let _home = HomeSandbox::new();
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    fail_next_discard();
+    assert!(paired(&redeem(pending.code()).expect("redeem")));
+    fail_next_discard();
+    let path = pairing_path().expect("path");
+    assert_eq!(
+        ended(&pending, Ok(Waited::Done(Outcome::Expired))),
+        (
+            0,
+            format!(
+                "clauth: could not withdraw the pairing code, which stays redeemable until it \
+                 expires: failed to delete {}: injected failure deleting the pairing code\n\
+                 paired 'phone' (view)\n",
+                path.display()
+            ),
+            String::new()
+        )
+    );
+}
+
+/// A code that minted nothing and could not be deleted was not withdrawn: the
+/// signal says the delete failed and nothing more.
+#[test]
+fn a_signal_whose_withdraw_fails_over_an_unused_code_never_says_withdrawn() {
+    let _home = HomeSandbox::new();
+    let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+    fail_next_discard();
+    let path = pairing_path().expect("path");
+    let (code, stderr, _) = ended(&pending, Ok(Waited::Interrupted(2)));
+    assert_eq!(
+        (code, stderr),
+        (
+            130,
+            format!(
+                "{FRESH_NOTICE}clauth: could not withdraw the pairing code, which stays \
+                 redeemable until it expires: failed to delete {}: injected failure deleting the \
+                 pairing code\n",
+                path.display()
+            )
+        )
+    );
+}
+
+/// A withdraw that finds the code gone reads what became of it: spent by a
+/// device, or replaced by a second `pair` whose own device holds the name.
+#[test]
+fn a_signal_whose_withdraw_finds_the_code_gone_reports_what_became_of_it() {
+    {
+        let _home = HomeSandbox::new();
+        let pending = begin(&name("phone"), Tier::View, false).expect("begin");
+        assert_eq!(
+            signal_ended_around(&pending, || {
+                assert!(paired(&redeem(pending.code()).expect("redeem")));
+            }),
+            (
+                0,
+                format!("{FRESH_NOTICE}paired 'phone' (view)\n"),
+                String::new()
+            ),
+            "spent"
+        );
+    }
+    {
+        let _home = HomeSandbox::new();
+        let first = begin(&name("phone"), Tier::View, false).expect("first");
+        assert_eq!(
+            signal_ended_around(&first, || {
+                let second = begin(&name("phone"), Tier::Control, false).expect("second");
+                fail_next_discard();
+                assert!(paired(&redeem(second.code()).expect("redeem")));
+            }),
+            (
+                1,
+                FRESH_NOTICE.to_string(),
+                "a newer `clauth devices pair` replaced this code before anyone entered it"
+                    .to_string()
+            ),
+            "replaced"
+        );
+    }
 }
 
 /// The redemption's last guard: a code whose name a device took meanwhile is
@@ -1008,6 +2169,25 @@ fn a_lost_code_line_with_a_write_error_and_a_failed_withdraw_pins_its_sentence()
     );
 }
 
+/// A withdraw that finds the code but cannot delete it is a failed withdraw
+/// too: the code stays, and the sentence says so.
+#[test]
+fn a_lost_code_line_with_a_failed_delete_pins_its_sentence() {
+    let _home = HomeSandbox::new();
+    let pending = begin(&name("tray"), Tier::View, false).expect("mint the code");
+    fail_next_discard();
+    let err = withdraw_lost(&pending, None).expect_err("the delete fails");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "the pairing code for 'tray' never reached its reader and could not be withdrawn: \
+             failed to delete {}: injected failure deleting the pairing code; it stays redeemable \
+             until it expires in 5 minutes",
+            pairing_path().expect("path").display()
+        )
+    );
+}
+
 /// The lost-code fallback with a withdraw that lands pins its success-arm
 /// sentence by exact words, so a reword of the approved copy cannot ship green.
 #[test]
@@ -1035,7 +2215,7 @@ fn a_lost_code_line_with_a_write_error_pins_the_cause_and_withdrawal() {
     );
 }
 
-/// `Ok(false)` from `withdraw` means a newer `pair` replaced the code before
+/// `Withdrawn::NotOurs` from `withdraw` means a newer `pair` replaced the code before
 /// anyone read it; the message says replaced, not withdrawn, by exact words.
 #[test]
 fn a_lost_code_line_on_a_replaced_code_says_replaced() {

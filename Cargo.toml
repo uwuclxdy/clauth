@@ -183,7 +183,8 @@ strip = true
 # read, `host_token`'s macOS `gethostuuid` read and its
 # Windows `RegGetValueW` machine-guid read, all in
 # `runtime.rs`; `stderr_file_mode`'s
-# `fcntl`/`fstat` in `daemon/log_rotate.rs`;
+# `fcntl`/`fstat` in `daemon/log_rotate.rs`; `fd1_is_read_write`'s
+# `fcntl` `F_GETFL` read of stdout's access mode in `out.rs`;
 # the inherited signal disposition read and `reap_inherited_zombie`'s
 # inherited-child `waitpid` reap in `daemon/gateway.rs`, and
 # `pid_exists`'s `kill(pid, 0)` gone read there (macOS only); the exec

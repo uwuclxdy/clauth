@@ -8,6 +8,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(target_os = "linux")]
+use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -165,6 +167,100 @@ fn ctrl_c_during_pair_withdraws_the_code_and_exits_130() {
     );
 }
 
+/// A first Ctrl-C during the withdrawal's state-flock wait (a peer holding
+/// `~/.clauth/.lock`, up to 25 s) prints the withdrawing notice at once, and a
+/// second Ctrl-C quits now and skips the withdrawal, so the code stays live on
+/// disk. Linux only: the peer hold is `flock(1)`, which macOS does not ship.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_ctrl_c_during_the_withdraw_skips_cleanup_and_leaves_the_code_live() {
+    let home = tempfile::tempdir().expect("home");
+    let (mut child, mut stdout, code) = start_pair(home.path(), "phone");
+    assert!(is_display_code(&code), "stdout opens with the code alone");
+    let pairing = home.path().join(".clauth/pairing.json");
+    assert!(pairing.exists(), "the code is live once it is printed");
+
+    // A peer inside the state-flock hold, so the withdrawal waits out the lock
+    // instead of finishing between the two signals. The holder runs in its own
+    // process group so cleanup kills the shell and sleep it spawns too, and
+    // its `sleep 30` is self-limiting whatever the test does.
+    let lock = home.path().join(".clauth/.lock");
+    let mut holder = Command::new("flock")
+        .args([lock.to_str().expect("utf8 lock path"), "-c", "sleep 30"])
+        .process_group(0)
+        .spawn()
+        .expect("spawn the state-flock holder");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        // `flock -n` on a held lock exits nonzero, so a failing probe is the
+        // hold itself.
+        let probe = Command::new("flock")
+            .args(["-n", lock.to_str().expect("utf8 lock path"), "true"])
+            .status()
+            .expect("probe the state flock");
+        if !probe.success() {
+            break;
+        }
+        assert!(
+            Instant::now() <= deadline,
+            "the holder never took the state flock"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let mut stderr = BufReader::new(child.stderr.take().expect("piped stderr"));
+    // The first signal: the notice prints, then the withdrawal sits in the
+    // lock wait (the poll looks for a signal every 200 ms).
+    Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("run kill");
+    // Read until the notice line arrives, so the second signal cannot land
+    // before the first one was handled.
+    let mut seen = String::new();
+    loop {
+        let mut line = String::new();
+        let read = stderr.read_line(&mut line).expect("read stderr line");
+        assert!(read > 0, "stderr ended before the notice: {seen:?}");
+        seen.push_str(&line);
+        if line.contains("withdrawing the pairing code") {
+            break;
+        }
+    }
+    // The second signal quits now, skipping the withdrawal.
+    Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("run kill");
+    let status = wait_bounded(&mut child, Duration::from_secs(10));
+    assert_eq!(status.code(), Some(130), "{status:?}");
+    let mut rest = String::new();
+    stderr.read_to_string(&mut rest).expect("rest of stderr");
+    seen.push_str(&rest);
+    let mut rest_out = String::new();
+    stdout
+        .read_to_string(&mut rest_out)
+        .expect("rest of stdout");
+    assert_eq!(rest_out, "", "stdout carried the code and nothing else");
+    assert_eq!(
+        seen,
+        "clauth: enter the code on the device within 5 minutes to pair 'phone' (view); Ctrl-C \
+         withdraws it\nclauth: no clauth daemon is running here, so nothing can redeem the code; \
+         start one with `clauth daemon --listen`\nclauth: withdrawing the pairing code; Ctrl-C \
+         again quits now and leaves it redeemable for 5 more minutes\n",
+        "the notice and nothing after it"
+    );
+    assert!(
+        pairing.exists(),
+        "the skipped withdrawal leaves the code live"
+    );
+    Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", holder.id())])
+        .status()
+        .expect("kill the state-flock holder's group");
+    drop(holder.wait());
+}
+
 /// A newer `pair` replaces the waiting code: the replaced waiter says so and
 /// exits 1, and the newer code is the one left live.
 #[test]
@@ -290,6 +386,241 @@ fn add_with_closed_stdout_rolls_back_and_exits_1() {
     );
 }
 
+/// A stdout descriptor closed outright — `clauth devices add tray >&-` — is
+/// the same loss as a gone reader: the runtime opens `/dev/null` over the
+/// closed fd before `main`, so every write reports success and only what the
+/// descriptor now names can tell the run. It rolls back the device it minted
+/// and exits 1, like the closed pipe.
+///
+/// Unix only: the probe names the descriptor the runtime reopened, by fd 1's
+/// device and inode matching `/dev/null`'s and its access mode reading
+/// read-write.
+#[cfg(unix)]
+#[test]
+fn add_with_fd1_closed_rolls_back_and_exits_1() {
+    let home = tempfile::tempdir().expect("home");
+    // `exec 1>&-` closes the descriptor itself, so the child starts with fd 1
+    // closed and the runtime's stdio fence points it at `/dev/null` — the one
+    // stdout loss `closed_stdout`'s EPIPE cannot pose.
+    let out = Command::new("sh")
+        .args([
+            "-c",
+            "exec 1>&-; exec \"$1\" devices add tray",
+            "sh",
+            env!("CARGO_BIN_EXE_clauth"),
+        ])
+        .env("HOME", home.path())
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run clauth devices add with fd 1 closed");
+    let status = out.status.code();
+    let stderr = String::from_utf8(out.stderr).expect("utf8 stderr");
+    assert_eq!(status, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("never reached its reader"),
+        "stderr names the loss: {stderr}"
+    );
+    assert!(!has_token_shape(&stderr), "stderr holds no token: {stderr}");
+    assert!(
+        !stderr.contains("added device"),
+        "no success line over a rolled-back device: {stderr}"
+    );
+
+    let listed = clauth(home.path())
+        .args(["devices", "--json"])
+        .output()
+        .expect("run clauth devices --json");
+    assert_eq!(listed.status.code(), Some(0));
+    let listed = String::from_utf8(listed.stdout).expect("utf8");
+    let rows: serde_json::Value = serde_json::from_str(&listed).expect("json rows");
+    assert!(
+        rows.as_array()
+            .is_some_and(|rows| rows.iter().all(|row| row["name"].as_str() != Some("tray"))),
+        "the device was removed: {listed}"
+    );
+}
+
+/// An explicit `>/dev/null` is the operator's own redirect, not a lost reader:
+/// a shell opens that file write-only, where the runtime's reopen of a closed
+/// descriptor is read-write, and the descriptor's access mode tells them apart.
+/// The device is kept and the token line lands where it was sent.
+#[cfg(unix)]
+#[test]
+fn add_with_stdout_redirected_to_dev_null_keeps_the_device() {
+    let home = tempfile::tempdir().expect("home");
+    let null = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .expect("open /dev/null for writing");
+    let out = clauth(home.path())
+        .args(["devices", "add", "tray"])
+        .stdout(Stdio::from(null))
+        .output()
+        .expect("run clauth devices add with stdout on /dev/null");
+    let stderr = String::from_utf8(out.stderr).expect("utf8 stderr");
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("added device 'tray'"),
+        "the device survives an explicit redirect: {stderr}"
+    );
+
+    let listed = clauth(home.path())
+        .args(["devices", "--json"])
+        .output()
+        .expect("run clauth devices --json");
+    assert_eq!(listed.status.code(), Some(0));
+    let rows: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(listed.stdout).expect("utf8")).expect("json rows");
+    assert_eq!(
+        rows[0]["name"].as_str(),
+        Some("tray"),
+        "the minted device stays"
+    );
+}
+
+/// A regular file as stdout — opened read-write here, the way a terminal's
+/// fd 1 usually is — is the operator's own destination, not the runtime's
+/// reopen of a closed descriptor: the probe checks the descriptor names
+/// `/dev/null`, not only that its access mode is read-write. The device is
+/// kept and the token line lands in the file.
+#[cfg(unix)]
+#[test]
+fn add_with_stdout_redirected_to_a_file_keeps_the_device() {
+    let home = tempfile::tempdir().expect("home");
+    let path = home.path().join("token.txt");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .expect("open the token file for writing");
+    let out = clauth(home.path())
+        .args(["devices", "add", "tray"])
+        .stdout(Stdio::from(file))
+        .output()
+        .expect("run clauth devices add with stdout on a file");
+    let stderr = String::from_utf8(out.stderr).expect("utf8 stderr");
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("added device 'tray'"),
+        "the device survives a file redirect: {stderr}"
+    );
+    let token = std::fs::read_to_string(&path).expect("read the token file");
+    assert!(
+        has_token_shape(&token),
+        "the token line lands in the file: {token:?}"
+    );
+
+    let listed = clauth(home.path())
+        .args(["devices", "--json"])
+        .output()
+        .expect("run clauth devices --json");
+    assert_eq!(listed.status.code(), Some(0));
+    let rows: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(listed.stdout).expect("utf8")).expect("json rows");
+    assert_eq!(
+        rows[0]["name"].as_str(),
+        Some("tray"),
+        "the minted device stays"
+    );
+}
+
+/// With procfs absent, the closed-fd decision still reads fd 1's own device
+/// and inode: a closed descriptor rolls the added device back and exits 1, and
+/// an explicit `>/dev/null` keeps its device. Linux only: an unprivileged user
+/// namespace mounts a tmpfs over `/proc`, and the test skips by name where the
+/// host refuses the namespace.
+#[cfg(target_os = "linux")]
+#[test]
+fn closed_and_dev_null_stdout_hold_without_procfs() {
+    let available = Command::new("unshare")
+        .args(["-Urm", "sh", "-c", "mount -t tmpfs none /proc"])
+        .output()
+        .is_ok_and(|probe| probe.status.success());
+    if !available {
+        eprintln!(
+            "skipping closed_and_dev_null_stdout_hold_without_procfs: an unprivileged user \
+             namespace cannot hide /proc here"
+        );
+        return;
+    }
+    let home = tempfile::tempdir().expect("home");
+    let hidden_proc = "mount -t tmpfs none /proc || exit 97; ";
+    let closed = Command::new("unshare")
+        .args([
+            "-Urm",
+            "sh",
+            "-c",
+            &format!("{hidden_proc}exec 1>&-; exec \"$1\" devices add tray"),
+            "sh",
+            env!("CARGO_BIN_EXE_clauth"),
+        ])
+        .env("HOME", home.path())
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run clauth devices add with fd 1 closed and no procfs");
+    let stderr = String::from_utf8(closed.stderr).expect("utf8 stderr");
+    assert_ne!(
+        closed.status.code(),
+        Some(97),
+        "the fixture must hide /proc: {stderr}"
+    );
+    assert_eq!(closed.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("never reached its reader"),
+        "stderr names the loss: {stderr}"
+    );
+    assert!(!has_token_shape(&stderr), "stderr holds no token: {stderr}");
+
+    let kept = Command::new("unshare")
+        .args([
+            "-Urm",
+            "sh",
+            "-c",
+            &format!("{hidden_proc}exec 1>/dev/null; exec \"$1\" devices add pen"),
+            "sh",
+            env!("CARGO_BIN_EXE_clauth"),
+        ])
+        .env("HOME", home.path())
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run clauth devices add on /dev/null with no procfs");
+    let stderr = String::from_utf8(kept.stderr).expect("utf8 stderr");
+    assert_ne!(
+        kept.status.code(),
+        Some(97),
+        "the fixture must hide /proc: {stderr}"
+    );
+    assert_eq!(kept.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("added device 'pen'"),
+        "the device survives an explicit redirect: {stderr}"
+    );
+
+    let listed = clauth(home.path())
+        .args(["devices", "--json"])
+        .output()
+        .expect("run clauth devices --json");
+    assert_eq!(listed.status.code(), Some(0));
+    let rows: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(listed.stdout).expect("utf8")).expect("json rows");
+    let names: Vec<&str> = rows
+        .as_array()
+        .expect("json rows")
+        .iter()
+        .filter_map(|row| row["name"].as_str())
+        .collect();
+    assert_eq!(names, ["pen"], "only the kept device survives");
+}
+
 /// A reader gone before the code line prints leaves nothing to wait on: the
 /// run withdraws the code and exits 1, so an `add` under the same name succeeds
 /// right after.
@@ -305,6 +636,76 @@ fn pair_with_closed_stdout_withdraws_and_exits_1() {
         "stderr names the loss: {stderr}"
     );
     assert!(!has_code_shape(&stderr), "stderr holds no code: {stderr}");
+
+    let added = clauth(home.path())
+        .args(["devices", "add", "tray"])
+        .output()
+        .expect("run clauth devices add");
+    assert_eq!(
+        added.status.code(),
+        Some(0),
+        "add succeeds once the code is withdrawn: {}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+}
+
+/// A stdout descriptor closed outright — `clauth devices pair tray >&-` — is
+/// the same loss as a gone reader: the runtime opens `/dev/null` over the
+/// closed fd before `main`, so the code's write reports success and nothing
+/// else says the code reached nobody. The run withdraws the code and exits 1
+/// at once, so an `add` under the name succeeds right after.
+///
+/// Unix only, like `add_with_fd1_closed_rolls_back_and_exits_1`.
+#[cfg(unix)]
+#[test]
+fn pair_with_fd1_closed_withdraws_and_exits_1() {
+    let home = tempfile::tempdir().expect("home");
+    let mut child = Command::new("sh")
+        .args([
+            "-c",
+            "exec 1>&-; exec \"$1\" devices pair tray",
+            "sh",
+            env!("CARGO_BIN_EXE_clauth"),
+        ])
+        .env("HOME", home.path())
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn clauth devices pair with fd 1 closed");
+    // Without the probe the run waits out the code's five minutes; with it the
+    // loss ends the run at once, so the bound is the assertion, not a slow
+    // path.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut status = None;
+    while Instant::now() < deadline {
+        if let Some(exited) = child.try_wait().expect("try_wait") {
+            status = Some(exited);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if status.is_none() {
+        drop(child.kill());
+        drop(child.wait());
+    }
+    assert_eq!(
+        status.map(|status| status.code()),
+        Some(Some(1)),
+        "a closed stdout ends the wait at once"
+    );
+    let stderr = read_stderr(&mut child);
+    assert!(
+        stderr.contains("never reached its reader"),
+        "stderr names the loss: {stderr}"
+    );
+    assert!(!has_code_shape(&stderr), "stderr holds no code: {stderr}");
+    assert!(
+        !home.path().join(".clauth/pairing.json").exists(),
+        "the code was withdrawn: {stderr}"
+    );
 
     let added = clauth(home.path())
         .args(["devices", "add", "tray"])
