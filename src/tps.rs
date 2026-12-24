@@ -4398,7 +4398,7 @@ fn window_figure(rs: &[&Resp], now_ms: u64, len_ms: u64) -> Figure {
         }
     }
     Figure {
-        speed: (gen_ms > 0).then(|| out as f64 / (gen_ms as f64 / 1000.0)),
+        speed: (gen_ms > 0).then_some(out as f64 / (gen_ms as f64 / 1000.0)),
         rate: tok_ms / (len_ms as f64 / 1000.0),
     }
 }

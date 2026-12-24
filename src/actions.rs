@@ -2187,7 +2187,7 @@ fn switch_after_settle(
                 Some(DivergenceChoice::Overwrite) => {
                     let (_, sink) =
                         switch_profile_reconciled_gated(config, target, outgoing.as_ref(), gated)
-                            .map_err(&record)?;
+                            .map_err(record)?;
                     Ok(Some(sink))
                 }
                 Some(DivergenceChoice::Discard) => {
@@ -2202,7 +2202,7 @@ fn switch_after_settle(
                 }
             }
         } else {
-            let outcome = switch_profile_gated(config, target, gated).map_err(&record)?;
+            let outcome = switch_profile_gated(config, target, gated).map_err(record)?;
             Ok(Some(InstallStatus {
                 unproven: outcome.unproven,
                 account: outcome.left,

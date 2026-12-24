@@ -36500,7 +36500,7 @@ fn poll_tps(app: &mut App) {
 /// A transcript sum's average speed: output tokens ÷ generation seconds,
 /// `None` when the sum carries no generation time.
 pub(crate) fn day_average(sum: crate::tps::DaySum) -> Option<f64> {
-    (sum.gen_ms > 0).then(|| sum.output as f64 / (sum.gen_ms as f64 / 1000.0))
+    (sum.gen_ms > 0).then_some(sum.output as f64 / (sum.gen_ms as f64 / 1000.0))
 }
 
 /// Per-job back-off for a finished job whose average has not resolved: the
