@@ -2771,13 +2771,12 @@ pub(crate) mod switch_race_seam {
         });
     }
 
-    /// Run (and clear) the planted closure, if any.
+    /// Run (and clear) the planted closure, if any. It runs with the slot free,
+    /// so the peer it poses may pass a seam point of its own.
     pub(crate) fn run() {
-        PLANTED.with(|slot| {
-            if let Some(f) = slot.borrow_mut().take() {
-                f();
-            }
-        });
+        if let Some(f) = PLANTED.with(|slot| slot.borrow_mut().take()) {
+            f();
+        }
     }
 
     /// Test hygiene: nothing left planted after a run.

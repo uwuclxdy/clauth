@@ -5601,6 +5601,36 @@ fn the_tui_switch_path_forgets_an_own_change_exactly_once() {
     );
 }
 
+/// A switch onto the account already active puts its login back into a live
+/// file left on a rolling bearer no store holds, whichever account it was
+/// stamped for: this one never rolled a token.
+#[test]
+fn a_tui_switch_onto_the_active_account_repairs_the_live_file() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let a = stored_oauth_profile("a", far_future());
+    crate::testutil::register_names(&["a"]);
+    crate::testutil::peer_switches_active_to(Some("a"));
+    write_live_creds(&crate::profile::ClaudeCredentials {
+        claude_ai_oauth: Some(crate::profile::OAuthToken {
+            access_token: "at-gone".to_string(),
+            refresh_token: None,
+            expires_at: Some(already_expired()),
+            scopes: None,
+            subscription_type: Some("max".to_string()),
+            ..crate::profile::OAuthToken::default_extra()
+        }),
+    });
+    let mut app = app_with(vec![a]);
+
+    super::perform_switch(&mut app, &ProfileName::from("a"));
+    super::drain_switch_gates(&mut app);
+
+    let live = crate::claude::read_claude_credentials()
+        .expect("read the live file")
+        .expect("a live file");
+    assert_eq!(live.access_token(), Some("at-a"));
+}
+
 /// The TUI's real switch-off path (`perform_switch_off`) drains a pending
 /// forget at the write site, and the following reload compare advances the
 /// epoch exactly once.
@@ -90703,6 +90733,200 @@ mod answered_item {
     fn no_profile(home: &HomeSandbox) -> crate::testutil::EndpointSandbox<'_> {
         let (base, _served) = crate::testutil::serve_endpoints(4, |_, _| (404, String::new()));
         crate::testutil::EndpointSandbox::new(home, &base)
+    }
+
+    /// `mark`'s login with `ms` left on it.
+    fn login_for(mark: &str, ms: u64) -> serde_json::Value {
+        let mut login = expired_login(mark);
+        login["claudeAiOauth"]["expiresAt"] = (crate::usage::now_ms() + ms).into();
+        login
+    }
+
+    /// `work` on `active`'s list with `login` stored, and the app over it.
+    fn work_app(login: &serde_json::Value, rolling: bool, state: AppState) -> App {
+        let mut work = Profile::new("work".to_string(), None, None);
+        work.rolling_token = rolling;
+        work.credentials = Some(serde_json::from_value(login.clone()).expect("a login"));
+        save_profile(&work).expect("save profile");
+        let state = AppState {
+            profiles: vec!["work".into()],
+            preset_binds_offered: Some(crate::presets::builtin_binds_digest()),
+            ..state
+        };
+        save_app_state(&state).expect("save state");
+        App::new(AppConfig {
+            state,
+            profiles: vec![work],
+        })
+    }
+
+    /// The end of `work`'s browser login in the TUI, its confirm answered yes
+    /// where one opens; answers whether one did.
+    fn finish_browser_login(app: &mut App, login: &serde_json::Value) -> bool {
+        super::super::apply_login(
+            app,
+            super::login_session("work", false, 1),
+            crate::oauth_login::LoginOutcome {
+                credentials: serde_json::from_value(login.clone()).expect("a login"),
+                account: Err(crate::usage::AccountLookupFailed::untyped()),
+                plan: None,
+            },
+        );
+        let Some(Modal::Confirm(confirm)) = app.pop_modal() else {
+            return false;
+        };
+        super::super::run_confirm_action(app, confirm.on_confirm);
+        true
+    }
+
+    /// A TUI re-login replaces the pair it took out of the account's store in
+    /// the Keychain item too, once the user agreed to lose that pair: at the
+    /// question, or by a standing `overwrite` default. An item holding any other
+    /// login stays, and so does a pair a peer stored after the app read the
+    /// account as having none, which lands with no question and no agreement.
+    #[test]
+    fn a_tui_relogin_replaces_only_the_item_login_the_user_agreed_to_lose() {
+        use crate::profile::DivergenceChoice::Overwrite;
+        for (default, login_seen, in_item, asks, replaces) in [
+            (None, true, "old", true, true),
+            (Some(Overwrite), true, "old", false, true),
+            (Some(Overwrite), true, "theirs", false, false),
+            (None, false, "old", false, false),
+        ] {
+            let case = format!("default: {default:?}, seen: {login_seen}, item: {in_item}");
+            let _home = HomeSandbox::new();
+            let new = login_for("new", 8 * 3_600_000);
+            let keychain = FakeKeychain::arm(Some(&expired_login(in_item)));
+            let as_found = keychain.bare_item().expect("the item is there");
+            let mut app = work_app(
+                &expired_login("old"),
+                false,
+                AppState {
+                    active_profile: Some("work".into()),
+                    default_divergence: default,
+                    ..AppState::default()
+                },
+            );
+            if !login_seen {
+                app.config().profiles[0].credentials = None;
+            }
+
+            assert_eq!(finish_browser_login(&mut app, &new), asks, "{case}");
+
+            let held = keychain.bare_item().expect("the item is there");
+            if replaces {
+                let held: serde_json::Value = serde_json::from_str(&held).expect("parse");
+                assert_eq!(held, new, "{case}");
+            } else {
+                assert_eq!(held, as_found, "{case}");
+            }
+            let failed = app.toasts.iter().any(|t| t.kind == ToastKind::Danger);
+            assert_eq!(failed, !replaces, "{case}: {:?}", app.toasts);
+        }
+    }
+
+    /// Neither `save into <owner>` nor `clauth capture <existing>` says that the
+    /// stored login goes, so an item still holding it keeps the only copy left,
+    /// under an `overwrite` default too.
+    #[test]
+    fn a_save_that_names_no_loss_leaves_the_item_it_superseded() {
+        for save_into in [true, false] {
+            let _home = HomeSandbox::new();
+            let old = expired_login("old");
+            let keychain = FakeKeychain::arm(Some(&old));
+            let as_found = keychain.bare_item();
+            let mut app = work_app(
+                &old,
+                false,
+                AppState {
+                    active_profile: Some("work".into()),
+                    default_divergence: Some(crate::profile::DivergenceChoice::Overwrite),
+                    ..AppState::default()
+                },
+            );
+            let new = serde_json::from_value(login_for("new", 8 * 3_600_000)).expect("a login");
+            let snapshot = crate::actions::CaptureSnapshot {
+                credentials: Some(new),
+                base_url: None,
+                api_key: None,
+                anchor: crate::actions::AnchorAction::LookupFailed(
+                    crate::usage::AccountLookupFailed::untyped(),
+                ),
+                plan: None,
+            };
+            let account = crate::testutil::profile_id("work");
+
+            if save_into {
+                super::super::run_capture_overwrite(
+                    &mut app,
+                    Box::new(snapshot),
+                    "work".to_string(),
+                    account,
+                    None,
+                    super::super::OverwriteCopy::NewerLogin,
+                );
+                assert!(app.toasts.iter().any(|t| t.kind == ToastKind::Danger));
+            } else {
+                let work = ProfileName::from("work");
+                crate::actions::overwrite_captured_profile(
+                    &mut app.config(),
+                    &work,
+                    &account,
+                    snapshot,
+                )
+                .expect_err("the relink refuses the item");
+            }
+
+            assert_eq!(keychain.bare_item(), as_found, "save into: {save_into}");
+            assert_eq!(super::stored_refresh("work").as_deref(), Some("rt-new"));
+        }
+    }
+
+    /// A TUI re-login of a rolling account moves the copy a running session
+    /// holds in its own item onto the new bearer, also of an account that is not
+    /// the active one.
+    #[test]
+    fn a_tui_relogin_moves_a_running_sessions_copy() {
+        let _home = HomeSandbox::new();
+        let _ = crate::runtime::take_revoked_bearers();
+        std::fs::create_dir_all(crate::profile::claude_dir().expect("claude dir")).expect("mkdir");
+        let old = login_for("old", 5 * 3_600_000);
+        let keychain = FakeKeychain::arm(None);
+        let mut app = work_app(&old, true, AppState::default());
+        crate::testutil::register_names(&["work", "other"]);
+        crate::testutil::peer_switches_active_to(Some("other"));
+        app.config().state = load_app_state().expect("state");
+        let work = ProfileName::from("work");
+        let _running = crate::runtime::ProfileRuntime::acquire(
+            &crate::profile::read_profile(&work).expect("read the profile"),
+            crate::runtime::Isolation::Shared,
+            &[],
+            false,
+            crate::live_sessions::Launcher::Own,
+        )
+        .expect("the session starts");
+        let sidecar = profile_dir(&work).expect("dir").join("session-token.json");
+        let copied: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&sidecar).expect("the start stamped"))
+                .expect("parse");
+        let session = crate::runtime::live_session_runtime_dirs().remove(0);
+        let owned = crate::runtime::namespaced_keychain_ledger::authorize_live_write(
+            &session.runtime,
+            &session.profile,
+            &session.session,
+            session.background,
+        )
+        .expect("own the item");
+        crate::keychain::keychain_install_for_config_dir(&copied, &session.runtime, &owned)
+            .expect("write the item");
+
+        finish_browser_login(&mut app, &login_for("new", 8 * 3_600_000));
+
+        let item = crate::keychain::read_config_dir_item(&session.runtime)
+            .expect("read the item")
+            .expect("the item is there");
+        assert_eq!(item["claudeAiOauth"]["accessToken"], "at-new");
+        assert_eq!(keychain.bare_item(), None, "another account is active");
     }
 
     /// `delete anyway` over an item holding that same login: the delete goes

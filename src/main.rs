@@ -1100,138 +1100,56 @@ fn reauth_confirmed(input: &str) -> bool {
 /// Prompt `[y/N]` before a reauth overwrites a profile's stored credentials.
 /// Non-TTY stdin proceeds (a piped script can't be prompted), matching the
 /// OAuth reauth contract.
-fn confirm_reauth(prompt: &str) -> Result<bool> {
+fn confirm_reauth(target: &ProfileName) -> Result<bool> {
     use std::io::IsTerminal as _;
     // A test run from a shell has a terminal, and nobody at it.
     if cfg!(test) || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Ok(true);
     }
-    out!("{prompt}");
+    out!("clauth: profile '{target}' already exists. Overwrite? [y/N] ");
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
     Ok(reauth_confirmed(&answer))
 }
 
-/// The whole `[y/N]` line [`confirm_reauth`] prints. What the overwrite keeps or
-/// strikes is read through the predicate the overwrite itself calls
-/// ([`claude::has_own_inference_endpoint`]), and "has a login" through
-/// `usage_poll_pair`, so the clause and the poller agree on it. The sidecar
-/// fact is a disk read, so this fn makes it itself; every
-/// managed fact comes off `profile`. `is_api` tailors the copy (endpoint + key
-/// vs tokens).
-///
-/// The setup-token-only shape (#110) is the one the Fallback card sends people
-/// here with, and it stores no OAuth pair at all, so "replaces its stored
-/// credentials" would name nothing that exists and contradict the wiki, which
-/// calls this login an add beside the long-lived token. "Long-lived" and not
-/// "setup" in the copy: [`claude::has_session_token`] is true for a rolling
-/// sidecar too, which is no `claude setup-token` mint, and the NOTE after the
-/// login already uses that umbrella.
-///
-/// Storing no login is not enough for "adds", because the login can still
-/// STRIKE something. `actions::overwrite_captured_profile` keeps a profile's
-/// endpoint and key only as a pair and only behind
-/// [`claude::has_own_inference_endpoint`], which refuses an endpoint with
-/// nothing to authenticate it — so on an endpoint SHELL (a `base_url` with
-/// neither key nor pair, what logging an api account out leaves behind) an
-/// OAuth reauth writes `base_url = None`. Such a profile stores no login, so
-/// "adds" would announce an add while the login deletes the account's routing.
-/// `drops_endpoint_fields` is that fact, and it is read from the MANAGED fields
-/// alone: the overwrite writes those two and never touches the profile's
-/// `[env]`, so an endpoint carried by `ANTHROPIC_BASE_URL` survives and is
-/// correctly not named here.
-///
-/// The survivor clause names only what the preserve arm keeps: it is the
-/// prompt's one affirmative promise, so a profile with nothing to preserve is
-/// not told something survives. An api-mode login writes the endpoint and the
-/// key outright, so it always replaces them.
-///
-/// The session-token sentence splits on `rolling_token`, and the two answers
-/// are opposites. A plain `claude setup-token` mint is untouched: the relink
-/// keeps resolving [`claude::install_source_path`] to `session-token.json`
-/// while [`claude::has_session_token`] holds, so the fresh pair reaches usage
-/// polling and nothing else. CLA-ROLL: with `rolling_token` armed, every
-/// rotation re-stamps that sidecar FROM the stored pair (`oauth`'s
-/// `stamp_sidecar`, which reads the flag off disk and skips only a mis-fill),
-/// so the halves swap roles — the login being confirmed here is what the
-/// sessions end up on at the next rotation, and it is another account's
-/// whenever that is what was logged in as. Nothing on the profile ties the mint
-/// to an account, so clauth cannot check that for the operator; the sentence
-/// says it instead. [`login_note`] splits on the same facts, so the prompt
-/// before the login and the NOTE after it cannot say different things.
-fn reauth_prompt(target: &ProfileName, profile: Option<&Profile>, is_api: bool) -> String {
-    let keeps_session_token = !is_api && claude::has_session_token(target);
-    let rolling = profile.is_some_and(|p| p.rolling_token);
-    let action = if is_api {
-        "replaces its endpoint + API key".to_string()
-    } else {
-        let keeps_endpoint = profile.is_some_and(claude::has_own_inference_endpoint);
-        let stores_a_login = profile.is_some_and(|p| crate::usage::usage_poll_pair(p).is_some());
-        let drops_endpoint_fields =
-            !keeps_endpoint && profile.is_some_and(|p| p.base_url.is_some() || p.api_key.is_some());
-        if !stores_a_login && !drops_endpoint_fields {
-            match (keeps_session_token, keeps_endpoint) {
-                (true, true) => {
-                    "adds an OAuth login beside its long-lived token, keeping its endpoint and \
-                     api key"
-                }
-                (true, false) => "adds an OAuth login beside its long-lived token",
-                (false, true) => "adds an OAuth login, keeping its endpoint and api key",
-                (false, false) => "adds an OAuth login",
-            }
-            .to_string()
-        } else if keeps_endpoint {
-            "replaces its stored subscription login, keeping its endpoint and api key".to_string()
-        } else {
-            "replaces its stored credentials".to_string()
-        }
-    };
-    let note = match (keeps_session_token, rolling) {
-        (false, _) => "",
-        (true, false) => {
-            " Sessions keep running on its long-lived token. This login only feeds usage polling."
-        }
-        (true, true) => {
-            " Its rolling token re-stamps from the stored login, so its sessions move onto this \
-             login at the next rotation, even if it is another account."
-        }
-    };
-    format!(
-        "clauth: profile '{target}' already exists. Re-authenticating {action}.{note} Continue? [y/N] "
-    )
+/// What `target`'s sessions run on while it has a sidecar.
+fn sidecar_kind(target: &ProfileName) -> Option<claude::SidecarKind> {
+    claude::sidecar_summary(target).map(|(kind, _)| kind)
 }
 
-/// The NOTE `cmd_login` prints after a login onto a profile that keeps a
-/// long-lived sidecar: the same split [`reauth_prompt`] makes, said once more
-/// where the operator can act on it. Silence here reads as "the re-login took",
-/// which is what sends an operator round the loop of re-authenticating an
-/// account that keeps running on its year-old mint.
+/// The line `cmd_login` prints after a login onto a profile whose sidecar
+/// outranks the login's own pair at every switch, `None` when the login is an
+/// api one (it touches no sidecar) or the profile holds none.
 ///
-/// `None` when the login is an api one (it touches no sidecar) or the profile
-/// holds no sidecar. On a rolling profile the re-login is not inert: it is what
-/// the sessions move onto at the next rotation, so "only feeds usage polling"
-/// would be the wrong half of the truth at the moment the rotation proves it.
-/// Pass the profile as it stands after the overwrite: `rolling_token` is left
-/// untouched there, so the NOTE describes the same login the prompt did.
-fn login_note(target: &ProfileName, profile: Option<&Profile>, is_api: bool) -> Option<String> {
+/// An account that keeps its long-lived token is told so, where the operator
+/// can act on it. Silence there reads as "the re-login took", which is what
+/// sends an operator round the loop of re-authenticating an account that keeps
+/// running on its year-old mint.
+///
+/// On a rolling account the login is what the sessions move onto
+/// (`claude::stamp_rolling_token_after_login`). That is worth a line only when
+/// it takes them off a static token, so `ran_on` is the sidecar as it was right
+/// before the login landed: the flag alone cannot say, since a rolling account
+/// falls back to its static token while its login is dead.
+fn login_note(
+    target: &ProfileName,
+    profile: Option<&Profile>,
+    is_api: bool,
+    ran_on: Option<claude::SidecarKind>,
+) -> Option<String> {
     if is_api || !claude::has_session_token(target) {
         return None;
     }
-    let rolling = profile.is_some_and(|p| p.rolling_token);
-    Some(if rolling {
-        format!(
-            "clauth: NOTE '{target}' holds a rolling token, and that is what switches install. \
-             It re-stamps from the stored login, so its sessions move onto this login at the \
-             next rotation, even if it is another account. Drop it with:  clauth static-token \
-             {target} --clear"
-        )
-    } else {
-        format!(
-            "clauth: NOTE '{target}' still holds a long-lived token, and that is what switches \
-             install. This login only feeds usage polling. Drop it with:  clauth static-token \
-             {target} --clear"
-        )
-    })
+    if profile.is_some_and(|p| p.rolling_token) {
+        let moved = ran_on == Some(claude::SidecarKind::Mint)
+            && sidecar_kind(target) == Some(claude::SidecarKind::Rolling);
+        return moved.then(|| format!("clauth: '{target}' now uses a rolling OAuth token"));
+    }
+    Some(format!(
+        "clauth: NOTE '{target}' still holds a long-lived token, and that is what switches \
+         install. This login only feeds usage polling. Drop it with:  clauth static-token \
+         {target} --clear"
+    ))
 }
 
 /// Collect the base_url + api_key pair for API-key mode. Each value comes from
@@ -1359,7 +1277,7 @@ fn confirm_claimed_reauth(target: &ProfileName, claimed: &Profile, is_api: bool)
     if is_api && let Some(refusal) = crate::profile::unreadable_store_refusal(claimed) {
         anyhow::bail!("{refusal}");
     }
-    confirm_reauth(&reauth_prompt(target, Some(claimed), is_api))
+    confirm_reauth(target)
 }
 
 /// One line of pasted `code#state` from a non-TTY stdin, for a driver that
@@ -1744,6 +1662,8 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
     // A browser login whose account lookup failed, said so after the login's
     // own success line.
     let mut lookup_failed = None;
+    // What a re-login's sessions ran on until it landed, for `login_note`.
+    let mut ran_on = None;
     let mut note_lookup = |snapshot: actions::CaptureSnapshot| -> actions::CaptureSnapshot {
         lookup_failed = snapshot.anchor.lookup_failure().cloned();
         snapshot
@@ -1836,7 +1756,11 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
                         std::io::stdin().is_terminal(),
                     )
                 } else {
-                    browser_login_snapshot(true, &target).map(&mut note_lookup)
+                    let snapshot = browser_login_snapshot(true, &target)?;
+                    // Past the browser trip, during which a re-stamp may have
+                    // moved them already.
+                    ran_on = sidecar_kind(&target);
+                    Ok(note_lookup(snapshot))
                 }
             },
         ) {
@@ -1928,12 +1852,9 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
     if let Some(failed) = &lookup_failed {
         actions::note_lookup_failed_cli(&target, failed);
     }
-    // CLA-SPLIT: the sidecar outranks `credentials.json` at every switch. What
-    // that costs depends on the kind, so the copy lives in one place with the
-    // prompt's half ([`login_note`]). Read the post-login profile: the
-    // overwrite leaves `rolling_token` untouched, so this is the same fact the
-    // prompt was built from.
-    if let Some(note) = login_note(&target, config.find(&target), is_api) {
+    // CLA-SPLIT: the sidecar outranks `credentials.json` at every switch, so
+    // the login may not be what the account's sessions run on.
+    if let Some(note) = login_note(&target, config.find(&target), is_api, ran_on) {
         outln!("{note}");
     }
     Ok(())
@@ -2698,14 +2619,19 @@ fn reauth_profile(
     };
     let mut config = load_config()?;
     let mut oauth_moved = None;
-    match actions::overwrite_captured_profile_with(
+    let landed = actions::overwrite_captured_profile_with(
         &mut config,
         target,
         &account,
         snapshot,
         false,
+        actions::ReplaceConsent::Confirmed,
         &mut oauth_moved,
-    ) {
+    );
+    // Whether or not the relink after the store write landed: the stamp may
+    // have, and this process ends with the command.
+    runtime::repoint_copied_bearers();
+    match landed {
         Ok(Ok(())) => {}
         Ok(Err(refusal)) => {
             return Err(actions::InstallFailed {

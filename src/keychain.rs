@@ -477,16 +477,22 @@ pub(crate) fn enabled() -> bool {
 #[cfg(test)]
 pub(crate) mod fake {
     use std::cell::{Cell, RefCell};
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
     use std::os::unix::process::ExitStatusExt as _;
+    use std::path::Path;
     use std::process::{ExitStatus, Output};
     use std::time::Duration;
 
     type Items = HashMap<String, String>;
 
+    /// `security`'s exit code for an item a locked keychain keeps from it.
+    const LOCKED: i32 = 36;
+
     thread_local! {
         static ITEMS: RefCell<Option<Items>> = const { RefCell::new(None) };
         static READ_FAILURE: Cell<Option<i32>> = const { Cell::new(None) };
+        static SESSION_READ_FAILURES: RefCell<BTreeMap<String, i32>> =
+            const { RefCell::new(BTreeMap::new()) };
         static FAILING_READS: Cell<usize> = const { Cell::new(0) };
         static READS: Cell<usize> = const { Cell::new(0) };
         static WRITES: Cell<u32> = const { Cell::new(0) };
@@ -501,6 +507,7 @@ pub(crate) mod fake {
     pub(crate) struct FakeKeychain {
         prior: Option<Items>,
         prior_read_failure: Option<i32>,
+        prior_session_read_failures: BTreeMap<String, i32>,
         prior_failing_reads: usize,
         prior_reads: usize,
         prior_writes: u32,
@@ -520,6 +527,7 @@ pub(crate) mod fake {
             Self {
                 prior: ITEMS.replace(Some(items)),
                 prior_read_failure: READ_FAILURE.replace(None),
+                prior_session_read_failures: SESSION_READ_FAILURES.take(),
                 prior_failing_reads: FAILING_READS.replace(0),
                 prior_reads: READS.replace(0),
                 prior_writes: WRITES.replace(0),
@@ -543,16 +551,31 @@ pub(crate) mod fake {
             STALLED.get()
         }
 
-        /// From here on every read fails as a locked keychain's does: exit 36,
-        /// nothing on stderr. Writes still land.
+        /// From here on every read of an item that is there fails as a locked
+        /// keychain's does: exit 36, nothing on stderr. An absent item still
+        /// answers that it is absent. Writes still land.
         pub(crate) fn lock_reads(&self) {
-            self.fail_reads(36);
+            self.fail_reads(LOCKED);
         }
 
-        /// From here on every read fails with exit `code`, nothing on stderr.
+        /// From here on every read fails with exit `code`, nothing on stderr,
+        /// but for an absent item's under [`LOCKED`] ([`Self::lock_reads`]).
         /// Writes still land.
         pub(crate) fn fail_reads(&self, code: i32) {
             READ_FAILURE.set(Some(code));
+        }
+
+        /// [`Self::fail_reads`] for the item of the session at `config_dir`
+        /// alone, as an item's own access list refuses it.
+        pub(crate) fn fail_session_reads(&self, config_dir: &Path, code: i32) {
+            let service =
+                super::keychain_service_for_config_dir(config_dir).expect("a session's service");
+            SESSION_READ_FAILURES.with_borrow_mut(|failures| failures.insert(service, code));
+        }
+
+        /// Reads answer again after [`Self::fail_session_reads`].
+        pub(crate) fn answer_session_reads(&self) {
+            SESSION_READ_FAILURES.take();
         }
 
         /// The next `count` reads fail with exit 1, nothing on stderr, and every
@@ -597,6 +620,7 @@ pub(crate) mod fake {
         fn drop(&mut self) {
             ITEMS.set(self.prior.take());
             READ_FAILURE.set(self.prior_read_failure);
+            SESSION_READ_FAILURES.set(std::mem::take(&mut self.prior_session_read_failures));
             FAILING_READS.set(self.prior_failing_reads);
             READS.set(self.prior_reads);
             WRITES.set(self.prior_writes);
@@ -631,7 +655,11 @@ pub(crate) mod fake {
                 1
             })
         };
-        if let Some(code) = READ_FAILURE.get().or_else(transient) {
+        let refusal = READ_FAILURE
+            .get()
+            .or_else(|| SESSION_READ_FAILURES.with_borrow(|codes| codes.get(service).copied()))
+            .filter(|&code| code != LOCKED || item.is_some());
+        if let Some(code) = refusal.or_else(transient) {
             let failed = Output {
                 status: ExitStatus::from_raw(code << 8),
                 stdout: Vec::new(),
@@ -877,9 +905,9 @@ fn account() -> Result<String> {
 
 /// What a write may keep from the item it replaces. The incoming blob always
 /// wins on the keys it carries; this decides what of the OLD one survives beside
-/// it, and the two arms are the file path's own two rules.
+/// it, by the file path's own rules.
 #[derive(Clone, Copy)]
-enum Keep {
+enum Keep<'a> {
     /// The incoming login belongs to THIS account, rotated by clauth
     /// (`oauth.rs`'s mirror, which fires only for the active profile and only
     /// once the live login is known not to be foreign). Nothing in the item is
@@ -892,6 +920,10 @@ enum Keep {
     /// `~/.claude.json` on every switch: a present-but-wrong one never
     /// self-corrects.
     CarriedOnly,
+    /// [`Self::CarriedOnly`], but [`Self::Everything`] over an item still
+    /// holding the login this re-login replaced, where the keys beside it stay
+    /// the account's.
+    AfterLogin(&'a crate::claude::ReplacedLogin),
 }
 
 /// Read the item's password at `(service, account)` RAW — exactly the bytes
@@ -1143,8 +1175,9 @@ fn login_values_equal(a: &Value, b: &Value) -> bool {
 /// loss with no wrong-account risk to justify it. A login that DIFFERS still
 /// takes the allowlist, including a rotation of the same account, which this
 /// cannot recognise (`oauth.rs`'s mirror passes `Everything` explicitly because
-/// only it holds that knowledge).
-fn merged_blob(incoming: &Value, existing: Option<&Value>, keep: Keep) -> Value {
+/// only it holds that knowledge, and a re-login's relink passes
+/// [`Keep::AfterLogin`] because it saw the login replaced).
+fn merged_blob(incoming: &Value, existing: Option<&Value>, keep: Keep<'_>) -> Value {
     let mut out = incoming.clone();
     // A NON-EMPTY access token on both sides, never mere key presence: Claude
     // Code's logged-out shell is a login block with the tokens blanked, and two
@@ -1167,18 +1200,19 @@ fn merged_blob(incoming: &Value, existing: Option<&Value>, keep: Keep) -> Value 
             }
             _ => false,
         };
-    match keep {
-        Keep::Everything => crate::profile::preserve_extra_blocks(&mut out, existing),
-        Keep::CarriedOnly if same_login => {
-            crate::profile::preserve_extra_blocks(&mut out, existing);
+    let everything = match keep {
+        Keep::Everything => true,
+        Keep::CarriedOnly => same_login,
+        Keep::AfterLogin(replaced) => {
+            same_login || existing.is_some_and(|item| replaced.keeps_keys_in(item))
         }
-        Keep::CarriedOnly => {
-            if let (Some(out_obj), Some(existing_obj)) =
-                (out.as_object_mut(), existing.and_then(Value::as_object))
-            {
-                crate::claude::carry_live_extra_over(out_obj, existing_obj);
-            }
-        }
+    };
+    if everything {
+        crate::profile::preserve_extra_blocks(&mut out, existing);
+    } else if let (Some(out_obj), Some(existing_obj)) =
+        (out.as_object_mut(), existing.and_then(Value::as_object))
+    {
+        crate::claude::carry_live_extra_over(out_obj, existing_obj);
     }
     out
 }
@@ -1203,7 +1237,7 @@ fn security_quote(s: &str) -> Result<String> {
 /// [`merge_and_put_reporting_at`] refusing nothing: the throwaway-item legs'
 /// write. Every shipped write judges the item it replaces.
 #[cfg(test)]
-fn merge_and_put_at(service: &str, account: &str, incoming: &Value, keep: Keep) -> Result<()> {
+fn merge_and_put_at(service: &str, account: &str, incoming: &Value, keep: Keep<'_>) -> Result<()> {
     merge_and_put_reporting_at(service, account, incoming, keep, |_| true).map(|_| ())
 }
 
@@ -1231,7 +1265,7 @@ fn merge_and_put_reporting_at(
     service: &str,
     account: &str,
     incoming: &Value,
-    keep: Keep,
+    keep: Keep<'_>,
     on_read: impl FnOnce(&Value) -> bool,
 ) -> Result<bool> {
     let read = read_blob_at(service, account);
@@ -1267,7 +1301,7 @@ fn put_merged_at(
     service: &str,
     account: &str,
     incoming: &Value,
-    keep: Keep,
+    keep: Keep<'_>,
     existing: Option<Value>,
     on_read: impl FnOnce(&Value) -> bool,
 ) -> Result<bool> {
@@ -1277,10 +1311,10 @@ fn put_merged_at(
         return Ok(false);
     }
     let merged = merge_write(incoming, existing.as_ref(), keep).map(|mut blob| {
-        // A switch's carry keeps the incoming store's own MCP logins while the
-        // MCP login sync is on; a relink keeping everything has nothing to
+        // A relink's carry keeps the incoming store's own MCP logins while the
+        // MCP login sync is on; a mirror keeping everything has nothing to
         // keep apart.
-        if matches!(keep, Keep::CarriedOnly) {
+        if !matches!(keep, Keep::Everything) {
             crate::claude::keep_own_mcp_logins(&mut blob, incoming, None, None);
         }
         blob
@@ -1309,7 +1343,7 @@ fn put_merged_at(
 /// and was let on ([`unread_item_may_go`]) merges as `None`, which compares equal
 /// to no blob, so that path always writes: the item's siblings are the accepted
 /// cost of a write clauth proved its own or was told to make.
-fn merge_write(incoming: &Value, existing: Option<&Value>, keep: Keep) -> Option<Value> {
+fn merge_write(incoming: &Value, existing: Option<&Value>, keep: Keep<'_>) -> Option<Value> {
     let blob = merged_blob(incoming, existing, keep);
     if existing.is_some_and(|item| blobs_equal_ignoring_null_login(item, &blob)) {
         return None;
@@ -2003,7 +2037,27 @@ pub(crate) fn keychain_install(
     store: &Value,
     on_replaced: impl FnOnce(&Value) -> bool,
 ) -> Result<bool> {
-    install_at(SERVICE, store, on_replaced)
+    install_at(SERVICE, store, Keep::CarriedOnly, on_replaced)
+}
+
+/// [`keychain_install`] over an item whose login is `store`'s account's own
+/// earlier one, or none: every block beside it survives ([`Keep::Everything`]),
+/// as in [`keychain_mirror_rotation`], and an unread item is refused.
+pub(crate) fn keychain_install_over_own(
+    store: &Value,
+    on_replaced: impl FnOnce(&Value) -> bool,
+) -> Result<bool> {
+    install_at(SERVICE, store, Keep::Everything, on_replaced)
+}
+
+/// [`keychain_install`] for the relink of a re-login that replaced `replaced`,
+/// which decides what survives beside it ([`Keep::AfterLogin`]).
+pub(crate) fn keychain_install_after_login(
+    store: &Value,
+    replaced: &crate::claude::ReplacedLogin,
+    on_replaced: impl FnOnce(&Value) -> bool,
+) -> Result<bool> {
+    install_at(SERVICE, store, Keep::AfterLogin(replaced), on_replaced)
 }
 
 /// Install `store` as the login for a SPECIFIC config dir's item: the
@@ -2034,7 +2088,7 @@ pub(crate) fn keychain_install_for_config_dir(
          `{}`",
         owned.service()
     );
-    install_at(&service, store, |_| true).map(|_| ())
+    install_at(&service, store, Keep::CarriedOnly, |_| true).map(|_| ())
 }
 
 /// Read the whole JSON object the per-config-dir item for `config_dir` holds,
@@ -2065,13 +2119,14 @@ pub(crate) fn read_failed_unparseable(e: &anyhow::Error) -> bool {
 fn install_at(
     service: &str,
     store: &Value,
+    keep: Keep<'_>,
     on_replaced: impl FnOnce(&Value) -> bool,
 ) -> Result<bool> {
     anyhow::ensure!(
         store.is_object(),
         "refusing to install a credential store that is not a JSON object into the Keychain"
     );
-    merge_and_put_reporting_at(service, &account()?, store, Keep::CarriedOnly, on_replaced)
+    merge_and_put_reporting_at(service, &account()?, store, keep, on_replaced)
 }
 
 /// Mirror `creds` after clauth rotated THIS account's own chain (`oauth.rs`).

@@ -8526,7 +8526,8 @@ fn relogin_into(name: &str, expires_at: i64) {
                     refresh_token: Some("rt-relogin".to_string()),
                     expires_at: Some(expires_at),
                     scopes: None,
-                    subscription_type: None,
+                    // A browser login records its grant.
+                    subscription_type: Some("max".to_string()),
                     ..OAuthToken::default_extra()
                 }),
             }),
@@ -8750,8 +8751,8 @@ fn a_transient_refresh_beside_a_rolling_bearer_outside_the_lead_keeps_it() {
 }
 
 /// A login change during the refresh is not chain trouble: the store just
-/// took a new login, whose own arming decides what the sidecar holds next. A
-/// dying bearer beside it is left alone, and the mint stays in its backup.
+/// took a new login, whose own landing stamped the sidecar. The gate leaves
+/// that bearer alone, a dying one included, and the mint stays in its backup.
 #[test]
 fn a_login_change_beside_a_dying_rolling_bearer_keeps_it() {
     let _home = HomeSandbox::new();
@@ -8764,7 +8765,7 @@ fn a_login_change_beside_a_dying_rolling_bearer_keeps_it() {
         assert_eq!(rt, "rt-old");
         relogin_into(
             "roll-moved-dying",
-            crate::usage::now_ms() as i64 + 30 * 60_000,
+            crate::usage::now_ms() as i64 + 10 * 60_000,
         );
         Ok(minted("at-new", "rt-new"))
     });
@@ -8780,8 +8781,8 @@ fn a_login_change_beside_a_dying_rolling_bearer_keeps_it() {
     );
     assert_eq!(
         sidecar_oauth(name).expect("sidecar").access_token,
-        "at-fed-dying",
-        "the rolling bearer stays"
+        "at-relogin",
+        "the new login's rolling bearer stays"
     );
     assert!(
         crate::claude::has_static_backup(&pn(name)),

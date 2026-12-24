@@ -3851,8 +3851,8 @@ fn a_cli_switch_onto_the_active_account_settles_the_relink_it_will_write() {
     assert!(item_holds(&route.keychain, "theirs"));
 }
 
-/// A switch onto the active account with nothing to relink writes no item, so
-/// an unread one stops nothing and costs no read.
+/// A switch onto the active account with nothing to relink reads the item once,
+/// for a rolling bearer left behind, and an unread one stops nothing.
 #[test]
 fn a_cli_switch_onto_the_active_account_with_nothing_to_write_asks_nothing() {
     let route = UnreadRoute::new(36);
@@ -3864,7 +3864,7 @@ fn a_cli_switch_onto_the_active_account_with_nothing_to_write_asks_nothing() {
     )
     .expect("nothing to do");
 
-    assert_eq!(route.keychain.reads(), 0);
+    assert_eq!(route.keychain.reads(), 1);
     route.assert_nothing_moved();
 }
 
@@ -4499,12 +4499,13 @@ fn an_attribute_read_that_fails_proves_nothing() {
     assert!(item_holds(&keychain, "ours"));
 }
 
-/// No item at the attribute read (exit 44) has nothing to lose.
+/// No item at the attribute read (exit 44) has nothing to lose. The read fails
+/// at exit 1: a locked keychain's 36 answers that an absent item is absent.
 #[test]
 fn a_failed_read_over_no_item_writes() {
     let _home = HomeSandbox::new();
     let keychain = FakeKeychain::arm(None);
-    keychain.fail_reads(36);
+    keychain.fail_reads(1);
 
     assert!(super::keychain_install(&unread_login("new"), |_| true).expect("lands"));
 

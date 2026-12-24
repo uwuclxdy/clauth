@@ -3526,7 +3526,7 @@ fn ensure_installable_with(
             horizon_ms,
             wait,
             spend_marker,
-            None,
+            &mut None,
         );
         // A no-spend re-stamp in the gate may have revoked a copied bearer;
         // a no-op while the caller holds a flock or an armed budget.
@@ -3811,9 +3811,11 @@ fn take_rotation_guard(
 ///     (Ready, degraded) — the re-stamp leg reads the mint as due and
 ///     supersedes it once the chain answers.
 ///
-/// `held` is a rotation guard the caller already holds (the CLI arm), taken in
-/// place of the gate's own; it drops wherever the gate would release its own,
-/// before every vanilla fall-through, whose acquire blocks on the same lock.
+/// `held` is where the rotation guard lives: one the caller already holds (the
+/// CLI arm) is taken in place of the gate's own, and whichever the gate ran
+/// under is still there on return, so a caller can go on under the hold the
+/// sidecar was stamped in. It is gone after every vanilla fall-through, whose
+/// acquire blocks on the same lock.
 fn rolling_install_gate(
     config: &crate::profile::ConfigHandle,
     name: &ProfileName,
@@ -3821,7 +3823,7 @@ fn rolling_install_gate(
     fresh_horizon_ms: i64,
     wait: LockWait,
     spend_marker: SpendMarker<'_>,
-    held: Option<RotationGuard>,
+    held: &mut Option<RotationGuard>,
 ) -> AuthGate {
     use crate::claude::SessionTokenStatus;
     // Whether THIS call healed a mis-fill onto the mint: a scan that just
@@ -3867,7 +3869,7 @@ fn rolling_install_gate(
                     // profile installs through the SAME plain gate a
                     // non-rolling mis-fill takes.
                     LockWait::Block | LockWait::NoWaitInstall => {
-                        drop(held);
+                        *held = None;
                         vanilla_install_gate(
                             config,
                             name,
@@ -3915,16 +3917,16 @@ fn rolling_install_gate(
     // Mint-shaped, stale, or absent: everything below mutates the sidecar or
     // the chain, so it serializes with rotations on the cross-process guard.
     let guard = match held {
-        Some(guard) => guard,
+        Some(guard) => &*guard,
         None => match take_rotation_guard(name, wait) {
-            Ok(guard) => guard,
+            Ok(guard) => &*held.insert(guard),
             Err(busy) => return AuthGate::Transient(busy.into_transient()),
         },
     };
     // Everything below stamps the sidecar from the stored chain or spends it,
     // so a staged pair lands first (the arm and re-stamp legs reach here
     // without `ensure_installable`'s own lander).
-    if let Err(refused) = land_stage_for_gate(config, name, &guard) {
+    if let Err(refused) = land_stage_for_gate(config, name, guard) {
         return AuthGate::Transient(refused);
     }
     // The rotation we just serialized with may have re-stamped it already.
@@ -3947,7 +3949,7 @@ fn rolling_install_gate(
             // plain gate a never-armed profile takes. The guard drops FIRST:
             // the vanilla gate blocks on its own acquire of this same lock.
             LockWait::Block | LockWait::NoWaitInstall => {
-                drop(guard);
+                *held = None;
                 vanilla_install_gate(config, name, refresher, fresh_horizon_ms, spend_marker)
             }
             // The scheduler leg has nothing to re-stamp anymore; its still-due
@@ -3955,7 +3957,7 @@ fn rolling_install_gate(
             LockWait::NoWait => AuthGate::Ready,
         };
     }
-    match roll_from_stored_chain(config, name, &guard, fresh_horizon_ms) {
+    match roll_from_stored_chain(config, name, guard, fresh_horizon_ms) {
         RollAttempt::Stamped => return AuthGate::Ready,
         // A stamp WRITE failure with a live sidecar still installs what that
         // sidecar holds (degraded but serving — the next rotation retries the
@@ -4021,7 +4023,7 @@ fn rolling_install_gate(
         config,
         name,
         refresher,
-        &guard,
+        guard,
         fresh_horizon_ms,
         spend_marker,
     );
@@ -4150,15 +4152,18 @@ pub(crate) fn arm_rolling_token(
     refresher: impl Fn(&str, Option<&str>) -> std::result::Result<TokenResponse, RefreshError>,
     guard: RotationGuard,
 ) -> std::result::Result<(), RollingArmError> {
-    match rolling_install_gate(
+    let gate = rolling_install_gate(
         config,
         name,
         refresher,
         AUTH_GATE_GRACE_MS,
         LockWait::Block,
         None,
-        Some(guard),
-    ) {
+        &mut Some(guard),
+    );
+    // As in `ensure_installable_with`.
+    crate::runtime::repoint_copied_bearers();
+    match gate {
         AuthGate::Ready | AuthGate::Refreshed => {
             if crate::claude::has_session_token(name) {
                 Ok(())
@@ -4302,6 +4307,21 @@ pub(crate) fn restamp_rolling_token(
     name: &ProfileName,
     refresher: impl Fn(&str, Option<&str>) -> std::result::Result<TokenResponse, RefreshError>,
 ) -> AuthGate {
+    let gate = restamp_with_live_slots(config, name, refresher);
+    // Past the rotation lock, which a session start waits on.
+    crate::runtime::repoint_copied_bearers();
+    gate
+}
+
+/// [`restamp_rolling_token`] up to the sessions' own items. The rotation guard
+/// the gate stamped under lives until the live slots follow: a repair of theirs
+/// (`claude::put_active_login_back`) takes the same guard, so it never finds
+/// the bearer this stamp just replaced and takes it for a stale copy.
+fn restamp_with_live_slots(
+    config: &crate::profile::ConfigHandle,
+    name: &ProfileName,
+    refresher: impl Fn(&str, Option<&str>) -> std::result::Result<TokenResponse, RefreshError>,
+) -> AuthGate {
     // The sidecar's PRE-re-stamp bearer, captured before the gate below
     // overwrites it — what the live-slot followers recognize against: the
     // macOS Keychain mirror's foreign gate and the file-layer follower's.
@@ -4315,6 +4335,7 @@ pub(crate) fn restamp_rolling_token(
                 .filter(|t| !t.is_empty())
                 .map(str::to_string)
         });
+    let mut rotation = None;
     let gate = rolling_install_gate(
         config,
         name,
@@ -4322,9 +4343,12 @@ pub(crate) fn restamp_rolling_token(
         ROLLING_RESTAMP_HORIZON_MS,
         LockWait::NoWait,
         None,
-        None,
+        &mut rotation,
     );
-    crate::runtime::repoint_copied_bearers();
+    // Test seam: a race test plants another writer of the live slots here,
+    // between the stamp and the slots that follow it.
+    #[cfg(test)]
+    crate::testutil::switch_race_seam::run();
     // A ROLLING-classified sidecar now clear of the horizon = the no-spend
     // re-stamp just landed (the Refreshed and mint-degrade paths log at their
     // source, and a mint left in place classifies out here rather than being
@@ -4363,26 +4387,33 @@ pub(crate) fn restamp_rolling_token(
             .into_iter()
             .flatten()
             .collect();
-        match crate::keychain::item_login_state(&candidates) {
-            // Corrupt proceeds with the write: the mirror's own read leg
-            // quarantines the truncated bytes and the write heals the item.
-            crate::keychain::ItemLoginState::Ours | crate::keychain::ItemLoginState::Corrupt => {
-                if let Err(e) = crate::keychain::keychain_mirror_rotation(&creds) {
-                    logline!("clauth: re-stamped '{name}' but the Keychain mirror failed: {e:#}");
+        // Budgeted as a landing's mirror is: a session start may be waiting on
+        // the rotation lock held here.
+        crate::lock::with_keychain_budget(crate::runtime::KEYCHAIN_MIRROR_BUDGET, || {
+            match crate::keychain::item_login_state(&candidates) {
+                // Corrupt proceeds with the write: the mirror's own read leg
+                // quarantines the truncated bytes and the write heals the item.
+                crate::keychain::ItemLoginState::Ours
+                | crate::keychain::ItemLoginState::Corrupt => {
+                    if let Err(e) = crate::keychain::keychain_mirror_rotation(&creds) {
+                        logline!(
+                            "clauth: re-stamped '{name}' but the Keychain mirror failed: {e:#}"
+                        );
+                    }
                 }
+                crate::keychain::ItemLoginState::NotOurs => logline!(
+                    "clauth: re-stamped '{name}' but the macOS Keychain login is not one clauth \
+                     recognizes (an out-of-band re-login, or a mirror write that failed a \
+                     rotation back). Keychain left untouched; {}",
+                    crate::format::RESOLVE_IN_TUI
+                ),
+                crate::keychain::ItemLoginState::Unreadable(e) => logline!(
+                    "clauth: re-stamped '{name}' but the macOS Keychain item could not be read \
+                     to check its login ({e}); mirror skipped, the previous rolling bearer keeps \
+                     serving until it expires. Run `clauth switch {name}` to reinstall"
+                ),
             }
-            crate::keychain::ItemLoginState::NotOurs => logline!(
-                "clauth: re-stamped '{name}' but the macOS Keychain login is not one clauth \
-                 recognizes (an out-of-band re-login, or a mirror write that failed a rotation \
-                 back). Keychain left untouched; {}",
-                crate::format::RESOLVE_IN_TUI
-            ),
-            crate::keychain::ItemLoginState::Unreadable(e) => logline!(
-                "clauth: re-stamped '{name}' but the macOS Keychain item could not be read to \
-                 check its login ({e}); mirror skipped, the previous rolling bearer keeps \
-                 serving until it expires. Run `clauth switch {name}` to reinstall"
-            ),
-        }
+        });
     }
     // #104: the file-layer counterpart of the Keychain mirror above — the
     // Linux live slot IS the file, and a regular file CC wrote (replacing

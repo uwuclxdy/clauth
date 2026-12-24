@@ -773,7 +773,9 @@ fn quarantine_file_locked(name: &ProfileName, path: &Path, suffix: &str) -> Resu
 /// credentials through [`install_source_path`], never `ensure_installable`) —
 /// a rolling-token profile whose sidecar is absent or stale is stamped from the
 /// DISK-loaded chain when comfortably live, so a session launched inside an
-/// arming window never copies the rotating pair. Never touches a
+/// arming window never copies the rotating pair. A stamp of the active
+/// account's sidecar goes on to the live slots
+/// ([`carry_stamp_to_live_slots`]). Never touches a
 /// NotLongLived mis-fill, never
 /// spends a refresh, and never fails the caller — a stamping hiccup must not
 /// block a session start (the vanilla fallback still works; the daemon heals
@@ -788,50 +790,11 @@ pub(crate) fn arm_rolling_from_disk(name: &ProfileName) {
 /// re-read" is pinned by construction rather than by a sleep long enough to
 /// probably lose a race. Production passes a no-op.
 fn arm_rolling_from_disk_synced(name: &ProfileName, pre_guard_done: impl FnOnce()) {
-    const ROLLING_ARM_GRACE_MS: i64 = 30 * 60 * 1000;
-    let profile = match crate::profile::load_profile(name) {
-        Ok(profile) => profile,
-        Err(e) => {
-            // Loud, not a bare return: never-fail-the-start is the contract,
-            // but a session that silently runs on the rotating pair because
-            // ~/.clauth could not be read is the failure this leg exists to
-            // prevent, and it deserves a trace.
-            crate::logline::logline!(
-                "clauth: start-time rolling-token arming for '{name}' skipped (could not load the profile: {e:#}); the session runs on whatever the sidecar holds"
-            );
-            return;
-        }
-    };
-    if !profile.rolling_token || !profile.spends_oauth_chain() {
+    // A CHEAP PRE-FILTER on a pre-guard read — it decides only whether this is
+    // worth serializing for, never what gets written.
+    if !rolling_stamp_due(name) {
         return;
     }
-    let now = crate::usage::now_ms() as i64;
-    match session_token_status(name) {
-        // Mis-fill: evidence stays; NotLongLived semantics apply elsewhere.
-        Some(SessionTokenStatus::NotLongLived) => return,
-        // A comfortably live rolling token (or a healthy mint) needs nothing.
-        Some(SessionTokenStatus::LongLived(exp))
-            if exp.is_none_or(|e| now + ROLLING_ARM_GRACE_MS < e) =>
-        {
-            return;
-        }
-        _ => {}
-    }
-    let Some(oauth) = profile
-        .credentials
-        .as_ref()
-        .and_then(|c| c.claude_ai_oauth.as_ref())
-    else {
-        return;
-    };
-    if oauth
-        .expires_at
-        .is_none_or(|e| now + ROLLING_ARM_GRACE_MS >= e)
-    {
-        return; // chain itself stale — the daemon's guarded refresh will stamp
-    }
-    // Everything above is a CHEAP PRE-FILTER on a pre-guard read — it decides
-    // only whether this is worth serializing for, never what gets written.
     pre_guard_done();
     // `RotationGuard::acquire` BLOCKS on the flock, so arriving at the `else`
     // is a filesystem or permissions problem under `~/.clauth`, not contention:
@@ -870,12 +833,13 @@ fn arm_rolling_from_disk_synced(name: &ProfileName, pre_guard_done: impl FnOnce(
         );
         return;
     }
-    // So the token above is now potentially the one that rotation just
-    // superseded. Re-read under the guard and stamp from THAT — the same rule
-    // `oauth.rs` states for the refresher: a pre-guard snapshot can go stale
-    // the moment a sibling rotation runs, and the value it would install here
-    // is a bearer with less life than the sidecar it replaces (or, if a refresh
-    // invalidates its predecessor, a dead one with no refresh path behind it).
+    // So the token the pre-filter judged is now potentially the one that
+    // rotation just superseded. Re-read under the guard and stamp from THAT —
+    // the same rule `oauth.rs` states for the refresher: a pre-guard snapshot
+    // can go stale the moment a sibling rotation runs, and the value it would
+    // install here is a bearer with less life than the sidecar it replaces (or,
+    // if a refresh invalidates its predecessor, a dead one with no refresh path
+    // behind it).
     let fresh = match crate::profile::load_profile(name) {
         Ok(fresh) => fresh,
         Err(e) => {
@@ -926,11 +890,170 @@ fn arm_rolling_from_disk_synced(name: &ProfileName, pre_guard_done: impl FnOnce(
     {
         return;
     }
+    // What the live slots of the active account hold until the carry below.
+    let replaced = install_source_bearer(name);
     if let Err(e) = stamp_rolling_token(name, oauth) {
         crate::logline::logline!(
             "clauth: start-time rolling-token arming for '{name}' failed: {e:#}"
         );
+        return;
     }
+    // The daemon's re-stamp leg finds this sidecar fresh and carries nothing.
+    carry_stamp_to_live_slots(name, replaced.as_deref(), &guard);
+}
+
+/// How much life a sidecar must have left to need no stamp, and a stored login
+/// to be stamped from.
+const ROLLING_ARM_GRACE_MS: i64 = 30 * 60 * 1000;
+
+/// Whether [`arm_rolling_from_disk`] has a stamp to make for `name`: a
+/// rolling-token account whose sidecar is absent or stale over a comfortably
+/// live stored login.
+fn rolling_stamp_due(name: &ProfileName) -> bool {
+    let profile = match crate::profile::load_profile(name) {
+        Ok(profile) => profile,
+        Err(e) => {
+            // Loud, not a bare return: never-fail-the-start is the contract,
+            // but a session that silently runs on the rotating pair because
+            // ~/.clauth could not be read is the failure the arming exists to
+            // prevent, and it deserves a trace.
+            crate::logline::logline!(
+                "clauth: start-time rolling-token arming for '{name}' skipped (could not load the profile: {e:#}); the session runs on whatever the sidecar holds"
+            );
+            return false;
+        }
+    };
+    if !profile.rolling_token || !profile.spends_oauth_chain() {
+        return false;
+    }
+    let comfortable_until = crate::usage::now_ms() as i64 + ROLLING_ARM_GRACE_MS;
+    let sidecar_due = match session_token_status(name) {
+        // Mis-fill: evidence stays; NotLongLived semantics apply elsewhere.
+        Some(SessionTokenStatus::NotLongLived) => false,
+        // A comfortably live rolling token (or a healthy mint) needs nothing.
+        Some(SessionTokenStatus::LongLived(exp)) => exp.is_some_and(|e| e <= comfortable_until),
+        None => true,
+    };
+    // A stale chain is stamped by the daemon's guarded refresh.
+    sidecar_due
+        && profile
+            .credentials
+            .as_ref()
+            .and_then(|c| c.claude_ai_oauth.as_ref()?.expires_at)
+            .is_some_and(|e| comfortable_until < e)
+}
+
+/// The access token in the file a switch onto `name` installs
+/// ([`install_source_path`]): what `name`'s live slots hold until something
+/// writes that file again.
+fn install_source_bearer(name: &ProfileName) -> Option<String> {
+    let path = install_source_path(name).ok()?;
+    let held = read_json_file::<ClaudeCredentials>(&path).ok()?;
+    held.access_token().map(str::to_string)
+}
+
+/// The login a re-login replaced. The live slots hold it until the relink that
+/// follows, and no store holds it any more, so that relink can tell by this
+/// alone whose the keys beside it are, and that it is no unsaved login.
+pub(crate) struct ReplacedLogin {
+    /// The bearer the install source held.
+    access: String,
+    /// The refresh token `credentials.json` held, `None` where nobody confirmed
+    /// that the new login takes its place: a live slot then holds that login's
+    /// only copy.
+    superseded: Option<String>,
+    /// Whether the keys beside it stay with the new login.
+    keeps_keys: bool,
+}
+
+impl ReplacedLogin {
+    /// The login `name` has now, read before a re-login writes over it.
+    pub(crate) fn before(name: &ProfileName) -> Option<Self> {
+        Some(Self {
+            access: install_source_bearer(name)?,
+            superseded: crate::profile::stored_credentials(name)
+                .and_then(|stored| stored.refresh_token().map(str::to_string))
+                .filter(|refresh| !refresh.is_empty()),
+            keeps_keys: false,
+        })
+    }
+
+    /// This login once the re-login has stored its own: `restamped` is
+    /// [`stamp_rolling_token_after_login`]'s answer, `same_account` whether the
+    /// new login is proven the same account's, `confirmed` whether the user
+    /// agreed that it replaces this one. The keys beside it stay with a login
+    /// of the same account, and with any login over a sidecar, where every
+    /// stamp keeps them. `None` where neither holds that would let the relink
+    /// treat it as replaced.
+    pub(crate) fn replaced_by(
+        self,
+        restamped: bool,
+        same_account: bool,
+        confirmed: bool,
+    ) -> Option<Self> {
+        (restamped || confirmed).then(|| Self {
+            superseded: self.superseded.filter(|_| confirmed),
+            keeps_keys: restamped || same_account,
+            ..self
+        })
+    }
+
+    /// Whether `slot` still holds this login.
+    fn is_in(&self, slot: &serde_json::Value) -> bool {
+        login_access_token(slot) == Some(self.access.as_str()) || self.is_superseded_in(slot)
+    }
+
+    /// Whether `slot` still holds this login, and the keys beside it stay.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn keeps_keys_in(&self, slot: &serde_json::Value) -> bool {
+        self.keeps_keys && self.is_in(slot)
+    }
+
+    /// Whether `slot` holds this login as the pair the re-login took out of
+    /// `credentials.json`, which its refresh token alone names.
+    fn is_superseded_in(&self, slot: &serde_json::Value) -> bool {
+        self.superseded.is_some() && login_refresh_token(slot) == self.superseded.as_deref()
+    }
+}
+
+/// Stamp `profile`'s sidecar from the login a re-login just stored, so a
+/// rolling account installs the new bearer and not the one that login
+/// replaced. A no-op on an account that rolls nothing, on a mis-filled sidecar,
+/// whose bytes are evidence, and for a login already expired, which the
+/// daemon's guarded refresh stamps from. A failed stamp is one line: the login
+/// is saved, and a later stamp retries. The caller holds the state flock its
+/// store write ran in, so no rotation's stamp lands between the two.
+///
+/// Whether it stamped over a sidecar the account already ran on. With none
+/// there, or none stamped, the live slots held the stored pair or still hold
+/// the install source's login.
+pub(crate) fn stamp_rolling_token_after_login(profile: &Profile) -> bool {
+    let name = &profile.name;
+    if !profile.rolling_token || !profile.spends_oauth_chain() {
+        return false;
+    }
+    let sidecar = session_token_status(name);
+    if matches!(sidecar, Some(SessionTokenStatus::NotLongLived)) {
+        return false;
+    }
+    let Some(oauth) = profile
+        .credentials
+        .as_ref()
+        .and_then(|creds| creds.claude_ai_oauth.as_ref())
+    else {
+        return false;
+    };
+    let now = crate::usage::now_ms() as i64;
+    if oauth.expires_at.is_none_or(|expires_at| expires_at <= now) {
+        return false;
+    }
+    if let Err(e) = stamp_rolling_token(name, oauth) {
+        logline!(
+            "clauth: saved the new login for '{name}' but saving session-token.json failed: {e:#}"
+        );
+        return false;
+    }
+    sidecar.is_some()
 }
 
 /// How much life a backup must keep to be worth restoring. Claude Code starts
@@ -1882,6 +2005,12 @@ pub(crate) fn leave_settle_writer(
 /// `placed` is the key of an item the caller settled), returning
 /// [`ItemWrite::Refused`], which the caller turns into a failed switch before
 /// it publishes the link.
+///
+/// `replaced` is the login a re-login took out of the source: the pair it
+/// superseded is no unsaved login ([`ReplacedLogin::is_superseded_in`]), and an
+/// item still holding it keeps the keys beside it where they stay the
+/// account's ([`ReplacedLogin::keeps_keys_in`]), as under a rotation's mirror
+/// (`keychain::keychain_mirror_rotation`).
 #[cfg(target_os = "macos")]
 fn keychain_mirror_source(
     path: &Path,
@@ -1889,6 +2018,7 @@ fn keychain_mirror_source(
     absent: AbsentSource,
     preserve: bool,
     placed: Option<&[u8; 32]>,
+    replaced: Option<&ReplacedLogin>,
 ) -> Result<ItemWrite> {
     // CLA-SPLIT: callers pass the already-resolved install source and its
     // linkability, so the symlink target, the Keychain content and the absent
@@ -1906,12 +2036,25 @@ fn keychain_mirror_source(
             // holds: the outgoing one on a switch, this one on a relink. Its
             // non-login keys are saved there before the write, whether or not
             // the write then lands.
-            crate::keychain::keychain_install(&store, |item| {
+            let on_replaced = |item: &serde_json::Value| {
                 if preserve {
-                    sync_item_into_its_store(item, Some(path));
+                    if replaced.is_some_and(|login| login.keeps_keys_in(item)) {
+                        save_own_item_keys(item, path);
+                    } else {
+                        sync_item_into_its_store(item, Some(path));
+                    }
                 }
-                verdict(bare_item_may_take_source(item, &store, placed))
-            })?
+                verdict(
+                    replaced.is_some_and(|login| login.is_superseded_in(item))
+                        || bare_item_may_take_source(item, &store, placed),
+                )
+            };
+            match replaced {
+                Some(login) => {
+                    crate::keychain::keychain_install_after_login(&store, login, on_replaced)?
+                }
+                None => crate::keychain::keychain_install(&store, on_replaced)?,
+            }
         }
         // Both outcomes complete the switch: an actually-signed-out item, and
         // the locked-keychain skip, whose event line `sign_out_at` already
@@ -3871,7 +4014,9 @@ pub(crate) fn correct_bare_item(
         put_back(None);
         return;
     }
-    // A mint no store holds carries nothing single-use to strand.
+    // A mint no store holds carries nothing single-use to strand. The macOS
+    // leg repairs a rolling bearer before it gets here, unless no account is
+    // active to take its place.
     let Some(refresh) = login_refresh_token(item) else {
         return;
     };
@@ -4230,12 +4375,35 @@ fn correct_bare_keychain_item() {
     let Some(item) = read_bare_keychain_item() else {
         return;
     };
+    // With no active account the leg below leaves such an item in place.
+    if let Some(active) = active.as_ref()
+        && holds_unsaved_rolling_copy(&item)
+    {
+        correct_rolling_copy(active, &item);
+        return;
+    }
     correct_bare_item(
         &item,
         active.as_ref(),
         |access| probe_bare_item_memoized(access, crate::usage::probe_account_uuid),
         |placed| restore_bare_item(active.as_ref(), placed),
     );
+}
+
+/// macOS: the leg over `item`, a rolling bearer no store holds
+/// ([`holds_unsaved_rolling_copy`]): no `/profile` lookup, since nothing in it
+/// needs saving, but `active`'s login back in its place. A failed write spends
+/// the window [`correct_bare_item`]'s arms do; an item left because `active`'s
+/// own login has expired is judged again on the next pass.
+#[cfg(target_os = "macos")]
+fn correct_rolling_copy(active: &ProfileName, item: &serde_json::Value) {
+    let Some(key) = bare_item_login_key(item).filter(bare_item_probe_due) else {
+        return;
+    };
+    if let Err(e) = repair_bare_item(active, SlotRepair::StaleCopy, Some(item), None) {
+        suppress_bare_item_probe(&key);
+        logline!("{}: {e:#}", crate::logline::role(crate::logline::stamped()));
+    }
 }
 
 /// Set while a [`correct_bare_keychain_item_detached`] worker runs.
@@ -4338,9 +4506,365 @@ pub(crate) fn restore_bare_item(
         let linkable = linkable_install_source(&target);
         // `SignOut`: an active profile storing no login leaves the item
         // serving nobody, never the account it held.
-        keychain_mirror_source(&target, linkable, AbsentSource::SignOut, preserve, placed)
-            .map(|written| written == ItemWrite::Landed)
+        keychain_mirror_source(
+            &target,
+            linkable,
+            AbsentSource::SignOut,
+            preserve,
+            placed,
+            None,
+        )
+        .map(|written| written == ItemWrite::Landed)
     })
+}
+
+/// Which logins in a live slot (the bare Keychain item, a regular live file) a
+/// repair may put the active account's login over.
+#[derive(Debug, Clone, Copy)]
+enum SlotRepair<'a> {
+    /// A rolling bearer no store holds any more ([`holds_unsaved_rolling_copy`]).
+    StaleCopy,
+    /// The above, plus what a stamp of the active account's sidecar makes
+    /// stale: `replaced`, the bearer the stamp took out of the install source,
+    /// the pair whose bearer the stamp copied, and a slot holding no login.
+    Stamp { replaced: Option<&'a str> },
+}
+
+/// Whose login a repair replaces, which decides what survives beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotLogin {
+    /// The active account's own earlier login, or none: the keys beside it are
+    /// that account's.
+    Own,
+    /// A rolling bearer of an account nothing names any more: the keys beside
+    /// it may be another account's.
+    StaleCopy,
+}
+
+impl SlotRepair<'_> {
+    /// Whose login `held`, a slot's content, is when `source` may replace it,
+    /// or `None` to leave the slot as it is. A login with a refresh token no
+    /// store saved is never replaced, nor is an unexpired one by an expired
+    /// `source`.
+    fn judge(
+        self,
+        held: Option<&serde_json::Value>,
+        source: &serde_json::Value,
+    ) -> Option<SlotLogin> {
+        let stamped = matches!(self, Self::Stamp { .. });
+        let Some(held) = held else {
+            return stamped.then_some(SlotLogin::Own);
+        };
+        let Some(access) = login_access_token(held) else {
+            return (stamped && login_refresh_token(held).is_none()).then_some(SlotLogin::Own);
+        };
+        // One access token on both sides is the source's login, unless the slot
+        // holds it as the pair whose refresh token is clauth's alone to spend.
+        let same_bearer = login_access_token(source) == Some(access);
+        if (same_bearer && login_refresh_token(held).is_none())
+            || (bare_item_expired(source) && !bare_item_expired(held))
+        {
+            return None;
+        }
+        if let Self::Stamp { replaced } = self
+            && (same_bearer || replaced == Some(access))
+            && unsaved_bare_item_login(held).is_none()
+        {
+            return Some(SlotLogin::Own);
+        }
+        holds_unsaved_rolling_copy(held).then_some(SlotLogin::StaleCopy)
+    }
+}
+
+/// Whether `slot` holds a rolling bearer ([`SidecarKind::Rolling`]) that no
+/// store holds: a copy of a login that has moved on since. It carries no
+/// refresh token, so nothing single-use goes with it. A session's item needs
+/// proof of whose copy it is ([`stale_copied_bearer`]), because the session's
+/// own account must go back in; here the active account's login belongs in the
+/// slot whichever account the copy came from.
+fn holds_unsaved_rolling_copy(slot: &serde_json::Value) -> bool {
+    let rolling = slot
+        .get("claudeAiOauth")
+        .and_then(|login| serde_json::from_value::<crate::profile::OAuthToken>(login.clone()).ok())
+        .is_some_and(|login| sidecar_kind_of(&login) == SidecarKind::Rolling);
+    rolling
+        && bare_item_token_holders(slot, &bare_item_stores(&bare_item_roster()))
+            .is_some_and(|holders| holders.is_empty())
+}
+
+/// The login a repair puts into `name`'s live slots: its install source's path
+/// and content. `None` where the source holds no readable login, and for a
+/// rolling account with no sidecar, whose rotating pair never reaches a live
+/// slot.
+fn live_slot_source(name: &ProfileName) -> Option<(PathBuf, serde_json::Value)> {
+    let path = install_source_path(name).ok()?;
+    let source = checked_store_at(&path).ok()?;
+    (!awaits_first_sidecar(name)).then_some((path, source))
+}
+
+/// Whether `name` rolls its token and nothing has stamped a sidecar yet. An
+/// account whose config cannot be read is taken for one.
+fn awaits_first_sidecar(name: &ProfileName) -> bool {
+    session_token_status(name).is_none()
+        && crate::profile::read_profile(name).map_or(true, |profile| profile.rolling_token)
+}
+
+/// The live file's content while it does not follow `target`, the active
+/// account's install source: a regular file, or clauth's own link still on the
+/// `credentials.json` a new sidecar has taken over from. `None` for any other
+/// link, for no file, and for one that does not parse, which may be a login
+/// Claude Code is writing.
+fn live_file_beside(target: &Path) -> Option<serde_json::Value> {
+    let live = claude_credentials_path().ok()?;
+    let meta = live.symlink_metadata().ok()?;
+    let store = target.with_file_name("credentials.json");
+    let left_behind = meta.is_symlink() && store != target && paths_equivalent(&live, &store);
+    (meta.is_file() || left_behind)
+        .then(|| read_json_file(&live).ok())
+        .flatten()
+}
+
+/// Run `write` with `name`'s [`live_slot_source`] inside the state-flock hold
+/// that orders it against a switch's, only while `profiles.toml` names `name`
+/// active there; `Ok(false)` otherwise, or whatever `write` answers. A
+/// rotation staged for `name` lands first, as in the macOS leg's restore, under
+/// a rotation guard taken here; a caller handing its own `guard` over has
+/// landed that stage already.
+fn put_active_login_back(
+    name: &ProfileName,
+    guard: Option<&crate::runtime::RotationGuard>,
+    write: impl FnOnce(&Path, &serde_json::Value) -> Result<bool>,
+) -> Result<bool> {
+    let _rotation = match guard {
+        Some(_) => None,
+        None => {
+            let guard = crate::runtime::RotationGuard::acquire(name)?;
+            crate::oauth::land_stage_for_install(name, &guard)
+                .map_err(|refused| anyhow::anyhow!("{}", refused.text_with_status()))?;
+            Some(guard)
+        }
+    };
+    // Test seam: a race test plants the peer write here, between the judgment
+    // that called for the repair and the hold that re-checks it.
+    #[cfg(test)]
+    crate::testutil::switch_race_seam::run();
+    with_state_lock(|_held| {
+        if crate::profile::active_profile_name().as_ref() != Some(name) {
+            return Ok(false);
+        }
+        let Some((target, source)) = live_slot_source(name) else {
+            return Ok(false);
+        };
+        write(&target, &source)
+    })
+}
+
+/// macOS: put `name`'s login into the bare item, last read as `item`, where
+/// `repair` lets it. The write judges the item again on its own read, so a
+/// login landing meanwhile stays. An item that read cannot reach is refused, as
+/// every writer without a permit refuses it.
+#[cfg(target_os = "macos")]
+fn repair_bare_item(
+    name: &ProfileName,
+    repair: SlotRepair<'_>,
+    item: Option<&serde_json::Value>,
+    guard: Option<&crate::runtime::RotationGuard>,
+) -> Result<()> {
+    let Some(login) = live_slot_source(name).and_then(|(_, source)| repair.judge(item, &source))
+    else {
+        return Ok(());
+    };
+    let _placed =
+        BareItemPlacement::enter_for(None, BareItemWriter::Relink).without_terminal_advice();
+    let dropped = std::cell::RefCell::new(Vec::new());
+    let repaired = put_active_login_back(name, guard, |_target, source| {
+        let may_replace = |held: &serde_json::Value| {
+            if repair.judge(Some(held), source) != Some(login) {
+                return false;
+            }
+            // Every key beside the account's own login stays in the item.
+            if login == SlotLogin::StaleCopy {
+                *dropped.borrow_mut() = keys_dropped_with(held, source);
+            }
+            true
+        };
+        match login {
+            SlotLogin::Own => crate::keychain::keychain_install_over_own(source, may_replace),
+            SlotLogin::StaleCopy => crate::keychain::keychain_install(source, may_replace),
+        }
+    })
+    .with_context(|| bare_item_put_back_context(name))?;
+    if repaired && login == SlotLogin::StaleCopy {
+        log_stale_copy_replaced("the macOS Keychain", name, &dropped.into_inner());
+    }
+    Ok(())
+}
+
+/// Put `name`'s login into the live file where `repair` lets it: the file half
+/// of a switch's relink, its carry of the MCP logins included.
+fn repair_live_file(
+    name: &ProfileName,
+    repair: SlotRepair<'_>,
+    guard: Option<&crate::runtime::RotationGuard>,
+) -> Result<()> {
+    let judge = |target: &Path, source: &serde_json::Value| {
+        let held = live_file_beside(target)?;
+        let login = repair.judge(Some(&held), source)?;
+        Some((login, held))
+    };
+    let Some((login, _)) =
+        live_slot_source(name).and_then(|(target, source)| judge(&target, &source))
+    else {
+        return Ok(());
+    };
+    let mut dropped = Vec::new();
+    let repaired = put_active_login_back(name, guard, |target, source| {
+        let Some((_, held)) = judge(target, source).filter(|(now, _)| *now == login) else {
+            return Ok(false);
+        };
+        let live = claude_credentials_path()?;
+        carry_live_extra_best_effort(&live, target, name, preserve_non_login_keys());
+        keep_repoint_visible(&live, target, name)?;
+        publish_credential_link(&live, target)?;
+        dropped = keys_dropped_with(&held, source);
+        Ok(true)
+    })?;
+    if repaired && login == SlotLogin::StaleCopy {
+        log_stale_copy_replaced("~/.claude/.credentials.json", name, &dropped);
+    }
+    Ok(())
+}
+
+/// The names of the keys that go with `held`, a stale copy `source` replaces:
+/// what it kept beside its login, but for the MCP logins, which cross, the
+/// keys that name its account, and what `source` holds as well. None with
+/// `preserve_non_login_keys` off, where no store is owed them.
+fn keys_dropped_with(held: &serde_json::Value, source: &serde_json::Value) -> Vec<String> {
+    if !preserve_non_login_keys() {
+        return Vec::new();
+    }
+    non_login_key_names(held)
+        .into_iter()
+        .filter(|key| !CARRIED_CREDENTIAL_KEYS.contains(key) && held.get(key) != source.get(key))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The context of a failed write of `name`'s login into the bare item.
+#[cfg(target_os = "macos")]
+fn bare_item_put_back_context(name: &ProfileName) -> String {
+    format!("putting {name}'s login back into the macOS Keychain")
+}
+
+/// The line after a repair replaced a stale rolling bearer in `slot`, naming
+/// the keys that went with it: no store holds that bearer, so none of them was
+/// saved.
+fn log_stale_copy_replaced(slot: &str, name: &ProfileName, dropped: &[String]) {
+    let lost = if dropped.is_empty() {
+        String::new()
+    } else {
+        format!(", {} beside it is gone", dropped.join(", "))
+    };
+    logline!(
+        "{}: replaced an old login in {slot} with {name}'s{lost}",
+        crate::logline::role(crate::logline::stamped())
+    );
+}
+
+/// Repair both live slots of `name` while it is the active account. Never
+/// fails its caller: what could not be written is one line, and the slot stays
+/// as it was. An unread item is worth that line only after a stamp, when the
+/// item is known to be behind.
+fn repair_live_slots(
+    name: &ProfileName,
+    repair: SlotRepair<'_>,
+    guard: Option<&crate::runtime::RotationGuard>,
+) {
+    if crate::profile::active_profile_name().as_ref() != Some(name)
+        || live_slot_source(name).is_none()
+    {
+        return;
+    }
+    let report = |repaired: Result<()>| {
+        if let Err(e) = repaired {
+            logline!("{}: {e:#}", crate::logline::role(crate::logline::stamped()));
+        }
+    };
+    #[cfg(target_os = "macos")]
+    if crate::keychain::enabled() {
+        match (try_read_bare_keychain_item(), repair) {
+            (Ok(item), _) => report(repair_bare_item(name, repair, item.as_ref(), guard)),
+            (Err(e), SlotRepair::Stamp { .. }) => {
+                report(Err(e.context(bare_item_put_back_context(name))));
+            }
+            (Err(_), SlotRepair::StaleCopy) => {}
+        }
+    }
+    report(repair_live_file(name, repair, guard));
+}
+
+/// Carry the bearer a stamp just wrote into `name`'s sidecar to both live
+/// slots, `replaced` being the one the stamp took out of the install source.
+/// The caller holds `guard` across the stamp and this, so no rotation lands
+/// between them. Every flock wait and `security` call here shares one
+/// [`crate::runtime::KEYCHAIN_MIRROR_BUDGET`], which bounds what a stuck
+/// keychain costs the start that stamped.
+fn carry_stamp_to_live_slots(
+    name: &ProfileName,
+    replaced: Option<&str>,
+    guard: &crate::runtime::RotationGuard,
+) {
+    let _budget =
+        crate::lock::SharedSubprocessBudget::arm_clamped(crate::runtime::KEYCHAIN_MIRROR_BUDGET);
+    repair_live_slots(name, SlotRepair::Stamp { replaced }, Some(guard));
+}
+
+/// A switch onto `name`, the account already active: put its login back into a
+/// live slot stuck on an old rolling bearer, stamping an expired sidecar from
+/// the stored login first ([`arm_rolling_from_disk`]). Refreshes nothing,
+/// asks nothing and never fails the switch. Takes the rotation guard, so the
+/// caller holds no ranked lock.
+///
+/// An account waiting for its first sidecar gets none while a live slot may
+/// hold a login no account saved: the switch then offers to save that login
+/// into the account, which an account with a sidecar refuses. Nor is a sidecar
+/// stamped whose copies cannot follow
+/// ([`crate::runtime::copied_bearers_reachable`], which reads a session's
+/// Keychain item and is asked only while a stamp is due).
+pub(crate) fn repair_active_login(name: &ProfileName) {
+    repair_active_login_synced(name, || {});
+}
+
+/// The injected closure runs right after the judgment whether a stamp is due:
+/// a sync point for the test whose sidecar turns due there. Production passes a
+/// no-op.
+fn repair_active_login_synced(name: &ProfileName, due_judged: impl FnOnce()) {
+    if crate::profile::active_profile_name().as_ref() != Some(name) {
+        return;
+    }
+    let asks_to_save = awaits_first_sidecar(name) && live_slots_may_hold_unsaved_login(name);
+    let stamp_due = !asks_to_save && rolling_stamp_due(name);
+    due_judged();
+    if stamp_due && crate::runtime::copied_bearers_reachable(name) {
+        arm_rolling_from_disk(name);
+    }
+    repair_live_slots(name, SlotRepair::StaleCopy, None);
+    // The process may end with the switch.
+    crate::runtime::repoint_copied_bearers();
+}
+
+/// Whether a live slot of `active` holds a login no account saved, or one that
+/// cannot be read to tell.
+fn live_slots_may_hold_unsaved_login(active: &ProfileName) -> bool {
+    #[cfg(target_os = "macos")]
+    if crate::keychain::enabled()
+        && try_read_bare_keychain_item().map_or(true, |item| {
+            item.is_some_and(|item| unsaved_bare_item_login(&item).is_some())
+        })
+    {
+        return true;
+    }
+    live_diverged_and_unsaved(active).unwrap_or(true)
 }
 
 /// The Keychain service name Claude Code reads its OAuth login from on macOS:
@@ -4665,7 +5189,6 @@ pub(crate) fn failed_read_degrades_to_delete(class: SecurityExitClass) -> bool {
 /// clause because the field is an `Option`, so `{}` and a store holding only
 /// `mcpOAuth` parse clean. The Value is what gets written, since the typed
 /// shape models the login alone and would drop the store's siblings.
-#[cfg(target_os = "macos")]
 fn checked_store_at(path: &Path) -> Result<serde_json::Value> {
     let store: serde_json::Value = read_json_file(path)?;
     let parsed = serde_json::from_value::<ClaudeCredentials>(store.clone()).map_err(|e| {
@@ -6249,10 +6772,19 @@ pub(crate) fn sync_live_extra_best_effort(link: &Path, store: &Path) {
     sync_live_extra_matching_best_effort(link, store, None);
 }
 
+/// The sync a relink makes before it replaces the live file: matched against
+/// `store`'s login, and against the one a re-login just replaced there.
+fn sync_live_extra_for_relink(link: &Path, store: &Path, replaced: Option<&ReplacedLogin>) {
+    sync_live_extra_best_effort(link, store);
+    if let Some(login) = replaced.filter(|login| login.keeps_keys) {
+        sync_live_extra_matching_best_effort(link, store, Some(&login.access));
+    }
+}
+
 /// [`sync_live_extra_best_effort`] with the live login it must match: `None`
-/// for the store's own (the plain [`sync_live_extra_into`]), `Some` for the
-/// login an adoption's relink found replaced in the store, its only `Some`
-/// caller (rule 2's older login). One log text serves both. The `match` is a
+/// for the store's own (the plain [`sync_live_extra_into`]), `Some` for one
+/// that login replaced: the older login an adoption's relink found (rule 2),
+/// or a re-login's. One log text serves both. The `match` is a
 /// reachability constraint, not dispatch: the rotation path keeps its own
 /// message ([`sync_live_extra_after_rotation`]), so its `None` arm is the one
 /// way the binary still reaches [`sync_live_extra_into`].
@@ -6269,6 +6801,10 @@ pub(crate) fn sync_live_extra_matching_best_effort(link: &Path, store: &Path, lo
         );
     }
 }
+
+/// What a failed save of a Keychain item's keys costs, for its event line.
+const ITEM_KEYS_UNSAVED: &str = "the macOS Keychain item's non-login keys (a design login) were not saved into its \
+     account's store";
 
 /// Save the non-login keys of a Keychain item a relink or sign-out is replacing
 /// into the store of the account whose login it holds, reporting whether that
@@ -6330,8 +6866,7 @@ pub(crate) fn sync_item_into_its_store(item: &serde_json::Value, relinked: Optio
     let purpose = if unsaved.is_empty() {
         "the macOS Keychain item's MCP logins could not be merged into its account's store"
     } else {
-        "the macOS Keychain item's non-login keys (a design login) were not saved into its \
-         account's store"
+        ITEM_KEYS_UNSAVED
     };
     let owns = |store: &Path, failed: &mut Vec<(PathBuf, String)>| {
         let read = read_store_for_merge_quietly(store);
@@ -6399,12 +6934,41 @@ pub(crate) fn sync_item_into_its_store(item: &serde_json::Value, relinked: Optio
         }
         return false;
     };
+    write_item_keys(item, &store, &value, login, purpose)
+}
+
+/// [`sync_item_into_its_store`] for an item whose owner is known: `store`,
+/// whose login the item's was until a re-login replaced it there. Nothing is
+/// lost where the save fails: the write that follows keeps these keys in the
+/// item.
+#[cfg(target_os = "macos")]
+fn save_own_item_keys(item: &serde_json::Value, store: &Path) {
+    if non_login_key_names(item).is_empty() {
+        return;
+    }
+    if let Some(login) = login_access_token(item)
+        && let Some(value) = read_store_for_merge(store, ITEM_KEYS_UNSAVED)
+    {
+        write_item_keys(item, store, &value, login, ITEM_KEYS_UNSAVED);
+    }
+}
+
+/// Merge `item`'s non-login keys over `value`, the content of `store`, while
+/// `item` holds `login`, and write the file back, reporting whether `store`
+/// holds them now. `purpose` is what a line about a failure says it cost.
+fn write_item_keys(
+    item: &serde_json::Value,
+    store: &Path,
+    value: &serde_json::Value,
+    login: &str,
+    purpose: &str,
+) -> bool {
     let mut item = item.clone();
     drop_signed_out_logins(&mut item);
-    let Some(synced) = non_login_keys_onto_own_store(&item, &value) else {
+    let Some(synced) = non_login_keys_for_login(&item, value, login) else {
         return true;
     };
-    if crate::profile::rotation_staged_beside(&store) {
+    if crate::profile::rotation_staged_beside(store) {
         logline!(
             "clauth: a rotation is staged beside {}, so {purpose}",
             store.display()
@@ -6413,7 +6977,7 @@ pub(crate) fn sync_item_into_its_store(item: &serde_json::Value, relinked: Optio
     }
     let written = serde_json::to_string_pretty(&synced)
         .map_err(anyhow::Error::from)
-        .and_then(|bytes| atomic_write_600(&store, bytes).map_err(anyhow::Error::from));
+        .and_then(|bytes| atomic_write_600(store, bytes).map_err(anyhow::Error::from));
     match written {
         Ok(()) => true,
         Err(e) => {
@@ -6557,10 +7121,14 @@ impl RelinkTarget<'_> {
 /// replaced, so a file too torn to parse and one holding no login block at all
 /// keep refusing exactly as before. Without that fallback both sides read
 /// `None`, compare equal, and the live file is removed with nothing to relink.
+///
+/// A file still holding `replaced`, the login a re-login just took out of the
+/// store, is no unresolved re-login either.
 fn refuse_unresolved_live_file(
     link: &Path,
     target: &RelinkTarget<'_>,
     name: &ProfileName,
+    replaced: Option<&ReplacedLogin>,
 ) -> Result<()> {
     let login_of = |p: &Path| {
         read_json_file::<ClaudeCredentials>(p)
@@ -6568,8 +7136,10 @@ fn refuse_unresolved_live_file(
             .and_then(|c| c.access_token().map(str::to_string))
             .filter(|t| !t.is_empty())
     };
+    let is_replaced =
+        || replaced.is_some_and(|login| read_json_file(link).is_ok_and(|live| login.is_in(&live)));
     let logins_match = match (login_of(link), target.login()) {
-        (Some(live), Some(stored)) => live == stored,
+        (Some(live), Some(stored)) => live == stored || is_replaced(),
         _ => false,
     };
     if !logins_match && std::fs::read(link).ok() != target.bytes() {
@@ -6604,12 +7174,18 @@ pub(crate) fn relink_precheck(
         return Ok(());
     }
     if land_pending && let Some(landed) = crate::profile::pending_landed_credentials_body(source) {
-        return refuse_unresolved_live_file(&link, &RelinkTarget::Bytes(landed.as_bytes()), named);
+        return refuse_unresolved_live_file(
+            &link,
+            &RelinkTarget::Bytes(landed.as_bytes()),
+            named,
+            None,
+        );
     }
     refuse_unresolved_live_file(
         &link,
         &RelinkTarget::File(&install_source_path(source)?),
         named,
+        None,
     )
 }
 
@@ -6651,6 +7227,12 @@ const LINK_REMOVE_FAILED: &str = "failed to remove old .credentials.json";
 /// Windows). Refuses to overwrite a non-matching regular file — that would silently
 /// drop a CC re-login the user hasn't resolved yet.
 pub(crate) fn link_profile_credentials(name: &ProfileName) -> Result<()> {
+    link_after_login(name, None)
+}
+
+/// [`link_profile_credentials`] after a re-login that replaced `replaced`: a
+/// live file still holding it is no unresolved re-login.
+pub(crate) fn link_after_login(name: &ProfileName, replaced: Option<&ReplacedLogin>) -> Result<()> {
     with_state_lock(|_held| {
         let link = claude_credentials_path()?;
         let target = install_source_path(name)?;
@@ -6667,7 +7249,7 @@ pub(crate) fn link_profile_credentials(name: &ProfileName) -> Result<()> {
 
         if let Ok(meta) = link.symlink_metadata() {
             if !meta.file_type().is_symlink() {
-                refuse_unresolved_live_file(&link, &RelinkTarget::File(&target), name)?;
+                refuse_unresolved_live_file(&link, &RelinkTarget::File(&target), name, replaced)?;
             }
             // The live file is this account's when its login is the target's,
             // which is the daemon's and the TUI's boot reconcile: keep what
@@ -6675,7 +7257,7 @@ pub(crate) fn link_profile_credentials(name: &ProfileName) -> Result<()> {
             // account's own store, the static-token sidecar included, before
             // the relink below replaces the file.
             if preserve && !live_unreadable {
-                sync_live_extra_best_effort(&link, &target);
+                sync_live_extra_for_relink(&link, &target, replaced);
             }
             // Preserve the live MCP-server logins onto the incoming profile
             // before the swap, so switching accounts keeps them intact.
@@ -6691,8 +7273,14 @@ pub(crate) fn link_profile_credentials(name: &ProfileName) -> Result<()> {
         // [`keychain_mirror_source`].
         #[cfg(target_os = "macos")]
         if crate::keychain::enabled()
-            && keychain_mirror_source(&target, linkable, AbsentSource::Leave, preserve, None)?
-                == ItemWrite::Refused
+            && keychain_mirror_source(
+                &target,
+                linkable,
+                AbsentSource::Leave,
+                preserve,
+                None,
+                replaced,
+            )? == ItemWrite::Refused
         {
             return Err(bare_item_changed_refusal(bare_item_writer()));
         }
@@ -10038,6 +10626,15 @@ pub(crate) fn force_snapshot_active_credentials(
 
 /// Re-link `.credentials.json` to `name`'s stored credentials, overwriting the live path.
 pub(crate) fn force_link_profile_credentials(name: &ProfileName) -> Result<()> {
+    force_link_after_login(name, None)
+}
+
+/// [`force_link_profile_credentials`] after a re-login that replaced
+/// `replaced`: what the live slots held beside it stays with the account.
+pub(crate) fn force_link_after_login(
+    name: &ProfileName,
+    replaced: Option<&ReplacedLogin>,
+) -> Result<()> {
     with_state_lock(|_held| {
         let link = claude_credentials_path()?;
         let target = install_source_path(name)?;
@@ -10053,7 +10650,7 @@ pub(crate) fn force_link_profile_credentials(name: &ProfileName) -> Result<()> {
             // file holds beside the login; a switch's live login is the
             // outgoing account's, which the snapshot sink synced before this.
             if preserve && !live_unreadable {
-                sync_live_extra_best_effort(&link, &target);
+                sync_live_extra_for_relink(&link, &target, replaced);
             }
             // Preserve the live MCP-server logins onto the incoming profile
             // before the swap, so switching accounts keeps them intact.
@@ -10069,8 +10666,14 @@ pub(crate) fn force_link_profile_credentials(name: &ProfileName) -> Result<()> {
         // [`keychain_mirror_source`].
         #[cfg(target_os = "macos")]
         if crate::keychain::enabled()
-            && keychain_mirror_source(&target, linkable, AbsentSource::SignOut, preserve, None)?
-                == ItemWrite::Refused
+            && keychain_mirror_source(
+                &target,
+                linkable,
+                AbsentSource::SignOut,
+                preserve,
+                None,
+                replaced,
+            )? == ItemWrite::Refused
         {
             return Err(bare_item_changed_refusal(bare_item_writer()));
         }

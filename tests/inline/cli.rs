@@ -3563,199 +3563,95 @@ mod static_token_verdicts {
         assert!(!p.rolling_token, "nothing durable from a failed arm");
     }
 
-    fn reauth_profile(name: &str) -> crate::profile::Profile {
-        crate::testutil::blank_profile(&crate::profile::ProfileName::from(name))
-    }
-
-    fn with_pair(mut p: crate::profile::Profile) -> crate::profile::Profile {
-        p.credentials = Some(crate::profile::ClaudeCredentials {
-            claude_ai_oauth: Some(crate::profile::OAuthToken {
-                access_token: format!("at-{}", p.name),
-                refresh_token: Some(format!("rt-{}", p.name)),
-                expires_at: Some(crate::usage::now_ms() as i64 + 3_600_000),
-                scopes: Some(vec![
-                    "user:inference".to_string(),
-                    "user:profile".to_string(),
-                ]),
-                subscription_type: Some("max".into()),
-                ..crate::profile::OAuthToken::default_extra()
-            }),
-        });
-        p
-    }
-
-    /// A long-lived sidecar on disk, the fact the prompt reads for itself.
-    fn with_mint(p: crate::profile::Profile) -> crate::profile::Profile {
-        std::fs::create_dir_all(crate::profile::profile_dir(&p.name).expect("profile dir"))
-            .expect("mkdir profile");
-        crate::claude::write_session_token(
-            &p.name,
-            "sk-ant-oat01-reauth-copy-mint-000",
-            crate::usage::now_ms() as i64,
-        )
-        .expect("mint");
-        p
-    }
-
-    fn rolling(mut p: crate::profile::Profile) -> crate::profile::Profile {
-        p.rolling_token = true;
-        p
-    }
-
-    fn with_endpoint(mut p: crate::profile::Profile, key: bool) -> crate::profile::Profile {
-        p.base_url = Some("https://proxy.example/v1".to_string());
-        if key {
-            p.api_key = Some("sk-proxy-reauth-copy".to_string());
+    /// `clauth login work` on an account whose sidecar holds `sidecar`, past a
+    /// browser trip that answered a fresh login: the lines after the login's own.
+    fn notes_after_login(
+        home: &HomeSandbox,
+        rolling_flag: bool,
+        sidecar: Option<crate::claude::SidecarKind>,
+    ) -> String {
+        let login = |mark: &str| {
+            serde_json::json!({"claudeAiOauth": {
+                "accessToken": format!("at-{mark}"),
+                "refreshToken": format!("rt-{mark}"),
+                "expiresAt": crate::usage::now_ms() + 3_600_000,
+                "scopes": ["user:inference", "user:profile"],
+                "subscriptionType": "max",
+            }})
+        };
+        seeded_profile("work", rolling_flag);
+        let work = crate::profile::ProfileName::from("work");
+        let dir = crate::profile::profile_dir(&work).expect("profile dir");
+        std::fs::write(dir.join("credentials.json"), login("old").to_string())
+            .expect("write the login");
+        match sidecar {
+            Some(crate::claude::SidecarKind::Mint) => {
+                crate::claude::write_session_token(
+                    &work,
+                    "sk-ant-oat01-login-note-mint-000",
+                    crate::usage::now_ms() as i64,
+                )
+                .expect("write the static token");
+            }
+            Some(_) => rolling_sidecar("work", 3_600_000),
+            None => {}
         }
-        p
+        crate::testutil::peer_switches_active_to(Some("elsewhere"));
+        let _answer = crate::LoginBrowserAnswer::set(
+            home,
+            crate::actions::CaptureSnapshot {
+                credentials: Some(serde_json::from_value(login("new")).expect("a login")),
+                base_url: None,
+                api_key: None,
+                anchor: crate::actions::AnchorAction::Proven("uuid-work".into()),
+                plan: None,
+            },
+        );
+        let out = crate::out::OutCapture::new();
+        {
+            let _out = out.capture_here();
+            crate::cmd_login(crate::cli::LoginArgs {
+                profile: "work".to_string(),
+                base_url: None,
+                api_key: None,
+                setup_token: false,
+                codex: false,
+                browser: false,
+                yes: false,
+                model: None,
+                proxy: None,
+            })
+            .expect("the login lands");
+        }
+        let out = String::from_utf8(out.snapshot()).expect("utf-8 stdout");
+        out.split_once('\n')
+            .expect("the login's own line")
+            .1
+            .to_string()
     }
 
-    fn prompt(p: &crate::profile::Profile, is_api: bool) -> String {
-        reauth_prompt(&p.name, Some(p), is_api)
-    }
-
-    /// The whole `[y/N]` line `clauth login <existing>` prints, read off real
-    /// profiles and the sidecar on disk, so every fact the wording keys on is
-    /// read where `cmd_login` reads it. Each shape is pinned by equality: the
-    /// verb, the object, the survivor clause and the session-token sentence are
-    /// separate claims, and a dropped or swapped fact changes exactly one.
+    /// A login on a rolling account says that its sessions left the static token
+    /// they ran on, and only then: one that ran on a rolling token before, or on
+    /// none, says nothing. An account that keeps its static token is told that
+    /// the login never reaches a session.
     #[test]
-    fn the_reauth_prompt_says_what_the_login_does_to_each_profile_shape() {
-        let _home = HomeSandbox::new();
-
-        // The setup-token-only shape the Fallback card sends people here with:
-        // no pair to replace, so the login adds one.
-        assert_eq!(
-            prompt(&with_mint(reauth_profile("st-plain")), false),
-            "clauth: profile 'st-plain' already exists. Re-authenticating adds an OAuth login \
-             beside its long-lived token. Sessions keep running on its long-lived token. This \
-             login only feeds usage polling. Continue? [y/N] "
-        );
-        // With `rolling_token` on, the sessions move onto this login at the
-        // next rotation, the opposite of the plain promise.
-        assert_eq!(
-            prompt(&with_mint(rolling(reauth_profile("st-roll"))), false),
-            "clauth: profile 'st-roll' already exists. Re-authenticating adds an OAuth login \
-             beside its long-lived token. Its rolling token re-stamps from the stored login, so \
-             its sessions move onto this login at the next rotation, even if it is another \
-             account. Continue? [y/N] "
-        );
-        assert_eq!(
-            prompt(&with_mint(with_pair(reauth_profile("pair-plain"))), false),
-            "clauth: profile 'pair-plain' already exists. Re-authenticating replaces its stored \
-             credentials. Sessions keep running on its long-lived token. This login only feeds \
-             usage polling. Continue? [y/N] "
-        );
-        assert_eq!(
-            prompt(
-                &with_mint(rolling(with_pair(reauth_profile("pair-roll")))),
-                false
-            ),
-            "clauth: profile 'pair-roll' already exists. Re-authenticating replaces its stored \
-             credentials. Its rolling token re-stamps from the stored login, so its sessions \
-             move onto this login at the next rotation, even if it is another account. \
-             Continue? [y/N] "
-        );
-        assert_eq!(
-            prompt(&with_pair(reauth_profile("pair-only")), false),
-            "clauth: profile 'pair-only' already exists. Re-authenticating replaces its stored \
-             credentials. Continue? [y/N] "
-        );
-        assert_eq!(
-            prompt(&reauth_profile("bare"), false),
-            "clauth: profile 'bare' already exists. Re-authenticating adds an OAuth login. \
-             Continue? [y/N] "
-        );
-        // The flag alone promises nothing: with no sidecar there is nothing to
-        // re-stamp.
-        assert_eq!(
-            prompt(&rolling(reauth_profile("bare-roll")), false),
-            "clauth: profile 'bare-roll' already exists. Re-authenticating adds an OAuth login. \
-             Continue? [y/N] "
-        );
-    }
-
-    /// The survivor clause is the prompt's only promise that something is KEPT,
-    /// and it is destructive to get wrong in either direction. It follows the
-    /// overwrite's preserve arm: an endpoint with a key behind it survives an
-    /// OAuth reauth, pair or no pair; an endpoint SHELL (a `base_url` with
-    /// neither key nor pair, what logging an api account out leaves behind)
-    /// loses its `base_url`, so it is told the login replaces rather than adds;
-    /// an api-mode login writes the endpoint and key outright.
-    #[test]
-    fn the_reauth_prompt_promises_a_survivor_only_where_one_survives() {
-        let _home = HomeSandbox::new();
-
-        assert_eq!(
-            prompt(&with_endpoint(reauth_profile("ep-keyed"), true), false),
-            "clauth: profile 'ep-keyed' already exists. Re-authenticating adds an OAuth login, \
-             keeping its endpoint and api key. Continue? [y/N] "
-        );
-        assert_eq!(
-            prompt(
-                &with_mint(with_endpoint(reauth_profile("ep-mint"), true)),
-                false
-            ),
-            "clauth: profile 'ep-mint' already exists. Re-authenticating adds an OAuth login \
-             beside its long-lived token, keeping its endpoint and api key. Sessions keep \
-             running on its long-lived token. This login only feeds usage polling. Continue? \
-             [y/N] "
-        );
-        assert_eq!(
-            prompt(
-                &with_pair(with_endpoint(reauth_profile("ep-paired"), true)),
-                false
-            ),
-            "clauth: profile 'ep-paired' already exists. Re-authenticating replaces its stored \
-             subscription login, keeping its endpoint and api key. Continue? [y/N] "
-        );
-        assert_eq!(
-            prompt(&with_endpoint(reauth_profile("ep-shell"), false), false),
-            "clauth: profile 'ep-shell' already exists. Re-authenticating replaces its stored \
-             credentials. Continue? [y/N] "
-        );
-        // api mode: the endpoint set is replaced whatever the profile holds,
-        // and a sidecar beside it is no part of what this login touches.
-        assert_eq!(
-            prompt(&with_endpoint(reauth_profile("api-keyed"), true), true),
-            "clauth: profile 'api-keyed' already exists. Re-authenticating replaces its \
-             endpoint + API key. Continue? [y/N] "
-        );
-        assert_eq!(
-            prompt(&with_mint(reauth_profile("api-mint")), true),
-            "clauth: profile 'api-mint' already exists. Re-authenticating replaces its \
-             endpoint + API key. Continue? [y/N] "
-        );
-    }
-
-    /// The NOTE after the login splits on the same facts as the prompt before
-    /// it, read the same way, so the operator is never told one thing while
-    /// answering and the other once it landed.
-    #[test]
-    fn the_login_note_says_what_the_sidecar_does_to_the_sessions() {
-        let _home = HomeSandbox::new();
-        let note = |p: &crate::profile::Profile, is_api: bool| login_note(&p.name, Some(p), is_api);
-
-        assert_eq!(
-            note(&with_mint(reauth_profile("note-plain")), false).as_deref(),
-            Some(
-                "clauth: NOTE 'note-plain' still holds a long-lived token, and that is what \
-                 switches install. This login only feeds usage polling. Drop it with:  clauth \
-                 static-token note-plain --clear"
-            )
-        );
-        assert_eq!(
-            note(&with_mint(rolling(reauth_profile("note-roll"))), false).as_deref(),
-            Some(
-                "clauth: NOTE 'note-roll' holds a rolling token, and that is what switches \
-                 install. It re-stamps from the stored login, so its sessions move onto this \
-                 login at the next rotation, even if it is another account. Drop it with:  \
-                 clauth static-token note-roll --clear"
-            )
-        );
-        assert_eq!(note(&with_pair(reauth_profile("note-none")), false), None);
-        assert_eq!(note(&rolling(reauth_profile("note-flag")), false), None);
-        assert_eq!(note(&with_mint(reauth_profile("note-api")), true), None);
+    fn a_login_says_when_it_moves_the_sessions_off_a_static_token() {
+        use crate::claude::SidecarKind;
+        let moved = "clauth: 'work' now uses a rolling OAuth token\n";
+        let stays = "clauth: NOTE 'work' still holds a long-lived token, and that is what \
+                     switches install. This login only feeds usage polling. Drop it with:  clauth \
+                     static-token work --clear\n";
+        let said = [
+            (true, Some(SidecarKind::Mint)),
+            (true, Some(SidecarKind::Rolling)),
+            (true, None),
+            (false, Some(SidecarKind::Mint)),
+        ]
+        .map(|(rolling_flag, sidecar)| {
+            let home = HomeSandbox::new();
+            notes_after_login(&home, rolling_flag, sidecar)
+        });
+        assert_eq!(said, [moved, "", "", stays]);
     }
 
     /// "Name the split state" (owner ruling, 2026-08-30): a quarantined

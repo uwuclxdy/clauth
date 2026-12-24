@@ -72,7 +72,8 @@ pub(crate) fn state_lock_timeout() -> Duration {
 /// The flock deadline one acquisition waits out: [`state_lock_timeout()`],
 /// clamped to what the armed window leaves ONLY when the arming scope opted in
 /// via [`SharedSubprocessBudget::arm_clamped`] — the daemon's tick, whose drains'
-/// acquisitions must not each spend a full [`STATE_LOCK_TIMEOUT`] on waits. Flock waits spend
+/// acquisitions must not each spend a full [`STATE_LOCK_TIMEOUT`] on waits, and
+/// the start-time carry of a rolling stamp to the live slots. Flock waits spend
 /// that window exactly like the keychain shell-outs do, so the second drain is
 /// never handed a fresh full timeout once the window is gone. Every other
 /// scope (each listed at [`SharedSubprocessBudget::arm`]) arms a budget for
@@ -195,8 +196,9 @@ thread_local! {
 
 // Whether this thread's flock waits are clamped to the armed window
 // (`HOLD_DEADLINE`). Set only by [`SharedSubprocessBudget::arm_clamped`] — the
-// daemon's tick is the one scope whose two drains must spend the window on
-// waits; every other budget scope (each listed at
+// daemon's tick, whose two drains must spend the window on waits, and the
+// start-time carry of a rolling stamp, which a session start waits behind;
+// every other budget scope (each listed at
 // [`SharedSubprocessBudget::arm`]) arms a budget for its own shell-outs and
 // keeps the full
 // `STATE_LOCK_TIMEOUT` for its flock waits. Arm-if-not-armed like the budget.
@@ -800,10 +802,11 @@ impl SharedSubprocessBudget {
     /// Arm a shared budget of `budget`, or adopt the one already armed on
     /// this thread. Flock waits stay at the full [`STATE_LOCK_TIMEOUT`]: a
     /// scope whose shell-outs the budget bounds (the macOS GC's per-item
-    /// delete, the Keychain census's per-orphan delete, a landing's Keychain
-    /// mirror, a swap's item write or sign-out, the convergence's sign-out,
-    /// the session seed's write or sign-out and its retry) must not also shrink
-    /// its own flock wait, which a legit slow switch's hold can outlast.
+    /// delete, the Keychain census's per-orphan delete, a landing's or the
+    /// re-stamp leg's Keychain mirror, a swap's item write or sign-out, the
+    /// convergence's sign-out, the session seed's write or sign-out and its
+    /// retry) must not also shrink its own flock wait, which a legit slow
+    /// switch's hold can outlast.
     ///
     /// The window is wall-clock from the arm. A per-item write scope (a
     /// landing's mirror, a swap's item write or sign-out, the convergence's
@@ -845,7 +848,10 @@ impl SharedSubprocessBudget {
     }
 
     /// [`arm`](Self::arm), plus clamp flock waits on this thread to what the
-    /// window leaves. The daemon's tick is the one caller: its two drains take
+    /// window leaves. Two callers. `claude::carry_stamp_to_live_slots` runs
+    /// inside a session start: its waits and `security` calls together cost the
+    /// start one window, and a peer's hold outlasting it leaves the slot to a
+    /// later repair. The daemon's tick: its two drains take
     /// an acquisition each for the switch drain's decision read, any AUTH-1
     /// refresh landing and its hold, and the switch-off drain's hold (on macOS
     /// a settle's carry too), so unclamped each could spend a full

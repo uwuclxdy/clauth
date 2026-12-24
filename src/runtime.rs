@@ -5691,6 +5691,9 @@ fn canonical_credentials(name: &ProfileName) -> Result<PathBuf> {
     // rotations (exempted from the live-session bail only for ARMED
     // sidecars) could still race a hand-armed state. Best-effort by design.
     crate::claude::arm_rolling_from_disk(name);
+    // Off this thread: a stuck Keychain must not hold the start up. The
+    // session's watchdog tries again what this one cannot reach.
+    repoint_copied_bearers_detached();
     // CLA-SPLIT: a `clauth start` session runs on what a switch would install —
     // the static session token when the profile has one. The rotating usage
     // pair in `credentials.json` must never be handed to a session (it would
@@ -5853,11 +5856,14 @@ pub(crate) struct RotationGuard {
 ///   rolling switch target): the stage landing's budget, the token call, then
 ///   the refresh persist's landing budget = 59 s; its spend's own pre-spend
 ///   resolve finds no stage, since the gate's landing already deleted it under
-///   the same hold;
+///   the same hold. The re-stamp leg's mirror of a sidecar no persist mirrored
+///   runs under one [`KEYCHAIN_MIRROR_BUDGET`] in the persist's place;
 /// - the force-link holders (`static-token` clear and restore, the TUI's clear,
-///   the start-time rolling arm), the install gate's lander and the catch-up:
-///   the landing's budget = 20 s, plus a relink's own state-flock hold, which
-///   [`crate::lock::SUBPROCESS_BUDGET`] caps at 20 s = 40 s.
+///   the start-time rolling arm), the install gate's lander, the catch-up and
+///   the live slots' repair (`claude::put_active_login_back`): the landing's
+///   budget = 20 s, plus a relink's own state-flock hold, which
+///   [`crate::lock::SUBPROCESS_BUDGET`] caps at 20 s, or the arm's carry of its
+///   stamp under one [`KEYCHAIN_MIRROR_BUDGET`] = 40 s.
 ///
 /// The deadline is the longer of the floor's sum and the longest holder's own
 /// legs ([`FETCH_LEG_HOLD`]): 83 s against the floor's 19 + 20 + 20 + 10 = 69 s
@@ -8507,6 +8513,8 @@ impl crate::watchdog::Reconcile for WatchdogLegs {
         #[cfg(target_os = "macos")]
         self.swap
             .retry_item_leg_with(|target| self.swap.swap_item_retry_leg(target));
+        // What this session's start stamped, and other sessions still hold.
+        repoint_copied_bearers_detached();
         self.swap.poll();
     }
     #[cfg(test)]
@@ -13168,12 +13176,13 @@ pub(crate) fn take_revoked_bearers() -> Vec<(ProfileName, String)> {
 }
 
 /// How long one drain may spend on Keychain legs, across every pair. A pair
-/// the deadline cuts short is queued again for the next drain.
+/// the deadline cuts short is queued again for the next drain. The reads before
+/// a stamp ([`copied_bearers_reachable`]) have the same budget.
 #[cfg_attr(
     not(target_os = "macos"),
     allow(
         dead_code,
-        reason = "the only reader is the macOS copied-bearer re-point"
+        reason = "the only readers are the macOS copied-bearer re-point and the check before it"
     )
 )]
 const REPOINT_DRAIN_BUDGET: Duration = Duration::from_secs(20);
@@ -13361,16 +13370,67 @@ pub(crate) enum ItemRepoint {
     NotYet,
 }
 
-/// [`repoint_copied_bearers`] on a detached thread, for the daemon's run
-/// loop: only when a pair is due, and never two at once.
+/// Whether a stamp of `member`'s sidecar made now can move the copies its
+/// running sessions hold: `false` while the keychain refuses one of their
+/// items, locked or over ssh. A process that ends with its command stamps
+/// nothing then, since the re-point it queues ends with it and a fresh sidecar
+/// is due for nobody else: left behind its chain, the sidecar is stamped, and
+/// the copies moved, by the next clauth that finds it due. Reads the item of
+/// each running session up to the first refused one, and starts no read once
+/// [`REPOINT_DRAIN_BUDGET`] is spent ([`no_item_refused`]). The caller holds no
+/// state flock.
+pub(crate) fn copied_bearers_reachable(member: &ProfileName) -> bool {
+    #[cfg(target_os = "macos")]
+    if crate::keychain::enabled()
+        && crate::profile::read_profile(member).is_ok_and(|profile| profile.rolling_token)
+    {
+        return no_item_refused(
+            &sessions_on_member(live_session_runtime_dirs(), member),
+            Instant::now() + REPOINT_DRAIN_BUDGET,
+            read_live_item,
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = member;
+    true
+}
+
+/// Whether the keychain refuses the item of none of `sessions`. No item speaks
+/// for another: over ssh each one's own access list decides. An absent item is
+/// no refusal, as its session holds no copy to move, and neither is a read
+/// that fails for another reason, as the re-point gives that item up for good
+/// ([`ItemRepoint::NotHeld`]). A session still unread at `deadline`, checked
+/// before each read, counts as refused.
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "the only callers are the macOS check before a stamp and its test"
+    )
+)]
+pub(crate) fn no_item_refused(
+    sessions: &[LiveRuntime],
+    deadline: Instant,
+    read_item: impl Fn(&LiveRuntime) -> Result<LiveItemRead>,
+) -> bool {
+    sessions.iter().all(|live| {
+        Instant::now() < deadline && !matches!(read_item(live), Ok(LiveItemRead::Locked))
+    })
+}
+
+/// [`repoint_copied_bearers`] on a detached thread, for a caller that must not
+/// wait on the Keychain (the daemon's run loop, a session start and its
+/// watchdog, the TUI): only when a pair is due, and never two at once. Under
+/// `cfg(test)` it runs inline, on the thread that armed the fake.
 pub(crate) fn repoint_copied_bearers_detached() {
     use std::sync::atomic::{AtomicBool, Ordering as O};
     static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+    if cfg!(test) {
+        repoint_copied_bearers();
+        return;
+    }
     let now = Instant::now();
-    if cfg!(test)
-        || with_revoked_bearers(|q| q.iter().all(|e| e.due > now))
-        || IN_FLIGHT.swap(true, O::AcqRel)
-    {
+    if with_revoked_bearers(|q| q.iter().all(|e| e.due > now)) || IN_FLIGHT.swap(true, O::AcqRel) {
         return;
     }
     let spawned = std::thread::Builder::new()

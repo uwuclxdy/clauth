@@ -2519,6 +2519,15 @@ impl OverwriteCopy {
         }
     }
 
+    /// Whether the overwrite's question said that the stored login goes: a save
+    /// into the owner of a newer login asks no such thing.
+    fn consent(self) -> crate::actions::ReplaceConsent {
+        match self {
+            Self::Overwrote => crate::actions::ReplaceConsent::Confirmed,
+            Self::NewerLogin => crate::actions::ReplaceConsent::NotAsked,
+        }
+    }
+
     fn success(self, name: &ProfileName) -> String {
         match self {
             Self::Overwrote => format!("overwrote '{name}' with the captured login"),
@@ -20363,9 +20372,23 @@ fn switch_to(app: &mut App, name: &ProfileName, queued: bool) {
         #[cfg(test)]
         crate::testutil::switch_race_seam::run();
         finalize_switch(app, name, BareItemGrant::default(), false, queued);
+        spawn_active_login_repair(name.clone());
         return;
     }
     spawn_switch_gate(app, name.clone(), oauth::refresh_result, queued);
+}
+
+/// Put `name`'s login back into a live slot stuck on an old rolling bearer
+/// ([`crate::claude::repair_active_login`]), off the UI thread: it reads the
+/// Keychain and waits on the rotation lock. Under `cfg(test)` it runs inline,
+/// as the switch gate does.
+fn spawn_active_login_repair(name: ProfileName) {
+    let repair = move || crate::claude::repair_active_login(&name);
+    if cfg!(test) {
+        repair()
+    } else {
+        spawn_worker(repair)
+    }
 }
 
 /// Settle the bare item, then run `ensure_installable` for `name`, off the UI
@@ -33593,10 +33616,15 @@ fn run_capture_overwrite(
     // Whether the overwrite's store write landed, recorded there so the Err
     // arm can tell a landed install from a refusal that wrote nothing.
     let mut store_moved: Option<bool> = None;
+    // Read before the hold a divergence's write runs in; the other write reads
+    // its own.
+    let replacement = from_divergence
+        .as_ref()
+        .map(|_| crate::actions::Replacement::of(&name, copy.consent()));
     let result = {
         let mut cfg = app.config();
-        match &from_divergence {
-            Some(from) => while_divergence_stands(
+        match from_divergence.as_ref().zip(replacement) {
+            Some((from, replacement)) => while_divergence_stands(
                 &mut cfg,
                 &ProfileName::from(from.as_str()),
                 *snapshot,
@@ -33608,6 +33636,7 @@ fn run_capture_overwrite(
                         &account,
                         snapshot,
                         true,
+                        replacement,
                         &mut store_moved,
                     )
                 },
@@ -33627,11 +33656,13 @@ fn run_capture_overwrite(
                 &account,
                 *snapshot,
                 false,
+                copy.consent(),
                 &mut store_moved,
             )
             .map(Ok),
         }
     };
+    crate::runtime::repoint_copied_bearers_detached();
     match result {
         Ok(Err(moved)) => {
             let from = from_divergence.unwrap_or_default();
@@ -33801,6 +33832,8 @@ fn run_confirm_action(app: &mut App, action: ConfirmAction) {
             // failed-save anchor arm below can tell a landed install from a
             // refusal that wrote nothing.
             let mut store_moved: Option<bool> = None;
+            let replacement =
+                crate::actions::Replacement::of(&name, crate::actions::ReplaceConsent::Confirmed);
             // The store, the activation and the relink share one hold with the
             // check that the divergence the prompt showed still stands.
             let result = {
@@ -33826,6 +33859,7 @@ fn run_confirm_action(app: &mut App, action: ConfirmAction) {
                             &account,
                             snapshot,
                             false,
+                            replacement,
                             &mut store_moved,
                         )??;
                         // This arm activates OUTSIDE `overwrite_captured_profile`,
@@ -33845,6 +33879,7 @@ fn run_confirm_action(app: &mut App, action: ConfirmAction) {
             };
             #[cfg(test)]
             run_after_adopt_hold_hook();
+            crate::runtime::repoint_copied_bearers_detached();
             let result = match result {
                 Ok(Ok((plan_read_due, activated))) => {
                     // After the hold (the TTL store ranks below the flock),
@@ -35544,10 +35579,9 @@ fn apply_login(app: &mut App, session: LoginSession, outcome: crate::oauth_login
             );
             return;
         }
-        // Names the endpoint only where the preserve arm will actually keep it
-        // — the same rule the CLI reauth prompt enforces, asked of the same
-        // predicate. This snapshot is credential-only, so the arm turns on the
-        // stored profile alone.
+        // Names the endpoint only where the overwrite's preserve arm will
+        // actually keep it, asked of that arm's own predicate. This snapshot is
+        // credential-only, so the arm turns on the stored profile alone.
         let keeps_endpoint = app
             .config()
             .find(&ProfileName::from(session.name.clone()))
@@ -35735,18 +35769,21 @@ pub(crate) fn drain_install_anchor(app: &mut App) {
 }
 
 /// Overwrite profile `name` with a finished login's `snapshot`, no confirm,
-/// while `name` still holds `account`.
+/// while `name` still holds `account`. An `Overwrite` default is the user's
+/// standing agreement to lose the stored login. An account that read as having
+/// none gives no agreement: a peer may have stored one since.
 fn apply_login_snapshot(
     app: &mut App,
     name: String,
     account: ProfileId,
     snapshot: CaptureSnapshot,
 ) {
+    let target = ProfileName::from(name.as_str());
     // The overwrite relinks the live slot when the profile is or becomes the
     // active one.
     let relinks = {
         let cfg = app.config();
-        cfg.is_active(&ProfileName::from(name.clone())) || cfg.state.active_profile.is_none()
+        cfg.is_active(&target) || cfg.state.active_profile.is_none()
     };
     let _placed = if relinks {
         let Some(placed) = bare_item_gate(
@@ -35769,19 +35806,23 @@ fn apply_login_snapshot(
     let mut store_moved = None;
     let result = {
         let mut cfg = app.config();
-        match crate::actions::overwrite_captured_profile_with(
+        let consent = if cfg.state.default_divergence == Some(DivergenceChoice::Overwrite) {
+            crate::actions::ReplaceConsent::Confirmed
+        } else {
+            crate::actions::ReplaceConsent::NotAsked
+        };
+        crate::actions::overwrite_captured_profile_with(
             &mut cfg,
-            &ProfileName::from(name.clone()),
+            &target,
             &account,
             snapshot,
             false,
+            consent,
             &mut store_moved,
-        ) {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(refusal)) => Err(refusal),
-            Err(e) => Err(e),
-        }
+        )
+        .flatten()
     };
+    crate::runtime::repoint_copied_bearers_detached();
     match result {
         Ok(()) => {
             app.refresh_tokens();
@@ -35802,12 +35843,7 @@ fn apply_login_snapshot(
             // step errored: say its failed lookup as the clean path would,
             // after the outcome toast.
             if store_moved.is_some() {
-                land_failed_install(
-                    app,
-                    &ProfileName::from(name.clone()),
-                    unproven,
-                    lookup_failed.as_ref(),
-                );
+                land_failed_install(app, &target, unproven, lookup_failed.as_ref());
             }
         }
     }
@@ -35881,6 +35917,8 @@ pub(crate) fn on_tick(app: &mut App) {
     // Safety net: a forget noted without an immediate drain still lands before
     // the next frame reads the stores; the per-site drains keep this a no-op.
     app.apply_forgets();
+    // Sessions' copies a login or a switch made here could not re-point yet.
+    crate::runtime::repoint_copied_bearers_detached();
 
     while let Ok(ev) = app.update_results.try_recv() {
         match ev {

@@ -29563,8 +29563,8 @@ fn a_live_session_that_cannot_take_an_effort_edit_is_named_in_the_log() {
 }
 
 /// The queue keeps one entry per revoked bearer and member, and a drain that
-/// cannot run (no Keychain under test, or off macOS) leaves it as it was; the
-/// daemon's detached drain is a no-op under test.
+/// cannot run (no Keychain armed, or off macOS) leaves it as it was, the
+/// daemon's detached drain too.
 #[test]
 fn the_revoked_bearer_queue_dedupes_and_survives_a_drain_that_cannot_run() {
     let _ = take_revoked_bearers();

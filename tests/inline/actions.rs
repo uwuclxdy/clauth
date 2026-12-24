@@ -18778,6 +18778,7 @@ fn the_detaching_capture_never_reads_as_an_older_clauths_switch() {
         &crate::testutil::profile_id("a"),
         login_snapshot("a-again", None),
         true,
+        ReplaceConsent::Confirmed,
         &mut None,
     )
     .expect("detaching capture of a")
@@ -19103,6 +19104,7 @@ fn a_detaching_capture_after_an_older_clauths_cover_never_leaves_its_value_as_th
         &crate::testutil::profile_id("b"),
         login_snapshot("b-again", None),
         true,
+        ReplaceConsent::Confirmed,
         &mut None,
     )
     .expect("detaching capture of b")
@@ -20570,6 +20572,7 @@ fn a_vanished_profile_overwrite_reports_no_login() {
         &account,
         login_snapshot("a2", None),
         false,
+        ReplaceConsent::Confirmed,
         &mut oauth_moved,
     )
     .expect_err("the vanished profile refuses");
@@ -20615,6 +20618,7 @@ fn a_config_refused_api_rekey_reports_no_login() {
         &account,
         snapshot,
         false,
+        ReplaceConsent::Confirmed,
         &mut oauth_moved,
     )
     .expect_err("the config write fails");
@@ -20661,6 +20665,7 @@ fn a_credentials_write_that_fails_reports_no_login() {
         &account,
         snapshot,
         false,
+        ReplaceConsent::Confirmed,
         &mut oauth_moved,
     )
     .expect_err("the credentials write fails");
@@ -20710,6 +20715,7 @@ fn a_credentials_write_that_fails_seeds_no_proven_anchor() {
         &account,
         snapshot,
         false,
+        ReplaceConsent::Confirmed,
         &mut oauth_moved,
     )
     .expect_err("the credentials write fails");
@@ -20768,6 +20774,7 @@ fn a_config_refused_overwrite_whose_store_landed_reports_the_login() {
         &account,
         snapshot,
         false,
+        ReplaceConsent::Confirmed,
         &mut oauth_moved,
     )
     .expect_err("the config write fails");
@@ -20841,6 +20848,7 @@ fn run_proven_overwrite(
         account,
         proven_overwrite_snapshot(),
         false,
+        ReplaceConsent::Confirmed,
         &mut moved,
     )
     .expect_err("the overwrite fails after its store write");
@@ -21305,8 +21313,8 @@ fn every_save_app_state_call_under_src_is_a_known_site() {
 /// - `actions.rs` `activate_first_account` (`link_profile_credentials`,
 ///   `set_active`): the create's pre-check before the link.
 /// - `actions.rs` `overwrite_captured_profile_held`: the active-none arm's
-///   `link_profile_credentials` + `set_active`, the `was_active` arm's
-///   `force_link_profile_credentials`, and the deactivate block's
+///   `link_after_login` + `set_active`, the `was_active` arm's
+///   `force_link_after_login`, and the deactivate block's
 ///   `detach_credentials_link` + `set_active` (the clear, and the arm's
 ///   landing), each pre-checked first.
 /// - `actions.rs` `delete_profile_inner` (`clear_claude_credentials`): the
@@ -21347,16 +21355,22 @@ fn every_save_app_state_call_under_src_is_a_known_site() {
 ///   marker move, reached through `rename_profile`'s save, which no apply
 ///   follows);
 /// - an account's own login mirrored after a rotation: `oauth.rs`
-///   `land_pair_with` (twice) and `restamp_rolling_token`, whose rotations
+///   `land_pair_with` (twice) and `restamp_with_live_slots`, whose rotations
 ///   write no settings;
+/// - the active account's own login put back into a live slot that fell behind:
+///   `claude.rs` `repair_bare_item` (`keychain_install`,
+///   `keychain_install_over_own`) and `repair_live_file`
+///   (`publish_credential_link`), which move no account;
 /// - a `clauth start` session's own Keychain item, not the live slot's mirror:
 ///   `runtime.rs` `run_swap_item_legs`, `seed_session_keychain_item` and
 ///   `retry_seeded_keychain_item` (`keychain_mirror_source_for_config_dir`),
 ///   which write the session's copy and never the live `settings.json`;
 /// - the writers' own bodies: `claude.rs` `link_profile_credentials` and
-///   `force_link_profile_credentials` (their `keychain_mirror_source`, after
-///   the pre-check that guards the flow's link call), `clear_claude_credentials`,
-///   `keychain_mirror_source` (its `keychain_install` and `keychain_sign_out`),
+///   `force_link_profile_credentials` (their `_after_login` forms, whose
+///   `keychain_mirror_source` runs after the pre-check that guards the flow's
+///   link call), `clear_claude_credentials`, `keychain_mirror_source` (its
+///   `keychain_install`, `keychain_install_after_login` and
+///   `keychain_sign_out`),
 ///   `restore_bare_item` (its `keychain_sign_out` and `keychain_mirror_source`)
 ///   and `keychain_mirror_source_for_config_dir`
 ///   (`keychain_install_for_config_dir`); `harness.rs`'s engine impls; and the
@@ -21425,6 +21439,8 @@ fn every_credential_link_and_marker_writer_call_under_src_is_a_known_site() {
 const CREDENTIAL_LINK_WRITERS: &[&str] = &[
     "link_profile_credentials",
     "force_link_profile_credentials",
+    "link_after_login",
+    "force_link_after_login",
     "install_credentials",
     "force_install_credentials",
     "detach_credentials_link",
@@ -21435,6 +21451,8 @@ const CREDENTIAL_LINK_WRITERS: &[&str] = &[
     "keychain_sign_out",
     "keychain_install",
     "keychain_install_for_config_dir",
+    "keychain_install_over_own",
+    "keychain_install_after_login",
     "keychain_mirror_rotation",
     "keychain_mirror_source",
     "keychain_mirror_source_for_config_dir",
@@ -21526,8 +21544,8 @@ actions.rs::finish_switch::set_active 2
 actions.rs::mirror_active_on_disk::set_active 1
 actions.rs::outgoing_env_keys_with_marker_cleared::set_active 1
 actions.rs::overwrite_captured_profile_held::detach_credentials_link 1
-actions.rs::overwrite_captured_profile_held::force_link_profile_credentials 1
-actions.rs::overwrite_captured_profile_held::link_profile_credentials 1
+actions.rs::overwrite_captured_profile_held::force_link_after_login 1
+actions.rs::overwrite_captured_profile_held::link_after_login 1
 actions.rs::overwrite_captured_profile_held::set_active 2
 actions.rs::relink_login_saved_elsewhere::force_link_profile_credentials 1
 actions.rs::rename_profile::link_profile_credentials 1
@@ -21550,13 +21568,19 @@ actions.rs::take_back_live_link::detach_credentials_link 1
 actions.rs::while_disk_names_active::mirror_active_on_disk 1
 claude.rs::adopt_first_login::force_link_profile_credentials 1
 claude.rs::clear_claude_credentials::keychain_sign_out 1
-claude.rs::force_link_profile_credentials::keychain_mirror_source 1
-claude.rs::force_link_profile_credentials::publish_credential_link 1
+claude.rs::force_link_after_login::keychain_mirror_source 1
+claude.rs::force_link_after_login::publish_credential_link 1
+claude.rs::force_link_profile_credentials::force_link_after_login 1
 claude.rs::keychain_mirror_source::keychain_install 1
+claude.rs::keychain_mirror_source::keychain_install_after_login 1
 claude.rs::keychain_mirror_source::keychain_sign_out 1
 claude.rs::keychain_mirror_source_for_config_dir::keychain_install_for_config_dir 1
-claude.rs::link_profile_credentials::keychain_mirror_source 1
-claude.rs::link_profile_credentials::publish_credential_link 1
+claude.rs::link_after_login::keychain_mirror_source 1
+claude.rs::link_after_login::publish_credential_link 1
+claude.rs::link_profile_credentials::link_after_login 1
+claude.rs::repair_bare_item::keychain_install 1
+claude.rs::repair_bare_item::keychain_install_over_own 1
+claude.rs::repair_live_file::publish_credential_link 1
 claude.rs::restore_bare_item::keychain_mirror_source 1
 claude.rs::restore_bare_item::keychain_sign_out 1
 daemon/mod.rs::relink_active_at_boot::link_profile_credentials 1
@@ -21568,7 +21592,7 @@ main.rs::clear_after_persist::force_link_profile_credentials 1
 main.rs::cmd_rolling_token::force_link_profile_credentials 1
 main.rs::cmd_static_token::force_link_profile_credentials 1
 oauth.rs::land_pair_with::keychain_mirror_rotation 2
-oauth.rs::restamp_rolling_token::keychain_mirror_rotation 1
+oauth.rs::restamp_with_live_slots::keychain_mirror_rotation 1
 oauth.rs::try_adopt_live_rotation::force_link_profile_credentials 1
 profile.rs::remove::set_active 1
 profile.rs::rename_all_occurrences::set_active 1
@@ -26975,6 +26999,7 @@ fn a_refused_divergence_capture_leaves_the_live_link_and_marker() {
         &crate::testutil::profile_id("b"),
         login_snapshot("b", None),
         true,
+        ReplaceConsent::Confirmed,
         &mut None,
     )
     .expect_err("the capture refuses");
@@ -27033,6 +27058,7 @@ fn a_failed_marker_clear_still_refuses_the_torn_record_capture() {
             &id_b,
             login_snapshot("b", None),
             true,
+            ReplaceConsent::Confirmed,
             &mut None,
         )
         .expect("the capture lands");
@@ -27069,6 +27095,7 @@ fn a_failed_marker_clear_still_refuses_the_torn_record_capture() {
             &id_b,
             login_snapshot("b", None),
             true,
+            ReplaceConsent::Confirmed,
             &mut None,
         )
         .expect_err("the capture refuses");

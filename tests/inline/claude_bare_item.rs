@@ -421,8 +421,8 @@ fn every_bare_item_writer_runs_the_guard_and_settles_first() {
         );
     }
     for writer in [
-        "pub(crate) fn force_link_profile_credentials(",
-        "pub(crate) fn link_profile_credentials(",
+        "pub(crate) fn force_link_after_login(",
+        "pub(crate) fn link_after_login(",
     ] {
         assert!(
             body(writer).contains("== ItemWrite::Refused"),

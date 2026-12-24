@@ -11517,3 +11517,1215 @@ fn a_first_login_adopt_whose_config_write_fails_reports_its_unproven_install() {
         "the unproven adopted login stays unanchored"
     );
 }
+
+/// A re-login of a rolling account, and what then puts its new bearer into a
+/// live slot the login left behind: the start, the switch onto the active
+/// account and the daemon's Keychain leg. Off macOS the slot is the live file;
+/// the Keychain item's half of each test compiles on macOS alone.
+mod rolling_live_slots {
+    use super::*;
+    use crate::testutil::HomeSandbox;
+    use serde_json::json;
+
+    const HOUR_MS: i64 = 3_600_000;
+
+    /// `ms` from now, as a login's `expiresAt`.
+    fn from_now(ms: i64) -> i64 {
+        i64::try_from(crate::usage::now_ms()).expect("epoch ms fits i64") + ms
+    }
+
+    /// A rolling bearer: a usage chain's access token without its refresh token.
+    fn bearer(access: &str, expires_at: i64) -> serde_json::Value {
+        json!({"claudeAiOauth": {
+            "accessToken": access,
+            "expiresAt": expires_at,
+            "scopes": ["user:inference", "user:profile"],
+            "subscriptionType": "max",
+        }})
+    }
+
+    /// The login a browser trip or a rotation stores.
+    fn login(access: &str, refresh: &str, expires_at: i64) -> serde_json::Value {
+        let mut login = bearer(access, expires_at);
+        login["claudeAiOauth"]["refreshToken"] = json!(refresh);
+        login
+    }
+
+    /// One account: its stored login, its sidecar and its `rolling_token` flag.
+    struct Account {
+        name: &'static str,
+        login: serde_json::Value,
+        sidecar: Option<serde_json::Value>,
+        rolling: bool,
+    }
+
+    /// `roll`, a rolling account whose sidecar holds `sidecar` beside the live
+    /// login `at-b`.
+    fn roll(sidecar: serde_json::Value) -> Account {
+        Account {
+            name: "roll",
+            login: login("at-b", "rt-b", from_now(8 * HOUR_MS)),
+            sidecar: Some(sidecar),
+            rolling: true,
+        }
+    }
+
+    /// `other`, an account on a plain login of its own.
+    fn other() -> Account {
+        Account {
+            name: "other",
+            login: login("at-other", "rt-other", from_now(8 * HOUR_MS)),
+            sidecar: None,
+            rolling: false,
+        }
+    }
+
+    fn file_of(name: &str, file: &str) -> PathBuf {
+        profile_dir(&ProfileName::from(name))
+            .expect("profile dir")
+            .join(file)
+    }
+
+    fn live_path() -> PathBuf {
+        claude_credentials_path().expect("live path")
+    }
+
+    fn read(path: &Path) -> serde_json::Value {
+        serde_json::from_slice(&fs::read(path).expect("read")).expect("parse")
+    }
+
+    /// The access and refresh token `slot` holds.
+    fn tokens(slot: &serde_json::Value) -> (Option<&str>, Option<&str>) {
+        let field = |key: &str| slot["claudeAiOauth"].get(key)?.as_str();
+        (field("accessToken"), field("refreshToken"))
+    }
+
+    /// `accounts` on the roster with `active` active, and `live` as a regular
+    /// live file, the shape Claude Code's own write leaves.
+    fn rig(accounts: &[Account], active: Option<&str>, live: &serde_json::Value) {
+        for account in accounts {
+            let mut profile = Profile::new(account.name.to_string(), None, None);
+            profile.rolling_token = account.rolling;
+            save_profile(&profile).expect("save profile");
+            fs::write(
+                file_of(account.name, "credentials.json"),
+                account.login.to_string(),
+            )
+            .expect("write the login");
+            if let Some(sidecar) = &account.sidecar {
+                fs::write(
+                    file_of(account.name, "session-token.json"),
+                    sidecar.to_string(),
+                )
+                .expect("write the sidecar");
+            }
+        }
+        crate::profile::save_app_state(&AppState {
+            active_profile: active.map(ProfileName::from),
+            profiles: accounts.iter().map(|a| a.name.into()).collect(),
+            ..Default::default()
+        })
+        .expect("persist state");
+        fs::create_dir_all(claude_dir().expect("claude dir")).expect("mkdir ~/.claude");
+        fs::write(live_path(), live.to_string()).expect("write the live file");
+    }
+
+    /// `clauth login <name>`'s landing, past the browser trip that answered
+    /// `login` and the lookup that named no account for it.
+    fn log_in_again(name: &str, login: serde_json::Value) {
+        log_in_again_as(name, login, crate::actions::AnchorAction::Unproven)
+            .expect("the re-login lands");
+    }
+
+    /// [`log_in_again`] past a lookup that answered `anchor`.
+    fn log_in_again_as(
+        name: &str,
+        login: serde_json::Value,
+        anchor: crate::actions::AnchorAction,
+    ) -> Result<()> {
+        crate::reauth_profile(
+            &ProfileName::from(name),
+            None,
+            |_| Ok(true),
+            |_| {
+                Ok(crate::actions::CaptureSnapshot {
+                    credentials: Some(serde_json::from_value(login).expect("a login")),
+                    base_url: None,
+                    api_key: None,
+                    anchor,
+                    plan: None,
+                })
+            },
+        )
+        .map(|landed| assert!(landed.is_some(), "the re-login was confirmed"))
+        .map_err(|failed| failed.error)
+    }
+
+    /// What a live slot holds beside `login`: MCP logins, a design login and an
+    /// organization id.
+    fn beside(mut login: serde_json::Value) -> serde_json::Value {
+        login["mcpOAuth"] = json!({"server": {"accessToken": "mcp"}});
+        login["designOauth"] = json!({"accessToken": "design"});
+        login["organizationUuid"] = json!("org-a");
+        login
+    }
+
+    /// `roll` with its login died, its sidecar on the same bearer unless
+    /// `split` is off, and proven to be account `uuid-a`; `live` is what the
+    /// live file holds.
+    fn rig_dead(active: Option<&str>, split: bool, live: &serde_json::Value) {
+        rig_dead_as(true, active, split, live);
+    }
+
+    /// [`rig_dead`] with `roll`'s `rolling_token` as `rolling` says.
+    fn rig_dead_as(rolling: bool, active: Option<&str>, split: bool, live: &serde_json::Value) {
+        let account = Account {
+            login: login("at-a", "rt-a", from_now(-HOUR_MS)),
+            sidecar: split.then(|| bearer("at-a", from_now(-HOUR_MS))),
+            rolling,
+            ..roll(json!({}))
+        };
+        rig(&[account], active, live);
+        crate::usage::seed_login_anchor(&ProfileName::from("roll"), Some(&"uuid-a".into()));
+    }
+
+    fn proven(uuid: &str) -> crate::actions::AnchorAction {
+        crate::actions::AnchorAction::Proven(uuid.into())
+    }
+
+    /// GitHub #189: the account's login died, so its sidecar and the live slots
+    /// hold one expired bearer. The re-login itself puts the new one in all of
+    /// them, and its refresh token in none.
+    #[test]
+    fn a_relogin_puts_the_new_bearer_in_every_live_slot() {
+        let _home = HomeSandbox::new();
+        let dead = bearer("at-a", from_now(-HOUR_MS));
+        rig(
+            &[Account {
+                login: login("at-a", "rt-a", from_now(-HOUR_MS)),
+                ..roll(dead.clone())
+            }],
+            Some("roll"),
+            &dead,
+        );
+        #[cfg(target_os = "macos")]
+        let keychain = FakeKeychain::arm(Some(&dead));
+
+        log_in_again("roll", login("at-b", "rt-b", from_now(8 * HOUR_MS)));
+
+        let sidecar = read(&file_of("roll", "session-token.json"));
+        assert_eq!(tokens(&sidecar), (Some("at-b"), None));
+        assert_eq!(tokens(&read(&live_path())), (Some("at-b"), None));
+        #[cfg(target_os = "macos")]
+        assert_eq!(tokens(&item_in(&keychain)), (Some("at-b"), None));
+    }
+
+    /// A re-login keeps what the live file held beside the login it replaced:
+    /// every key but the ones that name the account, which no store keeps. An
+    /// account whose first sidecar the re-login makes keeps them for its own
+    /// login alone, and a live file still on the old login is no unresolved
+    /// re-login where no account is active.
+    #[test]
+    fn a_relogin_keeps_what_sat_beside_the_login_it_replaced() {
+        for (active, split, uuid, keeps_design) in [
+            (Some("roll"), true, "uuid-a", true),
+            (Some("roll"), true, "uuid-b", true),
+            (Some("roll"), false, "uuid-a", true),
+            (Some("roll"), false, "uuid-b", false),
+            (None, true, "uuid-a", true),
+        ] {
+            let _home = HomeSandbox::new();
+            let held = if split {
+                bearer("at-a", from_now(-HOUR_MS))
+            } else {
+                login("at-a", "rt-a", from_now(-HOUR_MS))
+            };
+            rig_dead(active, split, &beside(held));
+            let expires_at = from_now(8 * HOUR_MS);
+
+            log_in_again_as("roll", login("at-b", "rt-b", expires_at), proven(uuid))
+                .expect("the re-login lands");
+
+            let mut expected = beside(bearer("at-b", expires_at));
+            let keys = expected.as_object_mut().expect("an object");
+            keys.remove("organizationUuid");
+            if !keeps_design {
+                keys.remove("designOauth");
+            }
+            assert_eq!(
+                read(&live_path()),
+                expected,
+                "active: {active:?}, split: {split}, logged in as {uuid}"
+            );
+        }
+    }
+
+    /// The Keychain half of the test above, over an item Claude Code alone
+    /// holds the keys in: they all stay, whichever account the new login is,
+    /// and nothing says one was lost.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_relogin_keeps_what_the_item_held_beside_the_login_it_replaced() {
+        for (split, uuid) in [(true, "uuid-a"), (true, "uuid-b"), (false, "uuid-a")] {
+            let _home = HomeSandbox::new();
+            let held = beside(if split {
+                bearer("at-a", from_now(-HOUR_MS))
+            } else {
+                login("at-a", "rt-a", from_now(-HOUR_MS))
+            });
+            rig_dead(Some("roll"), split, &held);
+            fs::remove_file(live_path()).expect("remove the live file");
+            let keychain = FakeKeychain::arm(Some(&held));
+            let lines = crate::logline::LogLines::new();
+            let capture = lines.capture_here();
+            let expires_at = from_now(8 * HOUR_MS);
+
+            log_in_again_as("roll", login("at-b", "rt-b", expires_at), proven(uuid))
+                .expect("the re-login lands");
+
+            drop(capture);
+            let case = format!("split: {split}, logged in as {uuid}");
+            assert_eq!(
+                item_in(&keychain),
+                beside(bearer("at-b", expires_at)),
+                "{case}"
+            );
+            let sidecar = read(&file_of("roll", "session-token.json"));
+            assert_eq!(sidecar["designOauth"], held["designOauth"], "{case}");
+            assert_eq!(lines.snapshot(), Vec::<String>::new(), "{case}");
+        }
+    }
+
+    /// Only the pair a re-login took out of the account's store gives way to
+    /// it: an item holding another refresh token keeps the only copy left.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_relogin_leaves_an_item_whose_pair_it_did_not_replace() {
+        for rolling in [true, false] {
+            for split in [true, false] {
+                let _home = HomeSandbox::new();
+                let held = login("at-a", "rt-theirs", from_now(-HOUR_MS));
+                rig_dead_as(rolling, Some("roll"), split, &held);
+                let keychain = FakeKeychain::arm(Some(&held));
+
+                log_in_again_as(
+                    "roll",
+                    login("at-b", "rt-b", from_now(8 * HOUR_MS)),
+                    proven("uuid-a"),
+                )
+                .expect_err("the relink refuses the item");
+
+                assert_eq!(
+                    item_in(&keychain),
+                    held,
+                    "rolling: {rolling}, split: {split}"
+                );
+            }
+        }
+    }
+
+    /// `clauth login <name>` as the command line runs it, past a browser trip
+    /// that answered `login` and a lookup that answered `anchor`.
+    #[cfg(target_os = "macos")]
+    fn run_login(
+        home: &HomeSandbox,
+        name: &str,
+        login: serde_json::Value,
+        anchor: crate::actions::AnchorAction,
+    ) -> Result<()> {
+        use clap::Parser as _;
+        let _answer = crate::LoginBrowserAnswer::set(
+            home,
+            crate::actions::CaptureSnapshot {
+                credentials: Some(serde_json::from_value(login).expect("a login")),
+                base_url: None,
+                api_key: None,
+                anchor,
+                plan: None,
+            },
+        );
+        let parsed = crate::cli::Cli::parse_from(["clauth", "login", name]);
+        let Some(crate::cli::Command::Login(args)) = parsed.command else {
+            panic!("the command line reaches login");
+        };
+        crate::cmd_login(args)
+    }
+
+    /// The account's login died and the item still holds that pair, a plain
+    /// `claude`'s own: the re-login that takes it out of the store takes it out
+    /// of the item too, whichever account the new login is and also when nothing
+    /// could name it. The keys beside the pair stay with a login of the same
+    /// account; of another one, an account whose sidecar the item's bearer came
+    /// from keeps them, and any other keeps the MCP logins, with a line that
+    /// names the lost design login.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_relogin_takes_the_pair_it_replaced_out_of_the_item() {
+        let unnamed = || {
+            crate::actions::AnchorAction::LookupFailed(crate::usage::AccountLookupFailed::untyped())
+        };
+        for (rolling, split) in [(false, false), (true, false), (true, true)] {
+            for (anchor, same_account) in [
+                (proven("uuid-a"), true),
+                (proven("uuid-b"), false),
+                (unnamed(), false),
+            ] {
+                let case = format!("rolling: {rolling}, split: {split}, {anchor:?}");
+                let home = HomeSandbox::new();
+                let held = beside(login("at-a", "rt-a", from_now(-HOUR_MS)));
+                rig_dead_as(rolling, Some("roll"), split, &held);
+                fs::remove_file(live_path()).expect("remove the live file");
+                let keychain = FakeKeychain::arm(Some(&held));
+                let expires_at = from_now(8 * HOUR_MS);
+                let lines = crate::logline::LogLines::new();
+                let capture = lines.capture_here();
+
+                run_login(&home, "roll", login("at-b", "rt-b", expires_at), anchor)
+                    .unwrap_or_else(|e| panic!("{case}: {e:#}"));
+
+                drop(capture);
+                let new = if rolling {
+                    bearer("at-b", expires_at)
+                } else {
+                    login("at-b", "rt-b", expires_at)
+                };
+                let mut expected = beside(new.clone());
+                let mut said = Vec::new();
+                if !same_account && !split {
+                    expected = new;
+                    expected["mcpOAuth"] = held["mcpOAuth"].clone();
+                    said.push(
+                        "clauth: no single profile holds the macOS Keychain item's login, so \
+                         designOauth it held beside the login was not saved into an account's store"
+                            .to_string(),
+                    );
+                }
+                assert_eq!(item_in(&keychain), expected, "{case}");
+                let spoken = lines.snapshot();
+                let item_lines = spoken.iter().filter(|line| line.contains("Keychain"));
+                assert_eq!(item_lines.cloned().collect::<Vec<_>>(), said, "{case}");
+            }
+        }
+    }
+
+    /// The per-session item of `session`, a copy of `bearer` Claude Code made of
+    /// the file its tree held.
+    #[cfg(target_os = "macos")]
+    fn copy_into_session_item(session: &crate::runtime::LiveRuntime, bearer: &serde_json::Value) {
+        let _ = fs::remove_file(session.runtime.join(".credentials.json"));
+        let owned = crate::runtime::namespaced_keychain_ledger::authorize_live_write(
+            &session.runtime,
+            &session.profile,
+            &session.session,
+            session.background,
+        )
+        .expect("own the item");
+        crate::keychain::keychain_install_for_config_dir(bearer, &session.runtime, &owned)
+            .expect("write the item");
+    }
+
+    #[cfg(target_os = "macos")]
+    fn session_item(session: &crate::runtime::LiveRuntime) -> serde_json::Value {
+        crate::keychain::read_config_dir_item(&session.runtime)
+            .expect("read the item")
+            .expect("the item is there")
+    }
+
+    /// [`two_sessions`], each with a copy of `bearer` in its own item.
+    #[cfg(target_os = "macos")]
+    fn sessions_holding(
+        bearer: &serde_json::Value,
+    ) -> (
+        [crate::runtime::ProfileRuntime; 2],
+        Vec<crate::runtime::LiveRuntime>,
+    ) {
+        let (runtimes, sessions) = two_sessions();
+        for session in &sessions {
+            copy_into_session_item(session, bearer);
+        }
+        (runtimes, sessions)
+    }
+
+    /// Two running sessions of `roll` with no item of their own, one in the
+    /// background and one that ran on `other` for a while. They run until the
+    /// answered guards go.
+    #[cfg(target_os = "macos")]
+    fn two_sessions() -> (
+        [crate::runtime::ProfileRuntime; 2],
+        Vec<crate::runtime::LiveRuntime>,
+    ) {
+        let roll = ProfileName::from("roll");
+        let runtimes = [
+            crate::runtime::ProfileRuntime::acquire(
+                &crate::profile::read_profile(&roll).expect("read the profile"),
+                crate::runtime::Isolation::Shared,
+                &[],
+                false,
+                crate::live_sessions::Launcher::Own,
+            )
+            .expect("the session starts"),
+            crate::runtime::ProfileRuntime::acquire_background(
+                &roll,
+                crate::runtime::BackgroundHold::Daemon,
+                &[],
+                None,
+            )
+            .expect("the background session starts"),
+        ];
+        let sessions = crate::runtime::live_session_runtime_dirs();
+        assert_eq!(sessions.len(), 2, "{sessions:?}");
+        for session in &sessions {
+            if !session.background {
+                crate::live_sessions::update_as_session(&session.session, |row| {
+                    row.record_visited_member("other");
+                })
+                .expect("the row takes the visit");
+            }
+        }
+        (runtimes, sessions)
+    }
+
+    /// Whatever stamps the account's sidecar moves the copies its running
+    /// sessions hold too, at once: `clauth login`, a start, and a switch onto
+    /// the active account.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_stamp_reaches_the_sessions_that_copied_the_old_bearer() {
+        type Entry = fn(&HomeSandbox);
+        let entries: [(&str, Entry); 3] = [
+            ("login", |home| {
+                let new = login("at-b", "rt-b", from_now(8 * HOUR_MS));
+                run_login(home, "roll", new, proven("uuid-a")).expect("the re-login lands");
+            }),
+            ("start", |_| start("roll")),
+            ("switch", |_| switch_onto_roll(false)),
+        ];
+        for (case, entry) in entries {
+            let home = HomeSandbox::new();
+            let _ = crate::runtime::take_revoked_bearers();
+            let old = bearer("at-a", from_now(HOUR_MS / 4));
+            rig(&[roll(old.clone()), other()], Some("roll"), &old);
+            // The sessions start on a sidecar a start leaves alone.
+            let sidecar = file_of("roll", "session-token.json");
+            fs::write(&sidecar, bearer("at-a", from_now(HOUR_MS)).to_string()).expect("write");
+            let keychain = FakeKeychain::arm(Some(&old));
+            let (_running, sessions) = sessions_holding(&old);
+            fs::write(&sidecar, old.to_string()).expect("write the sidecar");
+
+            entry(&home);
+
+            assert_eq!(tokens(&item_in(&keychain)), (Some("at-b"), None), "{case}");
+            for session in &sessions {
+                assert_eq!(
+                    tokens(&session_item(session)),
+                    (Some("at-b"), None),
+                    "{case}, background: {}",
+                    session.background
+                );
+            }
+        }
+    }
+
+    /// `clauth login` meets a Keychain that refuses a session's item, locked or
+    /// over ssh, and exits, so nothing of it is left to try the item again: it
+    /// leaves the sidecar to the next clauth that finds it behind the login,
+    /// here the daemon's re-stamp scan, which moves the copies once the Keychain
+    /// answers. Which session's item is refused makes no difference, nor what
+    /// the read before it answered; where no session has an item, no copy is
+    /// left behind and the login stamps at once. Takes over a second, since each
+    /// row starts two sessions and runs a whole login.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_locked_keychain_leaves_the_sessions_copies_to_the_next_clauth() {
+        // The exit code of a read of the session's item, `None` without one.
+        const READ: Option<i32> = Some(0);
+        const FAILED: Option<i32> = Some(1);
+        const REFUSED: Option<i32> = Some(36);
+        for (items, stamped) in [
+            ([REFUSED, REFUSED], "at-a"),
+            ([None, REFUSED], "at-a"),
+            ([REFUSED, None], "at-a"),
+            ([READ, REFUSED], "at-a"),
+            ([REFUSED, READ], "at-a"),
+            ([FAILED, REFUSED], "at-a"),
+            ([None, None], "at-b"),
+        ] {
+            let case = format!("exit codes of the sessions' items: {items:?}");
+            let home = HomeSandbox::new();
+            drop(crate::runtime::take_revoked_bearers());
+            let old = bearer("at-a", from_now(5 * HOUR_MS));
+            rig(&[roll(old.clone()), other()], Some("other"), &old);
+            let keychain = FakeKeychain::arm(None);
+            let (_running, sessions) = two_sessions();
+            let holders: Vec<_> = sessions
+                .iter()
+                .zip(items)
+                .filter_map(|(session, code)| Some((session, code?)))
+                .collect();
+            for (session, code) in &holders {
+                copy_into_session_item(session, &old);
+                if *code != 0 {
+                    keychain.fail_session_reads(&session.runtime, *code);
+                }
+            }
+            let new = login("at-b", "rt-b", from_now(8 * HOUR_MS));
+            run_login(&home, "roll", new, proven("uuid-a")).expect("the re-login lands");
+            drop(crate::runtime::take_revoked_bearers());
+            keychain.answer_session_reads();
+            let sidecar = read(&file_of("roll", "session-token.json"));
+            assert_eq!(tokens(&sidecar), (Some(stamped), None), "{case}");
+
+            let roll = ProfileName::from("roll");
+            let config = crate::profile::load_config().expect("config");
+            let config = std::sync::Arc::new(RankedMutex::new(config));
+            if crate::oauth::rolling_sidecar_restamp_due(&config, &roll, from_now(0)) {
+                crate::oauth::restamp_rolling_token(&config, &roll, |_, _| {
+                    panic!("the stored login is live")
+                });
+            }
+
+            let sidecar = read(&file_of("roll", "session-token.json"));
+            assert_eq!(tokens(&sidecar), (Some("at-b"), None), "{case}");
+            for (session, _) in holders {
+                assert_eq!(
+                    tokens(&session_item(session)),
+                    (Some("at-b"), None),
+                    "{case}, background: {}",
+                    session.background
+                );
+            }
+        }
+    }
+
+    /// An item whose read fails for another reason holds no stamp back, since
+    /// the re-point never moves it either. A session the check ran out of time
+    /// for does: its item may be a refused one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failed_read_lets_the_stamp_through_and_a_session_left_unread_does_not() {
+        let _home = HomeSandbox::new();
+        let old = bearer("at-a", from_now(5 * HOUR_MS));
+        rig(&[roll(old.clone()), other()], Some("other"), &old);
+        let keychain = FakeKeychain::arm(None);
+        let (_running, sessions) = sessions_holding(&old);
+
+        keychain.fail_reads(1);
+        assert!(crate::runtime::copied_bearers_reachable(
+            &ProfileName::from("roll")
+        ));
+
+        assert!(!crate::runtime::no_item_refused(
+            &sessions,
+            std::time::Instant::now(),
+            |_| panic!("no time left to read"),
+        ));
+    }
+
+    /// `clauth switch <active>` stamps nothing either while a locked Keychain
+    /// keeps the sessions' copies from following, also where the sidecar turns
+    /// due only after the switch judged that it was not.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_switch_onto_the_active_account_stamps_nothing_its_sessions_cannot_follow() {
+        for turns_due_late in [false, true] {
+            let _home = HomeSandbox::new();
+            drop(crate::runtime::take_revoked_bearers());
+            let old = bearer("at-a", from_now(HOUR_MS / 4));
+            rig(&[roll(old.clone()), other()], Some("roll"), &old);
+            // An hour left is no stamp due, a quarter of one is.
+            let sidecar = file_of("roll", "session-token.json");
+            fs::write(&sidecar, bearer("at-a", from_now(HOUR_MS)).to_string()).expect("write");
+            let keychain = FakeKeychain::arm(Some(&old));
+            let (_running, _sessions) = sessions_holding(&old);
+            let turn_due = || fs::write(&sidecar, old.to_string()).expect("write the sidecar");
+            if !turns_due_late {
+                turn_due();
+            }
+            keychain.lock_reads();
+
+            repair_active_login_synced(&ProfileName::from("roll"), turn_due);
+
+            assert_eq!(read(&sidecar), old, "turns due late: {turns_due_late}");
+        }
+    }
+
+    /// With no stamp due, `clauth switch <active>` reads the global item and no
+    /// session's: a session's can raise an access dialog, on every switch.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_switch_with_no_stamp_due_reads_no_sessions_item() {
+        let _home = HomeSandbox::new();
+        drop(crate::runtime::take_revoked_bearers());
+        let fresh = bearer("at-b", from_now(8 * HOUR_MS));
+        rig(&[roll(fresh.clone()), other()], Some("roll"), &fresh);
+        let keychain = FakeKeychain::arm(Some(&fresh));
+        let (_running, _sessions) = sessions_holding(&fresh);
+        let before = keychain.reads();
+
+        repair_active_login(&ProfileName::from("roll"));
+
+        assert_eq!(keychain.reads() - before, 1);
+    }
+
+    /// The daemon's ~30 s leg comes for the item while a re-stamp has written
+    /// the sidecar and not yet the item: whichever of the two writes first, the
+    /// design login and the organization beside the login stay.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_restamp_keeps_the_items_keys_with_the_daemons_leg_beside_it() {
+        let _home = HomeSandbox::new();
+        let stale = bearer("at-restamped", from_now(-HOUR_MS));
+        let held = beside(stale.clone());
+        rig(&[roll(stale)], Some("roll"), &held);
+        fs::remove_file(live_path()).expect("remove the live file");
+        let keychain = FakeKeychain::arm(Some(&held));
+        // The leg runs the moment it can: here while the rotation lock is free,
+        // and past the re-stamp while the re-stamp holds that lock.
+        let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+        let leg_waits = std::rc::Rc::clone(&waited);
+        crate::testutil::switch_race_seam::plant(move || {
+            let held = std::thread::spawn(|| {
+                crate::runtime::RotationGuard::try_acquire(&ProfileName::from("roll"))
+                    .expect("open the lock")
+                    .is_none()
+            })
+            .join()
+            .expect("the probe answers");
+            leg_waits.set(held);
+            if !held {
+                correct_bare_keychain_item();
+            }
+        });
+
+        let gate = crate::oauth::restamp_rolling_token(
+            &std::sync::Arc::new(RankedMutex::new(
+                crate::profile::load_config().expect("config"),
+            )),
+            &ProfileName::from("roll"),
+            |_, _| panic!("the stored login is live"),
+        );
+        assert!(matches!(gate, crate::oauth::AuthGate::Ready));
+        crate::testutil::switch_race_seam::assert_empty();
+        if waited.get() {
+            assert_eq!(leg_pass(), Vec::<String>::new());
+        }
+
+        let sidecar = read(&file_of("roll", "session-token.json"));
+        let mut expected = held;
+        expected["claudeAiOauth"] = sidecar["claudeAiOauth"].clone();
+        assert_eq!(tokens(&expected), (Some("at-b"), None), "it stamped");
+        assert_eq!(item_in(&keychain), expected);
+    }
+
+    /// A re-login stamps no sidecar it has no business in: a mis-filled one is
+    /// the only trace of what wrote a rotating pair there, and an account with
+    /// `rolling_token` off runs on its static token.
+    #[test]
+    fn a_relogin_leaves_a_misfill_and_a_static_token_as_they_were() {
+        let mint = json!({"claudeAiOauth": {
+            "accessToken": "at-mint",
+            "expiresAt": from_now(300 * 24 * HOUR_MS),
+            "scopes": SETUP_TOKEN_SCOPES,
+        }});
+        let misfill = login("at-stray", "rt-stray", from_now(HOUR_MS));
+        for (sidecar, rolling) in [(misfill, true), (mint, false)] {
+            let _home = HomeSandbox::new();
+            let mut account = roll(sidecar);
+            account.rolling = rolling;
+            rig(&[account, other()], Some("other"), &json!({}));
+            let sidecar = file_of("roll", "session-token.json");
+            let before = fs::read(&sidecar).expect("read the sidecar");
+
+            log_in_again("roll", login("at-new", "rt-new", from_now(8 * HOUR_MS)));
+
+            let store = read(&file_of("roll", "credentials.json"));
+            assert_eq!(tokens(&store), (Some("at-new"), Some("rt-new")));
+            assert_eq!(
+                fs::read(&sidecar).expect("read the sidecar"),
+                before,
+                "rolling: {rolling}"
+            );
+        }
+    }
+
+    /// `clauth start <name>` up to the spawn of Claude Code.
+    fn start(name: &str) {
+        crate::runtime::ProfileRuntime::acquire(
+            &crate::profile::read_profile(&ProfileName::from(name)).expect("read the profile"),
+            crate::runtime::Isolation::Shared,
+            &[],
+            false,
+            crate::live_sessions::Launcher::Own,
+        )
+        .expect("the session starts");
+    }
+
+    /// The start that finds the sidecar expired is the one that stamps it, so
+    /// it is the one that carries the stamp: a plain `claude` runs on the new
+    /// bearer too. A start on an account that is not active stamps that
+    /// account's sidecar and leaves the active one's live slots alone.
+    #[test]
+    fn a_start_carries_its_stamp_to_the_active_accounts_live_slots() {
+        for active in ["roll", "other"] {
+            let _home = HomeSandbox::new();
+            let mut held = bearer("at-a", from_now(-HOUR_MS));
+            rig(&[roll(held.clone()), other()], Some(active), &held);
+            held["organizationUuid"] = json!("org-roll");
+            #[cfg(target_os = "macos")]
+            let keychain = FakeKeychain::arm(Some(&held));
+
+            start("roll");
+
+            let sidecar = read(&file_of("roll", "session-token.json"));
+            assert_eq!(tokens(&sidecar), (Some("at-b"), None));
+            let carried = if active == "roll" { "at-b" } else { "at-a" };
+            assert_eq!(tokens(&read(&live_path())), (Some(carried), None));
+            #[cfg(target_os = "macos")]
+            {
+                held["claudeAiOauth"]["accessToken"] = json!(carried);
+                if active == "roll" {
+                    held["claudeAiOauth"]["expiresAt"] =
+                        sidecar["claudeAiOauth"]["expiresAt"].clone();
+                }
+                assert_eq!(item_in(&keychain), held, "active: {active}");
+            }
+        }
+    }
+
+    /// What puts `roll`'s login back on a switch onto it while it is active, as
+    /// the command line and the REST and MCP switches run it.
+    fn switch_onto_roll(headless: bool) {
+        let roll = ProfileName::from("roll");
+        let config = crate::profile::load_config().expect("config");
+        if headless {
+            crate::actions::switch_profile_noninteractive(
+                &std::sync::Arc::new(RankedMutex::new(config)),
+                &roll,
+                None,
+                |_, _| panic!("a switch onto the active account refreshes nothing"),
+                None,
+            )
+            .expect("the switch lands");
+        } else {
+            crate::actions::switch_profile_cli(config, &roll, std::io::empty())
+                .expect("the switch lands");
+        }
+    }
+
+    /// The line each repaired slot gets.
+    fn replaced_in(slot: &str) -> String {
+        format!("clauth: replaced an old login in {slot} with roll's")
+    }
+
+    /// `clauth switch <active>` puts the account's login back into live slots
+    /// left on an old bearer: one no store holds any more, and one its own
+    /// expired sidecar still holds beside a live stored login. The first may be
+    /// a copy of another account's, so its design login goes with it and its
+    /// line says so; the second keeps it without a word. The next switch finds
+    /// nothing to do.
+    #[test]
+    fn a_switch_onto_the_active_account_repairs_its_live_slots() {
+        for headless in [false, true] {
+            for stamped in [true, false] {
+                let _home = HomeSandbox::new();
+                let stale = bearer("at-a", from_now(-HOUR_MS));
+                let sidecar = if stamped {
+                    bearer("at-b", from_now(8 * HOUR_MS))
+                } else {
+                    stale.clone()
+                };
+                let held = beside(stale);
+                rig(&[roll(sidecar)], Some("roll"), &held);
+                #[cfg(target_os = "macos")]
+                let keychain = FakeKeychain::arm(Some(&held));
+                let lines = crate::logline::LogLines::new();
+                let capture = lines.capture_here();
+
+                switch_onto_roll(headless);
+
+                let design = (!stamped).then_some(&held["designOauth"]);
+                let live = read(&live_path());
+                assert_eq!(tokens(&live), (Some("at-b"), None));
+                assert_eq!(live.get("designOauth"), design);
+                #[cfg(target_os = "macos")]
+                {
+                    let item = item_in(&keychain);
+                    assert_eq!(tokens(&item), (Some("at-b"), None));
+                    assert_eq!(item.get("designOauth"), design);
+                }
+                let said = lines.snapshot();
+                let mut expected = Vec::new();
+                if stamped {
+                    let line = |slot: &str| {
+                        format!("{}, designOauth beside it is gone", replaced_in(slot))
+                    };
+                    #[cfg(target_os = "macos")]
+                    expected.push(line("the macOS Keychain"));
+                    expected.push(line("~/.claude/.credentials.json"));
+                }
+                assert_eq!(said, expected);
+
+                let live = fs::read(live_path()).expect("read the live file");
+                #[cfg(target_os = "macos")]
+                let item = keychain.bare_item();
+                switch_onto_roll(headless);
+                drop(capture);
+                assert_eq!(fs::read(live_path()).expect("read the live file"), live);
+                #[cfg(target_os = "macos")]
+                assert_eq!(keychain.bare_item(), item);
+                assert_eq!(lines.snapshot(), said);
+            }
+        }
+    }
+
+    /// `rolling_token` is on and nothing has stamped the sidecar yet: the live
+    /// slots still hold the stored pair, the file as a regular one or through
+    /// clauth's own link. The start or the switch that makes the sidecar takes
+    /// clauth's refresh token out of both.
+    #[test]
+    fn the_stamp_that_makes_the_sidecar_takes_the_pair_out_of_the_live_slots() {
+        type Entry = fn();
+        let entries: [Entry; 2] = [|| start("roll"), || switch_onto_roll(false)];
+        for entry in entries {
+            for linked in [false, true] {
+                let _home = HomeSandbox::new();
+                let account = Account {
+                    sidecar: None,
+                    ..roll(json!({}))
+                };
+                let pair = account.login.clone();
+                rig(&[account], Some("roll"), &pair);
+                if linked {
+                    fs::remove_file(live_path()).expect("remove the live file");
+                    create_symlink(&file_of("roll", "credentials.json"), &live_path())
+                        .expect("link the store");
+                }
+                #[cfg(target_os = "macos")]
+                let keychain = FakeKeychain::arm(Some(&pair));
+
+                entry();
+
+                let sidecar = read(&file_of("roll", "session-token.json"));
+                assert_eq!(tokens(&sidecar), (Some("at-b"), None));
+                assert_eq!(read(&live_path()), sidecar, "linked: {linked}");
+                #[cfg(target_os = "macos")]
+                assert_eq!(item_in(&keychain), sidecar);
+                let store = read(&file_of("roll", "credentials.json"));
+                assert_eq!(tokens(&store), (Some("at-b"), Some("rt-b")));
+            }
+        }
+    }
+
+    /// A live file holding a login nobody saved keeps it through a start that
+    /// stamps the active account: its refresh token is that login's only copy,
+    /// also beside the very bearer the stamp copied.
+    #[test]
+    fn a_start_leaves_an_unsaved_live_login_alone() {
+        for access in ["at-theirs", "at-b"] {
+            let _home = HomeSandbox::new();
+            let unsaved = login(access, "rt-theirs", from_now(HOUR_MS));
+            rig(
+                &[roll(bearer("at-a", from_now(-HOUR_MS)))],
+                Some("roll"),
+                &unsaved,
+            );
+            #[cfg(target_os = "macos")]
+            let keychain = FakeKeychain::arm(Some(&unsaved));
+
+            start("roll");
+
+            let sidecar = read(&file_of("roll", "session-token.json"));
+            assert_eq!(tokens(&sidecar), (Some("at-b"), None), "the start stamped");
+            assert_eq!(read(&live_path()), unsaved);
+            #[cfg(target_os = "macos")]
+            assert_eq!(item_in(&keychain), unsaved);
+        }
+    }
+
+    /// `rolling_token` is on, nothing has stamped a sidecar yet, and the live
+    /// file holds a login no account saved: `clauth switch <active>` asks to
+    /// save it, a yes saves it into the account and a no changes nothing. A
+    /// sidecar made first would refuse the save.
+    #[test]
+    fn a_switch_onto_the_active_account_still_offers_to_save_an_unsaved_login() {
+        for (answer, stored) in [("y\n", "rt-new"), ("n\n", "rt-b")] {
+            let home = HomeSandbox::new();
+            // The saved login's owner lookup fails.
+            let (base, _server) = crate::testutil::serve_endpoints(1, |_, _| (503, String::new()));
+            let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+            let account = Account {
+                sidecar: None,
+                ..roll(json!({}))
+            };
+            let unsaved = login("at-new", "rt-new", from_now(HOUR_MS));
+            rig(&[account], Some("roll"), &unsaved);
+            let config = crate::profile::load_config().expect("config");
+
+            crate::actions::switch_profile_cli(
+                config,
+                &ProfileName::from("roll"),
+                answer.as_bytes(),
+            )
+            .expect("the switch asks");
+
+            let store = read(&file_of("roll", "credentials.json"));
+            assert_eq!(tokens(&store).1, Some(stored), "answered {answer:?}");
+            assert_eq!(tokens(&read(&live_path())).1, Some("rt-new"));
+            assert!(!file_of("roll", "session-token.json").exists());
+        }
+    }
+
+    /// The same with the unsaved login in the Keychain item alone: the switch
+    /// leaves the item, the account and its link to the stored login as they
+    /// were. So does one that cannot read the item.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_switch_onto_the_active_account_stamps_nothing_over_an_unsaved_item() {
+        for unread in [false, true] {
+            let _home = HomeSandbox::new();
+            let account = Account {
+                sidecar: None,
+                ..roll(json!({}))
+            };
+            rig(&[account], Some("roll"), &json!({}));
+            let store = file_of("roll", "credentials.json");
+            fs::remove_file(live_path()).expect("remove the live file");
+            create_symlink(&store, &live_path()).expect("link the store");
+            let unsaved = login("at-new", "rt-new", from_now(HOUR_MS));
+            let keychain = FakeKeychain::arm(Some(&unsaved));
+            if unread {
+                keychain.lock_reads();
+            }
+
+            switch_onto_roll(false);
+
+            assert_eq!(item_in(&keychain), unsaved, "unread: {unread}");
+            assert!(!file_of("roll", "session-token.json").exists());
+            assert_eq!(fs::read_link(live_path()).expect("a link"), store);
+        }
+    }
+
+    /// A login Claude Code writes into the live file between the repair's
+    /// judgment and its write stays: no store holds its refresh token yet.
+    #[test]
+    fn a_login_landing_in_the_live_file_during_the_repair_stays() {
+        let _home = HomeSandbox::new();
+        let stale = bearer("at-gone", from_now(-HOUR_MS));
+        rig(
+            &[roll(bearer("at-b", from_now(8 * HOUR_MS)))],
+            Some("roll"),
+            &stale,
+        );
+        let landed = login("at-landed", "rt-landed", from_now(HOUR_MS));
+        let theirs = landed.to_string();
+        crate::testutil::switch_race_seam::plant(move || {
+            fs::write(live_path(), theirs).expect("Claude Code writes the file");
+        });
+
+        repair_active_login(&ProfileName::from("roll"));
+
+        crate::testutil::switch_race_seam::assert_empty();
+        assert_eq!(read(&live_path()), landed);
+    }
+
+    /// An item that holds no login, absent or signed out, takes the login a
+    /// stamp just made and keeps its own keys. With nothing stamped a switch
+    /// onto the active account leaves both as they are: it makes no item on a
+    /// Mac that has none.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_stamp_fills_an_item_that_holds_no_login() {
+        let signed_out = json!({
+            "claudeAiOauth": {"accessToken": "", "refreshToken": "", "expiresAt": 0},
+            "mcpOAuth": {"server": {"accessToken": "mcp"}},
+        });
+        for item in [None, Some(signed_out)] {
+            for stamped in [false, true] {
+                let _home = HomeSandbox::new();
+                let fresh = bearer("at-b", from_now(8 * HOUR_MS));
+                let sidecar = if stamped {
+                    bearer("at-a", from_now(-HOUR_MS))
+                } else {
+                    fresh.clone()
+                };
+                rig(&[roll(sidecar.clone())], Some("roll"), &sidecar);
+                let keychain = FakeKeychain::arm(item.as_ref());
+                let before = keychain.bare_item();
+
+                switch_onto_roll(false);
+
+                if stamped {
+                    let mut expected = item.clone().unwrap_or_else(|| json!({}));
+                    let sidecar = read(&file_of("roll", "session-token.json"));
+                    expected["claudeAiOauth"] = sidecar["claudeAiOauth"].clone();
+                    assert_eq!(tokens(&expected), (Some("at-b"), None));
+                    assert_eq!(item_in(&keychain), expected);
+                } else {
+                    assert_eq!(keychain.bare_item(), before, "{item:?}");
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    use crate::keychain::fake::FakeKeychain;
+
+    #[cfg(target_os = "macos")]
+    fn item_in(keychain: &FakeKeychain) -> serde_json::Value {
+        serde_json::from_str(&keychain.bare_item().expect("the item is there")).expect("parse")
+    }
+
+    /// One pass of the daemon's leg, and what it said.
+    #[cfg(target_os = "macos")]
+    fn leg_pass() -> Vec<String> {
+        let lines = crate::logline::LogLines::new();
+        let capture = lines.capture_here();
+        correct_bare_keychain_item();
+        drop(capture);
+        lines.snapshot()
+    }
+
+    /// The daemon's leg puts the active account's login over a rolling bearer
+    /// no store holds, an item stuck one stamp behind for good until now. The
+    /// MCP logins stay, another account's identity does not, a design login the
+    /// account's own sidecar holds too is no loss to name, and the next pass
+    /// finds nothing to do.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_leg_puts_the_active_login_over_a_rolling_bearer_no_store_holds() {
+        let _home = HomeSandbox::new();
+        let item = beside(bearer("at-leg-stale", from_now(HOUR_MS)));
+        let mut sidecar = bearer("at-b", from_now(8 * HOUR_MS));
+        sidecar["designOauth"] = item["designOauth"].clone();
+        rig(&[roll(sidecar.clone())], Some("roll"), &sidecar);
+        let keychain = FakeKeychain::arm(Some(&item));
+
+        assert_eq!(leg_pass(), vec![replaced_in("the macOS Keychain")]);
+
+        let mut repaired = sidecar;
+        repaired["mcpOAuth"] = item["mcpOAuth"].clone();
+        assert_eq!(item_in(&keychain), repaired);
+        let bytes = keychain.bare_item();
+        assert_eq!(leg_pass(), Vec::<String>::new());
+        assert_eq!(keychain.bare_item(), bytes);
+    }
+
+    /// The items next to the one the leg repairs, each left byte for byte: a
+    /// static token and a login with a refresh token, neither saved anywhere; a
+    /// live bearer while the active account's own has expired; a rolling
+    /// account with no sidecar, whose rotating pair is no session's to hold;
+    /// and no active account to put back.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_leg_leaves_every_near_miss_as_it_was() {
+        let live = || bearer("at-b", from_now(8 * HOUR_MS));
+        let mint = json!({"claudeAiOauth": {
+            "accessToken": "at-near-mint",
+            "expiresAt": from_now(300 * 24 * HOUR_MS),
+            "scopes": SETUP_TOKEN_SCOPES,
+        }});
+        let unsaved = login("at-near-unsaved", "rt-near-unsaved", from_now(HOUR_MS));
+        let copy = |access: &str| bearer(access, from_now(HOUR_MS));
+        let expired = Account {
+            login: login("at-b", "rt-b", from_now(-HOUR_MS)),
+            ..roll(bearer("at-b", from_now(-HOUR_MS)))
+        };
+        let unsplit = Account {
+            sidecar: None,
+            ..roll(live())
+        };
+        for (case, account, active, item) in [
+            ("a static token", roll(live()), Some("roll"), mint),
+            ("an unsaved login", roll(live()), Some("roll"), unsaved),
+            ("expired", expired, Some("roll"), copy("at-near-expired")),
+            ("no sidecar", unsplit, Some("roll"), copy("at-near-unsplit")),
+            ("no active", roll(live()), None, copy("at-near-inactive")),
+        ] {
+            let home = HomeSandbox::new();
+            // The unsaved login's owner lookup fails.
+            let (base, _server) = crate::testutil::serve_endpoints(1, |_, _| (503, String::new()));
+            let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+            rig(&[account], active, &live());
+            let keychain = FakeKeychain::arm(Some(&item));
+            let before = keychain.bare_item();
+
+            leg_pass();
+
+            assert_eq!(keychain.bare_item(), before, "{case}");
+        }
+    }
+
+    /// A switch that lands between the leg's read and its write wins: the leg
+    /// writes nothing for the account it read, and its next pass puts in the
+    /// one that is active.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_switch_landing_during_the_repair_wins() {
+        let _home = HomeSandbox::new();
+        let sidecar = bearer("at-b", from_now(8 * HOUR_MS));
+        rig(&[roll(sidecar.clone()), other()], Some("roll"), &sidecar);
+        let stale = bearer("at-raced", from_now(-HOUR_MS));
+        let keychain = FakeKeychain::arm(Some(&stale));
+        crate::testutil::switch_race_seam::plant(|| {
+            crate::testutil::peer_switches_active_to(Some("other"));
+        });
+
+        assert_eq!(leg_pass(), Vec::<String>::new());
+
+        crate::testutil::switch_race_seam::assert_empty();
+        assert_eq!(item_in(&keychain), stale);
+        leg_pass();
+        assert_eq!(
+            tokens(&item_in(&keychain)),
+            (Some("at-other"), Some("rt-other"))
+        );
+    }
+
+    /// A login Claude Code writes into the item between the leg's read and its
+    /// write stays: no store holds its refresh token yet.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_login_landing_in_the_item_during_the_repair_stays() {
+        let _home = HomeSandbox::new();
+        let sidecar = bearer("at-b", from_now(8 * HOUR_MS));
+        rig(&[roll(sidecar.clone())], Some("roll"), &sidecar);
+        let stale = bearer("at-overtaken", from_now(-HOUR_MS));
+        let keychain = std::rc::Rc::new(FakeKeychain::arm(Some(&stale)));
+        let landed = login("at-landed", "rt-landed", from_now(HOUR_MS));
+        let (peer, theirs) = (std::rc::Rc::clone(&keychain), landed.clone());
+        crate::testutil::switch_race_seam::plant(move || peer.foreign_write(&theirs));
+
+        assert_eq!(leg_pass(), Vec::<String>::new());
+
+        crate::testutil::switch_race_seam::assert_empty();
+        assert_eq!(item_in(&keychain), landed);
+    }
+
+    /// A Keychain that answers no read costs the start one line: the session
+    /// starts, the item stays, and the live file still takes the new bearer.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_start_goes_on_over_an_item_it_cannot_read() {
+        for code in [1, 36] {
+            let _home = HomeSandbox::new();
+            let stale = bearer("at-a", from_now(-HOUR_MS));
+            rig(&[roll(stale.clone())], Some("roll"), &stale);
+            let keychain = FakeKeychain::arm(Some(&stale));
+            keychain.fail_reads(code);
+            let lines = crate::logline::LogLines::new();
+            let capture = lines.capture_here();
+
+            start("roll");
+
+            drop(capture);
+            assert_eq!(item_in(&keychain), stale);
+            assert_eq!(tokens(&read(&live_path())), (Some("at-b"), None));
+            let said = lines.snapshot();
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(
+                said[0].starts_with("clauth: putting roll's login back into the macOS Keychain: "),
+                "{said:?}"
+            );
+        }
+    }
+}

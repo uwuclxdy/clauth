@@ -736,9 +736,10 @@ fn a_state_flock_taken_inside_a_keychain_budget_scope_refuses() {
 /// directly — each past its item's state-flock hold, pinned there by
 /// `every_direct_keychain_budget_arm_reads_the_seam_past_its_hold` — and the
 /// daemon tick
-/// (`daemon/tick.rs`) arms the clamped window, and the helper's three callers are
-/// the landing (`oauth.rs`), `owned_keychain_leg` (`runtime.rs`) and the
-/// bare-item read (`claude.rs`). The item
+/// (`daemon/tick.rs`) and the start-time carry of a rolling stamp (`claude.rs`)
+/// arm the clamped window, and the helper's four callers are
+/// the landing and the re-stamp leg's mirror (`oauth.rs`),
+/// `owned_keychain_leg` (`runtime.rs`) and the bare-item read (`claude.rs`). The item
 /// legs and their callers are macOS-only code no linux run reaches, and a bare
 /// arm opens no helper scope the flock check could see, so a new arm anywhere
 /// (above a caller's flock wait in another file included) reds here instead.
@@ -805,18 +806,19 @@ fn every_keychain_budget_arm_under_src_is_a_known_site() {
             ),
             (
                 "SharedSubprocessBudget::arm_clamped(",
-                known(&[("daemon/tick.rs", 1)]),
+                known(&[("claude.rs", 1), ("daemon/tick.rs", 1)]),
             ),
             (
                 "with_keychain_budget(",
-                known(&[("claude.rs", 1), ("oauth.rs", 1), ("runtime.rs", 1)]),
+                known(&[("claude.rs", 1), ("oauth.rs", 2), ("runtime.rs", 1)]),
             ),
         ]),
         "a Keychain budget armed outside its known sites: a per-session item leg arms \
-         only inside `owned_keychain_leg`, a landing only through `with_keychain_budget`; \
+         only inside `owned_keychain_leg`, a landing and the re-stamp's mirror only through \
+         `with_keychain_budget`; \
          the GC sweep's per-item delete and the census's per-orphan delete arm past each \
-         item's state-flock hold, the daemon tick arms above its drains by design, and no \
-         other site arms"
+         item's state-flock hold, the daemon tick arms above its drains and the start-time \
+         carry above its holds by design, and no other site arms"
     );
 }
 

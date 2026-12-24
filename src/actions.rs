@@ -1361,7 +1361,9 @@ fn ask_bare_item_choice(
 /// switch that writes no item. A switch onto the account already active writes
 /// one only when the live slot serves a login another account stores, or when
 /// it saves the live login into that account (`saves_live`), a login the caller
-/// holds. Every other switch settles as `switch_writer`, the target's mirror
+/// holds; what [`crate::claude::repair_active_login`] puts back into the item
+/// before this asks replaces no login worth settling. Every other switch
+/// settles as `switch_writer`, the target's mirror
 /// arm ([`crate::claude::switch_settle_writer`]): an install where its source
 /// is linkable, a sign-out where it holds no readable login, which adopts a
 /// pending first login. Over exit 36 the settle then goes on and leaves the
@@ -1535,6 +1537,11 @@ pub(crate) fn switch_profile_cli(
 ) -> Result<()> {
     let mut outgoing = with_state_lock(|held| mirror_active_on_disk(&mut config, held))?;
     refuse_switch_off_unclassifiable(outgoing.as_ref(), canonical)?;
+    // Above the divergence read, which would take a live file stuck on an old
+    // rolling bearer for a login to save.
+    if outgoing.as_ref() == Some(canonical) {
+        crate::claude::repair_active_login(canonical);
+    }
 
     // Diverged link = CC re-logged and wrote a regular file; the switch
     // reconciles it rather than refuse: a plain outgoing account is asked to
@@ -1980,6 +1987,10 @@ pub(crate) fn switch_profile_noninteractive(
     // Before the settle and the gate, each of which can write; the switch
     // re-checks under its hold.
     refuse_switch_off_unclassifiable(previous.as_deref().map(ProfileName::from).as_ref(), target)?;
+    // Above every divergence read, as in `switch_profile_cli`.
+    if previous.as_deref() == Some(target) {
+        crate::claude::repair_active_login(target);
+    }
 
     // Above the AUTH-1 gate, as in `switch_profile_cli`. Nobody can answer a
     // question here, so an item the settle cannot place refuses. The notice
@@ -6659,7 +6670,10 @@ fn save_into_id_matched_owner(
                 anchor: AnchorAction::Kept(matched.account),
                 ..snapshot
             };
-            overwrite_captured_profile(config, &existing, &account, snapshot)?;
+            let saved = overwrite_captured_profile(config, &existing, &account, snapshot);
+            // This process ends with the command, as `clauth login`'s does.
+            crate::runtime::repoint_copied_bearers();
+            saved?;
             return Ok(config.state.active_profile.as_ref() == Some(&existing));
         }
     }
@@ -7364,7 +7378,46 @@ pub(crate) fn overwrite_captured_profile(
     account: &ProfileId,
     snapshot: CaptureSnapshot,
 ) -> Result<()> {
-    overwrite_captured_profile_with(config, name, account, snapshot, false, &mut None)?
+    overwrite_captured_profile_with(
+        config,
+        name,
+        account,
+        snapshot,
+        false,
+        ReplaceConsent::NotAsked,
+        &mut None,
+    )?
+}
+
+/// Whether the user agreed that an overwrite replaces the login the account
+/// stores: at a question, by naming the account on the command line, or by an
+/// `Overwrite` divergence default. Without that agreement a Keychain item still
+/// holding the login the overwrite took out of the store has its only copy, and
+/// the relink refuses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplaceConsent {
+    Confirmed,
+    NotAsked,
+}
+
+/// What [`overwrite_captured_profile_held`] needs to know of the login it
+/// replaces and cannot find out inside its state-flock hold.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Replacement {
+    consent: ReplaceConsent,
+    /// Whether a rolling account's sidecar is stamped from the new login
+    /// ([`crate::runtime::copied_bearers_reachable`]).
+    restamps: bool,
+}
+
+impl Replacement {
+    /// May read a Keychain item, so the caller holds no state flock.
+    pub(crate) fn of(name: &ProfileName, consent: ReplaceConsent) -> Self {
+        Self {
+            consent,
+            restamps: crate::runtime::copied_bearers_reachable(name),
+        }
+    }
 }
 
 /// [`overwrite_captured_profile`], first disowning the active account when
@@ -7382,14 +7435,17 @@ pub(crate) fn overwrite_captured_profile_with(
     account: &ProfileId,
     snapshot: CaptureSnapshot,
     deactivate: bool,
+    consent: ReplaceConsent,
     oauth_moved: &mut Option<bool>,
 ) -> Result<Result<()>> {
+    let replacement = Replacement::of(name, consent);
     let plan_read_due = match overwrite_captured_profile_held(
         config,
         name,
         account,
         snapshot,
         deactivate,
+        replacement,
         oauth_moved,
     )? {
         Ok(plan_read_due) => plan_read_due,
@@ -7435,6 +7491,7 @@ pub(crate) fn overwrite_captured_profile_held(
     account: &ProfileId,
     snapshot: CaptureSnapshot,
     deactivate: bool,
+    replacement: Replacement,
     oauth_moved_report: &mut Option<bool>,
 ) -> Result<Result<bool>> {
     let CaptureSnapshot {
@@ -7541,6 +7598,9 @@ pub(crate) fn overwrite_captured_profile_held(
         } else {
             None
         };
+        let earlier_login = installs_login
+            .then(|| crate::claude::ReplacedLogin::before(name))
+            .flatten();
         // The overwrite lands on the profile re-read off disk under this hold:
         // the caller's copy predates the login's waits, and every field this
         // overwrite does not set (a ceiling, a threshold, a disable, the env)
@@ -7705,6 +7765,15 @@ pub(crate) fn overwrite_captured_profile_held(
             profile.typed_endpoint = fresh.typed_endpoint.clone();
             profile.set_credentials(fresh.credentials.clone().into_inner(), held);
         }
+        // Before the links below, which install a rolling account's sidecar: it
+        // still holds the bearer of the login this one replaced. An unmoved
+        // OAuth half is the same account's login.
+        let restamped = installs_login
+            && replacement.restamps
+            && crate::claude::stamp_rolling_token_after_login(&fresh);
+        let confirmed = replacement.consent == ReplaceConsent::Confirmed;
+        let replaced = earlier_login
+            .and_then(|earlier| earlier.replaced_by(restamped, !plan.oauth, confirmed));
 
         // A disabled profile's creds are still captured above (the operator
         // asked for that), but it must never become the active account this
@@ -7721,7 +7790,7 @@ pub(crate) fn overwrite_captured_profile_held(
             // strips nothing that was already in the file.
             let stale_env_keys = outgoing_env_keys_with_disk(config, &state);
             crate::claude::refuse_live_apply_build(&fresh, &stale_env_keys)?;
-            link_profile_credentials(name)?;
+            crate::claude::link_after_login(name, replaced.as_ref())?;
             state.set_active(Some(name.clone()), held);
             // Same settings write the `was_active` arm makes, for the same
             // reason: this profile IS the active one now, and an endpoint that
@@ -7765,7 +7834,7 @@ pub(crate) fn overwrite_captured_profile_held(
             // re-login included) as it was.
             let prev_env_keys: Vec<String> = fresh.env.keys().cloned().collect();
             crate::claude::refuse_live_apply_build(&fresh, &prev_env_keys)?;
-            force_link_profile_credentials(name)?;
+            crate::claude::force_link_after_login(name, replaced.as_ref())?;
             apply_profile_to_claude_settings(&fresh, &prev_env_keys)?;
         }
         // AUTH-1: re-authenticating an existing profile (`clauth login <name>`) is
