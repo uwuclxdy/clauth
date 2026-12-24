@@ -13,6 +13,22 @@
 # resolves to the pane's own session first.
 set -u
 
+# The per-pane watcher sets CLAUTH_WATCH_TOKEN and CLAUTH_WATCH_LABEL to the
+# pane's current `tokens.clauth` and `display_agent` values (empty when
+# absent) on every round; their presence marks a watcher round, in which a
+# pane that already shows the wanted artifacts publishes nothing. Every other
+# caller — the actions, the event hooks, the TUI knob push — leaves them unset
+# and publishes unconditionally as before.
+watch_mode=""
+watch_token=""
+watch_label=""
+if [ "${CLAUTH_WATCH_TOKEN+set}" = set ]; then
+    watch_mode=1
+    watch_token=$CLAUTH_WATCH_TOKEN
+    watch_label=${CLAUTH_WATCH_LABEL:-}
+fi
+unset CLAUTH_WATCH_TOKEN CLAUTH_WATCH_LABEL
+
 herdr_bin="${HERDR_BIN_PATH:-herdr}"
 pane="${HERDR_PANE_ID:-}"
 
@@ -198,9 +214,11 @@ fi
 # leave its stale artifact standing on the pane. pane_tag still gates the
 # watcher spawn below, while the resolve above prints either way.
 pane_tag=$(clauth herdr config get pane_tag 2>/dev/null || printf 'on')
+want_token=""
 if [ -n "$profile" ] && [ "$pane_tag" = on ]; then
     token_flag="--token"
     token_value="clauth=$profile"
+    want_token=$profile
 else
     token_flag="--clear-token"
     token_value="clauth"
@@ -208,17 +226,29 @@ fi
 # border_label on also names the account on the pane's border; off publishes
 # the display-agent clear instead of leaving the stale label standing.
 border_label=$(clauth herdr config get border_label 2>/dev/null || printf 'off')
-# The pane id goes BEFORE the flags. `report-metadata --help` prints it last,
-# and that order answers `unknown option: <value>` at exit 2 on 0.8.0. Named
-# flags may sit in any order; only the positional-first order is load-bearing.
-set -- "$pane" --source "${HERDR_PLUGIN_ID:-clauth}" "$token_flag" "$token_value"
+want_label=""
 if [ -n "$profile" ] && [ "$border_label" = on ]; then
-    set -- "$@" --display-agent "$profile"
-else
-    set -- "$@" --clear-display-agent
+    want_label=$profile
 fi
-"$herdr_bin" pane report-metadata "$@"
+# A watcher round publishes only when the pane does not already show the
+# wanted artifacts: an idle pane costs no herdr write, and a tag herdr lost
+# (a restart, a metadata clear) reads missing from `pane get` and lands again
+# in this round, before the watcher's next interval.
+if [ -z "$watch_mode" ] || [ "$want_token" != "$watch_token" ] || [ "$want_label" != "$watch_label" ]; then
+    # The pane id goes BEFORE the flags. `report-metadata --help` prints it last,
+    # and that order answers `unknown option: <value>` at exit 2 on 0.8.0. Named
+    # flags may sit in any order; only the positional-first order is load-bearing.
+    set -- "$pane" --source "${HERDR_PLUGIN_ID:-clauth}" "$token_flag" "$token_value"
+    if [ -n "$want_label" ]; then
+        set -- "$@" --display-agent "$want_label"
+    else
+        set -- "$@" --clear-display-agent
+    fi
+    "$herdr_bin" pane report-metadata "$@"
+fi
 [ "$pane_tag" = on ] || exit 0
+# The watcher already owns its pidfile; a watcher round never spawns another.
+[ -n "$watch_mode" ] && exit 0
 
 # A --with-fallback session moves onto another account mid-run with no herdr
 # event, so the one-shot report above goes stale until the next status change.

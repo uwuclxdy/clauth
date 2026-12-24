@@ -10,6 +10,11 @@
 # an idle pane stops showing an account. Exits once the pane is gone;
 # `report-profile.sh` spawns a fresh watcher for any claude or codex pane it
 # sees without a live one.
+#
+# Each tick hands `report-profile.sh` the pane's current `tokens.clauth` and
+# `display_agent` from the `pane get` it already ran. When those already match
+# what the account and knobs want, nothing is published; when herdr lost the
+# tag by itself, `pane get` shows it missing and the same tick re-publishes.
 set -u
 
 pane="${1:?usage: watch-profile.sh <pane-id> <pidfile>}"
@@ -66,6 +71,26 @@ pane_agent() {
     sed -n 's/"state_labels":.*//; s/"tokens":.*//; s/"agent_session":.*//; s/.*"agent":"\([^"]*\)".*/\1/p'
 }
 
+# The pane's current clauth token and display-agent values from a `pane get`
+# JSON line on stdin, empty when absent, so report-profile.sh can tell whether
+# the pane already shows what it would publish. herdr prints every object's
+# keys sorted and every string value JSON-escaped, so a quote inside a token
+# value is `\"` and can never spell a `"key":"` match:
+# - `pane_token` skips past any other token's `}` or escaped quote: `clauth`
+#   is still the only `"clauth":"` on the line.
+# - `pane_label` cuts the `state_labels` and `tokens` maps, which sort after
+#   `display_agent`, so a `display_agent` token never shadows the pane's own
+#   field.
+# A value of either that holds an escape keeps its backslash (or stops at an
+# escaped quote with that backslash kept), so it equals no profile name and
+# reads non-empty: the watcher re-publishes, never skips.
+pane_token() {
+    sed -n 's/.*"tokens":{.*"clauth":"\([^"]*\)".*/\1/p'
+}
+pane_label() {
+    sed -n 's/"state_labels":.*//; s/"tokens":.*//; s/.*"display_agent":"\([^"]*\)".*/\1/p'
+}
+
 # Waits one interval. The sleep runs in the background under `wait`, because a
 # trapped signal interrupts `wait` at once but acts on a foreground command only
 # once it returns: a stop would otherwise wait out the sleep, up to the 1 h cap.
@@ -113,9 +138,13 @@ while :; do
     # Empty the event/context JSON so the report resolves `agent` from nothing
     # instead of inheriting the spawn hook's stale value, and hand it the live
     # agent just read: a codex watcher on a pane that now runs claude re-reports
-    # as claude (and the reverse), never its spawn-time harness.
+    # as claude (and the reverse), never its spawn-time harness. The pane's
+    # current artifacts ride along so an unchanged round publishes nothing.
+    now_token=$(printf '%s\n' "$raw" | pane_token)
+    now_label=$(printf '%s\n' "$raw" | pane_label)
     HERDR_PANE_ID="$pane" HERDR_PLUGIN_EVENT_JSON='' HERDR_PLUGIN_CONTEXT_JSON='' \
         CLAUTH_PANE_AGENT="$live" \
+        CLAUTH_WATCH_TOKEN="$now_token" CLAUTH_WATCH_LABEL="$now_label" \
         "$dir/report-profile.sh" >/dev/null 2>&1 || true
     sleep_one_interval
 done

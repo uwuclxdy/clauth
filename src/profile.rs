@@ -4051,7 +4051,9 @@ pub(crate) fn open_state_file_to_probe(path: &Path) -> std::io::Result<std::fs::
 /// dirs, 0o600 files, 0o700 for a file whose owner exec bit is set).
 /// Installs created before the invariant carry umask modes no writer revisits
 /// once the bytes stop changing, so [`load_config`] runs this on every entry
-/// point. Symlinks are skipped and never traversed: a shared-mode runtime is
+/// point that loads config; the herdr knob read (`clauth herdr config get`)
+/// reads profiles.toml alone and skips the sweep. Symlinks are skipped and
+/// never traversed: a shared-mode runtime is
 /// full of links into the operator's `~/.claude`, and following one would
 /// chmod a file clauth does not own. Best-effort per entry — a chmod failure
 /// on one path never aborts the walk or the load.
@@ -4104,8 +4106,8 @@ pub(crate) fn enforce_clauth_perms(root: &Path) {
 /// `projects/` (CC's and clauth's alike) — so the session-id listing those
 /// trees expose stays owner-only. A dir those writers created under an older
 /// build keeps its umask mode forever (nothing revisits it once the bytes stop
-/// changing); [`load_config`] runs this on every entry point, beside the
-/// `~/.clauth` walk.
+/// changing); [`load_config`] runs this on every entry point that loads
+/// config, beside the `~/.clauth` walk.
 ///
 /// Not every `~/.claude` dir a clauth writer makes is in the set: the fake-mode
 /// mirror's other names and the nested rescue dirs under a named tree are born
@@ -7401,8 +7403,10 @@ pub(crate) fn read_config() -> Result<AppConfig> {
 
 fn load_config_with(rewrite: bool) -> Result<AppConfig> {
     mkdir_700(&profiles_root()?)?;
-    // Every entry point loads config early, so this is the tree-wide chokepoint
-    // that retightens an install created before the owner-only invariant.
+    // Entry points that load config come here early (the herdr knob read reads
+    // profiles.toml alone and skips the sweep), so this is the tree-wide
+    // chokepoint that retightens an install created before the owner-only
+    // invariant.
     if let Ok(dir) = clauth_dir() {
         enforce_clauth_perms(&dir);
     }

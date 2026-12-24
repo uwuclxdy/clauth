@@ -1780,6 +1780,16 @@ fn check_config(bin: &str, probe: &Path, text: &str) -> Result<Vec<String>> {
 
 // ── Knob read path (`clauth herdr config get`) ─────────────────────────────
 
+/// The `[herdr]` knobs from profiles.toml alone: no permission sweep over the
+/// tree and no per-profile loads, which is what `load_config` pays and none of
+/// which a knob read needs. The plugin's per-pane watcher reads both knobs
+/// every round, so that difference bounds every watcher round. A missing
+/// profiles.toml answers the shipped defaults; an unreadable or unparsable one
+/// is `Err`.
+fn load_herdr_settings() -> Result<crate::profile::HerdrSettings> {
+    Ok(crate::profile::read_app_state()?.map_or_default(|state| state.herdr))
+}
+
 /// `clauth herdr config get <key>` — the plugin scripts' read path for the
 /// knobs persisted under `[herdr]` in profiles.toml. One value per line in a
 /// shell shape: `fit|half|split-right|split-top` for `popup_width`, `on|off`
@@ -1788,8 +1798,8 @@ fn check_config(bin: &str, probe: &Path, text: &str) -> Result<Vec<String>> {
 /// missing profiles.toml answers the defaults; an unknown key is a usage error
 /// (exit 2) naming the valid keys.
 pub(crate) fn config_get(key: &str) -> Result<()> {
-    let config = crate::profile::load_config()?;
-    outln!("{}", herdr_value(&config.state.herdr, key)?);
+    let herdr = load_herdr_settings()?;
+    outln!("{}", herdr_value(&herdr, key)?);
     Ok(())
 }
 

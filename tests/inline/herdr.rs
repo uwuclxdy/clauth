@@ -2561,6 +2561,81 @@ fn home_tab_round_trips_through_the_app_load_path() {
     );
 }
 
+/// `clauth herdr config get` reads `[herdr]` from profiles.toml alone: a
+/// corrupt per-profile config.toml, which `load_config` fails on, does not
+/// cost the plugin its knob answer — the read path pays no per-profile loads.
+#[test]
+fn herdr_config_get_reads_profiles_toml_without_loading_profiles() {
+    let home = crate::testutil::HomeSandbox::new();
+    write_profiles_toml(concat!(
+        "active_profile = \"acct\"\n",
+        "profiles = [\"acct\"]\n",
+        "[herdr]\n",
+        "pane_tag = false\n",
+        "border_label = true\n",
+    ));
+    let profile_dir = home.home().join(".clauth/profiles/acct");
+    std::fs::create_dir_all(&profile_dir).expect("profile dir");
+    std::fs::write(profile_dir.join("config.toml"), "not = [valid").expect("broken profile");
+    assert!(
+        crate::profile::load_config().is_err(),
+        "fixture control: the full load fails on the corrupt profile"
+    );
+    let out = crate::out::OutCapture::new();
+    {
+        let _capture = out.capture_here();
+        config_get("pane_tag").expect("config get reads profiles.toml alone");
+        config_get("border_label").expect("config get reads profiles.toml alone");
+    }
+    assert_eq!(
+        String::from_utf8(out.snapshot()).expect("utf8"),
+        "off\non\n",
+        "the written knobs answer without loading any profile"
+    );
+}
+
+/// `clauth herdr config get` keeps the base `load_config` answer on a missing
+/// and a broken profiles.toml: the shipped default on a missing file, and the
+/// same parse error and exit 1 on a broken one, with nothing on stdout.
+#[test]
+fn herdr_config_get_keeps_the_base_answer_on_missing_and_broken_profiles_toml() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let out = crate::out::OutCapture::new();
+    {
+        let _capture = out.capture_here();
+        config_get("pane_tag").expect("a missing profiles.toml answers the default");
+    }
+    assert_eq!(
+        String::from_utf8(out.snapshot()).expect("utf8"),
+        "on\n",
+        "a missing profiles.toml answers the default"
+    );
+
+    write_profiles_toml("not = [valid\n");
+    let base_err = crate::profile::load_config()
+        .err()
+        .expect("the base load fails to parse");
+    let out = crate::out::OutCapture::new();
+    let err = {
+        let _capture = out.capture_here();
+        config_get("pane_tag").expect_err("a broken profiles.toml must fail")
+    };
+    assert!(out.snapshot().is_empty(), "nothing prints on a broken file");
+    assert_eq!(
+        err.to_string(),
+        base_err.to_string(),
+        "the same parse error as the base load"
+    );
+    let mut stderr = Vec::new();
+    let code = crate::exit_code_to(Err(err), &mut stderr);
+    assert_eq!(
+        String::from_utf8(stderr).expect("utf8"),
+        format!("Error: {base_err:?}\n"),
+        "the base error line"
+    );
+    assert_eq!(code, 1, "a broken profiles.toml is exit 1");
+}
+
 #[test]
 fn herdr_config_get_unknown_key_is_a_usage_error_naming_the_valid_keys() {
     let _home = crate::testutil::HomeSandbox::new();
@@ -3484,18 +3559,22 @@ fn an_unadopted_codex_pane_spawns_a_watcher() {
 }
 
 /// Writes the shared herdr shim for the report→spawned-watcher chain tests:
-/// `pane report-metadata` logs its argv, `pane process-info` answers
-/// `process_info_answers` times (then fails), and `pane get` answers
+/// `pane report-metadata` logs its argv and remembers what it published (the
+/// `token` and `label` files, cleared by the matching clears), so a later
+/// `pane get` reports the metadata herdr now holds; `pane process-info`
+/// answers `process_info_answers` times (then fails); and `pane get` answers
 /// `get_answers` times with the sandbox's current `agent` file (default
-/// `codex`), then fails. The two counters are separate files, so a test bounds
-/// the watcher's ticks independently of the resolve probes.
+/// `codex`) and that metadata, then fails. The two counters are separate
+/// files, so a test bounds the watcher's ticks independently of the resolve
+/// probes.
 ///
 /// `pane get` emits the real v0.8.0 shape so a parse regression reds: the
 /// `SuccessResponse { id, result }` envelope with `ResponseResult::PaneInfo`
 /// (`src/api/schema/response.rs`, `#[serde(tag = "type", rename_all =
 /// "snake_case")]`), and inside `pane` the `PaneInfo` fields `agent`
-/// (`Option<String>`, omitted when absent), `display_agent`, and a nested
-/// `agent_session` whose `agent` is always present
+/// (`Option<String>`, omitted when absent), `display_agent`, `tokens` (the
+/// `clauth` key omitted when no token stands), and a nested `agent_session`
+/// whose `agent` is always present
 /// (`src/api/schema/agents.rs` `AgentSessionInfo`) — the nested agent that
 /// must never be read. The CLI re-serializes the response through
 /// `serde_json::Value` (`src/cli.rs` `print_response`), so every object's
@@ -3509,9 +3588,38 @@ fn write_herdr_shim(
     process_info_answers: u32,
     get_answers: u32,
 ) {
-    let body = r#"if [ "$1" = pane ] && [ "$2" = report-metadata ]; then echo "$*" >> "$(dirname "$0")/report.log"; exit 0; fi
-if [ "$1" = pane ] && [ "$2" = process-info ]; then n=$(cat "$(dirname "$0")/answered" 2>/dev/null || echo 0); if [ "$n" -ge {PI_ANSWERS} ]; then exit 1; fi; echo $((n+1)) > "$(dirname "$0")/answered"; printf '%s\n' '{INFO}'; exit 0; fi
-if [ "$1" = pane ] && [ "$2" = get ]; then n=$(cat "$(dirname "$0")/getcount" 2>/dev/null || echo 0); if [ "$n" -ge {GET_ANSWERS} ]; then exit 1; fi; echo $((n+1)) > "$(dirname "$0")/getcount"; a=$(cat "$(dirname "$0")/agent" 2>/dev/null || echo codex); if [ -n "$a" ]; then printf '{"id":"g","result":{"pane":{"agent":"%s","agent_session":{"agent":"codex","kind":"id","source":"codex","value":"x"},"agent_status":"idle","display_agent":"%s","pane_id":"p1","revision":1},"type":"pane_info"}}\n' "$a" "$a"; else printf '{"id":"g","result":{"pane":{"agent_session":{"agent":"codex","kind":"id","source":"codex","value":"x"},"agent_status":"idle","pane_id":"p1","revision":1},"type":"pane_info"}}\n'; fi; exit 0; fi
+    let body = r#"d=$(dirname "$0")
+if [ "$1" = pane ] && [ "$2" = report-metadata ]; then
+    echo "$*" >> "$d/report.log"
+    shift 2
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --token) case "$2" in clauth=*) printf '%s' "${2#clauth=}" > "$d/token" ;; esac; shift 2 ;;
+            --clear-token) [ "${2:-}" = clauth ] && rm -f "$d/token"; shift 2 ;;
+            --display-agent) printf '%s' "$2" > "$d/label"; shift 2 ;;
+            --clear-display-agent) rm -f "$d/label"; shift ;;
+            *) shift ;;
+        esac
+    done
+    exit 0
+fi
+if [ "$1" = pane ] && [ "$2" = process-info ]; then n=$(cat "$d/answered" 2>/dev/null || echo 0); if [ "$n" -ge {PI_ANSWERS} ]; then exit 1; fi; echo $((n+1)) > "$d/answered"; printf '%s\n' '{INFO}'; exit 0; fi
+if [ "$1" = pane ] && [ "$2" = get ]; then
+    n=$(cat "$d/getcount" 2>/dev/null || echo 0)
+    if [ "$n" -ge {GET_ANSWERS} ]; then exit 1; fi
+    echo $((n+1)) > "$d/getcount"
+    a=$(cat "$d/agent" 2>/dev/null || echo codex)
+    tok=$(cat "$d/token" 2>/dev/null || :)
+    lab=$(cat "$d/label" 2>/dev/null || :)
+    af=""
+    [ -n "$a" ] && af="\"agent\":\"$a\","
+    lf=""
+    [ -n "$lab" ] && lf="\"display_agent\":\"$lab\","
+    tf=""
+    [ -n "$tok" ] && tf=",\"tokens\":{\"clauth\":\"$tok\"}"
+    printf '{"id":"g","result":{"pane":{%s"agent_session":{"agent":"codex","kind":"id","source":"codex","value":"x"},"agent_status":"idle",%s"pane_id":"p1","revision":1%s},"type":"pane_info"}}\n' "$af" "$lf" "$tf"
+    exit 0
+fi
 exit 0
 "#;
     write_shim(
@@ -3536,19 +3644,23 @@ struct ChainSetup {
 
 /// The chain tests' `clauth` shim: `which --pid` answers what the real
 /// resolver would for the pane's CURRENT live agent (the sandbox's `agent`
-/// file, which the watcher re-reads every tick), and the config knobs answer
-/// the caller's values. The chain tests pin the watcher's re-report and the
-/// clear, never the join.
+/// file, which the watcher re-reads every tick), with the base three-field
+/// `--json` shape; the config knobs answer the sandbox's `pane_tag` and
+/// `border_label` files. Every call appends its argv to `clauth-calls`, so a
+/// test counts the starts a round makes. The chain tests pin the watcher's
+/// re-report, its quiet unchanged round, and the clear, never the join.
 #[cfg(unix)]
 fn chain_clauth_shim(border_label: &str) -> String {
     format!(
-        r#"if [ "$1" = which ]; then
-    agent=$(cat "$(dirname "$0")/agent" 2>/dev/null)
+        r#"d=$(dirname "$0")
+echo "$*" >> "$d/clauth-calls"
+if [ "$1" = which ]; then
+    agent=$(cat "$d/agent" 2>/dev/null)
     profile=""
     source=""
     harness=""
     case "$agent" in
-        claude) profile=fit source=global harness=claude ;;
+        claude) profile=$(cat "$d/claude_profile" 2>/dev/null || echo fit); source=global; harness=claude ;;
         codex)
             harness=codex
             link=$(readlink "$HOME/.codex/auth.json" 2>/dev/null) || link=""
@@ -3573,8 +3685,8 @@ fn chain_clauth_shim(border_label: &str) -> String {
     exit 0
 fi
 case "$1:$4" in
-  herdr:pane_tag) echo on ;;
-  herdr:border_label) echo {border_label} ;;
+  herdr:pane_tag) cat "$d/pane_tag" 2>/dev/null || echo on ;;
+  herdr:border_label) cat "$d/border_label" 2>/dev/null || echo {border_label} ;;
   herdr:tag_watch_secs) echo 1 ;;
 esac
 exit 0
@@ -3611,6 +3723,9 @@ fn chain_setup_labeled(
     write_herdr_shim(&home, info, 50, 50);
     let agent_file = home.home().join("agent");
     std::fs::write(&agent_file, initial_agent).expect("agent written");
+    std::fs::write(home.home().join("pane_tag"), "on").expect("pane_tag knob written");
+    std::fs::write(home.home().join("border_label"), border_label)
+        .expect("border_label knob written");
     write_shim(
         home.home(),
         "ps",
@@ -3703,12 +3818,48 @@ fn wait_until(setup: &ChainSetup, pred: impl Fn(&[String]) -> bool) -> Vec<Strin
     lines
 }
 
+/// Every `clauth` shim call logged through `chain_clauth_shim`: one argv line
+/// per process start.
+#[cfg(unix)]
+fn clauth_calls(setup: &ChainSetup) -> Vec<String> {
+    std::fs::read_to_string(setup.home.home().join("clauth-calls"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// How many `sleep <secs>` calls the watcher's `sleep` shim has logged: with
+/// [`write_sleep_shim`] installed, one per finished round.
+#[cfg(unix)]
+fn sleep_calls(setup: &ChainSetup, secs: &str) -> usize {
+    std::fs::read_to_string(setup.home.home().join("sleeps"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.split_once(' ').is_some_and(|(s, _)| s == secs))
+        .count()
+}
+
+/// Waits (bounded, as a hang detector) until the watcher has started at least
+/// `at_least` interval sleeps of `secs`, i.e. finished that many rounds.
+#[cfg(unix)]
+fn wait_for_sleeps(setup: &ChainSetup, secs: &str, at_least: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while sleep_calls(setup, secs) < at_least && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        sleep_calls(setup, secs) >= at_least,
+        "the watcher finished {at_least} rounds"
+    );
+}
+
 /// A pane that ran an unadopted codex and then a bare `claude` keeps the
 /// Claude Code account on its tag: the watcher spawned for the codex pane's
-/// empty resolution must not clear the tag the claude hook publishes. Each
-/// tick the watcher re-reads the pane's live agent, so it re-reports as claude
-/// once the pane runs claude — the claude hook's `--token clauth=fit` and the
-/// watcher's re-reported one both land, never a clear on top.
+/// empty resolution resets to the live claude agent and leaves the claude
+/// hook's tag standing. Each tick the watcher re-reads the pane's live agent,
+/// resolves claude for it, and sees the pane already shows `clauth=fit`, so it
+/// never publishes the codex clear on top.
 #[cfg(unix)]
 #[test]
 fn a_codex_watcher_never_clears_the_claude_tag_that_follows_it() {
@@ -3716,25 +3867,28 @@ fn a_codex_watcher_never_clears_the_claude_tag_that_follows_it() {
     chain_report(&setup, r#"{"agent":"codex"}"#);
     std::fs::write(&setup.agent_file, "claude").expect("agent switched");
     chain_report(&setup, r#"{"agent":"claude"}"#);
-    let lines = wait_until(&setup, |ls| {
-        ls.iter()
-            .filter(|l| l.contains("--token clauth=fit"))
-            .count()
-            >= 2
-    });
+    let ticked = pane_get_calls(&setup) + 2;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while pane_get_calls(&setup) < ticked && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        pane_get_calls(&setup) >= ticked,
+        "the watcher ticked twice after the claude hook"
+    );
+    let lines = chain_lines(&setup);
     assert!(
         lines
-            .iter()
-            .filter(|l| l.contains("--token clauth=fit"))
-            .count()
-            >= 2,
-        "the watcher re-reports as the live claude agent instead of clearing it: {lines:?}"
+            .first()
+            .is_some_and(|l| l.contains("--clear-token clauth")),
+        "the unadopted codex hook cleared first: {lines:?}"
     );
     assert!(
         lines
-            .last()
-            .is_some_and(|l| l.contains("--token clauth=fit")),
-        "the claude tag is the last publish, not a codex clear: {lines:?}"
+            .iter()
+            .skip(1)
+            .all(|l| l.contains("--token clauth=fit") && !l.contains("--clear-token")),
+        "every publish after the codex clear is the claude tag, never a clear: {lines:?}"
     );
     chain_stop(&setup);
 }
@@ -4298,6 +4452,187 @@ fn snapshot_rects_read_herdr_091_layouts() {
         rects[0].1.as_ref().map(|r| (r.width, r.height)),
         Some((80, 24))
     );
+}
+
+// ── watcher rounds: quiet when unchanged, re-publish on change or loss ──────
+
+/// A round in which nothing changed sends no `report-metadata`, and reads the
+/// account and both knob settings through the base clauth calls: one
+/// `which --pid --json` and one `herdr config get` per knob. Pinned over three
+/// finished rounds: no publish line appears, and every logged clauth call is
+/// those three.
+#[cfg(unix)]
+#[test]
+fn an_unchanged_watcher_round_sends_no_report_metadata() {
+    let setup = chain_setup_labeled(Some("work"), "claude", "on");
+    write_sleep_shim(&setup);
+    chain_report(&setup, r#"{"agent":"claude"}"#);
+    wait_for_sleeps(&setup, "1", 1);
+    let lines_before = chain_lines(&setup).len();
+    let calls_before = clauth_calls(&setup).len();
+    wait_for_sleeps(&setup, "1", 4);
+    assert_eq!(
+        chain_lines(&setup).len(),
+        lines_before,
+        "an unchanged round sends no report-metadata: {:?}",
+        chain_lines(&setup)
+    );
+    let calls = clauth_calls(&setup);
+    let round_calls = &calls[calls_before..];
+    let complete = round_calls.len() / 3 * 3;
+    assert!(complete >= 3, "the watcher ran a round: {round_calls:?}");
+    for chunk in round_calls[..complete].chunks(3) {
+        assert_eq!(
+            chunk,
+            [
+                "which --pid 1001 --json",
+                "herdr config get pane_tag",
+                "herdr config get border_label",
+            ],
+            "each round reads the account and both knobs: {round_calls:?}"
+        );
+    }
+    chain_stop(&setup);
+}
+
+/// Flipping `border_label` or `pane_tag` reaches the pane on the next watcher
+/// round: label on adds `--display-agent`, `pane_tag` off clears only the
+/// token, and both off clears both artifacts.
+#[cfg(unix)]
+#[test]
+fn a_knob_flip_publishes_on_the_next_watcher_round() {
+    let setup = chain_setup_labeled(Some("work"), "claude", "off");
+    write_sleep_shim(&setup);
+    chain_report(&setup, r#"{"agent":"claude"}"#);
+    wait_for_sleeps(&setup, "1", 1);
+    let lines_before = chain_lines(&setup).len();
+
+    std::fs::write(setup.home.home().join("border_label"), "on").expect("knob flipped");
+    let sleeps = sleep_calls(&setup, "1");
+    wait_for_sleeps(&setup, "1", sleeps + 1);
+    let after_label = wait_until(&setup, |ls| ls.len() > lines_before);
+    assert_eq!(
+        after_label.len(),
+        lines_before + 1,
+        "the flip publishes once: {after_label:?}"
+    );
+    assert!(
+        after_label
+            .last()
+            .is_some_and(|l| l.contains("--token clauth=fit") && l.contains("--display-agent fit")),
+        "the border label lands on the next round: {after_label:?}"
+    );
+
+    let sleeps = sleep_calls(&setup, "1");
+    std::fs::write(setup.home.home().join("pane_tag"), "off").expect("knob flipped");
+    wait_for_sleeps(&setup, "1", sleeps + 1);
+    let after_tag = wait_until(&setup, |ls| ls.len() > after_label.len());
+    assert_eq!(
+        after_tag.len(),
+        after_label.len() + 1,
+        "the flip publishes once: {after_tag:?}"
+    );
+    assert!(
+        after_tag.last().is_some_and(
+            |l| l.contains("--clear-token clauth") && l.contains("--display-agent fit")
+        ),
+        "pane_tag off clears the token and keeps the label: {after_tag:?}"
+    );
+
+    let sleeps = sleep_calls(&setup, "1");
+    std::fs::write(setup.home.home().join("border_label"), "off").expect("knob flipped");
+    wait_for_sleeps(&setup, "1", sleeps + 1);
+    let after_off = wait_until(&setup, |ls| ls.len() > after_tag.len());
+    assert!(
+        after_off.last().is_some_and(
+            |l| l.contains("--clear-token clauth") && l.contains("--clear-display-agent")
+        ),
+        "both knobs off clears both artifacts on the next round: {after_off:?}"
+    );
+    chain_stop(&setup);
+}
+
+/// A claude pane's account changing with no herdr event (a bare `claude`
+/// following a `clauth switch`) reaches the tag on the next watcher round.
+#[cfg(unix)]
+#[test]
+fn a_claude_account_change_publishes_on_the_next_watcher_round() {
+    let setup = chain_setup(Some("work"), "claude");
+    write_sleep_shim(&setup);
+    chain_report(&setup, r#"{"agent":"claude"}"#);
+    wait_for_sleeps(&setup, "1", 1);
+    let lines_before = chain_lines(&setup).len();
+    std::fs::write(setup.home.home().join("claude_profile"), "second").expect("account switched");
+    let sleeps = sleep_calls(&setup, "1");
+    wait_for_sleeps(&setup, "1", sleeps + 1);
+    let lines = wait_until(&setup, |ls| ls.len() > lines_before);
+    assert_eq!(
+        lines.len(),
+        lines_before + 1,
+        "the account change publishes once: {lines:?}"
+    );
+    assert!(
+        lines
+            .last()
+            .is_some_and(|l| l.contains("--token clauth=second")),
+        "the new account lands on the next round: {lines:?}"
+    );
+    chain_stop(&setup);
+}
+
+/// A tag herdr lost by itself (metadata cleared, as after a herdr restart)
+/// reads missing from `pane get`, so the next watcher round restores both
+/// artifacts at once — inside the 60 s bound with room to spare.
+#[cfg(unix)]
+#[test]
+fn a_tag_herdr_lost_returns_on_the_next_watcher_round() {
+    let setup = chain_setup_labeled(Some("work"), "codex", "on");
+    write_sleep_shim(&setup);
+    chain_report(&setup, r#"{"agent":"codex"}"#);
+    let first = chain_lines(&setup);
+    assert_eq!(first.len(), 1, "the hook publishes once: {first:?}");
+    assert!(
+        first[0].contains("--token clauth=work") && first[0].contains("--display-agent work"),
+        "the adopted codex pane is tagged and labelled first: {first:?}"
+    );
+    wait_for_sleeps(&setup, "1", 1);
+    let lost_at = std::time::Instant::now();
+    std::fs::remove_file(setup.home.home().join("token")).expect("token lost");
+    std::fs::remove_file(setup.home.home().join("label")).expect("label lost");
+    let lines = wait_until(&setup, |ls| ls.len() > 1);
+    let elapsed = lost_at.elapsed();
+    assert_eq!(
+        lines.len(),
+        2,
+        "one round restores the lost artifacts: {lines:?}"
+    );
+    assert!(
+        lines[1].contains("--token clauth=work") && lines[1].contains("--display-agent work"),
+        "the lost tag and border come back together: {lines:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(60),
+        "restored within 60 s, took {elapsed:?}"
+    );
+    chain_stop(&setup);
+}
+
+/// An event-driven run (the hooks, the actions, the TUI knob push) publishes
+/// even when `pane get` already shows exactly the artifacts it would publish;
+/// only a watcher round skips an unchanged pane.
+#[cfg(unix)]
+#[test]
+fn an_event_report_publishes_even_when_the_pane_already_shows_it() {
+    let setup = chain_setup_labeled(Some("work"), "codex", "on");
+    chain_report(&setup, r#"{"agent":"codex"}"#);
+    chain_report(&setup, r#"{"agent":"codex"}"#);
+    let lines = chain_lines(&setup);
+    assert_eq!(lines.len(), 2, "each event run publishes: {lines:?}");
+    assert_eq!(
+        lines[0], lines[1],
+        "the second run publishes the same artifacts: {lines:?}"
+    );
+    chain_stop(&setup);
 }
 
 // ── watcher pidfile ownership: one watch per pane ───────────────────────────
