@@ -33,6 +33,11 @@ pub(crate) trait Reconcile {
     fn credentials(&self);
     /// Pick up a daemon-requested member swap.
     fn swap_poll(&self);
+    /// Whether a file the config leg reads is a link the user keeps to a file
+    /// elsewhere, whose own changes raise no event in a watched directory.
+    fn behind_a_link(&self) -> bool {
+        false
+    }
     /// A tick — the fallback cadence or the polling fallback — just drove a
     /// reconcile where a filesystem event was supposed to. Test-only hook:
     /// impls that pin the event leg count these, everything else keeps the
@@ -72,6 +77,11 @@ pub(crate) struct Timings {
     /// different things — that one by the single-use refresh chain, this one by
     /// how fast a daemon-requested member swap should land.
     pub(crate) swap_poll: Duration,
+    /// Cadence of the config leg alone while [`Reconcile::behind_a_link`]: the
+    /// longest a session can go on without an edit made behind a link, which
+    /// that session's next write would overwrite. Never the credential leg,
+    /// which takes the state flock on every run.
+    pub(crate) link_look: Duration,
 }
 
 /// What `clauth start` runs on.
@@ -82,6 +92,7 @@ pub(crate) const PRODUCTION: Timings = Timings {
     config_poll: Duration::from_millis(100),
     credential_poll: Duration::from_secs(1),
     swap_poll: Duration::from_secs(1),
+    link_look: Duration::from_secs(1),
 };
 
 /// Which children of a watched directory are worth a reconcile.
@@ -656,9 +667,18 @@ pub(crate) fn run_with_watcher(
     run_poll(shutdown, t, r);
 }
 
+/// The ticker that drives the config leg over a link, and none without one.
+fn link_look(t: &Timings, r: &dyn Reconcile) -> Receiver<Instant> {
+    if r.behind_a_link() {
+        crossbeam_channel::tick(t.link_look)
+    } else {
+        crossbeam_channel::never()
+    }
+}
+
 /// Event-driven loop. Reconciles on a wake, no faster than one `cooldown` after
 /// the previous reconcile RETURNED, with the fallback ticker covering an event
-/// that never arrived.
+/// that never arrived, and [`link_look`]'s covering what lies behind a link.
 ///
 /// `health` is `Some` only for a fully-armed watcher, whose filter is then held
 /// to matching something (see [`FilterHealth`]).
@@ -671,6 +691,7 @@ pub(crate) fn run_events(
 ) -> Exit {
     let fallback = crossbeam_channel::tick(t.fallback);
     let swap_poll = crossbeam_channel::tick(t.swap_poll);
+    let mut look = link_look(t, r);
     // `None` rather than a back-dated `Instant`: the first wake must reconcile
     // at once, and `Instant` arithmetic can underflow near boot.
     let mut last_reconcile: Option<Instant> = None;
@@ -689,6 +710,7 @@ pub(crate) fn run_events(
         crossbeam_channel::select! {
             recv(shutdown) -> _ => return Exit::Shutdown,
             recv(swap_poll) -> _ => r.swap_poll(),
+            recv(look) -> _ => r.config(),
             recv(wake) -> res => {
                 if res.is_err() {
                     return Exit::WatcherLost;
@@ -736,6 +758,9 @@ pub(crate) fn run_events(
             r.config();
             r.credentials();
             r.swap_poll();
+            // A link made or removed raises an event in a watched directory, so
+            // no change of the answer goes by without a reconcile.
+            look = link_look(t, r);
             last_reconcile = Some(Instant::now());
         }
     }
@@ -743,18 +768,29 @@ pub(crate) fn run_events(
 
 /// Polling fallback, reached when no directory could be armed or the debouncer
 /// died. Config reconcile every `config_poll`, credentials every
-/// `credential_poll`.
+/// `credential_poll`. The daemon's `config_poll` is slower than its look
+/// behind a link, which then runs in between.
 pub(crate) fn run_poll(shutdown: &Receiver<()>, t: &Timings, r: &dyn Reconcile) {
     let cred_every = (t.credential_poll.as_millis() / t.config_poll.as_millis().max(1)).max(1);
     let mut until_cred = cred_every;
     let ticker = crossbeam_channel::tick(t.config_poll);
+    let looks = t.link_look < t.config_poll;
+    let mut look = if looks {
+        link_look(t, r)
+    } else {
+        crossbeam_channel::never()
+    };
     loop {
         crossbeam_channel::select! {
             recv(shutdown) -> _ => return,
+            recv(look) -> _ => r.config(),
             recv(ticker) -> _ => {
                 #[cfg(test)]
                 r.tick_driven();
                 r.config();
+                if looks {
+                    look = link_look(t, r);
+                }
                 until_cred -= 1;
                 if until_cred == 0 {
                     until_cred = cred_every;

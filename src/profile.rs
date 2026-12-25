@@ -3681,19 +3681,123 @@ pub(crate) fn refuse_unwritable(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// What stops [`atomic_write_with_through_link`] at the user's own `path`, as
+/// far as a look can tell, with nothing opened: whether the resolved target's
+/// directory takes a new entry for a link to a regular file, else whether
+/// `path`'s own directory does ([`refuse_unwritable`]). Any target refusal
+/// falls back to a write at `path` itself, as the write does.
+pub(crate) fn refuse_unwritable_through_link(path: &Path) -> std::io::Result<()> {
+    if let Some(target) = crate::canonical::linked_file(path)
+        && refuse_unwritable(&target).is_ok()
+    {
+        return Ok(());
+    }
+    refuse_unwritable(path)
+}
+
+/// [`atomic_write_with`] onto the user's own `path`, keeping a link the user
+/// keeps there: the write lands in the file the link resolves to
+/// ([`crate::canonical::linked_file`]), open to nobody that file was closed to
+/// ([`share_like`]), and renames onto it there, so the link stays.
+/// Where the link does not resolve to a regular file, or the write at its
+/// target fails for any cause, the write is retried at `path` itself,
+/// replacing the link as a plain rename does. So is one whose link leads
+/// elsewhere once the target has landed: the live path has to hold what was
+/// written, and the file the link moved to is not this write's to replace.
+/// A failure at `path` too leaves the link as it was, and its target unless
+/// the link had moved.
+pub(crate) fn atomic_write_with_through_link(
+    path: &Path,
+    mut write: impl FnMut(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if let Some(target) = crate::canonical::linked_file(path)
+        && let Ok(like) = std::fs::metadata(&target)
+        && atomic_write_with_access(&target, &mut write, Some(&like)).is_ok()
+        && crate::canonical::linked_file(path).as_ref() == Some(&target)
+    {
+        return Ok(());
+    }
+    atomic_write_with(path, write)
+}
+
 /// [`atomic_write`] with the content written by `write` into the temp file
 /// once it is open. The temp is removed when `write` or the rename fails.
 pub(crate) fn atomic_write_with(
     path: &Path,
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
+    atomic_write_with_access(path, write, None)
+}
+
+/// [`atomic_write_with`] whose temp is shared like the file `like` describes
+/// when given, from before its content is written ([`open_temp`]).
+fn atomic_write_with_access(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    like: Option<&std::fs::Metadata>,
+) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     if !dir.exists() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = tmp_sibling(path);
-    let f = std::fs::File::create(&tmp)?;
+    let f = open_temp(&tmp, like)?;
     publish_temp(&tmp, path, f, write, None, true)
+}
+
+/// Open the temp file `tmp` for writing: with the default creation mode for
+/// `None`, else created with the owner's bits of `like` alone, since its group
+/// is not `like`'s yet, and shared before it is written ([`share_like`]).
+#[cfg(unix)]
+fn open_temp(tmp: &Path, like: Option<&std::fs::Metadata>) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let Some(like) = like else {
+        return std::fs::File::create(tmp);
+    };
+    // A stale temp at this name (a crashed writer whose pid was reused) could
+    // carry looser bits: remove it so `create_new` lands on a fresh inode.
+    if tmp.exists() {
+        std::fs::remove_file(tmp)?;
+    }
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(like.mode() & 0o700)
+        .open(tmp)?;
+    if let Err(e) = share_like(&f, like.mode() & 0o7777, like.gid()) {
+        drop(f);
+        drop(std::fs::remove_file(tmp));
+        return Err(e);
+    }
+    Ok(f)
+}
+
+/// Windows keeps clauth's plain rename and has no permission bits to copy.
+#[cfg(not(unix))]
+fn open_temp(tmp: &Path, _like: Option<&std::fs::Metadata>) -> std::io::Result<std::fs::File> {
+    std::fs::File::create(tmp)
+}
+
+/// Give `f` the group `gid` and the permission bits `mode`. Only a member of
+/// `gid` may give a file away to it. Where `f` stays in another group, `mode`
+/// would name other people: the one group's members would read by everyone's
+/// bits and the other's by the group's, so both get only what both had.
+///
+/// An ACL is not looked at, since `std` reads none: behind one, `mode`'s group
+/// bits are its mask, and the group itself may have had less.
+#[cfg(unix)]
+fn share_like(f: &std::fs::File, mode: u32, gid: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // The group the file ends in is the answer: a file system may refuse the
+    // change, or take it and keep its own group.
+    drop(std::os::unix::fs::fchown(f, None, Some(gid)));
+    let mode = if f.metadata()?.gid() == gid {
+        mode
+    } else {
+        let both = (mode >> 3) & mode & 0o7;
+        (mode & 0o700) | (both << 3) | both
+    };
+    f.set_permissions(std::fs::Permissions::from_mode(mode))
 }
 
 /// Write the open temp `f` at `tmp` by `write`, close it and rename it onto

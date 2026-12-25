@@ -13,7 +13,7 @@
 use super::*;
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crossbeam_channel::Sender;
 
@@ -33,6 +33,7 @@ fn timings(cooldown: Duration) -> Timings {
         config_poll: NEVER,
         credential_poll: NEVER,
         swap_poll: NEVER,
+        link_look: NEVER,
     }
 }
 
@@ -342,6 +343,86 @@ fn a_store_publish_reconciles_with_every_ticker_disabled() {
     );
 }
 
+/// Config files that are a link or not, as the test says.
+struct MaybeLinked {
+    linked: AtomicBool,
+    configs: Sender<()>,
+    credentials: Sender<()>,
+}
+
+impl Reconcile for MaybeLinked {
+    fn config(&self) {
+        self.configs.send(()).expect("the test outlives the loop");
+    }
+    fn credentials(&self) {
+        self.credentials
+            .send(())
+            .expect("the test outlives the loop");
+    }
+    fn swap_poll(&self) {}
+    fn behind_a_link(&self) -> bool {
+        self.linked.load(Ordering::Relaxed)
+    }
+}
+
+/// While a config file is a link the config leg runs on its own ticker, with no
+/// event and on both loops: an edit behind the link that waits longer is
+/// overwritten by a session's save. The credential leg, which takes the state
+/// flock, never rides along, and without a link nothing ticks.
+#[test]
+fn the_config_leg_alone_ticks_while_a_config_file_is_a_link() {
+    let t = Timings {
+        link_look: Duration::from_millis(20),
+        ..timings(Duration::ZERO)
+    };
+    for polling in [false, true] {
+        let (wake_tx, wake_rx) = crossbeam_channel::bounded::<()>(1);
+        let (shutdown_tx, shutdown_rx) = crossbeam_channel::bounded::<()>(1);
+        let (configs, configs_rx) = unbounded();
+        let (credentials, credentials_rx) = unbounded();
+        let rec = MaybeLinked {
+            linked: AtomicBool::new(true),
+            configs,
+            credentials,
+        };
+        let (t, rec, shutdown, wake) = (&t, &rec, &shutdown_rx, &wake_rx);
+        std::thread::scope(|scope| {
+            // Moved in, so a failed wait disconnects it and the loop ends.
+            let _shutdown_tx = shutdown_tx;
+            scope.spawn(move || {
+                if polling {
+                    run_poll(shutdown, t, rec);
+                } else {
+                    run_events(wake, shutdown, t, rec, None);
+                }
+            });
+            for _ in 0..3 {
+                configs_rx.recv_timeout(BOUND).expect("a look");
+            }
+            assert!(credentials_rx.is_empty(), "polling {polling}: credentials");
+            if polling {
+                return;
+            }
+
+            // The link goes, then comes back: each raises an event.
+            rec.linked.store(false, Ordering::Relaxed);
+            wake_tx.send(()).expect("wake");
+            credentials_rx.recv_timeout(BOUND).expect("a reconcile");
+            while configs_rx.try_recv().is_ok() {}
+            configs_rx
+                .recv_timeout(t.link_look * 10)
+                .expect_err("a look with no link");
+            rec.linked.store(true, Ordering::Relaxed);
+            wake_tx.send(()).expect("wake");
+            for _ in 0..3 {
+                configs_rx
+                    .recv_timeout(BOUND)
+                    .expect("a look behind the new link");
+            }
+        });
+    }
+}
+
 /// The filter is what keeps a directory watch from costing a reconcile per
 /// unrelated write in a hot directory — and what keeps clauth's own staging
 /// halves from waking the loop on every publish it makes.
@@ -523,6 +604,7 @@ fn the_poll_fallback_reconciles_when_no_directory_can_be_armed() {
         config_poll: Duration::from_millis(20),
         credential_poll: Duration::from_millis(200),
         swap_poll: Duration::from_millis(200),
+        link_look: Duration::from_millis(200),
     };
     assert!(
         try_start(&specs, t.debounce).is_none(),
@@ -594,6 +676,7 @@ fn a_partially_armed_watcher_shortens_the_fallback() {
         config_poll: NEVER,
         credential_poll: Duration::from_millis(200),
         swap_poll: NEVER,
+        link_look: NEVER,
     };
     let watcher = try_start(&specs, t.debounce).expect("one directory still arms");
     assert_eq!(watcher.armed, 1, "exactly one of the two must have armed");
@@ -990,6 +1073,7 @@ fn drive_fallback_ticks(health: &FilterHealth, ticks: u32) -> Vec<String> {
         config_poll: NEVER,
         credential_poll: NEVER,
         swap_poll: NEVER,
+        link_look: NEVER,
     };
     // Held for the whole run: dropping the sender disconnects `wake`, and the
     // loop then exits `WatcherLost` before its first fallback tick.

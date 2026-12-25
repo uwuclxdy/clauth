@@ -6624,6 +6624,227 @@ fn a_failing_plain_content_writer_leaves_no_temp_and_the_target_untouched() {
     assert_eq!(names, ["settings.json"], "a temp stayed behind");
 }
 
+/// A write through a link that fails at the target for any cause retries at
+/// the link's own path: a refused permission, a read-only file system, a full
+/// disk or any other error alike. A failure at the link's own path too returns
+/// that error and leaves the link and its target as they were.
+#[cfg(unix)]
+#[test]
+fn a_link_write_falls_back_for_any_target_failure() {
+    use std::io::ErrorKind;
+    let home = HomeSandbox::new();
+    let link = home.home().join(".claude/settings.json");
+    let dir = home.home().join("dotfiles");
+    let linked = dir.join("settings.json");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    for kind in [
+        ErrorKind::PermissionDenied,
+        ErrorKind::ReadOnlyFilesystem,
+        ErrorKind::StorageFull,
+        ErrorKind::Other,
+    ] {
+        drop(std::fs::remove_file(&link));
+        std::fs::write(&linked, b"old").unwrap();
+        std::os::unix::fs::symlink(&linked, &link).unwrap();
+        let mut first = Some(kind);
+        atomic_write_with_through_link(&link, |f| {
+            if let Some(kind) = first.take() {
+                return Err(std::io::Error::from(kind));
+            }
+            std::io::Write::write_all(f, b"new")
+        })
+        .unwrap_or_else(|e| panic!("{kind:?}: the retry at the link path lands: {e}"));
+        let meta = std::fs::symlink_metadata(&link).unwrap();
+        assert!(
+            !meta.is_symlink(),
+            "{kind:?}: the link is replaced by a plain file"
+        );
+        assert!(meta.is_file(), "{kind:?}: the write lands at the link path");
+        assert_eq!(std::fs::read(&link).unwrap(), b"new", "{kind:?}");
+        assert_eq!(
+            std::fs::read(&linked).unwrap(),
+            b"old",
+            "{kind:?}: the target keeps its bytes"
+        );
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["settings.json"], "{kind:?}: no temp stays behind");
+    }
+
+    drop(std::fs::remove_file(&link));
+    std::os::unix::fs::symlink(&linked, &link).unwrap();
+    let err = atomic_write_with_through_link(&link, |_| {
+        Err(std::io::Error::from(ErrorKind::StorageFull))
+    })
+    .expect_err("a write failing at the link path too returns its error");
+    assert_eq!(err.kind(), ErrorKind::StorageFull);
+    assert!(
+        std::fs::symlink_metadata(&link).unwrap().is_symlink(),
+        "the link stays when both writes fail"
+    );
+    assert_eq!(
+        std::fs::read(&linked).unwrap(),
+        b"old",
+        "the target keeps its bytes"
+    );
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["settings.json"], "no temp stays behind");
+}
+
+/// A link the user moves while a write through it runs: the live path holds
+/// what was written all the same, and the file the link moved to keeps its
+/// bytes. A write that reported success over that file's old content would
+/// leave a switch on the outgoing account's settings.
+#[cfg(unix)]
+#[test]
+fn a_link_moved_during_a_write_through_it_leaves_the_write_live() {
+    use std::os::unix::fs::symlink;
+    let home = HomeSandbox::new();
+    let link = home.home().join("settings.json");
+    let [old, new] = ["old.json", "new.json"].map(|name| home.home().join(name));
+    std::fs::write(&old, b"old").unwrap();
+    std::fs::write(&new, b"the user's other file").unwrap();
+    symlink(&old, &link).unwrap();
+    let mut moved = false;
+    atomic_write_with_through_link(&link, |f| {
+        if !std::mem::replace(&mut moved, true) {
+            std::fs::remove_file(&link)?;
+            symlink(&new, &link)?;
+        }
+        std::io::Write::write_all(f, b"written")
+    })
+    .unwrap();
+
+    assert_eq!(std::fs::read(&link).unwrap(), b"written", "the live path");
+    assert_eq!(
+        std::fs::read(&new).unwrap(),
+        b"the user's other file",
+        "the file the link moved to"
+    );
+}
+
+/// A write through a link opens the file to nobody new when its replacement
+/// cannot take the target's group: the group's bits would then name other
+/// people, and the target's own group would read by everyone's. Where it can,
+/// the group and every bit stay.
+#[cfg(unix)]
+#[test]
+fn a_replacement_in_another_group_is_open_to_nobody_new() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // No account of a test box is in this group.
+    const FOREIGN: u32 = 4_000_000_000;
+    let home = HomeSandbox::new();
+    if std::fs::metadata(home.home()).unwrap().uid() == 0 {
+        eprintln!("SKIPPING: running as root, which may use any group");
+        return;
+    }
+    for (mode, narrowed) in [
+        (0o660, 0o600),
+        (0o640, 0o600),
+        (0o664, 0o644),
+        // Everyone but the group: its members must not become everyone.
+        (0o604, 0o600),
+    ] {
+        let path = home.home().join(format!("{mode:o}"));
+        let f = std::fs::File::create(&path).unwrap();
+        share_like(&f, mode, FOREIGN).unwrap();
+        let landed = f.metadata().unwrap();
+        assert_ne!(landed.gid(), FOREIGN, "the group has to refuse the file");
+        assert_eq!(landed.permissions().mode() & 0o7777, narrowed, "{mode:o}");
+    }
+
+    let own = home.home().join("own");
+    let f = std::fs::File::create(&own).unwrap();
+    let gid = f.metadata().unwrap().gid();
+    for mode in [0o660, 0o604] {
+        share_like(&f, mode, gid).unwrap();
+        let landed = f.metadata().unwrap();
+        assert_eq!(landed.gid(), gid);
+        assert_eq!(landed.permissions().mode() & 0o7777, mode, "{mode:o}");
+    }
+}
+
+/// A target in a group its writer is a member of, but which a new file would
+/// not get, keeps that group and its bits through a write behind a link. An
+/// account in one group only has no such file to make, and the test then
+/// checks nothing.
+#[cfg(unix)]
+#[test]
+fn a_write_through_a_link_keeps_a_group_the_writer_is_in() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
+    let home = HomeSandbox::new();
+    let link = home.home().join("settings.json");
+    let linked = home.home().join("linked.json");
+    std::fs::write(&linked, b"old").unwrap();
+    symlink(&linked, &link).unwrap();
+    let default = std::fs::metadata(&linked).unwrap().gid();
+    let groups = std::process::Command::new("id").arg("-G").output().unwrap();
+    let Some(shared) = String::from_utf8(groups.stdout)
+        .unwrap()
+        .split_whitespace()
+        .filter_map(|gid| gid.parse::<u32>().ok())
+        .find(|gid| *gid != default && chown(&linked, None, Some(*gid)).is_ok())
+    else {
+        return;
+    };
+    std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(0o660)).unwrap();
+
+    atomic_write_with_through_link(&link, |f| std::io::Write::write_all(f, b"new")).unwrap();
+
+    let landed = std::fs::metadata(&linked).unwrap();
+    assert_eq!(std::fs::read(&linked).unwrap(), b"new");
+    assert_eq!(landed.gid(), shared, "the group stays");
+    assert_eq!(landed.permissions().mode() & 0o7777, 0o660);
+}
+
+/// The temp file of a write through a link is no wider than the target when
+/// its content is written, and the renamed target ends with exactly the bits
+/// it had. The bits the temp is CREATED with stay unseen here: the writer gets
+/// the handle after they were set again.
+#[cfg(unix)]
+#[test]
+fn a_write_through_a_link_keeps_the_targets_permission_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = HomeSandbox::new();
+    let link = home.home().join(".claude/settings.json");
+    let dir = home.home().join("dotfiles");
+    let linked = dir.join("settings.json");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    for mode in [0o600, 0o660] {
+        drop(std::fs::remove_file(&link));
+        std::fs::write(&linked, b"old").unwrap();
+        std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(mode)).unwrap();
+        std::os::unix::fs::symlink(&linked, &link).unwrap();
+        let seen = std::cell::Cell::new(0u32);
+        atomic_write_with_through_link(&link, |f| {
+            seen.set(f.metadata()?.permissions().mode() & 0o7777);
+            std::io::Write::write_all(f, b"new")
+        })
+        .unwrap();
+        let temp = seen.get();
+        assert_eq!(temp & !mode, 0, "{mode:o}: the temp was wider ({temp:o})");
+        assert!(
+            std::fs::symlink_metadata(&link).unwrap().is_symlink(),
+            "{mode:o}: the link stays"
+        );
+        assert_eq!(
+            std::fs::metadata(&linked).unwrap().permissions().mode() & 0o7777,
+            mode,
+            "{mode:o}: the target ends with the same bits"
+        );
+        assert_eq!(std::fs::read(&linked).unwrap(), b"new", "{mode:o}");
+    }
+}
+
 /// A sync fault planted on one path fails that path's write the way a failing
 /// disk's `sync_all` does: the error propagates, the destination keeps its old
 /// bytes and no temp is left. The fault is per path and one-shot, so a sibling

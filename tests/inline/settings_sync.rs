@@ -127,7 +127,7 @@ fn a_merge_writes_through_the_operators_settings_link() {
     let linked = home.home().join("dotfiles/settings.json");
     write_json(&linked, &json!({"theme": "light", "env": {}}), t(1));
     fs::create_dir_all(base.parent().expect("has parent")).expect("mkdir");
-    std::os::unix::fs::symlink(&linked, &base).expect("link");
+    crate::testutil::old_link(&linked, &base);
     let _live = live_recorded_json(
         home.home(),
         &runtime_path(home.home(), "p1"),
@@ -140,6 +140,531 @@ fn a_merge_writes_through_the_operators_settings_link() {
     let meta = fs::symlink_metadata(&base).expect("stat");
     assert!(meta.is_symlink(), "the merge replaced the link");
     assert_eq!(read_json(&linked)["theme"], json!("dark"));
+}
+
+/// A link into a directory that refuses the write is replaced by a plain file
+/// holding the merged settings, and the target keeps every byte.
+#[cfg(unix)]
+#[test]
+fn a_merge_replaces_a_settings_link_into_an_unwritable_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = HomeSandbox::new();
+    let base = base_path(home.home());
+    let dir = home.home().join("dotfiles");
+    let linked = dir.join("settings.json");
+    write_json(&linked, &json!({"theme": "light", "env": {}}), t(1));
+    let target_before = fs::read(&linked).expect("read the target");
+    fs::create_dir_all(base.parent().expect("has parent")).expect("mkdir");
+    crate::testutil::old_link(&linked, &base);
+    let _live = live_recorded_json(
+        home.home(),
+        &runtime_path(home.home(), "p1"),
+        &json!({"theme": "dark", "env": {}}),
+        t(10),
+    );
+    let mode = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).expect("chmod");
+    mode(0o500);
+    let synced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(sync));
+    mode(0o700);
+
+    synced.expect("the sync does not panic");
+    let meta = fs::symlink_metadata(&base).expect("stat");
+    assert!(!meta.is_symlink(), "the merge replaces the link");
+    assert!(meta.is_file(), "settings.json is a plain file");
+    assert_eq!(read_json(&base)["theme"], json!("dark"));
+    assert_eq!(
+        fs::read(&linked).expect("read the target"),
+        target_before,
+        "the target keeps every byte"
+    );
+}
+
+/// The `cleanupPeriodDays` put-back writes through the operator's settings
+/// link and leaves it a link.
+#[cfg(unix)]
+#[test]
+fn a_put_back_writes_through_the_operators_settings_link() {
+    let home = HomeSandbox::new();
+    let base = base_path(home.home());
+    let linked = home.home().join("dotfiles/settings.json");
+    write_json(
+        &linked,
+        &json!({"cleanupPeriodDays": 3650, "theme": "light", "env": {}}),
+        t(1),
+    );
+    fs::create_dir_all(base.parent().expect("has parent")).expect("mkdir");
+    crate::testutil::old_link(&linked, &base);
+    sync();
+    assert_eq!(
+        retention(),
+        remembered(3650, false),
+        "the pass remembers the number"
+    );
+    let copy = session_runtime_path(home.home(), "p1", "4242-0");
+    write_json(&linked, &json!({"theme": "light", "env": {}}), t(20));
+    let _live = live_recorded_json(
+        home.home(),
+        &copy,
+        &json!({"theme": "light", "env": {}}),
+        t(5),
+    );
+
+    sync();
+
+    assert!(
+        fs::symlink_metadata(&base).expect("stat").is_symlink(),
+        "the put-back replaced the link"
+    );
+    let expected = json!({"cleanupPeriodDays": 3650, "theme": "light", "env": {}});
+    assert_eq!(
+        read_json(&linked),
+        expected,
+        "the put-back lands in the link's target"
+    );
+    assert_eq!(read_json(&copy), expected);
+}
+
+/// The sync writer on the operator's file replaces a link it cannot write
+/// through — dangling, a loop, or into a directory that refuses the write —
+/// with a plain file holding the new bytes.
+#[cfg(unix)]
+#[test]
+fn a_sync_write_replaces_a_link_it_cannot_write_through() {
+    use std::os::unix::fs::PermissionsExt;
+    for kind in ["dangling", "loop", "unwritable"] {
+        let home = HomeSandbox::new();
+        let base = base_path(home.home());
+        let dir = home.home().join("dotfiles");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let linked = dir.join("settings.json");
+        if kind != "dangling" {
+            write_json(&linked, &json!({"theme": "light", "env": {}}), t(1));
+        }
+        fs::create_dir_all(base.parent().expect("has parent")).expect("mkdir");
+        match kind {
+            "loop" => std::os::unix::fs::symlink(&base, &base).expect("self link"),
+            _ => crate::testutil::old_link(&linked, &base),
+        }
+        let target_before = (kind == "unwritable").then(|| fs::read(&linked).expect("read target"));
+        let bytes = br#"{"cleanupPeriodDays":3650,"env":{}}"#;
+        if kind == "unwritable" {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).expect("chmod");
+        }
+        let written =
+            crate::jsonsync::write_copy_and_record(None, &base, bytes, (i64::MIN, 0), false, None);
+        if kind == "unwritable" {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
+        }
+        written.expect("the write lands");
+
+        let meta = fs::symlink_metadata(&base).expect("stat");
+        assert!(!meta.is_symlink(), "{kind}: the link is replaced");
+        assert!(meta.is_file(), "{kind}: the write lands as a plain file");
+        assert_eq!(fs::read(&base).expect("read"), bytes, "{kind}");
+        if let Some(before) = target_before {
+            assert_eq!(
+                fs::read(&linked).expect("read the target"),
+                before,
+                "{kind}: the target keeps every byte"
+            );
+        }
+    }
+}
+
+/// A merge whose linked settings write fails at its target for a cause other
+/// than a refused permission (a full disk, say) falls back to the link's own
+/// path: the link is replaced by a plain file holding the merged settings, and
+/// the target keeps every byte.
+#[cfg(unix)]
+#[test]
+fn a_merge_replaces_a_settings_link_whose_target_write_fails() {
+    crate::profile::sync_in_tests();
+    let home = HomeSandbox::new();
+    let base = base_path(home.home());
+    let dir = home.home().join("dotfiles");
+    let linked = dir.join("settings.json");
+    write_json(&linked, &json!({"theme": "light", "env": {}}), t(1));
+    let target_before = fs::read(&linked).expect("read the target");
+    fs::create_dir_all(base.parent().expect("has parent")).expect("mkdir");
+    crate::testutil::old_link(&linked, &base);
+    let _live = live_recorded_json(
+        home.home(),
+        &runtime_path(home.home(), "p1"),
+        &json!({"theme": "dark", "env": {}}),
+        t(10),
+    );
+    let target = crate::canonical::identity(&linked).expect("resolved target");
+    crate::profile::fail_next_sync(&target);
+
+    sync();
+
+    let meta = fs::symlink_metadata(&base).expect("stat");
+    assert!(!meta.is_symlink(), "the merge replaces the link");
+    assert!(meta.is_file(), "settings.json is a plain file");
+    assert_eq!(read_json(&base)["theme"], json!("dark"));
+    assert_eq!(
+        fs::read(&linked).expect("read the target"),
+        target_before,
+        "the target keeps every byte"
+    );
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .expect("list the target's dir")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    assert_eq!(names, ["settings.json"], "no temp stays behind");
+}
+
+/// A merge through a settings link keeps the target's permission bits, private
+/// (`0600`) or group-shared (`0660`).
+#[cfg(unix)]
+#[test]
+fn a_merge_through_a_settings_link_keeps_the_targets_permission_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o600, 0o660] {
+        let home = HomeSandbox::new();
+        let base = base_path(home.home());
+        let linked = home.home().join("dotfiles/settings.json");
+        write_json(&linked, &json!({"theme": "light", "env": {}}), t(1));
+        fs::set_permissions(&linked, fs::Permissions::from_mode(mode)).expect("chmod target");
+        fs::create_dir_all(base.parent().expect("has parent")).expect("mkdir");
+        crate::testutil::old_link(&linked, &base);
+        let _live = live_recorded_json(
+            home.home(),
+            &runtime_path(home.home(), "p1"),
+            &json!({"theme": "dark", "env": {}}),
+            t(10),
+        );
+
+        sync();
+
+        assert!(
+            fs::symlink_metadata(&base).expect("stat").is_symlink(),
+            "{mode:o}: the merge replaced the link"
+        );
+        assert_eq!(read_json(&linked)["theme"], json!("dark"), "{mode:o}");
+        assert_eq!(
+            fs::metadata(&linked)
+                .expect("stat target")
+                .permissions()
+                .mode()
+                & 0o7777,
+            mode,
+            "{mode:o}: the target keeps its bits"
+        );
+    }
+}
+
+/// clauth's own write through a settings link never outranks a real edit: an
+/// older one a session saved still wins, and so does the user's next one. That
+/// holds for a write that lands behind the link, for one made again at the
+/// link's own path after the target refused it, and for one back-dated because
+/// its source moved between the two.
+#[cfg(unix)]
+#[test]
+fn an_edit_wins_over_the_syncs_own_write_through_a_settings_link() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    crate::profile::sync_in_tests();
+    for case in ["behind the link", "at the link", "at the link, back-dated"] {
+        let home = HomeSandbox::new();
+        let base = base_path(home.home());
+        let linked = home.home().join("dotfiles/settings.json");
+        write_json(&linked, &json!({"theme": "light", "env": {}}), t(1));
+        fs::create_dir_all(base.parent().expect("has parent")).expect("mkdir");
+        crate::testutil::old_link(&linked, &base);
+        let p1 = runtime_path(home.home(), "p1");
+        let p2 = runtime_path(home.home(), "p2");
+        let dark = json!({"theme": "dark", "env": {}});
+        let _p1 = live_recorded_json(home.home(), &p1, &dark, t(10));
+        if case != "behind the link" {
+            let target = crate::canonical::identity(&linked).expect("resolved target");
+            crate::profile::fail_next_sync(&target);
+        }
+        if case == "at the link, back-dated" {
+            let (attempts, source) = (AtomicU32::new(0), p1.clone());
+            crate::jsonsync::set_post_temp_hook(Some(Box::new(move || {
+                if attempts.fetch_add(1, Ordering::SeqCst) == 1 {
+                    write_json(&source, &json!({"theme": "moved", "env": {}}), t(15));
+                }
+            })));
+        }
+
+        sync();
+        crate::jsonsync::set_post_temp_hook(None);
+
+        assert_eq!(read_json(&base), dark, "{case}: the merge landed");
+        let stays = fs::symlink_metadata(&base).expect("stat").is_symlink();
+        assert_eq!(stays, case == "behind the link", "{case}: the link");
+        let dated = fs::metadata(&base)
+            .expect("stat")
+            .modified()
+            .expect("mtime")
+            == t(10);
+        assert_eq!(dated, case.ends_with("back-dated"), "{case}: the date");
+
+        let solar = json!({"theme": "solar", "env": {}});
+        let _p2 = live_recorded_json(home.home(), &p2, &solar, t(20));
+        sync();
+        for path in [&base, &p1] {
+            assert_eq!(read_json(path), solar, "{case}: the session's edit lost");
+        }
+
+        let user = json!({"theme": "user", "env": {}});
+        fs::write(&base, user.to_string()).expect("the user's edit");
+        sync();
+        for path in [&base, &p1, &p2] {
+            assert_eq!(read_json(path), user, "{case}: the user's edit lost");
+        }
+    }
+}
+
+/// `ln -sfn to link`.
+#[cfg(unix)]
+fn relink(to: &Path, link: &Path) {
+    drop(fs::remove_file(link));
+    std::os::unix::fs::symlink(to, link).expect("link");
+}
+
+/// A file the user just led their settings link to keeps every setting,
+/// however old it is, and the session takes them over; leading the link back is
+/// such an edit again. That holds for a further link and a linked directory on
+/// the way, and where clauth first puts a lost `cleanupPeriodDays` into the file.
+#[cfg(unix)]
+#[test]
+fn a_file_the_user_just_linked_wins_over_a_sessions_settings() {
+    for case in ["the link", "a further link", "a directory", "a put-back"] {
+        let home = HomeSandbox::new();
+        let base = base_path(home.home());
+        fs::create_dir_all(base.parent().expect("has parent")).expect("mkdir");
+        let (first, second) = (home.home().join("first"), home.home().join("second"));
+        let keep = |value: Value| {
+            let mut value = value;
+            if case == "a put-back" {
+                value["cleanupPeriodDays"] = json!(3650);
+            }
+            value
+        };
+        let light = keep(json!({"theme": "light", "env": {}}));
+        write_json(&first.join("settings.json"), &light, t(1));
+        let other = json!({"theme": "solar", "onlyHere": true, "env": {}});
+        write_json(&second.join("settings.json"), &other, t(0));
+        let on_the_way = home.home().join("on-the-way");
+        let (moved, suffix) = match case {
+            "a further link" => {
+                crate::testutil::old_link(&on_the_way, &base);
+                (&on_the_way, "settings.json")
+            }
+            "a directory" => {
+                crate::testutil::old_link(&on_the_way.join("settings.json"), &base);
+                (&on_the_way, "")
+            }
+            _ => (&base, "settings.json"),
+        };
+        crate::testutil::old_link(&first.join(suffix), moved);
+        sync();
+        let p1 = runtime_path(home.home(), "p1");
+        let dark = keep(json!({"theme": "dark", "env": {}}));
+        let _live = live_recorded_json(home.home(), &p1, &dark, t(10));
+        sync();
+        assert_eq!(read_json(&first.join("settings.json")), dark, "{case}");
+
+        relink(&second.join(suffix), moved);
+        sync();
+        for path in [&second.join("settings.json"), &p1] {
+            assert_eq!(read_json(path), keep(other.clone()), "{case}: {path:?}");
+        }
+
+        relink(&first.join(suffix), moved);
+        sync();
+        for path in [&first.join("settings.json"), &p1] {
+            assert_eq!(read_json(path), dark, "{case}, back: {path:?}");
+        }
+    }
+}
+
+/// A dotfiles tool that makes the same link anew throws away nothing a session
+/// just saved, be the linked file as clauth last wrote it or as the user did.
+#[cfg(unix)]
+#[test]
+fn a_link_made_anew_to_its_file_keeps_what_a_session_just_saved() {
+    for written_by_clauth in [true, false] {
+        let home = HomeSandbox::new();
+        let base = base_path(home.home());
+        let linked = home.home().join("dotfiles/settings.json");
+        write_json(&linked, &json!({"theme": "light", "env": {}}), t(1));
+        fs::create_dir_all(base.parent().expect("has parent")).expect("mkdir");
+        crate::testutil::old_link(&linked, &base);
+        let p1 = runtime_path(home.home(), "p1");
+        let (theme, saved) = if written_by_clauth {
+            ("dark", t(10))
+        } else {
+            ("light", t(1))
+        };
+        let value = json!({"theme": theme, "env": {}});
+        let _live = live_recorded_json(home.home(), &p1, &value, saved);
+        sync();
+        assert_eq!(read_json(&linked)["theme"], json!(theme));
+
+        let solar = json!({"theme": "solar", "env": {}});
+        write_json(&p1, &solar, t(20));
+        relink(&linked, &base);
+        sync();
+
+        for path in [&linked, &p1] {
+            assert_eq!(read_json(path), solar, "{written_by_clauth}: {path:?}");
+        }
+    }
+}
+
+/// clauth writes nothing to a linked settings file nobody edited since it read
+/// it. The copy a start builds from that file has its rank, holds an `env` the
+/// file may lack, and was read before the user's last edit where the two
+/// crossed: the file keeps every byte, and the copy takes the file's settings.
+#[cfg(unix)]
+#[test]
+fn a_copy_built_from_a_linked_file_never_writes_to_it() {
+    for theme in ["light", "older"] {
+        let home = HomeSandbox::new();
+        let base = base_path(home.home());
+        let linked = home.home().join("dotfiles/settings.json");
+        let users = r#"{"theme": "light"}"#;
+        for path in [&base, &linked] {
+            fs::create_dir_all(path.parent().expect("has parent")).expect("mkdir");
+        }
+        fs::write(&linked, users).expect("the user's file");
+        set_mtime(&linked, t(5));
+        crate::testutil::old_link(&linked, &base);
+        sync();
+        let p1 = runtime_path(home.home(), "p1");
+        let built = json!({"theme": theme, "env": {}});
+        let _live = live_recorded_json(home.home(), &p1, &built, t(5));
+
+        sync();
+
+        let now = fs::read_to_string(&linked).expect("read the user's file");
+        assert_eq!(now, users, "a copy with theme {theme}");
+        let copy = json!({"theme": "light", "env": {}});
+        assert_eq!(read_json(&p1), copy, "a copy with theme {theme}");
+    }
+}
+
+/// A user who gives up the link by moving its file over it (`mv` keeps the
+/// date) finds that file as they left it after the next start: what clauth
+/// recorded while it was linked says it was read, not that clauth wrote it.
+#[cfg(unix)]
+#[test]
+fn a_file_moved_over_its_link_keeps_every_byte() {
+    let home = HomeSandbox::new();
+    let base = base_path(home.home());
+    let linked = home.home().join("dotfiles/settings.json");
+    let users = r#"{"theme": "light"}"#;
+    for path in [&base, &linked] {
+        fs::create_dir_all(path.parent().expect("has parent")).expect("mkdir");
+    }
+    fs::write(&linked, users).expect("the user's file");
+    set_mtime(&linked, t(5));
+    crate::testutil::old_link(&linked, &base);
+    sync();
+    fs::rename(&linked, &base).expect("mv over the link");
+    let p1 = runtime_path(home.home(), "p1");
+    let built = json!({"theme": "light", "env": {}});
+    let _live = live_recorded_json(home.home(), &p1, &built, t(5));
+
+    sync();
+
+    let now = fs::read_to_string(&base).expect("read the user's file");
+    assert_eq!(now, users);
+}
+
+/// A link dated ahead of the clock (made while the clock ran fast, or restored
+/// with such a date) throws away neither what a session saves afterwards nor
+/// the user's next edit of the file.
+#[cfg(unix)]
+#[test]
+fn a_link_dated_ahead_of_the_clock_outranks_no_later_change() {
+    let home = HomeSandbox::new();
+    let base = base_path(home.home());
+    let linked = home.home().join("dotfiles/settings.json");
+    let light = json!({"theme": "light", "env": {}});
+    write_json(&linked, &light, t(5));
+    fs::create_dir_all(base.parent().expect("has parent")).expect("mkdir");
+    crate::testutil::dated_link(&linked, &base, "203501010000");
+    let p1 = runtime_path(home.home(), "p1");
+    let _live = live_recorded_json(home.home(), &p1, &light, t(5));
+    sync();
+    let start = SystemTime::now();
+
+    for (edited, theme, after) in [(&p1, "session", 1), (&linked, "user", 2)] {
+        let edit = json!({"theme": theme, "env": {}});
+        write_json(edited, &edit, start + Duration::from_secs(after));
+        sync();
+        for path in [&linked, &p1] {
+            assert_eq!(read_json(path), edit, "the {theme}'s edit: {path:?}");
+        }
+    }
+}
+
+/// A link led to another file while a pass runs stops that pass's write, even
+/// where both files have one date and one size: what it merged was read from the
+/// first, and landing it in the second would delete the user's settings there.
+#[cfg(unix)]
+#[test]
+fn a_link_moved_during_a_pass_keeps_the_file_it_now_leads_to() {
+    let home = HomeSandbox::new();
+    let base = base_path(home.home());
+    let (first, second) = (home.home().join("first"), home.home().join("second"));
+    write_json(&first, &json!({"theme": "dark", "env": {}}), t(1));
+    let blue = json!({"theme": "blue", "env": {}});
+    write_json(&second, &blue, t(1));
+    fs::create_dir_all(base.parent().expect("has parent")).expect("mkdir");
+    crate::testutil::old_link(&first, &base);
+    let p1 = runtime_path(home.home(), "p1");
+    let mint = json!({"theme": "mint", "env": {}});
+    let _live = live_recorded_json(home.home(), &p1, &mint, t(10));
+    let to = second.clone();
+    crate::jsonsync::set_interleave_hook(Some(Box::new(move || relink(&to, &base))));
+
+    sync();
+    crate::jsonsync::set_interleave_hook(None);
+
+    assert_eq!(read_json(&second), blue, "the file just linked");
+    sync();
+    for path in [&second, &p1] {
+        assert_eq!(read_json(path), blue, "the next pass: {path:?}");
+    }
+}
+
+/// The fast path takes a link led to another file for a change even where both
+/// files have one date and one size, as in a store that dates every file alike:
+/// a session's next save would overwrite the file nobody took in.
+#[cfg(unix)]
+#[test]
+fn a_link_moved_between_files_of_one_date_and_size_is_taken_in() {
+    let home = HomeSandbox::new();
+    let base = base_path(home.home());
+    let (first, second) = (home.home().join("first"), home.home().join("second"));
+    write_json(&first, &json!({"theme": "dark", "env": {}}), t(1));
+    write_json(&second, &json!({"theme": "blue", "env": {}}), t(1));
+    fs::create_dir_all(base.parent().expect("has parent")).expect("mkdir");
+    crate::testutil::old_link(&first, &base);
+    let p1 = runtime_path(home.home(), "p1");
+    let dark = json!({"theme": "dark", "env": {}});
+    let _live = live_recorded_json(home.home(), &p1, &dark, t(1));
+    // The first pass writes records; the later ones settle and are keyed.
+    for _ in 0..3 {
+        sync_once().expect("sync");
+    }
+
+    relink(&second, &base);
+    sync_once().expect("sync");
+
+    assert_eq!(read_json(&p1)["theme"], json!("blue"));
 }
 
 #[test]

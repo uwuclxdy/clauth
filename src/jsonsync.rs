@@ -23,7 +23,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::logline::logline;
-use crate::profile::{atomic_write_600, atomic_write_600_with, atomic_write_with};
+use crate::profile::{atomic_write_600, atomic_write_600_with};
 
 /// The one mtime every back-dated clauth copy is stamped at, in seconds since
 /// `SystemTime::UNIX_EPOCH`: 1980-01-02T00:00:00Z. That is below every Claude
@@ -278,16 +278,18 @@ pub(crate) enum KeyRule {
     Nested,
 }
 
-/// One member's stat for [`run_with_cache`]'s fast path: its mtime and size.
-/// A changed member SET, or any member's size or mtime change in either
-/// direction, reads as a change — so a member appearing at the floor stamp (the
-/// wire's created home) wakes the pass a newest-mtime-only key would skip
-/// forever.
+/// One member's stat for [`run_with_cache`]'s fast path: its mtime and size,
+/// and the date of a link the user keeps there ([`user_link_date`]), which may
+/// lead to another file of the same mtime and size. A changed member SET, or
+/// any change of a member's stat in either direction, reads as a change — so a
+/// member appearing at the floor stamp (the wire's created home) wakes the pass
+/// a newest-mtime-only key would skip forever.
 #[derive(PartialEq)]
 pub(crate) struct MemberSnapshot {
     path: PathBuf,
     mtime: SystemTime,
     size: u64,
+    linked: Option<SystemTime>,
 }
 
 /// One [`MemberSnapshot`] per stattable member, sorted by path so a listing
@@ -304,6 +306,7 @@ fn stat_snapshot(paths: &[PathBuf]) -> Vec<MemberSnapshot> {
                 path: p.clone(),
                 mtime: meta.modified().ok()?,
                 size: meta.len(),
+                linked: user_link_date(p),
             })
         })
         .collect();
@@ -341,15 +344,15 @@ pub(crate) fn live_runtime_files_under(base: &Path, file: &str) -> Vec<PathBuf> 
 }
 
 /// Stat-only fast path around `body`: skip the tick when the stat snapshot of
-/// `paths` — one `(mtime, size)` per stattable member — is unchanged from what
+/// `paths` — one [`MemberSnapshot`] per stattable member — is unchanged from what
 /// `cache` records from the last pass that settled (no reads, parses, or
 /// writes). `body` returns `Ok(true)` for a settled pass, one that ran and
 /// wrote no file and failed to write none: `cache` then holds the snapshot,
 /// provided every stat still reads as it did before the body.
 /// Any other pass (`Ok(false)`, or an error) leaves `cache` as it was, so the
 /// next tick whose stats differ from it runs the body again. A changed member
-/// set or any member's size or mtime change is a change, so a member appearing
-/// at the floor stamp still wakes the pass.
+/// set or any change of a member's stat is a change, so a member appearing at
+/// the floor stamp still wakes the pass.
 pub(crate) fn run_with_cache(
     cache: &Mutex<Option<Vec<MemberSnapshot>>>,
     paths: &[PathBuf],
@@ -382,8 +385,10 @@ pub(crate) fn run_with_cache(
 
 struct Member {
     path: PathBuf,
-    mtime: SystemTime,
-    size: u64,
+    stat: ReadStat,
+    /// [`link_edit_date`], taken after the bytes were read: a link moved
+    /// before the read counts, and one moved after it fails the re-stat.
+    linked: Option<SystemTime>,
     obj: Map<String, Value>,
     /// Hex SHA-256 of the bytes this pass read: the echo check's digest leg. A
     /// Claude Code write that keeps the size (one digit changed) and lands on
@@ -392,23 +397,80 @@ struct Member {
     digest: String,
 }
 
-/// Whether a file's on-disk mtime or size moved since its snapshot was read.
+impl Member {
+    /// The rank of bytes no record entry matches ([`own_rank`]).
+    fn own_rank(&self) -> (i64, u32) {
+        own_rank(self.stat.mtime, self.linked)
+    }
+}
+
+/// When the user last changed where a link they keep at the member `path`
+/// leads ([`crate::canonical::link_date`]). A runtime copy is clauth's own
+/// file, never a link of theirs, so it is not looked at.
+fn user_link_date(path: &Path) -> Option<SystemTime> {
+    if is_runtime_copy(path) {
+        return None;
+    }
+    crate::canonical::link_date(path)
+}
+
+/// [`user_link_date`] as the edit it stands for, so never later than now: a
+/// link dated ahead of the clock would outrank every later change.
+/// [`MemberSnapshot`] keeps the link's own date, since one that moves with the
+/// clock would run a full pass on every look.
+fn link_edit_date(path: &Path) -> Option<SystemTime> {
+    user_link_date(path).map(|at| at.min(SystemTime::now()))
+}
+
+/// The rank of a member no record entry matches: its mtime, or the date of the
+/// link the user keeps there where that is later, since leading a link to
+/// another file is an edit made then, however old that file is. A date before
+/// the epoch cannot be represented and ranks below everything.
+fn own_rank(mtime: SystemTime, linked: Option<SystemTime>) -> (i64, u32) {
+    mtime_parts(mtime)
+        .max(linked.and_then(mtime_parts))
+        .unwrap_or((i64::MIN, 0))
+}
+
+/// The stat a file's bytes were read under.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadStat {
+    pub(crate) mtime: SystemTime,
+    pub(crate) size: u64,
+    /// Device and inode, `None` off unix, where `std` reads none and clauth
+    /// resolves no user link.
+    file: Option<(u64, u64)>,
+}
+
+impl ReadStat {
+    /// `None` where the file system keeps no mtime.
+    pub(crate) fn of(meta: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        let file = {
+            use std::os::unix::fs::MetadataExt;
+            Some((meta.dev(), meta.ino()))
+        };
+        #[cfg(not(unix))]
+        let file = None;
+        Some(Self {
+            mtime: meta.modified().ok()?,
+            size: meta.len(),
+            file,
+        })
+    }
+}
+
+/// Whether `path` reads as another file, mtime or size than `read`.
 /// A changed file means a concurrent in-place write (Claude Code's own) landed
 /// inside the read→write window: propagating a stale merge over it would revert
 /// that write on the next pass. A vanished or unstatable file counts as changed
-/// — never clobber what cannot be re-read. Shared with [`crate::claude_json`]'s
-/// strip, which re-stats home before its own write under the same discipline.
-pub(crate) fn member_changed_since_read(path: &Path, mtime: SystemTime, size: u64) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return true;
-    };
-    if meta.len() != size {
-        return true;
-    }
-    let Ok(now_mtime) = meta.modified() else {
-        return true;
-    };
-    now_mtime != mtime
+/// — never clobber what cannot be re-read. So does another file of the same
+/// mtime and size, which a link the user moved leads to: the bytes read are not
+/// its own. Shared with [`crate::claude_json`]'s strip, which re-stats home
+/// before its own write under the same discipline.
+pub(crate) fn member_changed_since_read(path: &Path, read: ReadStat) -> bool {
+    let now = std::fs::metadata(path).ok();
+    now.and_then(|meta| ReadStat::of(&meta)) != Some(read)
 }
 
 /// A pass may delete at most this many shared top-level keys from the
@@ -464,7 +526,7 @@ fn latch(latches: &Mutex<Vec<RefusalKey>>, key: RefusalKey) {
 
 /// Read and parse each file (skipping missing ones and partial writes), pick as
 /// winner the member whose bytes carry the newest Claude Code write (a non-echo
-/// ranks by its own mtime, an echo by the carried rank its record entry stores),
+/// ranks by [`own_rank`], an echo by the carried rank its record entry stores),
 /// and rewrite every other as `winner.shared ∪ target.per_profile` — atomically,
 /// only on change. Idempotent after convergence. A concurrent Claude Code write
 /// that moves the winner aborts the pass and one that moves a target skips it;
@@ -482,6 +544,11 @@ fn latch(latches: &Mutex<Vec<RefusalKey>>, key: RefusalKey) {
 /// the merge, is recorded at the winner's rank without a rewrite, so its
 /// session's later in-session edit can win. That happens only after the winner
 /// is chosen, so an unrecorded copy still never wins the pass that records it.
+///
+/// Behind a link the user keeps, the operator's file is recorded as read too,
+/// at its own rank. That entry is what tells a link made anew to the same file,
+/// which changes nothing, from one that leads elsewhere or back again, which
+/// ranks by the link's date.
 ///
 /// `operator_file` is the one member Claude Code owns (the copy under the
 /// operator's home rather than under `~/.clauth`); see [`write_member`] for why
@@ -515,7 +582,7 @@ pub(crate) fn sync_paths_reporting_writes(
         let Ok(meta) = std::fs::metadata(path) else {
             continue;
         };
-        let Ok(mtime) = meta.modified() else {
+        let Some(stat) = ReadStat::of(&meta) else {
             continue;
         };
         let Ok(bytes) = std::fs::read(path) else {
@@ -527,8 +594,8 @@ pub(crate) fn sync_paths_reporting_writes(
         };
         members.push(Member {
             path: path.clone(),
-            mtime,
-            size: meta.len(),
+            stat,
+            linked: link_edit_date(path),
             obj,
             digest: hex::encode(Sha256::digest(&bytes)),
         });
@@ -558,6 +625,16 @@ pub(crate) fn sync_paths_reporting_writes(
         protected_keys,
         &rule,
     );
+    for member in members.iter().filter(|m| m.linked.is_some()) {
+        if !written.iter().any(|e| e.matches(member))
+            && !recorded
+                .iter()
+                .any(|e| Path::new(&e.path) == member.path.as_path())
+            && let Some(entry) = recorded_as_read(member, member.own_rank())
+        {
+            recorded.push(entry);
+        }
+    }
     let record_attempted_write =
         record.is_some_and(|record| persist_record(record, paths, &recorded));
     result.map(|merge_attempted_write| merge_attempted_write || record_attempted_write)
@@ -583,21 +660,23 @@ fn merge_members(
 
     // Every member ranks by the mtime of the Claude Code write its bytes carry:
     // a non-echo (path + mtime + size + digest does not match the record) ranks
-    // by its own mtime; an echo ranks by the carried rank its entry stores. The
+    // by [`own_rank`]; an echo ranks by the carried rank its entry stores. The
     // winner is the highest rank; a rank tie goes to the non-echo, then path.
     // `is_echo` reversed so `false` (not an echo) sorts greater than `true`.
+    // The operator's file is never clauth's echo, whatever its entry says: it
+    // wins a tie with a copy built from it, so nothing is written to it. A
+    // session's own save in the same tick still wins, since `~/.clauth` sorts
+    // after `~/.claude` and `~/.claude.json`.
     // A record holding no entry for a runtime copy (missing, unreadable,
     // corrupt, or never written) bars that copy from winning in `can_win` below,
     // so the operator file alone can win — a lost record never promotes the
     // newest runtime copy.
-    let is_echo = |m: &Member| written.iter().any(|e| e.matches(m));
+    let is_echo = |m: &Member| is_runtime_copy(&m.path) && written.iter().any(|e| e.matches(m));
     let rank = |m: &Member| -> (i64, u32) {
         written
             .iter()
             .find(|e| e.matches(m))
-            .map(|e| (e.rank_secs, e.rank_nanos))
-            .or_else(|| mtime_parts(m.mtime))
-            .unwrap_or((i64::MIN, 0))
+            .map_or_else(|| m.own_rank(), |e| (e.rank_secs, e.rank_nanos))
     };
     // A runtime copy clauth never wrote can never win: an unrecorded copy
     // carries no Claude Code write clauth handed it, and letting one decide a
@@ -661,16 +740,12 @@ fn merge_members(
         // stale bytes with a newer mtime, and the next pass would pick it as
         // winner and revert the winner's write. A moved winner aborts the rest
         // of this pass; the next event/tick re-reads and converges.
-        if member_changed_since_read(
-            &members[winner].path,
-            members[winner].mtime,
-            members[winner].size,
-        ) {
+        if member_changed_since_read(&members[winner].path, members[winner].stat) {
             return Ok(attempted_write);
         }
         // A member CC rewrote between our read and now keeps its newer bytes:
         // skip it this pass; the next pass re-reads and re-merges it.
-        if member_changed_since_read(&members[i].path, members[i].mtime, members[i].size) {
+        if member_changed_since_read(&members[i].path, members[i].stat) {
             continue;
         }
         let merged = merge_member(&members[winner].obj, &members[i].obj, rule);
@@ -850,8 +925,8 @@ fn refuse_destructive_pass(
     let key = (
         home.path.clone(),
         winner.path.clone(),
-        winner.mtime,
-        winner.size,
+        winner.stat.mtime,
+        winner.stat.size,
     );
     if latched(&LAST_REFUSAL, &key) {
         return Ok(Refusal::Stop {
@@ -976,6 +1051,7 @@ pub(crate) fn shorten_home(path: &Path) -> String {
 /// A copy clauth built and left alone is byte-identical to what clauth would
 /// write, so it is clauth's own copy even though no write happened this run;
 /// without the record a user's in-session edit could never win a pass.
+/// [`seed_rank_of`] records the user's own linked file the same way, as read.
 pub(crate) fn record_existing_copy(
     record_path: &Path,
     path: &Path,
@@ -1022,12 +1098,13 @@ pub(crate) fn record_existing_copy(
 /// writer's, not the file's: a clauth-owned copy (under `~/.clauth`) gets 0o600
 /// so the syncer can't silently revert the seed's owner-only mode, while
 /// `operator_file` — Claude Code's own copy under the operator's home — lands at
-/// CC's own 0o644 posture, matching what `claude::apply_profile_to_claude_settings`
-/// already does to that file. Note this is not preservation: the writer renames
-/// a fresh umask-moded temp over the path, so a hand-tightened operator file is
-/// widened. Deliberate — clauth does not own that file and does not restyle it
-/// either way. Any path that is not `operator_file` is treated as clauth-owned,
-/// the stricter default.
+/// CC's own 0o644 posture as a plain file, matching what
+/// `claude::apply_profile_to_claude_settings` already does to it: the writer
+/// renames a fresh umask-moded temp over the path, so a hand-tightened plain
+/// file is widened. Behind a link the user keeps there, the target stays as
+/// closed as it was ([`crate::profile::atomic_write_with_through_link`]). Any
+/// path that is not `operator_file` is treated as clauth-owned, the stricter
+/// default.
 ///
 /// `winner` is the merge source. The temp is written first with a fresh mtime,
 /// then the winner is re-statted on the still-open temp handle and the temp is
@@ -1059,8 +1136,8 @@ fn write_member(
         // Test-only interleave: after the temp write, before the winner re-stat.
         #[cfg(test)]
         run_post_temp_hook();
-        if member_changed_since_read(&winner.path, winner.mtime, winner.size) {
-            f.set_modified(winner.mtime)?;
+        if member_changed_since_read(&winner.path, winner.stat) {
+            f.set_modified(winner.stat.mtime)?;
         }
         recorded = record_written(path, f, bytes, carried_rank);
         Ok(())
@@ -1073,13 +1150,15 @@ fn write_member(
 }
 
 /// Stage `bytes` in `path`'s temp, run `before_rename` on the still-open temp
-/// handle, then rename: through the 0o600 writer when `owner_only`, else the
-/// plain one. Either writer removes the temp when any step fails.
+/// handle, then rename: through the 0o600 writer when `owner_only`, else
+/// through the one that writes behind a link the user keeps at `path`. That one
+/// runs `before_rename` once per temp: a write that cannot stay behind the link
+/// is made again at `path`. Either writer removes the temp when any step fails.
 fn write_staged(
     path: &Path,
     bytes: &[u8],
     owner_only: bool,
-    before_rename: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    mut before_rename: impl FnMut(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let write = |f: &mut std::fs::File| {
         std::io::Write::write_all(f, bytes)?;
@@ -1089,7 +1168,7 @@ fn write_staged(
         atomic_write_600_with(path, write)
     } else {
         // The user's own file: a link they keep there stays a link.
-        atomic_write_with(&crate::canonical::rename_target(path)?, write)
+        crate::profile::atomic_write_with_through_link(path, write)
     }
 }
 
@@ -1100,9 +1179,11 @@ fn write_staged(
 // the carried rank — in a small owner-only `~/.clauth` file. A member matching
 // its own record is clauth's unchanged echo and ranks by the carried rank its
 // entry stores (the rank of the Claude Code write its bytes were built from); a
-// member no entry matches ranks by its own mtime. The record fails open: a
-// missing, unreadable or unparseable record reads as empty (then nothing is an
-// echo and every member ranks by its own mtime), and a record write failure is
+// member no entry matches ranks by its own mtime, or by the date of the user's
+// link to it. The operator's file behind a link has an entry too, for its bytes
+// as last read: that entry gives its rank, and says nothing about who wrote
+// them. The record fails open: a missing, unreadable or unparseable record
+// reads as empty (then nothing is an echo), and a record write failure is
 // logged once and never fails the merge.
 
 /// Latches for [`record_failure`]: one per record path, so the line fires once
@@ -1112,10 +1193,11 @@ fn write_staged(
 static RECORD_WRITE_FAILURES: std::sync::LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
 
-/// One copy clauth wrote, as recorded in the written-copy record. Holds the
-/// copy's path, its mtime (secs + nanos since the epoch), size, the SHA-256
-/// digest of the bytes clauth wrote, and the carried rank (secs + nanos) — the
-/// mtime of the Claude Code write those bytes carry — never the member bytes.
+/// One file in the written-copy record: a copy clauth wrote, or the operator's
+/// file behind a link as clauth last read it. Holds the file's path, its mtime
+/// (secs + nanos since the epoch), size, the SHA-256 digest of its bytes, and
+/// the carried rank (secs + nanos) — the time of the edit those bytes carry —
+/// never the bytes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct WrittenEntry {
     path: String,
@@ -1128,13 +1210,18 @@ struct WrittenEntry {
 }
 
 impl WrittenEntry {
-    /// Whether `member` is this entry's echo: the copy clauth wrote still sits
-    /// byte-for-byte on disk. Every leg must match — path, mtime, size AND the
+    /// Whether `member` still sits on disk byte for byte as this entry holds
+    /// it, whoever wrote it. Every leg must match — path, mtime, size AND the
     /// digest of the bytes this pass read — so a Claude Code write that keeps a
     /// copy's size (one digit changed) and lands on clauth's own mtime is a
     /// real write, not an echo.
     fn matches(&self, member: &Member) -> bool {
-        self.matches_parts(&member.path, member.mtime, member.size, &member.digest)
+        self.matches_parts(
+            &member.path,
+            member.stat.mtime,
+            member.stat.size,
+            &member.digest,
+        )
     }
 
     /// Whether a member read as `(path, mtime, size, digest)` is this entry's
@@ -1192,12 +1279,12 @@ fn record_written(
 /// size and digest, carrying `carried_rank`. `None` for a pre-epoch mtime
 /// (unrecordable, like [`record_written`]'s).
 fn recorded_as_read(member: &Member, carried_rank: (i64, u32)) -> Option<WrittenEntry> {
-    let (mtime_secs, mtime_nanos) = mtime_parts(member.mtime)?;
+    let (mtime_secs, mtime_nanos) = mtime_parts(member.stat.mtime)?;
     Some(WrittenEntry {
         path: member.path.to_string_lossy().into_owned(),
         mtime_secs,
         mtime_nanos,
-        size: member.size,
+        size: member.stat.size,
         digest: member.digest.clone(),
         rank_secs: carried_rank.0,
         rank_nanos: carried_rank.1,
@@ -1268,11 +1355,10 @@ fn merge_record(record_path: &Path, entry: &WrittenEntry) {
 
 /// The carried rank for a write of `path` whose bytes this pass read as
 /// `(mtime, size, bytes)`: the record entry's carried rank when those bytes are
-/// clauth's own unchanged echo, else the read mtime — a real Claude Code write
-/// carries its own mtime. The strip's home rewrite records this, so an older
-/// runtime copy never outranks home's own newer Claude Code write the strip
-/// copied forward. A pre-epoch read mtime cannot be represented and ranks below
-/// everything.
+/// clauth's own unchanged echo, else [`own_rank`]. The strip's home rewrite
+/// records this, so an older runtime copy never outranks home's own newer
+/// Claude Code write the strip copied forward, nor an old file the user just
+/// led their link to.
 pub(crate) fn carried_rank_of(
     record_path: &Path,
     path: &Path,
@@ -1284,9 +1370,28 @@ pub(crate) fn carried_rank_of(
     read_record(record_path)
         .iter()
         .find(|e| e.matches_parts(path, mtime, size, &digest))
-        .map(|e| (e.rank_secs, e.rank_nanos))
-        .or_else(|| mtime_parts(mtime))
-        .unwrap_or((i64::MIN, 0))
+        .map_or_else(
+            || own_rank(mtime, link_edit_date(path)),
+            |e| (e.rank_secs, e.rank_nanos),
+        )
+}
+
+/// [`carried_rank_of`] for a copy a start builds from the user's own file at
+/// `path`, recording that file as read when it is behind a link. Left to the
+/// first pass, that entry comes too late for a link made anew before it: the
+/// link's date would outrank what the session has saved since its start.
+pub(crate) fn seed_rank_of(
+    record_path: &Path,
+    path: &Path,
+    mtime: SystemTime,
+    size: u64,
+    bytes: &[u8],
+) -> (i64, u32) {
+    let rank = carried_rank_of(record_path, path, mtime, size, bytes);
+    if user_link_date(path).is_some() {
+        record_existing_copy(record_path, path, bytes, rank);
+    }
+    rank
 }
 
 /// Whether the written-copy record at `record_path` holds an entry for `path`:
@@ -1301,8 +1406,9 @@ pub(crate) fn is_recorded(record_path: &Path, path: &Path) -> bool {
 /// Write `path` and record the write into `record_path` when it is `Some`,
 /// carrying `carried_rank` as the rank of the Claude Code write the rewritten
 /// bytes carry. `owner_only` selects the write mode: the strip's home rewrite
-/// and the wire's home edit land at the operator's 0o644 posture (`false`), the
-/// runtime seed's copy and a wire-edited runtime copy at 0o600 (`true`).
+/// and the wire's home edit land at the operator's 0o644 posture, or behind a
+/// link as closed as its target was (`false`), the runtime seed's copy and a
+/// wire-edited runtime copy at 0o600 (`true`).
 /// `backdate` stamps the temp handle's mtime before the rename — the wire's
 /// created home and a seed, recorded or unrecorded, to the floor stamp
 /// ([`FLOOR_STAMP_SECS`], below every Claude Code write) — so a write whose

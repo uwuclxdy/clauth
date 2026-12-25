@@ -217,6 +217,148 @@ fn a_switch_writes_through_the_users_settings_link() {
     landed("the switch-off", "low");
 }
 
+/// A link to a link, and a relative link, both resolve to the last file: the
+/// write lands there and every link stays.
+#[cfg(unix)]
+#[test]
+fn a_switch_writes_through_a_chain_and_a_relative_settings_link() {
+    for relative in [false, true] {
+        let home = HomeSandbox::new();
+        let link = claude_settings_path().expect("settings path");
+        let dotfiles = home.home().join("dotfiles");
+        let real = dotfiles.join("real/settings.json");
+        atomic_write(
+            &real,
+            r#"{"model":"opus","modelSettings":{"sonnet":{"effortLevel":"low"}}}"#,
+        )
+        .expect("seed the final file");
+        std::fs::create_dir_all(link.parent().expect("parent")).expect("mkdir");
+        if relative {
+            std::os::unix::fs::symlink("../dotfiles/real/settings.json", &link).expect("link");
+        } else {
+            let middle = dotfiles.join("current.json");
+            std::os::unix::fs::symlink(&real, &middle).expect("middle link");
+            std::os::unix::fs::symlink(&middle, &link).expect("top link");
+        }
+        let a = profile("a", None, None, &[("sonnet", "xhigh")]);
+        apply_profile_to_claude_settings(&a, &[]).unwrap();
+
+        assert!(
+            std::fs::symlink_metadata(&link).expect("stat").is_symlink(),
+            "{relative}: the top link stays"
+        );
+        if !relative {
+            let middle = dotfiles.join("current.json");
+            assert!(
+                std::fs::symlink_metadata(&middle)
+                    .expect("stat")
+                    .is_symlink(),
+                "the middle link stays"
+            );
+        }
+        let file = read_json_file(&real).expect("final file");
+        assert_eq!(
+            level(&file, "sonnet").as_deref(),
+            Some("xhigh"),
+            "{relative}"
+        );
+        assert_eq!(file["model"], "opus", "{relative}: the user's model stays");
+    }
+}
+
+/// A write through a settings link that fails at its target for a cause other
+/// than a refused permission (a full disk, say) retries at the link's own
+/// path: the link is replaced by a plain file holding the new settings, the
+/// target keeps its bytes, and no temp stays behind.
+#[cfg(unix)]
+#[test]
+fn a_failed_write_through_a_settings_link_replaces_the_link() {
+    crate::profile::sync_in_tests();
+    let home = HomeSandbox::new();
+    let link = claude_settings_path().expect("settings path");
+    let dotfiles = home.home().join("dotfiles");
+    let linked = dotfiles.join("settings.json");
+    atomic_write(&linked, r#"{"model":"opus"}"#).expect("seed the linked file");
+    std::fs::create_dir_all(link.parent().expect("parent")).expect("mkdir");
+    std::os::unix::fs::symlink(&linked, &link).expect("link");
+    let target = crate::canonical::identity(&linked).expect("resolved target");
+    let target_before = std::fs::read(&linked).expect("read the target");
+    crate::profile::fail_next_sync(&target);
+
+    let a = profile("a", None, None, &[("sonnet", "xhigh")]);
+    apply_profile_to_claude_settings(&a, &[]).expect("the fallback write lands");
+
+    let meta = std::fs::symlink_metadata(&link).expect("stat");
+    assert!(!meta.is_symlink(), "the link is replaced by a plain file");
+    assert!(meta.is_file(), "settings.json is a plain file");
+    let file: serde_json::Value = read_json_file(&link).expect("the new settings");
+    assert_eq!(level(&file, "sonnet").as_deref(), Some("xhigh"));
+    assert_eq!(
+        std::fs::read(&linked).expect("the target"),
+        target_before,
+        "the target keeps its bytes"
+    );
+    let mut names: Vec<String> = std::fs::read_dir(&dotfiles)
+        .expect("list the target's dir")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    assert_eq!(names, ["settings.json"], "no temp stays behind");
+}
+
+/// A settings link whose target is private (`0600`) or group-shared (`0660`)
+/// keeps those permission bits through a switch, a switch away and a
+/// switch-off.
+#[cfg(unix)]
+#[test]
+fn a_switch_through_a_settings_link_keeps_the_targets_permission_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o600, 0o660] {
+        let home = HomeSandbox::new();
+        let link = claude_settings_path().expect("settings path");
+        let dotfiles = home.home().join("dotfiles");
+        let linked = dotfiles.join("settings.json");
+        atomic_write(&linked, r#"{"model":"opus"}"#).expect("seed the linked file");
+        std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(mode))
+            .expect("chmod target");
+        std::fs::create_dir_all(link.parent().expect("parent")).expect("mkdir");
+        std::os::unix::fs::symlink(&linked, &link).expect("link");
+        let landed = |step: &str| {
+            assert!(
+                std::fs::symlink_metadata(&link).expect("stat").is_symlink(),
+                "{mode:o} {step}: the link stays"
+            );
+            assert_eq!(
+                std::fs::metadata(&linked)
+                    .expect("stat target")
+                    .permissions()
+                    .mode()
+                    & 0o7777,
+                mode,
+                "{mode:o} {step}: the target keeps its bits"
+            );
+        };
+
+        let a = profile("a", None, None, &[("sonnet", "xhigh")]);
+        apply_profile_to_claude_settings(&a, &[]).unwrap();
+        landed("the switch");
+        let file: serde_json::Value = read_json_file(&linked).expect("linked file");
+        assert_eq!(level(&file, "sonnet").as_deref(), Some("xhigh"), "{mode:o}");
+        apply_profile_to_claude_settings(&profile("b", None, None, &[]), &[]).unwrap();
+        landed("the switch away");
+        apply_profile_to_claude_settings(&a, &[]).unwrap();
+        landed("the second switch");
+        switch_off();
+        landed("the switch-off");
+    }
+}
+
 #[test]
 fn a_switch_off_puts_back_every_covered_level_and_removes_one_the_user_never_had() {
     let _home = HomeSandbox::new();

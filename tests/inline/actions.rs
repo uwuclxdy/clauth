@@ -26669,28 +26669,29 @@ fn a_refused_switch_leaves_the_live_credentials_link_as_it_was() {
 }
 
 /// A `settings.json` link the switch cannot write through (dangling, or into a
-/// read-only directory) refuses before the credentials install too.
+/// directory without write permission) is replaced by a plain file holding the
+/// new settings: the switch lands, and an existing target keeps every byte.
 #[cfg(unix)]
 #[test]
-fn a_switch_over_an_unwritable_settings_link_fails_whole() {
+fn a_switch_over_an_unwritable_settings_link_replaces_it() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     for dangling in [true, false] {
         let home = HomeSandbox::new();
         let (a, b) = seed_two_captured();
         give_every_model_row(&a, "a");
+        give_every_model_row(&b, "b");
         let mut config = crate::profile::load_config().expect("read");
         land_on_rows(&mut config, &a, &b);
-        let login = std::fs::read_link(live_credentials_path()).expect("control: a is linked");
         let settings = crate::claude::claude_settings_path().expect("settings path");
         let dir = home.home().join("dotfiles");
         let linked = dir.join("settings.json");
         std::fs::create_dir_all(&dir).expect("mkdir");
         std::fs::rename(&settings, &linked).expect("move the live file");
+        let target_before = std::fs::read(&linked).expect("read the target");
         symlink(&linked, &settings).expect("link");
         if dangling {
             std::fs::remove_file(&linked).expect("drop the target");
         }
-        let record = std::fs::read(base_env_path()).ok();
         let mode = |mode| {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
         };
@@ -26698,17 +26699,109 @@ fn a_switch_over_an_unwritable_settings_link_fails_whole() {
         let switched = switch_profile_locked(&mut config, &b);
         mode(0o700);
 
-        let err = switched.expect_err("the switch refuses");
-        assert!(err.to_string().contains("settings.json"), "{err}");
-        assert_eq!(
-            std::fs::read_link(live_credentials_path()).expect("read the live link"),
-            login,
-            "{dangling}: the live login stays"
+        assert!(switched.expect("the switch lands"), "{dangling}");
+        let meta = std::fs::symlink_metadata(&settings).expect("stat");
+        assert!(
+            !meta.file_type().is_symlink(),
+            "{dangling}: the link is replaced"
         );
-        assert_eq!(std::fs::read_link(&settings).expect("still a link"), linked);
-        assert_eq!(std::fs::read(base_env_path()).ok(), record, "{dangling}");
+        assert!(meta.is_file(), "{dangling}: settings.json is a plain file");
+        assert_eq!(
+            live_models(),
+            models_tagged("b"),
+            "{dangling}: the new content"
+        );
+        if !dangling {
+            assert_eq!(
+                std::fs::read(&linked).expect("read the target"),
+                target_before,
+                "the target keeps every byte"
+            );
+        }
         let state = crate::profile::load_app_state().expect("state");
-        assert_eq!(state.active_profile.as_ref(), Some(&a), "{dangling}");
+        assert_eq!(state.active_profile.as_ref(), Some(&b), "{dangling}");
+    }
+}
+
+/// A switch whose linked settings write fails at its target after the
+/// credentials moved (a full or unreachable target file system, planted at the
+/// write's sync) falls back to the link's own path: the switch lands on the
+/// incoming account, the link becomes a plain file holding the new settings,
+/// and the target keeps every byte. With the home path's write failing too,
+/// the switch fails and the link and its target keep their bytes.
+#[cfg(unix)]
+#[test]
+fn a_switch_over_a_settings_link_whose_target_write_fails_replaces_it() {
+    use std::os::unix::fs::symlink;
+    crate::profile::sync_in_tests();
+    for home_full in [false, true] {
+        let home = HomeSandbox::new();
+        let (a, b) = seed_two_captured();
+        give_every_model_row(&a, "a");
+        give_every_model_row(&b, "b");
+        let mut config = crate::profile::load_config().expect("read");
+        land_on_rows(&mut config, &a, &b);
+        let settings = crate::claude::claude_settings_path().expect("settings path");
+        let dir = home.home().join("dotfiles");
+        let linked = dir.join("settings.json");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::rename(&settings, &linked).expect("move the live file");
+        let target_before = std::fs::read(&linked).expect("read target");
+        symlink(&linked, &settings).expect("link");
+        let target = crate::canonical::identity(&linked).expect("resolved target");
+        crate::profile::fail_next_sync(&target);
+        if home_full {
+            crate::profile::fail_next_sync(&settings);
+        }
+        let switched = switch_profile_locked(&mut config, &b);
+        let state = crate::profile::load_app_state().expect("state");
+        let meta = std::fs::symlink_metadata(&settings).expect("stat");
+
+        if home_full {
+            assert!(switched.is_err(), "the switch fails when both writes fail");
+            assert!(meta.file_type().is_symlink(), "the link stays");
+            assert_eq!(
+                std::fs::read(&linked).expect("target"),
+                target_before,
+                "the target keeps every byte"
+            );
+            assert_eq!(
+                state.active_profile.as_ref(),
+                Some(&a),
+                "the active marker stays"
+            );
+        } else {
+            switched.expect("the switch lands");
+            assert!(!meta.file_type().is_symlink(), "the link is replaced");
+            assert!(meta.is_file(), "settings.json is a plain file");
+            assert_eq!(live_models(), models_tagged("b"), "the new content");
+            assert_eq!(
+                state.active_profile.as_ref(),
+                Some(&b),
+                "the switch lands after the credentials moved"
+            );
+            assert_eq!(
+                std::fs::read(&linked).expect("target"),
+                target_before,
+                "the target keeps every byte"
+            );
+        }
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .expect("list the target's dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["settings.json"],
+            "{home_full}: no temp stays behind"
+        );
     }
 }
 

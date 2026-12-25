@@ -5993,6 +5993,48 @@ fn acquire_isolates_credentials_from_real_home() {
     });
 }
 
+/// An edit of a file the user keeps behind a link raises no event in a
+/// directory a session watches. The session has to take it in all the same: its
+/// next save would overwrite it. Each wait outlasts the 1 s look behind a link
+/// and stays under the 30 s fallback, which would hide a missing look.
+#[cfg(unix)]
+#[test]
+fn a_session_takes_in_an_edit_behind_a_link() {
+    for name in [".claude/settings.json", ".claude.json"] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        with_fake_home(tmp.path(), || {
+            let _claude_home = fake_claude_home(tmp.path());
+            let link = tmp.path().join(name);
+            let linked = tmp.path().join("dotfiles/linked.json");
+            fs::create_dir_all(linked.parent().expect("parent")).expect("mkdir");
+            fs::write(&linked, "{}").expect("seed");
+            drop(fs::remove_file(&link));
+            std::os::unix::fs::symlink(&linked, &link).expect("link");
+            let profile = configured_profile("linked");
+            let rt =
+                ProfileRuntime::acquire(&profile, Isolation::Shared, &[], false, Launcher::Own)
+                    .expect("acquire");
+            let copy = rt.config_dir().join(link.file_name().expect("name"));
+            // Past the reconcile the start's own writes raise.
+            std::thread::sleep(Duration::from_millis(1500));
+
+            fs::write(&linked, r#"{"userKey":"user"}"#).expect("the user's edit");
+
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            let crossed = || {
+                let copy: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&copy).ok()?).ok()?;
+                copy.get("userKey").cloned()
+            };
+            while crossed().is_none() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(crossed(), Some(serde_json::json!("user")), "{name}");
+            drop(rt);
+        });
+    }
+}
+
 /// Pins the runtime-tree partition the MCP init note hands every model:
 /// `runtime_paths_note` in `src/mcp/render.rs`. In a shared session every
 /// top-level entry under `$CLAUDE_CONFIG_DIR` is a symlink onto
@@ -20171,6 +20213,7 @@ fn the_fake_mode_mirror_converges_under_concurrent_publishes() {
         config_poll: Duration::from_secs(600),
         credential_poll: Duration::from_secs(600),
         swap_poll: Duration::from_secs(600),
+        link_look: Duration::from_secs(600),
     };
     let specs = crate::watchdog::watch_specs(&runtime, &store, &home);
     let mirror = Mirror {
@@ -28588,6 +28631,67 @@ fn record_seed_copy(path: &Path, value: serde_json::Value, when: SystemTime) {
         Some(when),
     )
     .expect("write recorded copy");
+}
+
+/// What a session saves between its start and its first sync pass stays, whether
+/// the user's link is made anew to its file after that save or was dated ahead
+/// of the clock all along.
+#[cfg(unix)]
+#[test]
+fn a_save_before_the_first_pass_outranks_the_users_link() {
+    for ahead in [false, true] {
+        let home = HomeSandbox::new();
+        let root = home.home();
+        let claude_home = fake_claude_home(root);
+        let runtime = seed_test_runtime(root, "p1", "runtime-4242-0");
+        let dotfiles = root.join("dotfiles");
+        for dir in [&runtime, &dotfiles] {
+            fs::create_dir_all(dir).expect("mkdir");
+        }
+        let _live = arm_seed_marker(&runtime);
+        let files = [
+            (claude_home.join("settings.json"), "settings.json"),
+            (root.join(".claude.json"), ".claude.json"),
+        ]
+        .map(|(link, name)| (link, dotfiles.join(name), runtime.join(name)));
+        let t = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + s);
+        for (link, linked, _) in &files {
+            fs::write(linked, r#"{"theme":"light","env":{}}"#).expect("the user's file");
+            set_mtime(linked, t(0));
+            if ahead {
+                crate::testutil::dated_link(linked, link, "203501010000");
+            } else {
+                crate::testutil::old_link(linked, link);
+            }
+        }
+
+        let profile = make_profile("p1");
+        write_merged_settings(&runtime, &claude_home, &profile, Isolation::Shared, &[])
+            .expect("build settings.json");
+        seed_claude_json(&runtime, &claude_home).expect("seed .claude.json");
+        let saved_at = if ahead {
+            SystemTime::now() + Duration::from_secs(1)
+        } else {
+            t(10)
+        };
+        for (link, linked, copy) in &files {
+            fs::write(copy, r#"{"theme":"session","env":{}}"#).expect("the session's save");
+            set_mtime(copy, saved_at);
+            if !ahead {
+                fs::remove_file(link).expect("remove the link");
+                std::os::unix::fs::symlink(linked, link).expect("make it anew");
+            }
+        }
+        crate::settings_sync::sync_once().expect("settings pass");
+        crate::claude_json::sync_once().expect(".claude.json pass");
+
+        for (_, linked, copy) in &files {
+            for path in [linked, copy] {
+                let theme = &seed_test_doc(path)["theme"];
+                assert_eq!(theme, "session", "ahead {ahead}: {}", path.display());
+            }
+        }
+    }
 }
 
 /// Home made into clauth's echo of a runtime write at t10 (the first pass), and

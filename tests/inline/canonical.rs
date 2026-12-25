@@ -135,3 +135,21 @@ fn write_target_follows_a_link_and_refuses_what_is_not_a_file() {
     crate::canonical::write_target(&dir_link).unwrap_err();
     crate::canonical::write_target(&a_dir).unwrap_err();
 }
+
+/// A link that leads back to itself ends the walk: a session's watchdog takes
+/// it before each reconcile, and one that never returned would leave the
+/// session's credentials unreconciled.
+#[cfg(unix)]
+#[test]
+fn a_link_loop_ends_the_walk_for_a_links_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let looped = dir.path().join("looped.json");
+    std::os::unix::fs::symlink(&looped, &looped).unwrap();
+    let (done, walked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(crate::canonical::link_date(&looped)));
+
+    let date = walked
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the walk ends");
+    assert!(date.is_some(), "a link that leads nowhere is still a link");
+}

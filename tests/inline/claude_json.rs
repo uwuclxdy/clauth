@@ -192,6 +192,80 @@ fn sync_writes_runtime_copies_owner_only_and_leaves_the_home_file_alone() {
     );
 }
 
+/// The operator's `~/.claude.json` can be a link into a dotfiles repo: a merge
+/// lands in the linked file and the link stays.
+#[cfg(unix)]
+#[test]
+fn a_merge_writes_through_the_operators_claude_json_link() {
+    let home = HomeSandbox::new();
+    let home_file = home.home().join(".claude.json");
+    let dir = home.home().join("dotfiles");
+    fs::create_dir_all(&dir).expect("mkdir dotfiles");
+    let linked = dir.join("claude.json");
+    write_json(&linked, &json!({"numStartups": 1}));
+    set_mtime(&linked, t(5));
+    crate::testutil::old_link(&linked, &home_file);
+    let winner = home.home().join(".clauth/profiles/p1/runtime/.claude.json");
+    fs::create_dir_all(winner.parent().expect("parent")).expect("mkdir runtime");
+    write_recorded_json(
+        &written_record_path().expect("record path"),
+        &winner,
+        &json!({"numStartups": 9}),
+        t(10),
+    );
+
+    sync_paths(&[home_file.clone(), winner]).expect("sync");
+
+    assert!(
+        fs::symlink_metadata(&home_file).expect("stat").is_symlink(),
+        "the merge replaced the link"
+    );
+    assert_eq!(read_json(&linked)["numStartups"], json!(9));
+}
+
+/// A `~/.claude.json` link into a directory that refuses the write is replaced
+/// by a plain file holding the merged file, and the target keeps every byte.
+#[cfg(unix)]
+#[test]
+fn a_merge_replaces_a_claude_json_link_into_an_unwritable_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = HomeSandbox::new();
+    let home_file = home.home().join(".claude.json");
+    let dir = home.home().join("dotfiles");
+    fs::create_dir_all(&dir).expect("mkdir dotfiles");
+    let linked = dir.join("claude.json");
+    write_json(&linked, &json!({"numStartups": 1}));
+    set_mtime(&linked, t(5));
+    let target_before = fs::read(&linked).expect("read the target");
+    crate::testutil::old_link(&linked, &home_file);
+    let winner = home.home().join(".clauth/profiles/p1/runtime/.claude.json");
+    fs::create_dir_all(winner.parent().expect("parent")).expect("mkdir runtime");
+    write_recorded_json(
+        &written_record_path().expect("record path"),
+        &winner,
+        &json!({"numStartups": 9}),
+        t(10),
+    );
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).expect("chmod");
+    let synced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        sync_paths(&[home_file.clone(), winner.clone()])
+    }));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
+
+    synced
+        .expect("the sync does not panic")
+        .expect("the sync lands");
+    let meta = fs::symlink_metadata(&home_file).expect("stat");
+    assert!(!meta.is_symlink(), "the merge replaces the link");
+    assert!(meta.is_file(), ".claude.json is a plain file");
+    assert_eq!(read_json(&home_file)["numStartups"], json!(9));
+    assert_eq!(
+        fs::read(&linked).expect("read the target"),
+        target_before,
+        "the target keeps every byte"
+    );
+}
+
 #[test]
 fn account_scoped_model_caches_stay_per_profile() {
     let _home = HomeSandbox::new();

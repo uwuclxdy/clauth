@@ -846,8 +846,8 @@ fn build_settings_api_key_helper_strips_deleted_exe_marker() {
 }
 
 /// A rename of the active account writes its helper through the user's
-/// `settings.json` link, and refuses first when the linked file's directory
-/// takes no write.
+/// `settings.json` link. A linked file whose directory takes no write is no
+/// refusal: a plain file takes the link's place then.
 #[cfg(unix)]
 #[test]
 fn a_rename_writes_the_helper_through_the_users_settings_link() {
@@ -871,9 +871,9 @@ fn a_rename_writes_the_helper_through_the_users_settings_link() {
     let roster = [old.clone()];
 
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).expect("chmod");
-    let refused = refuse_live_helper_rename(&old, &old, &new, &roster);
+    let behind_a_closed_link = refuse_live_helper_rename(&old, &old, &new, &roster);
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
-    refused.expect_err("the linked file's directory takes no write");
+    behind_a_closed_link.expect("a plain file can replace the link");
 
     refuse_live_helper_rename(&old, &old, &new, &roster).expect("writable");
     with_state_lock(|held| rename_live_api_key_helper(&old, &new, &roster, held)).expect("rename");
@@ -9701,7 +9701,7 @@ fn live_endpoint() -> Option<String> {
 }
 
 fn seed_live_endpoint(value: &str) {
-    atomic_write(
+    crate::profile::atomic_write(
         &claude_settings_path().expect("settings path"),
         format!("{{\"env\":{{\"ENDPOINT\":\"{value}\"}}}}"),
     )
@@ -9876,7 +9876,7 @@ fn hand_set_every_live_model(tag: &str) {
             live[key] = value;
         }
     }
-    atomic_write(
+    crate::profile::atomic_write(
         &claude_settings_path().expect("settings path"),
         serde_json::to_string(&live).expect("ser"),
     )
@@ -9886,7 +9886,7 @@ fn hand_set_every_live_model(tag: &str) {
 fn seed_live_settings(json: &str) {
     let path = claude_settings_path().expect("settings path");
     fs::create_dir_all(path.parent().expect("parent")).expect("mkdir ~/.claude");
-    atomic_write(&path, json).expect("seed live settings");
+    crate::profile::atomic_write(&path, json).expect("seed live settings");
 }
 
 fn built_over_live(profile: &Profile) -> serde_json::Value {
@@ -9952,7 +9952,7 @@ fn a_shared_start_build_keeps_the_users_model_and_drops_the_ones_clauth_wrote() 
     apply_profile_to_claude_settings(&every_model_row("active", "active"), &[]).expect("rows");
     let mut live = live_settings_value();
     live["model"] = serde_json::json!("pick");
-    atomic_write(
+    crate::profile::atomic_write(
         &claude_settings_path().expect("settings path"),
         serde_json::to_string(&live).expect("ser"),
     )

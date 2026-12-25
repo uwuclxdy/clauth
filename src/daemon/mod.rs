@@ -140,7 +140,8 @@ static RETENTION_CHECK_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// The retention leg's cadence: a change event under `~/.claude` drives the
 /// check, and the 30 s fallback (the polling cadence too, when no watch arms)
-/// covers an event the watcher never delivered.
+/// covers an event the watcher never delivered. A linked `settings.json` is
+/// looked at once a second, since an edit behind the link raises no event there.
 const RETENTION_TIMINGS: crate::watchdog::Timings = crate::watchdog::Timings {
     debounce: Duration::from_millis(200),
     cooldown: Duration::from_millis(500),
@@ -148,6 +149,7 @@ const RETENTION_TIMINGS: crate::watchdog::Timings = crate::watchdog::Timings {
     config_poll: Duration::from_secs(30),
     credential_poll: Duration::from_secs(30),
     swap_poll: Duration::from_secs(30),
+    link_look: Duration::from_secs(1),
 };
 
 /// One retention check for the leg: run [`crate::retention::reconcile`] and
@@ -166,11 +168,18 @@ fn retention_check() {
 
 /// The retention leg as a watchdog reconcile: `check` is its config leg, and
 /// it has no credential or swap leg.
-struct RetentionCheck<F>(F);
+struct RetentionCheck<F> {
+    check: F,
+    /// The operator's `~/.claude/settings.json`.
+    settings: PathBuf,
+}
 
 impl<F: Fn()> crate::watchdog::Reconcile for RetentionCheck<F> {
     fn config(&self) {
-        (self.0)();
+        (self.check)();
+    }
+    fn behind_a_link(&self) -> bool {
+        crate::canonical::link_date(&self.settings).is_some()
     }
     fn credentials(&self) {}
     fn swap_poll(&self) {}
@@ -198,6 +207,7 @@ fn spawn_retention_watch(
         crate::watchdog::Interest::AnyChild,
     )];
     let watcher = crate::watchdog::try_start(&specs, timings.debounce);
+    let settings = claude_home.join("settings.json");
     std::thread::Builder::new()
         .name("clauth-retention".into())
         .spawn(move || {
@@ -207,7 +217,7 @@ fn spawn_retention_watch(
                 specs.len(),
                 &shutdown,
                 &timings,
-                &RetentionCheck(check),
+                &RetentionCheck { check, settings },
             );
         })
 }

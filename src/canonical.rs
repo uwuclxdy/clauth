@@ -2,8 +2,11 @@
 //! `canonicalize` or `dunce`: `clippy.toml`'s `disallowed-methods` refuses any
 //! raw canonicalizer outside this file.
 
+#[cfg(not(windows))]
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// `path` resolved for comparing or keying inside this process. Every side of
 /// a comparison takes this same form; never shown, never handed to another
@@ -99,22 +102,73 @@ pub(crate) fn write_target(path: &Path) -> io::Result<WriteTarget> {
     Ok(WriteTarget { file, linked: true })
 }
 
-/// The file a temp-and-rename write to the user's own `path` renames onto: the
-/// resolved target of a link the user keeps there ([`write_target`]), so the
-/// link survives the write, else `path` itself.
-///
-/// # Errors
-///
-/// `path` is neither absent, a regular file, nor a link to one.
+/// The file a temp-and-rename write to the user's own `path` lands in when it
+/// goes through a link the user keeps there: the resolved target of a link to
+/// a regular file ([`write_target`]), so the link survives the write. `None`
+/// where `path` is no link or its link does not resolve to a regular file (a
+/// dangling link, a loop, a directory): a write that cannot go through the
+/// link lands at `path` itself instead.
 #[cfg(not(windows))]
-pub(crate) fn rename_target(path: &Path) -> io::Result<PathBuf> {
-    write_target(path).map(|target| target.file)
+pub(crate) fn linked_file(path: &Path) -> Option<PathBuf> {
+    write_target(path)
+        .ok()
+        .filter(|target| target.linked)
+        .map(|target| target.file)
 }
 
 /// Windows keeps the plain rename: clauth resolves no user link there.
 #[cfg(windows)]
-pub(crate) fn rename_target(path: &Path) -> io::Result<PathBuf> {
-    Ok(path.to_path_buf())
+pub(crate) fn linked_file(_path: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// When the user last changed where a link they keep at `path` leads: the
+/// newest date of that link and of each one its target leads through, a linked
+/// directory included. A link above `path` does not count. `None` where `path`
+/// is no link.
+#[cfg(not(windows))]
+pub(crate) fn link_date(path: &Path) -> Option<SystemTime> {
+    /// Where Linux too gives up on a chain, a loop included.
+    const MAX_LINKS: usize = 40;
+    let date = |link: &Path| std::fs::symlink_metadata(link)?.modified();
+    let parts = |to: &Path| -> Vec<OsString> {
+        to.components()
+            .rev()
+            .map(|part| part.as_os_str().to_owned())
+            .collect()
+    };
+    let to = std::fs::read_link(path).ok()?;
+    let mut newest = date(path).ok()?;
+    let mut at = identity(path.parent()?).ok()?;
+    let mut ahead = parts(&to);
+    let mut links = 1;
+    while let Some(part) = ahead.pop() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        // The root's own part starts `at` over.
+        at.push(part);
+        let Ok(to) = std::fs::read_link(&at) else {
+            continue;
+        };
+        links += 1;
+        if links > MAX_LINKS {
+            break;
+        }
+        if let Ok(date) = date(&at) {
+            newest = newest.max(date);
+        }
+        at.pop();
+        ahead.extend(parts(&to));
+    }
+    Some(newest)
+}
+
+/// Windows resolves no user link ([`linked_file`]).
+#[cfg(windows)]
+pub(crate) fn link_date(_path: &Path) -> Option<SystemTime> {
+    None
 }
 
 /// `path` spelled as Claude Code keys its project dirs on Windows: `\\?\`

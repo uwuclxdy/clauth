@@ -8866,6 +8866,13 @@ impl crate::watchdog::Reconcile for WatchdogLegs {
         repoint_copied_bearers_detached();
         self.swap.poll();
     }
+    fn behind_a_link(&self) -> bool {
+        let settings = self.claude_home.join("settings.json");
+        let claude_json = self.claude_home.with_file_name(".claude.json");
+        [settings, claude_json]
+            .iter()
+            .any(|path| crate::canonical::link_date(path).is_some())
+    }
     #[cfg(test)]
     fn tick_driven(&self) {
         self.swap
@@ -13181,9 +13188,8 @@ fn write_merged_settings(
     Ok(())
 }
 
-/// The carried rank for a runtime `settings.json` this build composes: the rank
-/// of the base's Claude Code write — the base's own mtime when it is not an
-/// echo, its record entry's carried rank when it is — since that write is what
+/// The carried rank for a runtime `settings.json` this build composes: the
+/// base's own rank ([`crate::jsonsync::seed_rank_of`]), since its bytes are what
 /// the copy's shared fields carry. No base (isolated) ranks lowest.
 fn settings_carried_rank(record: &Path, base: Option<&Path>) -> (i64, u32) {
     let Some(base) = base else {
@@ -13198,7 +13204,7 @@ fn settings_carried_rank(record: &Path, base: Option<&Path>) -> (i64, u32) {
     let Ok(bytes) = std::fs::read(base) else {
         return (i64::MIN, 0);
     };
-    crate::jsonsync::carried_rank_of(record, base, mtime, meta.len(), &bytes)
+    crate::jsonsync::seed_rank_of(record, base, mtime, meta.len(), &bytes)
 }
 
 /// True when `path`'s mode is exactly 0o600 on Unix. Always true on non-Unix
@@ -13242,7 +13248,7 @@ fn is_owner_only(path: &Path) -> bool {
 ///
 /// The write is recorded under [`crate::claude_json::JsonSyncLock`] with the
 /// carried rank of the bytes it was built from (home's own rank via
-/// [`crate::jsonsync::carried_rank_of`]): the mtime of the Claude Code write
+/// [`crate::jsonsync::seed_rank_of`]): the time of the Claude Code write
 /// those bytes carry, so the seed echoes that write's rank. The copy's mtime
 /// is stamped at the floor stamp ([`crate::jsonsync::FLOOR_STAMP_SECS`], below
 /// every Claude Code write) — the same stamp the unrecorded seed uses — so a
@@ -13292,7 +13298,7 @@ fn seed_claude_json(runtime: &Path, claude_home: &Path) -> Result<()> {
     };
     let bytes = strip_oauth_account_on_seed(&home_bytes);
     let carried_rank =
-        crate::jsonsync::carried_rank_of(&record, &global, home_mtime, home_size, &home_bytes);
+        crate::jsonsync::seed_rank_of(&record, &global, home_mtime, home_size, &home_bytes);
     crate::jsonsync::write_copy_and_record(
         Some(&record),
         &dst,

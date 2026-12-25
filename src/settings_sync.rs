@@ -10,8 +10,9 @@
 //! This module reconciles the same member set the credentials watchdog already
 //! ticks: the operator's `~/.claude/settings.json` plus every SHARED profile
 //! runtime copy. The highest-ranked member — each ranks by the mtime of the
-//! Claude Code write its bytes carry — wins for the shared fields; each member
-//! keeps its own per-profile fields ([`key_role`]). The merge machinery is
+//! Claude Code write its bytes carry, the operator's file by the date of a link
+//! there where that is later — wins for the shared fields; each member keeps
+//! its own per-profile fields ([`key_role`]). The merge machinery is
 //! [`crate::jsonsync`], shared with the `.claude.json` reconciler.
 //!
 //! **The base is a sync member, and the write-back target.** Two consequences

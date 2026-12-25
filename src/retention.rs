@@ -40,13 +40,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::jsonsync::MemberSnapshot;
+use crate::jsonsync::{MemberSnapshot, ReadStat};
 use crate::lock::{StateLockHeld, with_state_lock};
 use crate::logline::logline;
 use crate::profile::{claude_dir, clauth_dir};
@@ -917,8 +917,7 @@ fn persist(path: &Path, on_disk: &mut Retention, next: &Retention) -> bool {
 /// One `settings.json` as this check read it.
 struct Member {
     path: PathBuf,
-    mtime: SystemTime,
-    size: u64,
+    stat: ReadStat,
     bytes: Vec<u8>,
     obj: Map<String, Value>,
 }
@@ -927,15 +926,14 @@ struct Member {
 /// file is never written.
 fn read_member(path: &Path) -> Option<Member> {
     let meta = std::fs::metadata(path).ok()?;
-    let mtime = meta.modified().ok()?;
+    let stat = ReadStat::of(&meta)?;
     let bytes = std::fs::read(path).ok()?;
     let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(&bytes) else {
         return None;
     };
     Some(Member {
         path: path.to_path_buf(),
-        mtime,
-        size: meta.len(),
+        stat,
         bytes,
         obj,
     })
@@ -974,15 +972,15 @@ fn run_rewrite_hook(path: &Path) {
     }
 }
 
-/// Write `obj` over `member` at the rank the sync record already gives it (its
-/// own read mtime when it is not clauth's echo), so the pass that follows picks
-/// the winner it would have picked anyway. The operator file is always
-/// recorded: it is exempt from the record's winner gate, and the entry is what
-/// keeps its fresh mtime from making it the newest member. A runtime copy is
-/// recorded only when the record already names it, so an unrecorded copy stays
-/// unable to win. Returns `false`, writing nothing, when Claude Code rewrote
-/// the file since this check read it: its newer bytes stay and the next check
-/// decides again.
+/// Write `obj` over `member` at the rank the sync record already gives it, or
+/// with no entry its own read mtime or the later date of the user's link to it,
+/// so the pass that follows picks the winner it would have picked anyway. The
+/// operator file is always recorded: it is exempt from the record's winner gate,
+/// and the entry is what keeps its fresh mtime from making it the newest member.
+/// A runtime copy is recorded only when the record already names it, so an
+/// unrecorded copy stays unable to win. Returns `false`, writing nothing, when
+/// Claude Code rewrote the file since this check read it: its newer bytes stay
+/// and the next check decides again.
 fn rewrite(
     sync_record: &Path,
     member: &Member,
@@ -991,14 +989,14 @@ fn rewrite(
 ) -> Result<bool> {
     #[cfg(test)]
     run_rewrite_hook(&member.path);
-    if crate::jsonsync::member_changed_since_read(&member.path, member.mtime, member.size) {
+    if crate::jsonsync::member_changed_since_read(&member.path, member.stat) {
         return Ok(false);
     }
     let rank = crate::jsonsync::carried_rank_of(
         sync_record,
         &member.path,
-        member.mtime,
-        member.size,
+        member.stat.mtime,
+        member.stat.size,
         &member.bytes,
     );
     let record = (operator || crate::jsonsync::is_recorded(sync_record, &member.path))

@@ -467,6 +467,114 @@ fn a_read_only_claude_dir_refuses_only_the_rename_that_must_write_there() {
     }
 }
 
+/// An active rename whose `~/.claude/settings.json` is a link into another
+/// directory writes the new helper through the link and keeps it there; a link
+/// the write cannot go through is replaced by a plain file; and the dry run
+/// agrees with the real rename on whether that write can land either way.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_active_rename_through_a_settings_link_agrees_with_its_dry_run() {
+    use std::os::unix::fs::PermissionsExt;
+    for case in [
+        "writable_target",
+        "unwritable_target",
+        "unwritable_claude_dir",
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        seed_roster(home.path());
+        let claude = home.path().join(".claude");
+        let dotfiles = home.path().join("dotfiles");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        let linked = dotfiles.join("settings.json");
+        std::fs::write(
+            &linked,
+            serde_json::json!({ "apiKeyHelper": "/usr/bin/clauth __api-key main" }).to_string(),
+        )
+        .unwrap();
+        let target_before = std::fs::read(&linked).unwrap();
+        let settings = claude.join("settings.json");
+        std::os::unix::fs::symlink(&linked, &settings).unwrap();
+        let mode = |dir: &Path, mode: u32| {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let refuses = case == "unwritable_claude_dir";
+        match case {
+            "writable_target" => mode(&claude, 0o500),
+            "unwritable_target" => mode(&dotfiles, 0o500),
+            _ => {
+                mode(&claude, 0o500);
+                mode(&dotfiles, 0o500);
+            }
+        }
+        let planned = run(home.path(), &["rename", "main", "work", "--dry-run"]);
+        let real = run(home.path(), &["rename", "main", "work"]);
+        mode(&claude, 0o700);
+        mode(&dotfiles, 0o700);
+
+        let expected = i32::from(refuses);
+        assert_eq!(
+            planned.status.code(),
+            Some(expected),
+            "{case}: {}",
+            String::from_utf8_lossy(&planned.stderr)
+        );
+        assert_eq!(
+            real.status.code(),
+            Some(expected),
+            "{case}: {}",
+            String::from_utf8_lossy(&real.stderr)
+        );
+        if refuses {
+            assert_eq!(
+                String::from_utf8_lossy(&planned.stderr),
+                String::from_utf8_lossy(&real.stderr),
+                "{case}: the dry run refuses in the real rename's words"
+            );
+            assert!(
+                std::fs::symlink_metadata(&settings)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "{case}: the link stays"
+            );
+            assert!(
+                roster(home.path()).contains("\"main\""),
+                "{case}: nothing moved"
+            );
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(&settings).unwrap();
+        if case == "writable_target" {
+            assert!(meta.file_type().is_symlink(), "{case}: the link stays");
+            let after: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&linked).unwrap()).unwrap();
+            assert_eq!(
+                helper_output(home.path(), &after["apiKeyHelper"]),
+                "sk-fixture",
+                "{case}"
+            );
+        } else {
+            assert!(
+                !meta.file_type().is_symlink() && meta.is_file(),
+                "{case}: the link is replaced"
+            );
+            let after: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+            assert_eq!(
+                helper_output(home.path(), &after["apiKeyHelper"]),
+                "sk-fixture",
+                "{case}"
+            );
+            assert_eq!(
+                std::fs::read(&linked).unwrap(),
+                target_before,
+                "{case}: the target keeps every byte"
+            );
+        }
+    }
+}
+
 /// An OAuth account's live settings never name it, so a rename leaves the file
 /// byte for byte, a helper of the user's own that ends in the old name
 /// included.

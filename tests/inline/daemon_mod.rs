@@ -13966,6 +13966,7 @@ fn the_retention_leg_runs_its_check_on_a_settings_change() {
         config_poll: hour,
         credential_poll: hour,
         swap_poll: hour,
+        link_look: hour,
     };
     let checks = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let counted = std::sync::Arc::clone(&checks);
@@ -13994,6 +13995,55 @@ fn the_retention_leg_runs_its_check_on_a_settings_change() {
     assert!(after_change, "a settings.json change runs the check");
 }
 
+/// A `cleanupPeriodDays` lost from the file a linked `settings.json` leads to
+/// is put back while no event tells of the edit: until then a bare `claude`
+/// would sweep transcripts at its default. Every other timer sits an hour out.
+#[cfg(unix)]
+#[test]
+fn the_retention_leg_puts_a_number_back_behind_a_settings_link() {
+    let home = HomeSandbox::new();
+    let claude_home = home.home().join(".claude");
+    let linked = home.home().join("dotfiles/settings.json");
+    std::fs::create_dir_all(&claude_home).expect("mkdir .claude");
+    std::fs::create_dir_all(linked.parent().expect("parent")).expect("mkdir dotfiles");
+    std::fs::write(&linked, br#"{"cleanupPeriodDays":3650}"#).expect("write the target");
+    std::os::unix::fs::symlink(&linked, claude_home.join("settings.json")).expect("link");
+    let hour = Duration::from_secs(3600);
+    let timings = crate::watchdog::Timings {
+        debounce: Duration::from_millis(20),
+        cooldown: Duration::from_millis(20),
+        fallback: hour,
+        config_poll: hour,
+        credential_poll: hour,
+        swap_poll: hour,
+        link_look: Duration::from_millis(20),
+    };
+    let (checked, checks) = crossbeam_channel::unbounded();
+    let (stop, shutdown) = crossbeam_channel::bounded::<()>(1);
+    let leg = super::spawn_retention_watch(&claude_home, timings, shutdown, move || {
+        checked
+            .send(crate::retention::reconcile().is_ok())
+            .expect("the test outlives the leg");
+    })
+    .expect("spawn the retention leg");
+    let bound = Duration::from_secs(10);
+    assert_eq!(checks.recv_timeout(bound), Ok(true), "the first check");
+
+    std::fs::write(&linked, br#"{"theme":"dark"}"#).expect("drop the number");
+    let put_back = serde_json::json!({"theme": "dark", "cleanupPeriodDays": 3650});
+    let read = || {
+        let bytes = std::fs::read(&linked).expect("read the target");
+        serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+    };
+    let deadline = std::time::Instant::now() + bound;
+    while read().as_ref() != Some(&put_back) && checks.recv_deadline(deadline).is_ok() {}
+    let after = read();
+    drop(stop);
+    leg.join().expect("the leg stops on shutdown");
+
+    assert_eq!(after, Some(put_back), "the number is back in the target");
+}
+
 /// A check whose files' stats did not move reads nothing, so the check's own
 /// reads do not re-arm the watcher: after one write the run count stays
 /// bounded, where a check that reads `settings.json` on every pass re-wakes
@@ -14011,6 +14061,7 @@ fn the_retention_check_reads_nothing_when_nothing_moved() {
         config_poll: hour,
         credential_poll: hour,
         swap_poll: hour,
+        link_look: hour,
     };
     let checks = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let counted = std::sync::Arc::clone(&checks);
@@ -14137,6 +14188,7 @@ fn a_paused_sync_does_not_loop_on_its_own_reads() {
         config_poll: hour,
         credential_poll: hour,
         swap_poll: hour,
+        link_look: hour,
     };
     let checks = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let counted = std::sync::Arc::clone(&checks);
@@ -14204,6 +14256,7 @@ fn a_failed_operator_put_back_does_not_loop_on_its_own_reads() {
         config_poll: hour,
         credential_poll: hour,
         swap_poll: hour,
+        link_look: hour,
     };
     let checks = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let counted = std::sync::Arc::clone(&checks);
@@ -14259,6 +14312,7 @@ fn the_retention_legs_watch_matches_writes_with_no_settings_json() {
         config_poll: hour,
         credential_poll: hour,
         swap_poll: hour,
+        link_look: hour,
     };
     let checks = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let counted = std::sync::Arc::clone(&checks);
@@ -14319,6 +14373,7 @@ fn the_retention_leg_does_not_wake_on_its_own_job_store_reads() {
         config_poll: hour,
         credential_poll: hour,
         swap_poll: hour,
+        link_look: hour,
     };
     let checks = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let counted = std::sync::Arc::clone(&checks);

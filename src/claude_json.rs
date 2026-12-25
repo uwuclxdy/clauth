@@ -14,8 +14,9 @@
 //! each profile runtime's copy) in sync EXCEPT for [`PER_PROFILE_FIELDS`], which
 //! each file keeps as its own. Sync is "newest Claude Code write wins" at file
 //! granularity: each member ranks by the mtime of the Claude Code write its
-//! bytes carry (a non-echo by its own mtime, clauth's own unchanged echo by the
-//! carried rank its record entry stores), and the highest rank is the source for
+//! bytes carry (a non-echo by its own mtime, or by the date of a link the user
+//! keeps at the global file where that is later; clauth's own unchanged echo by
+//! the carried rank its record entry stores), and the highest rank is the source for
 //! the shared fields, overlaid onto every other file while preserving that
 //! file's per-profile fields. Atomic writes plus write-only-on-change make it
 //! convergent and safe against Claude Code's concurrent in-place writes — a file
@@ -33,7 +34,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-use crate::jsonsync::{KeyPath, KeyRule, member_changed_since_read};
+use crate::jsonsync::{KeyPath, KeyRule, ReadStat, member_changed_since_read};
 use crate::logline::logline;
 use crate::profile::{
     AccountId, atomic_write_600, clauth_dir, home_dir, mkdir_700, open_state_file,
@@ -851,10 +852,10 @@ fn strip_home_oauth_account_unlocked() -> StripOutcome {
     let path = home.join(".claude.json");
     // Capture the stat BEFORE the read so the re-stat just before the write can
     // tell a concurrent Claude Code write from an unchanged file.
-    let (read_mtime, read_size) = match std::fs::metadata(&path) {
-        Ok(meta) => match meta.modified() {
-            Ok(mtime) => (mtime, meta.len()),
-            Err(_) => return StripOutcome::Deferred("home mtime could not be read"),
+    let read = match std::fs::metadata(&path) {
+        Ok(meta) => match ReadStat::of(&meta) {
+            Some(read) => read,
+            None => return StripOutcome::Deferred("home mtime could not be read"),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return StripOutcome::Done; // missing — never create
@@ -887,21 +888,21 @@ fn strip_home_oauth_account_unlocked() -> StripOutcome {
     };
     // Compute the carried rank BEFORE the re-stat, so the re-stat-to-rename
     // window holds no record read and no hash. Home's own rank as the strip read
-    // it (its mtime when home is not an echo, its entry's carried rank when it
-    // is) keeps an older runtime copy from outranking home's own newer Claude
-    // Code write the strip copied forward, while a runtime write newer than the
-    // strip's source still outranks the strip's echo. The record path shares
-    // [`written_record_path`] with the merge; `home_dir()` succeeded above, so
-    // this is always `Some`.
+    // it (its entry's carried rank, or with no entry its mtime or the later date
+    // of the user's link to it) keeps an older runtime copy from outranking
+    // home's own newer Claude Code write the strip copied forward, while a
+    // runtime write newer than the strip's source still outranks the strip's
+    // echo. The record path shares [`written_record_path`] with the merge;
+    // `home_dir()` succeeded above, so this is always `Some`.
     let Some(record) = written_record_path() else {
         return StripOutcome::Deferred("no home directory");
     };
     let carried_rank =
-        crate::jsonsync::carried_rank_of(&record, &path, read_mtime, read_size, &bytes);
+        crate::jsonsync::carried_rank_of(&record, &path, read.mtime, read.size, &bytes);
     // Re-stat immediately before the write: a Claude Code write landing inside
     // this read-modify-write window would be reverted by the strip's stale
     // parse, so defer and let the marker retry.
-    if member_changed_since_read(&path, read_mtime, read_size) {
+    if member_changed_since_read(&path, read) {
         return StripOutcome::Deferred("home was rewritten during the strip");
     }
     // A failed home write defers with its own cause, distinct from a home that

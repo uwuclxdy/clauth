@@ -3082,6 +3082,36 @@ pub(crate) fn directory_read_error(dir: &Path) -> String {
         .to_string()
 }
 
+/// Make the link `link` to `to`, dated 2023-01-01: older than every edit a
+/// fixture dates, where a link made now would outrank them.
+#[cfg(unix)]
+pub(crate) fn old_link(to: &Path, link: &Path) {
+    dated_link(to, link, "202301010000");
+}
+
+/// Make the link `link` to `to`, dated `at` as `touch -t` spells it. The temp
+/// dir is spelled by its real path: a test run may reach it through a link of
+/// its own, whose date would count beside `at`.
+#[cfg(unix)]
+pub(crate) fn dated_link(to: &Path, link: &Path, at: &str) {
+    let temp = std::env::temp_dir();
+    let to = to.strip_prefix(&temp).map_or_else(
+        |_| to.to_path_buf(),
+        |rest| {
+            crate::canonical::identity(&temp)
+                .expect("the temp dir's real path")
+                .join(rest)
+        },
+    );
+    std::os::unix::fs::symlink(&to, link).expect("link");
+    let dated = std::process::Command::new("touch")
+        .args(["-h", "-t", at])
+        .arg(link)
+        .status()
+        .expect("run touch");
+    assert!(dated.success(), "date the link {}", link.display());
+}
+
 /// Overwrite a file's or a directory's modification time — for cache-staleness,
 /// tie-break and age tests.
 ///

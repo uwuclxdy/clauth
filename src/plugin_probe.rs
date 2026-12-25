@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde_json::{Map, Value};
@@ -394,7 +394,7 @@ struct WireMember {
     path: PathBuf,
     is_home: bool,
     /// `None` for a home created fresh (nothing to re-stat before its rename).
-    stat: Option<(SystemTime, u64)>,
+    stat: Option<crate::jsonsync::ReadStat>,
     /// The bytes this member was read from (empty for a fresh home), for
     /// [`crate::jsonsync::carried_rank_of`]'s digest.
     bytes: Vec<u8>,
@@ -426,12 +426,12 @@ fn read_wire_member(path: &Path, is_home: bool) -> Result<WireRead> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(WireRead::Missing),
         Err(_) => return Err(parse_refusal(path)),
     };
-    let mtime = meta.modified().map_err(|_| parse_refusal(path))?;
+    let stat = crate::jsonsync::ReadStat::of(&meta).ok_or_else(|| parse_refusal(path))?;
     match serde_json::from_slice::<Value>(&bytes) {
         Ok(Value::Object(obj)) => Ok(WireRead::Object(WireMember {
             path: path.to_path_buf(),
             is_home,
-            stat: Some((mtime, meta.len())),
+            stat: Some(stat),
             bytes,
             obj,
         })),
@@ -496,18 +496,20 @@ fn write_wire_member_with_retry(mut snap: WireMember, record: Option<&Path>) -> 
     let owner_only = !snap.is_home;
     for _attempt in 0..3 {
         let moved = match snap.stat {
-            Some((mtime, size)) => {
-                crate::jsonsync::member_changed_since_read(&snap.path, mtime, size)
-            }
+            Some(read) => crate::jsonsync::member_changed_since_read(&snap.path, read),
             None => snap.path.symlink_metadata().is_ok(),
         };
         if !moved {
             let edited = apply_entry(&snap.obj);
             let bytes = serde_json::to_vec_pretty(&Value::Object(edited))?;
             let rank = match (record, snap.stat) {
-                (Some(record), Some((mtime, size))) => {
-                    crate::jsonsync::carried_rank_of(record, &snap.path, mtime, size, &snap.bytes)
-                }
+                (Some(record), Some(read)) => crate::jsonsync::carried_rank_of(
+                    record,
+                    &snap.path,
+                    read.mtime,
+                    read.size,
+                    &snap.bytes,
+                ),
                 _ => (i64::MIN, 0),
             };
             // A home the wire created carries no Claude Code write: stamp it at
