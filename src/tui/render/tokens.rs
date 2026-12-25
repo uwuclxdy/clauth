@@ -67,7 +67,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, app: &App) {
 // ── shared formatters ──────────────────────────────────────────────────────
 
 /// Compact human count: `2.74B`, `186M`, `33.7M`, `12.3K`, `945`.
-fn fmt_count(n: u64) -> String {
+pub(super) fn fmt_count(n: u64) -> String {
     let f = n as f64;
     let (v, suffix) = if f >= 1e12 {
         (f / 1e12, "T")
@@ -92,7 +92,7 @@ fn fmt_count(n: u64) -> String {
 /// Full USD with 2–3 decimal precision and `,`-grouped thousands: `$12,345.67`,
 /// `$340.00`, `$12.50`, `$0.340`, `<$0.001`, `$0`. No K/M/B suffix — the whole
 /// figure is shown, two decimals from a dollar up and three below.
-fn fmt_money(usd: f64) -> String {
+pub(super) fn fmt_money(usd: f64) -> String {
     if usd <= 0.0 {
         return "$0".to_string();
     }
@@ -160,9 +160,9 @@ impl CostSplit {
 
 /// One model's period cost: the USD sum plus how many token-bearing days were
 /// priced nowhere (a floor marker).
-struct PeriodCost {
-    usd: f64,
-    unpriced: usize,
+pub(crate) struct PeriodCost {
+    pub(crate) usd: f64,
+    pub(crate) unpriced: usize,
 }
 
 /// Token total of one hour bucket (the cache-inclusive count — cost prices
@@ -233,7 +233,19 @@ fn lifetime_cost(prices: Option<&PriceTable>, models: &[ModelTokens]) -> Option<
 /// un-houred-day approximation) and of [`model_detail_cost`] price through
 /// this.
 fn flat_cost_split(p: &PriceTable, split: &ModelTokens, date: &str, hour: u8) -> Option<CostSplit> {
-    let r = p.rate_at(&split.model, date, hour)?;
+    flat_cost_split_on_row(p, split, date, date, hour)
+}
+
+/// [`flat_cost_split`] with the rate row picked on `row_date`
+/// ([`PriceTable::rate_on_row_of`]).
+fn flat_cost_split_on_row(
+    p: &PriceTable,
+    split: &ModelTokens,
+    row_date: &str,
+    date: &str,
+    hour: u8,
+) -> Option<CostSplit> {
+    let r = p.rate_on_row_of(&split.model, row_date, date, hour, SpeedMode::Standard)?;
     let mut s = CostSplit {
         input: split.input.saturating_sub(split.fast_input) as f64 * r.input,
         output: split.output.saturating_sub(split.fast_output) as f64 * r.output,
@@ -247,7 +259,7 @@ fn flat_cost_split(p: &PriceTable, split: &ModelTokens, date: &str, hour: u8) ->
         split.fast_cache_create,
     );
     if (fast_in, fast_out, fast_cr, fast_cc) != (0, 0, 0, 0) {
-        let r = p.rate_at_mode(&split.model, date, hour, SpeedMode::Fast)?;
+        let r = p.rate_on_row_of(&split.model, row_date, date, hour, SpeedMode::Fast)?;
         s.input += fast_in as f64 * r.input;
         s.output += fast_out as f64 * r.output;
         s.cache += fast_cr as f64 * r.cache_read + fast_cc as f64 * r.cache_write;
@@ -262,6 +274,14 @@ fn flat_cost_split(p: &PriceTable, split: &ModelTokens, date: &str, hour: u8) ->
 /// rate, its fast subset at the fast rate. Mirrors `PriceTable::cost_day`'s
 /// math per bucket, which the pricing module's total-only API cannot return.
 fn day_cost_split(p: &PriceTable, day: &PeriodDay) -> Option<CostSplit> {
+    day_cost_split_at(p, day, &day.date)
+}
+
+/// [`day_cost_split`] with the rate row picked on `row_date` instead of the
+/// day's own: the back-dating path prices a day older than the model's first
+/// rate row at that row's rates, the day's own weekday and hours selecting
+/// its tier.
+fn day_cost_split_at(p: &PriceTable, day: &PeriodDay, row_date: &str) -> Option<CostSplit> {
     let model = &day.split.model;
     match &day.hours {
         Some(hours) => {
@@ -270,14 +290,15 @@ fn day_cost_split(p: &PriceTable, day: &PeriodDay) -> Option<CostSplit> {
                 let hour = hour as u8;
                 let (fast_in, fast_out, fast_cr, fast_cc) = h.fast();
                 if (fast_in, fast_out, fast_cr, fast_cc) != (0, 0, 0, 0) {
-                    let r = p.rate_at_mode(model, &day.date, hour, SpeedMode::Fast)?;
+                    let r = p.rate_on_row_of(model, row_date, &day.date, hour, SpeedMode::Fast)?;
                     s.input += fast_in as f64 * r.input;
                     s.output += fast_out as f64 * r.output;
                     s.cache += fast_cr as f64 * r.cache_read + fast_cc as f64 * r.cache_write;
                 }
                 let (std_in, std_out, std_cr, std_cc) = h.standard();
                 if (std_in, std_out, std_cr, std_cc) != (0, 0, 0, 0) {
-                    let r = p.rate_at_mode(model, &day.date, hour, SpeedMode::Standard)?;
+                    let r =
+                        p.rate_on_row_of(model, row_date, &day.date, hour, SpeedMode::Standard)?;
                     s.input += std_in as f64 * r.input;
                     s.output += std_out as f64 * r.output;
                     s.cache += std_cr as f64 * r.cache_read + std_cc as f64 * r.cache_write;
@@ -285,8 +306,51 @@ fn day_cost_split(p: &PriceTable, day: &PeriodDay) -> Option<CostSplit> {
             }
             Some(s)
         }
-        None => flat_cost_split(p, &day.split, &day.date, 0),
+        None => flat_cost_split_on_row(p, &day.split, row_date, &day.date, 0),
     }
+}
+
+/// One model's period days priced: the USD sum, how many token-bearing days
+/// were priced nowhere, whether any day priced, and whether a pre-first-row
+/// fallback (`first_day`) contributed.
+#[derive(Default)]
+struct DayCosts {
+    usd: f64,
+    unpriced: usize,
+    priced: bool,
+    backdated: bool,
+}
+
+/// Price `m`'s period days the way [`period_cost`] does. With `first_day`
+/// (`PriceTable::first_rate_day`), a token-bearing day dated before it is
+/// retried at that day's rates — the model's first rate row — instead of
+/// counting unpriced; a day it still cannot price stays unpriced. Only a
+/// token-bearing day marks the fallback: a day with no tokens carries no cost
+/// to attribute to it.
+fn cost_days(p: &PriceTable, m: &PeriodModel, first_day: Option<&str>) -> DayCosts {
+    let mut out = DayCosts::default();
+    for d in &m.days {
+        if let Some(s) = day_cost_split(p, d) {
+            out.usd += s.total();
+            out.priced = true;
+            continue;
+        }
+        if day_tokens(d) == 0 {
+            continue;
+        }
+        match first_day.filter(|first| d.date.as_str() < *first) {
+            Some(first) => match day_cost_split_at(p, d, first) {
+                Some(s) => {
+                    out.usd += s.total();
+                    out.priced = true;
+                    out.backdated = true;
+                }
+                None => out.unpriced += 1,
+            },
+            None => out.unpriced += 1,
+        }
+    }
+    out
 }
 
 /// One model's cost across its period days. `None` (the unpriced dash) when no
@@ -301,20 +365,34 @@ fn period_cost(p: &PriceTable, m: &PeriodModel) -> Option<PeriodCost> {
             .cost_at(&m.split, &today_date(), 0)
             .map(|usd| PeriodCost { usd, unpriced: 0 });
     }
-    let mut usd = 0.0;
-    let mut unpriced = 0usize;
-    let mut priced = false;
-    for d in &m.days {
-        match day_cost_split(p, d) {
-            Some(s) => {
-                usd += s.total();
-                priced = true;
-            }
-            None if day_tokens(d) > 0 => unpriced += 1,
-            None => {}
-        }
+    let costs = cost_days(p, m, None);
+    costs.priced.then_some(PeriodCost {
+        usd: costs.usd,
+        unpriced: costs.unpriced,
+    })
+}
+
+/// [`period_cost`] over date-bearing days, with the wrapped recap's pricing of
+/// a day older than the model's first rate row: `first_day` is that row's day
+/// (`PriceTable::first_rate_day`), and such a day prices at the row's rates
+/// instead of counting unpriced. The flag is `true` when at least one day took
+/// those rates. Lifetime rows (no days) have no such day and read `None`.
+pub(crate) fn period_cost_backdated(
+    p: &PriceTable,
+    m: &PeriodModel,
+    first_day: Option<&str>,
+) -> Option<(PeriodCost, bool)> {
+    if m.days.is_empty() {
+        return None;
     }
-    priced.then_some(PeriodCost { usd, unpriced })
+    let costs = cost_days(p, m, first_day);
+    costs.priced.then_some((
+        PeriodCost {
+            usd: costs.usd,
+            unpriced: costs.unpriced,
+        },
+        costs.backdated,
+    ))
 }
 
 /// The scoped-window card's cost: per-model per-day sums. The `+` floor marks
@@ -882,7 +960,7 @@ fn stack_vertical(area: Rect, heights: &[u16]) -> Vec<Rect> {
 
 /// The dashboard card's failed pill row: path and brackets dim, the word
 /// `failed` danger + bold.
-fn failed_cache_line() -> Line<'static> {
+pub(super) fn failed_cache_line() -> Line<'static> {
     Line::from(vec![
         Span::styled("~/.claude/stats-cache.json", theme::dim()),
         Span::styled("  [ ", theme::dim()),

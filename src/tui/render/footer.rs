@@ -234,7 +234,18 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, app: &App) {
 
     shed_to_width(&mut hints, area.width as usize);
 
-    let mut spans: Vec<Span<'_>> = Vec::new();
+    frame.render_widget(
+        Paragraph::new(Line::from(hint_spans(&hints)))
+            .style(theme::base())
+            .alignment(Alignment::Left),
+        area,
+    );
+}
+
+/// A hint row's spans: each key accent-bold beside its dim label, the pairs
+/// three cells apart.
+pub(super) fn hint_spans<'a>(hints: &[(&'a str, &'a str)]) -> Vec<Span<'a>> {
+    let mut spans: Vec<Span<'a>> = Vec::new();
     for (i, (key, label)) in hints.iter().enumerate() {
         if i > 0 {
             spans.push(Span::styled("   ", theme::faint()));
@@ -243,13 +254,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, app: &App) {
         spans.push(Span::raw(" "));
         spans.push(Span::styled(*label, theme::dim()));
     }
-
-    frame.render_widget(
-        Paragraph::new(Line::from(spans))
-            .style(theme::base())
-            .alignment(Alignment::Left),
-        area,
-    );
+    spans
 }
 
 /// A published scroll bound is this frame's only when its stamp still matches
@@ -284,7 +289,8 @@ fn insert_help(hints: &mut Vec<(&'static str, &'static str)>, owner: Option<KeyO
 /// modal owner the row is read off the top modal's real handler, one arm per
 /// modal, so a new modal that skips its arm fails to compile. `None` only for
 /// the two login modals, whose login-in-flight footers [`draw_login`] and
-/// `draw_codex_login` own.
+/// `draw_codex_login` own, and for the wrapped overlay, which hides the
+/// footer under its own hint row.
 fn owner_hints(
     owner: KeyOwner,
     app: &App,
@@ -386,6 +392,8 @@ fn owner_hints(
             Some(Modal::TranscriptCleanup(_)) => Some(BUTTON_KEYS),
             Some(Modal::Login | Modal::CodexLogin) | None => None,
         },
+        // The overlay covers the footer and draws its own hint row.
+        KeyOwner::Wrapped => None,
         KeyOwner::SetupField
         | KeyOwner::MemberField
         | KeyOwner::RefreshInterval
@@ -528,7 +536,8 @@ fn tab_hints(app: &App) -> Vec<(&'static str, &'static str)> {
 
 /// The Tokens tab's own hints: `↑↓` scrolls a model detail only while it has
 /// somewhere to scroll and walks the model list only past one model, the
-/// bound and the count the key handler steps over.
+/// bound and the count the key handler steps over; `w in context` only while
+/// the local date is inside the recap's window.
 fn token_hints(app: &App) -> Vec<(&'static str, &'static str)> {
     const LENSES: [(&str, &str); 4] = [
         ("c", "count cache"),
@@ -536,15 +545,14 @@ fn token_hints(app: &App) -> Vec<(&'static str, &'static str)> {
         ("a", "actions"),
         ("?", "help"),
     ];
+    let wrapped = app.wrapped_window().map(|_| ("w", "in context"));
     let mut hints = Vec::new();
     match app.token_view {
         TokenView::Dashboard if app.tokens_failed => {
-            return vec![
-                ("↵", "cause"),
-                ("r", "reload"),
-                ("a", "actions"),
-                ("?", "help"),
-            ];
+            hints.extend([("↵", "cause"), ("r", "reload")]);
+            hints.extend(wrapped);
+            hints.extend([("a", "actions"), ("?", "help")]);
+            return hints;
         }
         TokenView::Dashboard => {
             if token_model_count(app) > 0 {
@@ -567,6 +575,7 @@ fn token_hints(app: &App) -> Vec<(&'static str, &'static str)> {
             }
         }
     }
+    hints.extend(wrapped);
     hints.extend(LENSES);
     hints
 }

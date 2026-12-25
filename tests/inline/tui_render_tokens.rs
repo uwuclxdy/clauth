@@ -887,6 +887,35 @@ fn window_cost_sums_rows_and_floors_unpriced_days() {
     assert!(window_cost(None, &[priced], false).is_none());
 }
 
+/// The Tokens tab's period pricing keeps the dated walk's answer: a day before
+/// the model's first store row prices nowhere, `+` floor included. Only the
+/// wrapped recap back-dates such a day.
+#[test]
+fn period_cost_leaves_a_day_before_the_first_rate_row_unpriced() {
+    let table = PriceTable::store_history_table(vec![(
+        "anthropic",
+        "m",
+        vec![(
+            "2026-08-01",
+            "2026-08-01",
+            Some(flat_model("m", 1e-6, 0.0, 0.0, 0.0)),
+        )],
+    )]);
+    let row = period_row(
+        "m",
+        vec![
+            unhoured_day("2026-07-01", "m", 10_000, 0),
+            unhoured_day("2026-08-15", "m", 10_000, 0),
+        ],
+    );
+    let lines = model_lines(&[row], 60, 5, true, Some(&table), "no model usage yet");
+    let text = line_text(&lines[0]);
+    assert!(
+        text.contains("$0.010+"),
+        "the pre-row day carries no cost and floors the row, got {text:?}"
+    );
+}
+
 #[test]
 fn today_card_hourly_sum_matches_the_flat_model_totals() {
     // A flat (hour-independent) rate: the card's per-hour walk over

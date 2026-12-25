@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use chrono::Weekday;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::style::Style;
@@ -67,6 +67,7 @@ use crate::tui::mascot;
 use crate::tui::render::prose::{self, cmd_lit};
 use crate::tui::render::{ListView, follow_scroll_offset, truncate};
 use crate::tui::theme;
+use crate::tui::wrapped::{self, Deck, DeckKey};
 use crate::update::{self, UpdateEvent};
 use crate::usage::{
     ActivityStore, ClaudeResetsMemoLock, CodexResetsMemoLock, FetchLeg, FetchStatus, KickBlocks,
@@ -6652,6 +6653,20 @@ pub(crate) struct App {
     /// only while `tokens_topping_up` (silent periodic sweeps also emit it),
     /// cleared on `Loaded`/`Failed` and on a manual reload.
     pub(crate) tokens_progress: Option<(usize, usize)>,
+    /// The yearly recap's full-screen overlay while it is open: it draws over
+    /// the whole frame and owns every key but `⌃c`.
+    pub(crate) wrapped: Option<Deck>,
+    /// Results from the wrapped story worker; drained in [`refresh_wrapped`].
+    wrapped_rx: std::sync::mpsc::Receiver<WrappedResult>,
+    wrapped_tx: std::sync::mpsc::Sender<WrappedResult>,
+    /// In-flight request id and per-opening cached prompt/protip read.
+    wrapped_work: WrappedWork,
+    /// The years wrapped was opened in, read once at launch: the banner over
+    /// every tab shows until its year is in here.
+    pub(crate) wrapped_seen: wrapped::Seen,
+    /// The animation clock when the banner first drew this run, set by that
+    /// draw: its sweeps run from there.
+    pub(crate) wrapped_banner_since: std::cell::Cell<Option<u64>>,
     /// Which view the Tokens tab is showing (Dashboard landing vs Models detail).
     pub(crate) token_view: TokenView,
     /// Cursor into the grouped model list on the Tokens `Models` view.
@@ -6749,6 +6764,11 @@ pub(crate) struct App {
     /// into the binary.
     #[cfg(test)]
     pub(crate) daemon_now_override: Option<u64>,
+    /// Pinned local date for tests that must stand inside or outside the
+    /// wrapped window; [`App::local_today`] reads this when set. Never
+    /// compiled into the binary.
+    #[cfg(test)]
+    pub(crate) local_today_override: Option<chrono::NaiveDate>,
     /// The day-list notices last surfaced, empty while the lists are ordinary.
     /// Holding the MESSAGES rather than a flag is what makes the gate right on
     /// both axes `AppConfig::day_claim_collision` documents: each string
@@ -7463,6 +7483,7 @@ impl App {
         let (codex_login_url_tx, codex_login_url_rx) = std::sync::mpsc::channel();
         let (codex_login_result_tx, codex_login_result_rx) = std::sync::mpsc::channel();
         let (codex_new_login_result_tx, codex_new_login_result_rx) = std::sync::mpsc::channel();
+        let (wrapped_tx, wrapped_rx) = std::sync::mpsc::channel();
 
         // Seed the token cache and the live tally before `config` moves into the
         // handle below. The tally and the handed-off set share ONE job-store
@@ -7483,6 +7504,8 @@ impl App {
         // ever opening: load it at construction, the same cheap local read the
         // Services recompute makes.
         let shunt_record = crate::gateway::GatewayRecord::load().ok().flatten();
+        let wrapped_seen =
+            crate::profile::clauth_dir().map_or_default(|dir| wrapped::Seen::load(&dir));
         let session_tokens = collect_session_tokens(
             &config
                 .profiles
@@ -7718,6 +7741,12 @@ impl App {
             tokens_failed_expanded: false,
             tokens_topping_up: false,
             tokens_progress: None,
+            wrapped: None,
+            wrapped_rx,
+            wrapped_tx,
+            wrapped_work: WrappedWork::default(),
+            wrapped_seen,
+            wrapped_banner_since: std::cell::Cell::new(None),
             token_view: TokenView::Dashboard,
             token_model_cursor: 0,
             token_model_identity: None,
@@ -7761,6 +7790,8 @@ impl App {
             tps_now_override: None,
             #[cfg(test)]
             daemon_now_override: None,
+            #[cfg(test)]
+            local_today_override: None,
             day_claim_notices: Vec::new(),
             name_notices: Vec::new(),
             tick_count: 0,
@@ -8127,6 +8158,66 @@ impl App {
         self.transcript_cleanup
             .window_left(self.anim_ms())
             .map(Duration::from_millis)
+    }
+
+    /// The draw interval the frame loop keeps while something on screen
+    /// moves faster than its tick allows: the recap overlay's compactor, scene
+    /// change, card animation and reveal, or the banner compacting or
+    /// sweeping on whichever tab is shown. `None` while nothing does, and the
+    /// loop draws once a tick.
+    pub(super) fn fast_frame(&self) -> Option<Duration> {
+        let now = self.anim_ms();
+        let deck_moves = self.wrapped.as_ref().is_some_and(|deck| deck.moving(now));
+        let banner_moves = self.wrapped.is_none()
+            && self.wrapped_banner().is_some()
+            && self
+                .wrapped_banner_since
+                .get()
+                .is_some_and(|since| wrapped::Sweep::at(now.saturating_sub(since)).moving())
+            && !self.config().state.reduce_motion;
+        (deck_moves || banner_moves).then_some(wrapped::FAST_FRAME)
+    }
+
+    /// Today's local date: the wrapped window and the recap's future days
+    /// read it (the token ledger's day keys stay UTC). A test build reads
+    /// `local_today_override`, else a fixed date outside the window, so no
+    /// test's outcome follows the real date.
+    pub(crate) fn local_today(&self) -> chrono::NaiveDate {
+        #[cfg(test)]
+        {
+            self.local_today_override.unwrap_or(TEST_TODAY)
+        }
+        #[cfg(not(test))]
+        {
+            chrono::Local::now().date_naive()
+        }
+    }
+
+    /// The wrapped window today's local date stands in, if any.
+    pub(crate) fn wrapped_window(&self) -> Option<wrapped::Window> {
+        wrapped::Window::on(self.local_today())
+    }
+
+    /// Whether wrapped's story stands still: under reduced motion, and where
+    /// the terminal drops colour, which leaves its words and no picture.
+    pub(crate) fn wrapped_still(&self) -> bool {
+        self.config().state.reduce_motion || crate::tui::theme::colour_off()
+    }
+
+    /// The year the banner over every tab announces: the window's default
+    /// year, until the recap is opened on it.
+    pub(crate) fn wrapped_banner(&self) -> Option<i32> {
+        self.wrapped_window()
+            .map(wrapped::Window::default_year)
+            .filter(|year| !self.wrapped_seen.is_opened(*year))
+    }
+
+    /// Milliseconds since the banner first drew in this run, read by the draw
+    /// at `now`: the first draw starts the clock.
+    pub(crate) fn wrapped_banner_elapsed(&self, now: u64) -> u64 {
+        let since = self.wrapped_banner_since.get().unwrap_or(now);
+        self.wrapped_banner_since.set(Some(since));
+        now.saturating_sub(since)
     }
 
     /// Lock the shared AppConfig. Order: AppConfig outer, `with_state_lock` inner.
@@ -10367,6 +10458,9 @@ pub(crate) fn has_sub_focus(app: &App) -> bool {
 pub(crate) enum KeyOwner {
     /// The modal stack: its top modal takes every key.
     Modal,
+    /// The wrapped overlay: it takes every key, `x` and `?` included, so
+    /// nothing reaches the screen it covers.
+    Wrapped,
     /// A Setup detail row's inline field on an existing account.
     SetupField,
     /// A Setup detail row's inline field on the `+ new` form, where esc keeps
@@ -10455,6 +10549,9 @@ fn modal_types_x_as_data(app: &App) -> bool {
 pub(crate) fn keyboard_owner(app: &App) -> Option<KeyOwner> {
     if !app.modals.is_empty() {
         return Some(KeyOwner::Modal);
+    }
+    if app.wrapped.is_some() {
+        return Some(KeyOwner::Wrapped);
     }
     match app.tab {
         Tab::Setup => {
@@ -10758,9 +10855,10 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
         app.disarm_quit();
     }
 
-    // `⌥1`–`⌥9` jump, live inside every editor but inert while a modal owns the
-    // keyboard — so it runs before any non-modal owner claims the key.
-    if app.modals.is_empty()
+    // `⌥1`–`⌥9` jump, live inside every editor but inert while a modal or the
+    // wrapped overlay owns the keyboard — so it runs before any editor owner
+    // claims the key.
+    if !matches!(owner, Some(KeyOwner::Modal | KeyOwner::Wrapped))
         && let Some(target) = alt_jump_target(key)
     {
         request_switch(app, target);
@@ -10773,6 +10871,7 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
     if let Some(owner) = owner.filter(|owner| owner.claims(app, key.code)) {
         match owner {
             KeyOwner::Modal => handle_modal_key(app, key),
+            KeyOwner::Wrapped => handle_wrapped_key(app, key),
             KeyOwner::SetupField | KeyOwner::NewAccountField => handle_config_edit_key(app, key),
             KeyOwner::MemberField => handle_member_field_key(app, key),
             KeyOwner::DayPicker => handle_day_picker_key(app, key),
@@ -10844,6 +10943,11 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('?') => {
             app.help_scroll = 0;
             app.open_modal(Modal::Help);
+            return;
+        }
+        // While the banner shows, its `[w] open` holds on every tab.
+        KeyCode::Char('w') if !chord(key) && app.wrapped_banner().is_some() => {
+            open_wrapped(app);
             return;
         }
         KeyCode::Char('d') => {
@@ -11137,6 +11241,10 @@ fn handle_tokens_key(app: &mut App, key: KeyEvent) {
         toggle_count_cache(app);
         return;
     }
+    if key.code == KeyCode::Char('w') && !chord(key) {
+        open_wrapped(app);
+        return;
+    }
     match app.token_view {
         TokenView::Dashboard => match key.code {
             KeyCode::Enter if app.tokens_failed => {
@@ -11214,6 +11322,301 @@ fn handle_tokens_key(app: &mut App, key: KeyEvent) {
                 }
             }
         }
+    }
+}
+
+/// A key held with `⌃` or `⌥`: the wrapped keys answer only plain presses
+/// (`⇧` may come with `[` or `]` on some layouts).
+fn chord(key: KeyEvent) -> bool {
+    key.modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
+/// The local date a test that pins none reads: outside the wrapped window.
+#[cfg(test)]
+const TEST_TODAY: chrono::NaiveDate =
+    chrono::NaiveDate::from_ymd_opt(2026, 6, 15).expect("2026-06-15 is a calendar date");
+
+/// One completed wrapped build returned from the background worker.
+struct WrappedResult {
+    id: u64,
+    year: i32,
+    recap: wrapped::Recap,
+    cards: Vec<wrapped::Card>,
+    /// Present only on the opening+year's initial build that read the prompt
+    /// logs and `settings.json`; `None` on a price-table rebuild that reused
+    /// those cached inputs.
+    read: Option<(Option<Arc<crate::prompt_log::YearPrompts>>, bool)>,
+    /// The price table snapshot this build priced against.
+    priced_with: Option<crate::pricing::PriceTable>,
+}
+
+/// Tracks the open wrapped overlay's background build so stale results from a
+/// closed overlay or an earlier year are dropped unseen, and a late or fresher
+/// price table reuses the opening's one prompt read without re-reading disk or
+/// re-logging unreadable logs.
+#[derive(Default)]
+struct WrappedWork {
+    next_id: u64,
+    in_flight: Option<u64>,
+    cached: Option<(i32, Option<Arc<crate::prompt_log::YearPrompts>>, bool)>,
+    priced_with: Option<crate::pricing::PriceTable>,
+}
+
+impl WrappedWork {
+    fn reset(&mut self) {
+        self.in_flight = None;
+        self.cached = None;
+        self.priced_with = None;
+    }
+
+    fn take_id(&mut self) -> u64 {
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.in_flight = Some(self.next_id);
+        self.next_id
+    }
+}
+
+/// Whether `current` holds a price table different from the one `used` for the
+/// deck's current recap: either pricing arrived where none existed, or a fresh
+/// snapshot replaced a stale cache.
+fn price_table_changed(
+    current: Option<&crate::pricing::PriceTable>,
+    used: Option<&crate::pricing::PriceTable>,
+) -> bool {
+    match (current, used) {
+        (Some(_), None) => true,
+        (Some(current), Some(used)) => !current.same_data(used),
+        (None, _) => false,
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WrappedWorkerPhase {
+    BeforeSend,
+    Sent,
+}
+
+#[cfg(test)]
+type WrappedWorkerHook = dyn Fn(i32, WrappedWorkerPhase) + Send + Sync;
+
+#[cfg(test)]
+static WRAPPED_WORKER_HOOK: std::sync::Mutex<Option<Arc<WrappedWorkerHook>>> =
+    std::sync::Mutex::new(None);
+
+/// Test-only pause/interleave hook on the wrapped worker thread.
+#[cfg(test)]
+pub(crate) fn set_wrapped_worker_hook(hook: Option<Box<WrappedWorkerHook>>) {
+    *WRAPPED_WORKER_HOOK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = hook.map(Arc::from);
+}
+
+#[cfg(test)]
+fn run_wrapped_worker_hook(year: i32, phase: WrappedWorkerPhase) {
+    let hook = WRAPPED_WORKER_HOOK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(hook) = hook {
+        hook(year, phase);
+    }
+}
+
+/// Read the prompt logs (Claude Code's, the operator's codex home and every
+/// clauth codex profile's home) for `year` on the worker thread.
+fn read_wrapped_prompts(
+    year: i32,
+    today: chrono::NaiveDate,
+) -> Option<Arc<crate::prompt_log::YearPrompts>> {
+    let home = crate::profile::home_dir().ok()?;
+    let claude_dir = crate::profile::claude_dir().ok()?;
+    let claude_log = claude_dir.join("history.jsonl");
+    let codex_log_bufs: Vec<std::path::PathBuf> = crate::runtime::codex_prompt_homes()
+        .into_iter()
+        .map(|dir| dir.join("history.jsonl"))
+        .collect();
+    let codex_logs: Vec<&std::path::Path> = codex_log_bufs
+        .iter()
+        .map(std::path::PathBuf::as_path)
+        .collect();
+    let sources = crate::prompt_log::Sources {
+        claude_log: &claude_log,
+        codex_logs: &codex_logs,
+        home: &home,
+    };
+    Some(Arc::new(crate::prompt_log::year_prompts(
+        &sources,
+        year,
+        &chrono::Local,
+        today,
+    )))
+}
+
+/// `w` on the Tokens tab, and on every tab while the banner shows: the recap
+/// overlay on the window's default year, opening on its compactor, while the
+/// local date is inside the window; outside it, nothing. Opening records that
+/// year in the seen store, which retires the banner.
+fn open_wrapped(app: &mut App) {
+    let Some(window) = app.wrapped_window() else {
+        return;
+    };
+    app.wrapped = Some(Deck::open_on_compactor(window));
+    app.wrapped_work.reset();
+    record_wrapped_opened(app, window.default_year());
+    refresh_wrapped(app);
+}
+
+/// Records `year` opened unless this run already holds it. This run holds it
+/// before the write, so a failure (a home that does not resolve, a failed
+/// write) warns, leaves the overlay open and the banner gone; the next run,
+/// reading the file, shows the banner again.
+fn record_wrapped_opened(app: &mut App, year: i32) {
+    if !app.wrapped_seen.mark_opened(year) {
+        return;
+    }
+    let recorded = crate::profile::clauth_dir().and_then(|dir| {
+        app.wrapped_seen
+            .record(&dir, year)
+            .with_context(|| format!("failed to write {}", wrapped::Seen::path(&dir).display()))
+    });
+    if let Err(e) = recorded {
+        app.toast(
+            ToastKind::Danger,
+            format!("save failed\n{}", escape_control(&error_toast_detail(&e))),
+        );
+    }
+}
+
+/// Drain completed wrapped builds and start a worker build when the open
+/// overlay needs one: once the token stats have loaded (reading prompt logs,
+/// `settings.json`, recap and `tell` off the TUI thread), and again if a newer
+/// or first price table arrives later (reusing that opening's prompt read so
+/// logs are read and unreadable logs logged once per opening).
+pub(crate) fn refresh_wrapped(app: &mut App) {
+    while let Ok(done) = app.wrapped_rx.try_recv() {
+        let Some(deck) = app.wrapped.as_ref() else {
+            app.wrapped_work.reset();
+            continue;
+        };
+        if app.wrapped_work.in_flight != Some(done.id) || deck.year() != done.year {
+            continue;
+        }
+        app.wrapped_work.in_flight = None;
+        app.wrapped_work.priced_with = done.priced_with;
+        if let Some((prompts, protip)) = done.read {
+            if let Some(p) = prompts.as_ref() {
+                for failed in &p.unreadable {
+                    crate::logline::logline!("clauth: {failed}");
+                }
+            }
+            app.wrapped_work.cached = Some((done.year, prompts, protip));
+        }
+        let now = app.anim_ms();
+        let still = app.wrapped_still();
+        if let Some(deck) = app.wrapped.as_mut() {
+            if deck.recap().is_some() {
+                deck.replace(done.recap, done.cards, now, still);
+            } else {
+                deck.start(done.recap, done.cards, now, still);
+            }
+        }
+    }
+
+    let Some(deck) = app.wrapped.as_ref() else {
+        app.wrapped_work.reset();
+        return;
+    };
+    if app.wrapped_work.in_flight.is_some() {
+        return;
+    }
+    let loaded = !app.tokens_topping_up;
+    let Some(stats) = app.token_stats.as_ref().filter(|_| loaded) else {
+        return;
+    };
+    if deck.recap().is_some()
+        && !price_table_changed(
+            app.price_table.as_ref(),
+            app.wrapped_work.priced_with.as_ref(),
+        )
+    {
+        return;
+    }
+
+    let year = deck.year();
+    let today = app.local_today();
+    let stats_for_recap = crate::tokens::TokenStats {
+        daily_models: stats.daily_models.clone(),
+        speed_cells: stats.speed_cells.clone(),
+        speed_rate_peaks: stats.speed_rate_peaks.clone(),
+        ..Default::default()
+    };
+    let fresh = app.fresh_tps().cloned();
+    let prices = app.price_table.clone();
+    let cached = app
+        .wrapped_work
+        .cached
+        .as_ref()
+        .filter(|(y, _, _)| *y == year)
+        .map(|(_, prompts, protip)| (prompts.as_ref().map(Arc::clone), *protip));
+    let id = app.wrapped_work.take_id();
+    let tx = app.wrapped_tx.clone();
+
+    spawn_worker(move || {
+        let (prompts, protip, fresh_read) = match cached {
+            Some((prompts, protip)) => (prompts, protip, None),
+            None => {
+                let prompts = read_wrapped_prompts(year, today);
+                let protip = crate::profile::claude_dir().map_or(true, |dir| {
+                    crate::retention::protip_due(&dir.join("settings.json"))
+                });
+                let read = Some((prompts.as_ref().map(Arc::clone), protip));
+                (prompts, protip, read)
+            }
+        };
+        let recap = wrapped::Recap::build(
+            &stats_for_recap,
+            fresh.as_ref(),
+            prices.as_ref(),
+            year,
+            today,
+        );
+        let cards = wrapped::tell(&recap, prompts.as_deref(), protip, today);
+        #[cfg(test)]
+        run_wrapped_worker_hook(year, WrappedWorkerPhase::BeforeSend);
+        drop(tx.send(WrappedResult {
+            id,
+            year,
+            recap,
+            cards,
+            read: fresh_read,
+            priced_with: prices,
+        }));
+        #[cfg(test)]
+        run_wrapped_worker_hook(year, WrappedWorkerPhase::Sent);
+    });
+}
+
+/// Every key but `⌃c` while the overlay is open. A chord is no deck key,
+/// though it still lands a moving card on its final frame.
+fn handle_wrapped_key(app: &mut App, key: KeyEvent) {
+    let now = app.anim_ms();
+    let still = app.wrapped_still();
+    let code = if chord(key) { KeyCode::Null } else { key.code };
+    let Some(deck) = app.wrapped.as_mut() else {
+        return;
+    };
+    match deck.key(code, now, still) {
+        DeckKey::Close => {
+            app.wrapped = None;
+            app.wrapped_work.reset();
+        }
+        DeckKey::Year => {
+            app.wrapped_work.reset();
+            refresh_wrapped(app);
+        }
+        DeckKey::Stay => {}
     }
 }
 
@@ -35996,6 +36399,7 @@ pub(crate) fn on_tick(app: &mut App) {
         rehome_token_model_cursor(app, identity);
     }
     drain_pricing_events(app);
+    refresh_wrapped(app);
     drain_login_events(app);
     drain_codex_login(app);
     drain_codex_new_login(app);

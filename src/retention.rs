@@ -1011,3 +1011,98 @@ fn rewrite(
         .remove(&member.path);
     Ok(true)
 }
+
+/// Smallest `cleanupPeriodDays` covering a full leap year; wrapped hides its
+/// retention protip once `~/.claude/settings.json` holds at least this many
+/// days.
+const FULL_YEAR_DAYS: u64 = 366;
+
+/// Whether wrapped's goodbye card should show the `cleanupPeriodDays` protip:
+/// due when `settings_file` (`~/.claude/settings.json`) is missing, unreadable,
+/// not a JSON object, holds no valid positive integer under [`KEY`], or holds
+/// one under 366 days. Lock-free and read-only.
+pub(crate) fn protip_due(settings_file: &Path) -> bool {
+    const CAP: u64 = 4 * 1024 * 1024;
+    let Ok(Some(bytes)) = crate::runtime::read_regular_capped(settings_file, CAP) else {
+        return true;
+    };
+    let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(&bytes) else {
+        return true;
+    };
+    obj.get(KEY)
+        .and_then(valid_days)
+        .is_none_or(|days| days < FULL_YEAR_DAYS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::protip_due;
+    use crate::lock::with_state_lock;
+    use crate::testutil::HomeSandbox;
+
+    #[test]
+    fn protip_due_follows_the_366_day_rule_without_locking_or_writing() {
+        let home = HomeSandbox::new();
+        let dir = home.home().join(".claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+
+        assert!(protip_due(&file), "missing file");
+
+        for (label, body) in [
+            ("empty object", "{}"),
+            ("other keys only", r#"{"theme":"dark"}"#),
+            ("null", r#"{"cleanupPeriodDays":null}"#),
+            ("string", r#"{"cleanupPeriodDays":"3650"}"#),
+            ("bool", r#"{"cleanupPeriodDays":true}"#),
+            ("object", r#"{"cleanupPeriodDays":{}}"#),
+            ("array", r#"{"cleanupPeriodDays":[]}"#),
+            ("zero", r#"{"cleanupPeriodDays":0}"#),
+            ("negative", r#"{"cleanupPeriodDays":-3650}"#),
+            ("fractional", r#"{"cleanupPeriodDays":366.5}"#),
+            ("1 day", r#"{"cleanupPeriodDays":1}"#),
+            ("30 days", r#"{"cleanupPeriodDays":30}"#),
+            ("365 days", r#"{"cleanupPeriodDays":365}"#),
+            ("non-object JSON", "[3650]"),
+            ("invalid JSON", "{not json"),
+        ] {
+            std::fs::write(&file, body).unwrap();
+            assert!(protip_due(&file), "{label}: protip must show");
+        }
+
+        for (label, body) in [
+            ("366 days", r#"{"cleanupPeriodDays":366}"#),
+            ("3650 days", r#"{"cleanupPeriodDays":3650}"#),
+            ("366.0 float spelling", r#"{"cleanupPeriodDays":366.0}"#),
+            (
+                "3.65e3 scientific spelling",
+                r#"{"cleanupPeriodDays":3.65e3}"#,
+            ),
+        ] {
+            std::fs::write(&file, body).unwrap();
+            assert!(!protip_due(&file), "{label}: protip must hide");
+        }
+
+        // Unreadable (directory at the path) -> protip due.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(&file).unwrap();
+        assert!(protip_due(&file), "directory counts as unreadable");
+        std::fs::remove_dir(&file).unwrap();
+
+        // Calling while the state flock is already held succeeds without
+        // blocking or writing.
+        std::fs::write(&file, r#"{"cleanupPeriodDays":3650}"#).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        let due = with_state_lock(|_held| Ok(protip_due(&file))).unwrap();
+        assert!(!due);
+        assert_eq!(std::fs::read(&file).unwrap(), before, "read-only");
+        assert!(
+            !home
+                .home()
+                .join(".clauth")
+                .join("settings-retention.json")
+                .exists(),
+            "writes no retention record"
+        );
+    }
+}

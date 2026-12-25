@@ -59,6 +59,14 @@ mod profile;
 mod profile_cache;
 mod profile_json;
 mod profile_notes;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Shares and Log::Codex's index are read by tests alone"
+    )
+)]
+mod prompt_log;
 mod providers;
 mod proxy;
 mod proxy_account;

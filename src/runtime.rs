@@ -11175,33 +11175,44 @@ pub(crate) const RECORD_READ_CAP: u64 = 64 * 1024;
 /// blob, so it carries a few bytes less headroom than the blob.
 pub(crate) const CREDENTIALS_READ_CAP: u64 = 512 * 1024;
 
-/// Read `path` only when the FOLLOWED entry is a regular file, bounded to
-/// `cap` bytes. On unix the type check runs on the OPEN handle (`O_NONBLOCK`,
-/// then `fstat`), so a path swapped after the open cannot block it
-/// ([`open_record`]); other targets type the entry with a separate stat before
-/// opening it, and [`open_record`] names that residual. The `take` bounds a
-/// target that grows or was never bounded. `Ok(None)`: the path is gone
-/// (`NotFound`). `Ok(Some(bytes))`: a regular file's bytes, possibly truncated
-/// at `cap`. `Err(())`: the entry is not a regular file (a FIFO, device,
-/// directory or socket) or the read failed — the caller fails closed, the same
-/// arm an unreadable record takes.
+/// Read `path` only when the FOLLOWED entry is a regular file
+/// ([`open_regular`]), bounded to `cap` bytes: the `take` bounds a target that
+/// grows or was never bounded. `Ok(None)`: the path is gone (`NotFound`).
+/// `Ok(Some(bytes))`: a regular file's bytes, possibly truncated at `cap`.
+/// `Err(())`: the entry is not a regular file (a FIFO, device, directory or
+/// socket) or the read failed — the caller fails closed, the same arm an
+/// unreadable record takes.
 pub(crate) fn read_regular_capped(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, ()> {
     use std::io::Read as _;
+    let Some(file) = open_regular(path)? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.take(cap).read_to_end(&mut bytes).map_err(|_| ())?;
+    Ok(Some(bytes))
+}
+
+/// Open `path` only when the FOLLOWED entry is a regular file, for a caller
+/// that bounds its own read. On unix the type check runs on the OPEN handle
+/// (`O_NONBLOCK`, then `fstat`), so a path swapped after the open cannot block
+/// it ([`open_record`]); other targets type the entry with a separate stat
+/// before opening it, and [`open_record`] names that residual. `Ok(None)`: the
+/// path is gone, a dangling link's target included. `Err(())`: the entry is not
+/// a regular file or did not open.
+pub(crate) fn open_regular(path: &Path) -> Result<Option<File>, ()> {
     let Some(file) = open_record(path)? else {
         return Ok(None);
     };
     if !file.metadata().map_err(|_| ())?.is_file() {
         return Err(());
     }
-    let mut bytes = Vec::new();
-    file.take(cap).read_to_end(&mut bytes).map_err(|_| ())?;
-    Ok(Some(bytes))
+    Ok(Some(file))
 }
 
-/// Open `path` (following links) for [`read_regular_capped`] without ever
-/// blocking on a FIFO: `O_NONBLOCK` makes the open return on a writer-less
-/// FIFO, whose handle the caller's `fstat` then rejects. `Ok(None)`: the path is
-/// gone. Anything else the kernel let open comes back for the type check.
+/// Open `path` (following links) for [`open_regular`] without ever blocking on
+/// a FIFO: `O_NONBLOCK` makes the open return on a writer-less FIFO, whose
+/// handle the caller's `fstat` then rejects. `Ok(None)`: the path is gone.
+/// Anything else the kernel let open comes back for the type check.
 #[cfg(unix)]
 fn open_record(path: &Path) -> Result<Option<File>, ()> {
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -11217,8 +11228,8 @@ fn open_record(path: &Path) -> Result<Option<File>, ()> {
 }
 
 /// Every other target types the entry with a separate stat before opening it;
-/// a swap between the two is this arm's residual, and the `take` still bounds
-/// whatever the open reads.
+/// a swap between the two is this arm's residual, and the caller's own bound
+/// still holds over whatever the open reads.
 #[cfg(not(unix))]
 fn open_record(path: &Path) -> Result<Option<File>, ()> {
     match std::fs::metadata(path) {
@@ -16783,6 +16794,31 @@ pub(crate) fn profile_uses_fake_transport(name: &str) -> bool {
 /// stores, `history.jsonl`, the rollout roots).
 fn codex_global_home(name: &str) -> Result<PathBuf> {
     profile_subpath(&ProfileName::from(name), CODEX_HOME_STEM)
+}
+
+/// Every codex home whose `history.jsonl` wrapped counts: the operator's own
+/// codex home, then each codex profile's durable home, each unique directory
+/// returned once. Lock-free and read-only.
+pub(crate) fn codex_prompt_homes() -> Vec<PathBuf> {
+    let mut homes = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |dir: PathBuf| {
+        let key = crate::canonical::identity(&dir).unwrap_or_else(|_| dir.clone());
+        if seen.insert(key) {
+            homes.push(dir);
+        }
+    };
+    if let Ok(home) = operator_codex_home() {
+        push(home);
+    }
+    if let Ok(state) = crate::codex_profiles::CodexState::load() {
+        for profile in state.profiles() {
+            if let Ok(home) = codex_global_home(profile.as_str()) {
+                push(home);
+            }
+        }
+    }
+    homes
 }
 
 /// The config keys a clauth-built codex home must not inherit, whatever the

@@ -349,6 +349,14 @@ pub(crate) struct StoreRow {
     model: Option<PricedModel>,
 }
 
+/// A test store row: `(applies, observed, model)`, a `None` model a removal.
+#[cfg(test)]
+type StoreRowSpec<'a> = (&'a str, &'a str, Option<PricedModel>);
+
+/// A test store key: `(source, id, rows)`.
+#[cfg(test)]
+type StoreKeySpec<'a> = (&'a str, &'a str, Vec<StoreRowSpec<'a>>);
+
 /// One dated record of an alias chain: the canonical id the alias served from
 /// `from` (inclusive) to `to` (exclusive), either bound null = open. Most
 /// chains hold a single `(null, null)` record — an alias that has always
@@ -421,13 +429,12 @@ impl HourTokens {
     }
 }
 
-/// Resolved price table: the store's distilled history (the dating source for
-/// every day), the newest snapshot's models plus the local snapshot log (the
-/// offline cache), the catalog's two distilled halves (alias chains + the
-/// canonical map), and the wall-clock time the feed was fetched (for a
-/// freshness badge).
+/// Immutable pricing data shared across clones of a [`PriceTable`] (e.g. a
+/// background worker building a wrapped recap). Keeping this behind an [`Arc`]
+/// makes cloning O(1) while each table keeps its own [`Mutex<Memo>`], so no
+/// shared lock crosses a thread boundary.
 #[derive(Debug)]
-pub(crate) struct PriceTable {
+struct PriceData {
     /// Latest snapshot's models — the head of the snapshot log.
     models: Vec<PricedModel>,
     /// Oldest-first local snapshot log; [`PriceTable::models_for`] walks it
@@ -449,10 +456,31 @@ pub(crate) struct PriceTable {
     /// upgrades on the next successful fetch); an empty map is the identity
     /// behavior — every key canonicalizes to its raw id.
     canonical: CanonicalMap,
+}
+
+/// Resolved price table: the store's distilled history (the dating source for
+/// every day), the newest snapshot's models plus the local snapshot log (the
+/// offline cache), the catalog's two distilled halves (alias chains + the
+/// canonical map), and the wall-clock time the feed was fetched (for a
+/// freshness badge).
+#[derive(Debug)]
+pub(crate) struct PriceTable {
+    data: Arc<PriceData>,
     pub(crate) fetched_at_ms: u64,
     /// Memoized match walks (see [`Memo`]). A table is immutable once built, so
-    /// a remembered index cannot go stale.
+    /// a remembered index cannot go stale; each clone starts with its own empty
+    /// memo so no lock is shared across threads.
     memo: Mutex<Memo>,
+}
+
+impl Clone for PriceTable {
+    fn clone(&self) -> Self {
+        Self {
+            data: Arc::clone(&self.data),
+            fetched_at_ms: self.fetched_at_ms,
+            memo: Mutex::default(),
+        }
+    }
 }
 
 /// Match walks and dated model sets already computed, `date →` both halves
@@ -484,6 +512,11 @@ struct DatedSet {
 }
 
 impl PriceTable {
+    /// Whether two tables share the same underlying price snapshot data.
+    pub(crate) fn same_data(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.data, &other.data)
+    }
+
     /// Fold a successful fetch into a table: stamp `fetched_at_ms`, append a
     /// snapshot dated `captured` ONLY when the distilled models differ from the
     /// last snapshot's (serialize-and-compare — a byte-identical refetch does
@@ -519,12 +552,25 @@ impl PriceTable {
                 history.drain(..history.len() - HISTORY_CAP);
             }
         }
+        Self::from_parts(models, history, store, aliases, canonical, fetched_at_ms)
+    }
+
+    fn from_parts(
+        models: Vec<PricedModel>,
+        history: Vec<RateSnapshot>,
+        store: Vec<StoreKey>,
+        aliases: Vec<AliasKey>,
+        canonical: CanonicalMap,
+        fetched_at_ms: u64,
+    ) -> Self {
         Self {
-            models,
-            history,
-            store,
-            aliases,
-            canonical,
+            data: Arc::new(PriceData {
+                models,
+                history,
+                store,
+                aliases,
+                canonical,
+            }),
             fetched_at_ms,
             memo: Mutex::default(),
         }
@@ -536,24 +582,38 @@ impl PriceTable {
     /// this module, so test mods outside it build the store through here.
     #[cfg(test)]
     pub(crate) fn store_key_table(source: &str, model: PricedModel, observed: &str) -> Self {
-        Self {
-            models: Vec::new(),
-            history: Vec::new(),
-            store: vec![StoreKey {
+        let id = model.id.clone();
+        Self::store_history_table(vec![(source, &id, vec![(observed, observed, Some(model))])])
+    }
+
+    /// Test-only table over the given store keys, rows in append order,
+    /// holding no snapshot half.
+    #[cfg(test)]
+    pub(crate) fn store_history_table(keys: Vec<StoreKeySpec<'_>>) -> Self {
+        let store = keys
+            .into_iter()
+            .map(|(source, id, rows)| StoreKey {
                 source: source.to_owned(),
-                id: model.id.clone(),
-                rows: vec![StoreRow {
-                    observed: observed.to_owned(),
-                    applies: observed.to_owned(),
-                    removed: false,
-                    model: Some(model),
-                }],
-            }],
-            aliases: Vec::new(),
-            canonical: CanonicalMap::default(),
-            fetched_at_ms: 0,
-            memo: Mutex::default(),
-        }
+                id: id.to_owned(),
+                rows: rows
+                    .into_iter()
+                    .map(|(applies, observed, model)| StoreRow {
+                        observed: observed.to_owned(),
+                        applies: applies.to_owned(),
+                        removed: model.is_none(),
+                        model,
+                    })
+                    .collect(),
+            })
+            .collect();
+        Self::from_parts(
+            Vec::new(),
+            Vec::new(),
+            store,
+            Vec::new(),
+            CanonicalMap::default(),
+            0,
+        )
     }
 
     /// Rate for a model id at `(date, hour)`:
@@ -608,12 +668,27 @@ impl PriceTable {
         hour: u8,
         mode: SpeedMode,
     ) -> Option<ModelRate> {
-        let (models, idx) = match self.matched(model, date) {
+        self.rate_on_row_of(model, date, date, hour, mode)
+    }
+
+    /// [`PriceTable::rate_at_mode`] with the rate row picked on `row_date` and
+    /// its entries' weekday and hour gates read on `date`: a day older than the
+    /// model's first rate row takes that row's tiers as its own weekday and
+    /// hour select them.
+    pub(crate) fn rate_on_row_of(
+        &self,
+        model: &str,
+        row_date: &str,
+        date: &str,
+        hour: u8,
+        mode: SpeedMode,
+    ) -> Option<ModelRate> {
+        let (models, idx) = match self.matched(model, row_date) {
             Some(m) => m,
             None if is_free_variant(model) => return Some(ModelRate::default()),
             None => return None,
         };
-        entry_rate(&models[idx], date, hour, mode)
+        entry_rate(&models[idx], row_date, date, hour, mode)
     }
 
     /// The [`PricedModel`] that prices `model` on `date`, as an index into the
@@ -626,7 +701,7 @@ impl PriceTable {
     fn matched(&self, model: &str, date: &str) -> Option<(Arc<[PricedModel]>, usize)> {
         let models = self.dated_models(date)?;
         let Ok(mut memo) = self.memo.lock() else {
-            let idx = resolve_index(&models, model, date, &self.aliases)?;
+            let idx = resolve_index(&models, model, date, &self.data.aliases)?;
             return Some((models, idx));
         };
         let found = {
@@ -634,7 +709,7 @@ impl PriceTable {
             if let Some(hit) = set.by_id.get(model) {
                 return Some((models, (*hit)?));
             }
-            let found = resolve_index(&models, model, date, &self.aliases);
+            let found = resolve_index(&models, model, date, &self.data.aliases);
             set.by_id.insert(model.to_owned(), found);
             found
         };
@@ -664,7 +739,7 @@ impl PriceTable {
         {
             return Some(Arc::clone(&set.models));
         }
-        let models: Arc<[PricedModel]> = if self.store.is_empty() {
+        let models: Arc<[PricedModel]> = if self.data.store.is_empty() {
             self.models_for(date)?.into()
         } else {
             // Twin-ness is canonical (the catalog's model registry), so two
@@ -681,7 +756,7 @@ impl PriceTable {
             // prices any date, its own pre-removal days included; two live
             // keys on one canonical keep first-seen order, unchanged.
             let (live, delisted): (Vec<_>, Vec<_>) =
-                self.store.iter().partition(|key| !key.delisted());
+                self.data.store.iter().partition(|key| !key.delisted());
             let resold = |key: &StoreKey| {
                 live.iter().any(|live_key| {
                     self.canonical_of(live_key)
@@ -711,10 +786,47 @@ impl PriceTable {
     /// spelling of the model shares. A pair the catalog does not name is its
     /// own canonical (the identity fallback).
     fn canonical_of<'a>(&'a self, key: &'a StoreKey) -> &'a str {
-        self.canonical
+        self.data
+            .canonical
             .get(&key.source)
             .and_then(|ids| ids.get(&key.id))
             .map_or(key.id.as_str(), String::as_str)
+    }
+
+    /// The first day the table prices `model`: the earliest day whose dated
+    /// model set resolves it to a rate row. The walk changes only where an
+    /// input dates — a store row starts applying, or an alias record's span
+    /// opens or closes — so those days, oldest first, are the whole candidate
+    /// set; the first one that resolves is the first day the table can price
+    /// the id. A span's close day is a candidate because the chain's next
+    /// record may cover from an open start, so the alias can begin pointing at
+    /// a priced canonical exactly where the record before it ends. A row's
+    /// `effective_at` gate adds no candidate of its own: a store row applies
+    /// from its `effective_at` when it carries one, so a day that resolves
+    /// never precedes it.
+    ///
+    /// `None` when the table holds no store history (nothing dates off the
+    /// snapshot log) or when no row prices the id on any day.
+    pub(crate) fn first_rate_day(&self, model: &str) -> Option<&str> {
+        if self.data.store.is_empty() {
+            return None;
+        }
+        let mut days: Vec<&str> = self
+            .data
+            .store
+            .iter()
+            .flat_map(|key| key.rows.iter().map(|row| row.applies.as_str()))
+            .chain(self.data.aliases.iter().flat_map(|alias| {
+                alias
+                    .spans
+                    .iter()
+                    .flat_map(|span| span.from.as_deref().into_iter().chain(span.to.as_deref()))
+            }))
+            .collect();
+        days.sort_unstable();
+        days.dedup();
+        days.into_iter()
+            .find(|day| self.matched(model, day).is_some())
     }
 
     /// The snapshot walk: the newest snapshot with `captured <= date` (served
@@ -723,18 +835,20 @@ impl PriceTable {
     /// holding no store history.
     fn models_for(&self, date: &str) -> Option<&[PricedModel]> {
         if self
+            .data
             .history
             .last()
             .is_some_and(|s| s.captured.as_str() <= date)
         {
-            return Some(&self.models);
+            return Some(&self.data.models);
         }
-        self.history
+        self.data
+            .history
             .iter()
             .rev()
             .find(|s| s.captured.as_str() <= date)
             .map(|s| s.models.as_slice())
-            .or_else(|| self.history.first().map(|s| s.models.as_slice()))
+            .or_else(|| self.data.history.first().map(|s| s.models.as_slice()))
     }
 
     /// API-equivalent cost in USD for one model's recorded tokens at
@@ -786,7 +900,7 @@ impl PriceTable {
             let hour = hour as u8;
             let (fast_in, fast_out, fast_cr, fast_cc) = h.fast();
             if (fast_in, fast_out, fast_cr, fast_cc) != (0, 0, 0, 0) {
-                let r = entry_rate(priced, date, hour, SpeedMode::Fast)?;
+                let r = entry_rate(priced, date, date, hour, SpeedMode::Fast)?;
                 total += fast_in as f64 * r.input
                     + fast_out as f64 * r.output
                     + fast_cr as f64 * r.cache_read
@@ -794,7 +908,7 @@ impl PriceTable {
             }
             let (std_in, std_out, std_cr, std_cc) = h.standard();
             if (std_in, std_out, std_cr, std_cc) != (0, 0, 0, 0) {
-                let r = entry_rate(priced, date, hour, SpeedMode::Standard)?;
+                let r = entry_rate(priced, date, date, hour, SpeedMode::Standard)?;
                 total += std_in as f64 * r.input
                     + std_out as f64 * r.output
                     + std_cr as f64 * r.cache_read
@@ -818,7 +932,7 @@ impl PriceTable {
         let date_s = date.format("%Y-%m-%d").to_string();
         let hour = utc.hour() as u8;
         let mut windows: Vec<Constraint> = Vec::new();
-        for key in &self.store {
+        for key in &self.data.store {
             if key.source != source {
                 continue;
             }
@@ -1140,15 +1254,22 @@ fn form_index(models: &[PricedModel], id: &str) -> Option<usize> {
 /// entries in REVERSE order, the first whose constraint and mode gate are
 /// active — later entries override earlier matching ones, so a window entry
 /// beats the flat base entry it overlaps. `None` when the row's
-/// `effective_at` is after `date` (the row prices nothing yet) or no entry is
-/// active. The only half of resolution the hour and the line's serving mode
-/// reach. `window_only` entries never price — they mark hours for the peak
-/// indicator, and a weight multiplier is not a rate.
-fn entry_rate(priced: &PricedModel, date: &str, hour: u8, mode: SpeedMode) -> Option<ModelRate> {
+/// `effective_at` is after `row_date`, the day the row was picked on (the row
+/// prices nothing yet), or no entry is active. The weekday and hour gates read
+/// `date`, the day being priced. The only half of resolution the hour and the
+/// line's serving mode reach. `window_only` entries never price — they mark
+/// hours for the peak indicator, and a weight multiplier is not a rate.
+fn entry_rate(
+    priced: &PricedModel,
+    row_date: &str,
+    date: &str,
+    hour: u8,
+    mode: SpeedMode,
+) -> Option<ModelRate> {
     if priced
         .effective_at
         .as_deref()
-        .is_some_and(|effective| date < effective)
+        .is_some_and(|effective| row_date < effective)
     {
         return None;
     }
@@ -1296,8 +1417,8 @@ fn run_fetch(tx: &Sender<PricingEvent>, cache_file: &Path, stale_cleaned: &mut b
     match fetch_table() {
         Ok(feed) => {
             let history = load_cache(cache_file)
-                .map(|t| t.history)
-                .unwrap_or_default();
+                .and_then(|t| Arc::into_inner(t.data))
+                .map_or_else(Vec::new, |d| d.history);
             let table = PriceTable::capture(
                 feed.models,
                 feed.store,
@@ -2052,25 +2173,24 @@ fn load_cache(path: &Path) -> Option<PriceTable> {
         return None;
     }
     let models = cache.history.last()?.models.clone();
-    Some(PriceTable {
+    Some(PriceTable::from_parts(
         models,
-        history: cache.history,
-        store: cache.store,
-        aliases: cache.aliases,
-        canonical: cache.canonical,
-        fetched_at_ms: cache.fetched_at_ms,
-        memo: Mutex::default(),
-    })
+        cache.history,
+        cache.store,
+        cache.aliases,
+        cache.canonical,
+        cache.fetched_at_ms,
+    ))
 }
 
 /// Persist the cache best-effort (atomic tmp + rename). Errors are swallowed.
 fn save_cache(path: &Path, table: &PriceTable) -> bool {
     let cache = CacheFile {
         fetched_at_ms: table.fetched_at_ms,
-        store: table.store.clone(),
-        aliases: table.aliases.clone(),
-        canonical: table.canonical.clone(),
-        history: table.history.clone(),
+        store: table.data.store.clone(),
+        aliases: table.data.aliases.clone(),
+        canonical: table.data.canonical.clone(),
+        history: table.data.history.clone(),
         distill_stamp: DISTILL_STAMP,
     };
     match serde_json::to_string(&cache) {

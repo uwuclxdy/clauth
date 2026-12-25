@@ -129,21 +129,28 @@ fn eq_model(id: &str, input: f64, output: f64) -> PricedModel {
     }
 }
 
+/// One store row applying from `day`, observed the same day.
+fn applied(
+    day: &'static str,
+    model: PricedModel,
+) -> (&'static str, &'static str, Option<PricedModel>) {
+    (day, day, Some(model))
+}
+
 /// A table whose single snapshot (captured 2026-01-01) holds `models`, so any
 /// query date resolves to them.
 fn table(models: Vec<PricedModel>) -> PriceTable {
-    PriceTable {
-        models: models.clone(),
-        history: vec![RateSnapshot {
+    PriceTable::from_parts(
+        models.clone(),
+        vec![RateSnapshot {
             captured: "2026-01-01".to_owned(),
             models,
         }],
-        store: Vec::new(),
-        aliases: Vec::new(),
-        canonical: CanonicalMap::default(),
-        fetched_at_ms: 0,
-        memo: Mutex::default(),
-    }
+        Vec::new(),
+        Vec::new(),
+        CanonicalMap::default(),
+        0,
+    )
 }
 
 /// The deepseek-v4 window shape: off-peak is half price; peak 01:00–04:00 and
@@ -953,15 +960,14 @@ fn history_distills_the_fast_override_beside_the_base() {
     // Conditions clauth cannot evaluate still skip on this path, as on the
     // index path (`distill_skips_an_override_whose_unevaluable_condition_is_null`).
     let ndjson = r#"{"schema": 4, "source": "anthropic", "model_id": "claude-opus-5-5", "observed_at": "2026-09-22", "rates": {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0, "cache_write_1h": 8.0}, "overrides": [{"when": {"mode": "fast"}, "rates": {"input": 8.0, "output": 40.0}}], "first_seen": "2026-09-22", "valid_from": "2026-09-22", "valid_to": null}"#;
-    let t = PriceTable {
-        models: Vec::new(),
-        history: Vec::new(),
-        store: distill_history(ndjson, &all_first_party_history(ndjson)).expect("history distills"),
-        aliases: Vec::new(),
-        canonical: CanonicalMap::default(),
-        fetched_at_ms: 0,
-        memo: Mutex::default(),
-    };
+    let t = PriceTable::from_parts(
+        Vec::new(),
+        Vec::new(),
+        distill_history(ndjson, &all_first_party_history(ndjson)).expect("history distills"),
+        Vec::new(),
+        CanonicalMap::default(),
+        0,
+    );
     for hour in [0, 12, 23] {
         let rate = t.rate_at("claude-opus-5-5", "2026-10-14", hour);
         assert_rate(rate.as_ref().map(|r| r.input), 4e-6);
@@ -1616,15 +1622,14 @@ fn snapshot_picks_rate_live_on_date() {
             models: vec![eq_model("m", 2e-6, 4e-6)],
         },
     ];
-    let t = PriceTable {
-        models: history[1].models.clone(),
+    let t = PriceTable::from_parts(
+        history[1].models.clone(),
         history,
-        store: Vec::new(),
-        aliases: Vec::new(),
-        canonical: CanonicalMap::default(),
-        fetched_at_ms: 0,
-        memo: Mutex::default(),
-    };
+        Vec::new(),
+        Vec::new(),
+        CanonicalMap::default(),
+        0,
+    );
     let input = |date: &str| t.rate_at("m", date, 0).map(|r| r.input);
     assert_eq!(input("2026-05-31"), Some(1e-6)); // day before the change
     assert_eq!(input("2026-06-01"), Some(2e-6)); // the change date itself
@@ -1648,7 +1653,7 @@ fn capture_appends_only_on_change() {
         42,
         Vec::new(),
     );
-    assert_eq!(t.history.len(), 1);
+    assert_eq!(t.data.history.len(), 1);
 
     // Identical refetch: same models → no new snapshot, capture date dropped.
     let t2 = PriceTable::capture(
@@ -1658,10 +1663,10 @@ fn capture_appends_only_on_change() {
         CanonicalMap::default(),
         "2026-08-20".to_owned(),
         43,
-        t.history.clone(),
+        t.data.history.clone(),
     );
-    assert_eq!(t2.history.len(), 1);
-    assert_eq!(t2.history[0].captured, "2026-08-19");
+    assert_eq!(t2.data.history.len(), 1);
+    assert_eq!(t2.data.history[0].captured, "2026-08-19");
 
     // A rate change appends.
     let t3 = PriceTable::capture(
@@ -1671,10 +1676,10 @@ fn capture_appends_only_on_change() {
         CanonicalMap::default(),
         "2026-08-20".to_owned(),
         44,
-        t2.history.clone(),
+        t2.data.history.clone(),
     );
-    assert_eq!(t3.history.len(), 2);
-    assert_eq!(t3.history[1].captured, "2026-08-20");
+    assert_eq!(t3.data.history.len(), 2);
+    assert_eq!(t3.data.history[1].captured, "2026-08-20");
     // The working set is the newest snapshot's models.
     assert_eq!(
         t3.rate_at("m", "2026-08-20", 0).map(|r| r.input),
@@ -1702,20 +1707,20 @@ fn capture_caps_history_at_180() {
             CanonicalMap::default(),
             format!("2026-{i:03}"),
             u64::from(i),
-            t.history,
+            t.data.history.clone(),
         );
     }
-    assert_eq!(t.history.len(), HISTORY_CAP);
+    assert_eq!(t.data.history.len(), HISTORY_CAP);
     // 183 appends total: the three oldest (rates 0, 1, 2) dropped.
     assert!(
-        (t.history[0].models[0].prices[0].input - 3e-6).abs() < 1e-12,
+        (t.data.history[0].models[0].prices[0].input - 3e-6).abs() < 1e-12,
         "got {}",
-        t.history[0].models[0].prices[0].input
+        t.data.history[0].models[0].prices[0].input
     );
     assert!(
-        (t.history[HISTORY_CAP - 1].models[0].prices[0].input - 182e-6).abs() < 1e-9,
+        (t.data.history[HISTORY_CAP - 1].models[0].prices[0].input - 182e-6).abs() < 1e-9,
         "got {}",
-        t.history[HISTORY_CAP - 1].models[0].prices[0].input
+        t.data.history[HISTORY_CAP - 1].models[0].prices[0].input
     );
 }
 
@@ -1732,15 +1737,14 @@ fn cache_round_trip_preserves_history() {
             models: vec![eq_model("m", 2e-6, 4e-6)],
         },
     ];
-    let table = PriceTable {
-        models: history[1].models.clone(),
+    let table = PriceTable::from_parts(
+        history[1].models.clone(),
         history,
-        store: Vec::new(),
-        aliases: Vec::new(),
-        canonical: CanonicalMap::default(),
-        fetched_at_ms: 12345,
-        memo: Mutex::default(),
-    };
+        Vec::new(),
+        Vec::new(),
+        CanonicalMap::default(),
+        12345,
+    );
     let path = sandbox
         .home()
         .join(".clauth")
@@ -1749,7 +1753,7 @@ fn cache_round_trip_preserves_history() {
 
     let loaded = load_cached().expect("cache loads");
     assert_eq!(loaded.fetched_at_ms, 12345);
-    assert_eq!(loaded.history.len(), 2);
+    assert_eq!(loaded.data.history.len(), 2);
     assert_eq!(
         loaded.rate_at("m", "2026-08-19", 0).map(|r| r.input),
         Some(2e-6)
@@ -1874,18 +1878,17 @@ fn a_cache_distilled_under_older_override_rules_is_not_served() {
         "a cache distilled under the old override rules must not prime this build"
     );
 
-    let table = PriceTable {
-        models: vec![eq_model("m", 2e-6, 4e-6)],
-        history: vec![RateSnapshot {
+    let table = PriceTable::from_parts(
+        vec![eq_model("m", 2e-6, 4e-6)],
+        vec![RateSnapshot {
             captured: "2026-10-14".to_owned(),
             models: vec![eq_model("m", 2e-6, 4e-6)],
         }],
-        store: Vec::new(),
-        aliases: Vec::new(),
-        canonical: CanonicalMap::default(),
-        fetched_at_ms: 9,
-        memo: Mutex::default(),
-    };
+        Vec::new(),
+        Vec::new(),
+        CanonicalMap::default(),
+        9,
+    );
     save_cache(&path, &table);
     assert_eq!(load_cached().map(|t| t.fetched_at_ms), Some(9));
 }
@@ -1975,6 +1978,7 @@ fn fixture_distills_resolvers_and_excludes_resellers() {
     // `removed_at` and is delisted at distill, so exactly one distilled model
     // carries the id, and its rates are deepseek's own.
     let ds_models: Vec<&PricedModel> = t
+        .data
         .models
         .iter()
         .filter(|m| m.id.eq_ignore_ascii_case("deepseek-v4-pro"))
@@ -2049,15 +2053,14 @@ fn cost_at_uses_dated_rate() {
             models: vec![eq_model("m", 2e-6, 4e-6)],
         },
     ];
-    let t = PriceTable {
-        models: history[1].models.clone(),
+    let t = PriceTable::from_parts(
+        history[1].models.clone(),
         history,
-        store: Vec::new(),
-        aliases: Vec::new(),
-        canonical: CanonicalMap::default(),
-        fetched_at_ms: 0,
-        memo: Mutex::default(),
-    };
+        Vec::new(),
+        Vec::new(),
+        CanonicalMap::default(),
+        0,
+    );
     let m = model("m", 1_000_000, 0, 0, 0);
     assert!((t.cost_at(&m, "2026-05-01", 0).expect("priced") - 1.0).abs() < 1e-9);
     assert!((t.cost_at(&m, "2026-06-01", 0).expect("priced") - 2.0).abs() < 1e-9);
@@ -2169,15 +2172,14 @@ fn the_memo_keys_on_the_date_so_two_snapshots_do_not_bleed() {
             models: vec![eq_model("other", 9e-6, 9e-6), eq_model("m", 2e-6, 4e-6)],
         },
     ];
-    let t = PriceTable {
-        models: history[1].models.clone(),
+    let t = PriceTable::from_parts(
+        history[1].models.clone(),
         history,
-        store: Vec::new(),
-        aliases: Vec::new(),
-        canonical: CanonicalMap::default(),
-        fetched_at_ms: 0,
-        memo: Mutex::default(),
-    };
+        Vec::new(),
+        Vec::new(),
+        CanonicalMap::default(),
+        0,
+    );
     let input = |date: &str| t.rate_at("m", date, 0).map(|r| r.input);
     assert_eq!(input("2026-05-31"), Some(1e-6));
     assert_eq!(input("2026-06-01"), Some(2e-6));
@@ -2305,15 +2307,14 @@ const HISTORY_FIXTURE: &str = include_str!("../fixtures/ai-pricelog-history-trim
 /// A table whose only dating source is the history fixture — no snapshot log,
 /// so every date resolves through the store walk.
 fn store_table() -> PriceTable {
-    PriceTable {
-        models: Vec::new(),
-        history: Vec::new(),
-        store: distill_history(HISTORY_FIXTURE, &fixture_guard()).expect("history distills"),
-        aliases: Vec::new(),
-        canonical: CanonicalMap::default(),
-        fetched_at_ms: 0,
-        memo: Mutex::default(),
-    }
+    PriceTable::from_parts(
+        Vec::new(),
+        Vec::new(),
+        distill_history(HISTORY_FIXTURE, &fixture_guard()).expect("history distills"),
+        Vec::new(),
+        CanonicalMap::default(),
+        0,
+    )
 }
 
 #[test]
@@ -2647,18 +2648,17 @@ fn store_history_dates_today_not_the_snapshot_log() {
 #[test]
 fn cache_round_trips_the_store_dating_source() {
     let sandbox = HomeSandbox::new();
-    let table = PriceTable {
-        models: vec![eq_model("m", 1e-6, 2e-6)],
-        history: vec![RateSnapshot {
+    let table = PriceTable::from_parts(
+        vec![eq_model("m", 1e-6, 2e-6)],
+        vec![RateSnapshot {
             captured: "2026-01-01".to_owned(),
             models: vec![eq_model("m", 1e-6, 2e-6)],
         }],
-        store: distill_history(HISTORY_FIXTURE, &fixture_guard()).expect("history distills"),
-        aliases: Vec::new(),
-        canonical: CanonicalMap::default(),
-        fetched_at_ms: 5,
-        memo: Mutex::default(),
-    };
+        distill_history(HISTORY_FIXTURE, &fixture_guard()).expect("history distills"),
+        Vec::new(),
+        CanonicalMap::default(),
+        5,
+    );
     let path = sandbox
         .home()
         .join(".clauth")
@@ -2723,19 +2723,18 @@ fn a_price_row_after_a_removal_relists_the_key_from_its_date() {
             Some(eq_model("m", 3e-6, 6e-6)),
         ),
     ];
-    let t = PriceTable {
-        models: Vec::new(),
-        history: Vec::new(),
-        store: vec![StoreKey {
+    let t = PriceTable::from_parts(
+        Vec::new(),
+        Vec::new(),
+        vec![StoreKey {
             source: "deepseek".to_owned(),
             id: "m".to_owned(),
             rows,
         }],
-        aliases: Vec::new(),
-        canonical: CanonicalMap::default(),
-        fetched_at_ms: 0,
-        memo: Mutex::default(),
-    };
+        Vec::new(),
+        CanonicalMap::default(),
+        0,
+    );
     let input = |date: &str| t.rate_at("m", date, 0).map(|r| r.input);
     assert_rate(input("2026-01-15"), 1e-6);
     assert_eq!(input("2026-02-15"), None); // removal is newest: dash
@@ -2777,13 +2776,13 @@ fn twin_table() -> PriceTable {
     // cache with no snapshot history, and the store walk overrides the
     // snapshot for every query anyway.
     let snapshot = vec![eq_model("m", 1e-6, 2e-6)];
-    PriceTable {
-        models: snapshot.clone(),
-        history: vec![RateSnapshot {
+    PriceTable::from_parts(
+        snapshot.clone(),
+        vec![RateSnapshot {
             captured: "2026-01-01".to_owned(),
             models: snapshot,
         }],
-        store: vec![
+        vec![
             StoreKey {
                 source: "dashscope".to_owned(),
                 id: "qwen3.6-27b".to_owned(),
@@ -2833,9 +2832,8 @@ fn twin_table() -> PriceTable {
         ],
         aliases,
         canonical,
-        fetched_at_ms: 0,
-        memo: Mutex::default(),
-    }
+        0,
+    )
 }
 
 #[test]
@@ -2878,10 +2876,10 @@ fn two_live_keys_on_one_canonical_keep_first_seen_order() {
         distill_aliases(ALIASES_FIXTURE).expect("aliases distill"),
         fixture_canonical(),
     );
-    let t = PriceTable {
-        models: Vec::new(),
-        history: Vec::new(),
-        store: vec![
+    let t = PriceTable::from_parts(
+        Vec::new(),
+        Vec::new(),
+        vec![
             StoreKey {
                 source: "dashscope".to_owned(),
                 id: "deepseek-v3.2".to_owned(),
@@ -2905,9 +2903,8 @@ fn two_live_keys_on_one_canonical_keep_first_seen_order() {
         ],
         aliases,
         canonical,
-        fetched_at_ms: 0,
-        memo: Mutex::default(),
-    };
+        0,
+    );
     // 2026-08-30: both keys have a candidate — first-seen wins the ladder.
     assert_rate(
         t.rate_at("deepseek-v3.2", "2026-08-30", 0).map(|r| r.input),
@@ -2933,10 +2930,10 @@ fn an_unknown_pair_stays_its_own_key() {
         distill_aliases(ALIASES_FIXTURE).expect("aliases distill"),
         fixture_canonical(),
     );
-    let t = PriceTable {
-        models: Vec::new(),
-        history: Vec::new(),
-        store: vec![
+    let t = PriceTable::from_parts(
+        Vec::new(),
+        Vec::new(),
+        vec![
             StoreKey {
                 source: "dashscope".to_owned(),
                 id: "qwen3.6-27b".to_owned(),
@@ -2963,9 +2960,8 @@ fn an_unknown_pair_stays_its_own_key() {
         ],
         aliases,
         canonical,
-        fetched_at_ms: 0,
-        memo: Mutex::default(),
-    };
+        0,
+    );
     assert_rate(
         t.rate_at("qwen/qwen3.6-27b", "2026-06-05", 0)
             .map(|r| r.input),
@@ -3074,15 +3070,14 @@ fn aliased_table() -> PriceTable {
         distill_aliases(ALIASES_FIXTURE).expect("aliases distill"),
         fixture_canonical(),
     );
-    PriceTable {
-        models: Vec::new(),
-        history: Vec::new(),
-        store: distill_history(HISTORY_FIXTURE, &fixture_guard()).expect("history distills"),
+    PriceTable::from_parts(
+        Vec::new(),
+        Vec::new(),
+        distill_history(HISTORY_FIXTURE, &fixture_guard()).expect("history distills"),
         aliases,
         canonical,
-        fetched_at_ms: 0,
-        memo: Mutex::default(),
-    }
+        0,
+    )
 }
 
 #[test]
@@ -3248,18 +3243,17 @@ fn an_alias_only_resolves_once_the_ladder_misses() {
         distill_aliases(ALIASES_FIXTURE).expect("aliases distill"),
         fixture_canonical(),
     );
-    let t = PriceTable {
-        models: vec![eq_model("deepseek-chat", 9e-6, 9e-6)],
-        history: vec![RateSnapshot {
+    let t = PriceTable::from_parts(
+        vec![eq_model("deepseek-chat", 9e-6, 9e-6)],
+        vec![RateSnapshot {
             captured: "2024-01-01".to_owned(),
             models: vec![eq_model("deepseek-chat", 9e-6, 9e-6)],
         }],
-        store: Vec::new(),
+        Vec::new(),
         aliases,
         canonical,
-        fetched_at_ms: 0,
-        memo: Mutex::default(),
-    };
+        0,
+    );
     assert_rate(
         t.rate_at("deepseek-chat", "2025-02-10", 0).map(|r| r.input),
         9e-6,
@@ -3314,15 +3308,14 @@ fn history_rows_with_unmodeled_keys_parse_and_a_resold_one_stays_dropped() {
     let keys = distill_history(kept, &all_first_party_history(kept))
         .expect("unmodeled keys do not fail the line");
     assert_eq!(keys.len(), 1);
-    let t = PriceTable {
-        models: Vec::new(),
-        history: Vec::new(),
-        store: keys,
-        aliases: Vec::new(),
-        canonical: CanonicalMap::default(),
-        fetched_at_ms: 0,
-        memo: Mutex::default(),
-    };
+    let t = PriceTable::from_parts(
+        Vec::new(),
+        Vec::new(),
+        keys,
+        Vec::new(),
+        CanonicalMap::default(),
+        0,
+    );
     assert_rate(t.rate_at("m", "2026-01-01", 0).map(|r| r.input), 1e-6);
 
     // The fixture's verbatim openrouter row never enters the walk: the id has
@@ -3351,18 +3344,17 @@ fn cache_round_trips_the_alias_table_and_old_caches_load_without_it() {
         distill_aliases(ALIASES_FIXTURE).expect("aliases distill"),
         fixture_canonical(),
     );
-    let table = PriceTable {
-        models: vec![eq_model("m", 1e-6, 2e-6)],
-        history: vec![RateSnapshot {
+    let table = PriceTable::from_parts(
+        vec![eq_model("m", 1e-6, 2e-6)],
+        vec![RateSnapshot {
             captured: "2026-01-01".to_owned(),
             models: vec![eq_model("m", 1e-6, 2e-6)],
         }],
-        store: distill_history(HISTORY_FIXTURE, &fixture_guard()).expect("history distills"),
+        distill_history(HISTORY_FIXTURE, &fixture_guard()).expect("history distills"),
         aliases,
         canonical,
-        fetched_at_ms: 11,
-        memo: Mutex::default(),
-    };
+        11,
+    );
     let path = sandbox
         .home()
         .join(".clauth")
@@ -3611,8 +3603,10 @@ fn peak_state_walks_every_key_of_a_provider() {
         ],
         effective_at: None,
     };
-    let t = PriceTable {
-        store: vec![
+    let t = PriceTable::from_parts(
+        Vec::new(),
+        Vec::new(),
+        vec![
             StoreKey {
                 source: "deepseek".to_owned(),
                 id: "deepseek-v4-pro".to_owned(),
@@ -3634,8 +3628,10 @@ fn peak_state_walks_every_key_of_a_provider() {
                 )],
             },
         ],
-        ..deepseek_store(two_window_model())
-    };
+        Vec::new(),
+        CanonicalMap::default(),
+        0,
+    );
     // 07:00 sits inside the FIRST key's window; 12:30 inside only the
     // SECOND's — both hours peak, either key alone reads the other off-peak.
     for (hour, label) in [
@@ -3744,16 +3740,14 @@ fn provider_store_table() -> PriceTable {
         "\n"
     );
     let ndjson = format!("{deepseek}{zai}{xai}");
-    PriceTable {
-        models: Vec::new(),
-        history: Vec::new(),
-        store: distill_history(&ndjson, &all_first_party_history(&ndjson))
-            .expect("history distills"),
-        aliases: Vec::new(),
-        canonical: CanonicalMap::default(),
-        fetched_at_ms: 0,
-        memo: Mutex::default(),
-    }
+    PriceTable::from_parts(
+        Vec::new(),
+        Vec::new(),
+        distill_history(&ndjson, &all_first_party_history(&ndjson)).expect("history distills"),
+        Vec::new(),
+        CanonicalMap::default(),
+        0,
+    )
 }
 
 #[test]
@@ -3956,4 +3950,182 @@ fn a_stalled_body_fails_the_fetch_at_the_end_to_end_bound() {
         "the fetch fails at the 200 ms budget, not a longer hard-coded one: {elapsed:?}"
     );
     super::set_fetch_timeout_override(None);
+}
+
+// ── first rate day (what a day older than the model's first rate row takes) ─
+
+#[test]
+fn first_rate_day_is_the_earliest_row_that_prices_the_id() {
+    let t = PriceTable::store_history_table(vec![(
+        "anthropic",
+        "opus",
+        vec![
+            applied("2026-05-01", eq_model("opus", 1e-6, 0.0)),
+            applied("2026-08-01", eq_model("opus", 2e-6, 0.0)),
+        ],
+    )]);
+    assert_eq!(t.first_rate_day("opus"), Some("2026-05-01"));
+    // The day before still prices nothing under the walk itself.
+    assert!(t.rate_at("opus", "2026-04-30", 0).is_none());
+    // An id no row carries has no first day.
+    assert_eq!(t.first_rate_day("absent"), None);
+    // Nor does a snapshot-only table: nothing dates off the snapshot log.
+    assert_eq!(
+        table(vec![eq_model("opus", 1e-6, 0.0)]).first_rate_day("opus"),
+        None
+    );
+    // A key that only ever gets removed prices nothing on any day.
+    let removed_only = PriceTable::store_history_table(vec![(
+        "anthropic",
+        "opus",
+        vec![("2026-05-01", "2026-05-01", None)],
+    )]);
+    assert_eq!(removed_only.first_rate_day("opus"), None);
+}
+
+#[test]
+fn first_rate_day_goes_to_the_row_that_wins_each_day() {
+    // The retro-dated row appended later wins only from its own applies day,
+    // so the first day the id prices is the earlier row's applies day. Rows
+    // appended in descending `applies` order carry the order only the
+    // earliest-by-date rule answers.
+    let t = PriceTable::store_history_table(vec![(
+        "deepseek",
+        "m",
+        vec![
+            applied("2026-04-24", eq_model("m", 1e-6, 0.0)),
+            ("2026-08-23", "2026-08-30", Some(eq_model("m", 2e-6, 0.0))),
+        ],
+    )]);
+    assert_eq!(t.first_rate_day("m"), Some("2026-04-24"));
+    let out_of_order = PriceTable::store_history_table(vec![(
+        "deepseek",
+        "m",
+        vec![
+            applied("2026-08-01", eq_model("m", 2e-6, 0.0)),
+            applied("2026-05-01", eq_model("m", 1e-6, 0.0)),
+        ],
+    )]);
+    assert_eq!(out_of_order.first_rate_day("m"), Some("2026-05-01"));
+    // A removal row first in the key prices nothing; the key re-lives from the
+    // later price row's applies day.
+    let removed_first = PriceTable::store_history_table(vec![(
+        "deepseek",
+        "m",
+        vec![
+            ("2026-02-01", "2026-02-01", None),
+            applied("2026-06-01", eq_model("m", 1e-6, 0.0)),
+        ],
+    )]);
+    assert_eq!(removed_first.first_rate_day("m"), Some("2026-06-01"));
+}
+
+#[test]
+fn first_rate_day_waits_for_the_alias_record_serving_the_id() {
+    // The canonical's row starts 03-01, but the alias only serves the id from
+    // 04-01: the first day the table prices the alias is the record's own
+    // start, not a row's apply day.
+    let t = PriceTable::from_parts(
+        Vec::new(),
+        Vec::new(),
+        vec![StoreKey {
+            source: "deepseek".to_owned(),
+            id: "canon".to_owned(),
+            rows: vec![StoreRow {
+                observed: "2026-03-01".to_owned(),
+                applies: "2026-03-01".to_owned(),
+                removed: false,
+                model: Some(eq_model("canon", 1e-6, 0.0)),
+            }],
+        }],
+        vec![AliasKey {
+            id: "api-alias".to_owned(),
+            spans: vec![AliasSpan {
+                from: Some("2026-04-01".to_owned()),
+                to: None,
+                canonical: "canon".to_owned(),
+            }],
+        }],
+        CanonicalMap::default(),
+        0,
+    );
+    assert_eq!(t.first_rate_day("api-alias"), Some("2026-04-01"));
+    assert!(t.rate_at("api-alias", "2026-03-31", 0).is_none());
+    assert_rate(
+        t.rate_at("api-alias", "2026-04-01", 0).map(|r| r.input),
+        1e-6,
+    );
+}
+
+#[test]
+fn first_rate_day_starts_where_the_alias_chain_switches_to_a_priced_canonical() {
+    // The chain's first record ends 03-01 and its second is open from the
+    // start: the alias begins pointing at `canon-b` on 03-01, which is no
+    // row's applies day and no record's start — only the first record's close
+    // day.
+    let t = PriceTable::from_parts(
+        Vec::new(),
+        Vec::new(),
+        vec![StoreKey {
+            source: "anthropic".to_owned(),
+            id: "canon-b".to_owned(),
+            rows: vec![
+                StoreRow {
+                    observed: "2026-01-01".to_owned(),
+                    applies: "2026-01-01".to_owned(),
+                    removed: false,
+                    model: Some(eq_model("canon-b", 5e-6, 0.0)),
+                },
+                StoreRow {
+                    observed: "2026-06-01".to_owned(),
+                    applies: "2026-06-01".to_owned(),
+                    removed: false,
+                    model: Some(eq_model("canon-b", 9e-6, 0.0)),
+                },
+            ],
+        }],
+        vec![AliasKey {
+            id: "api-alias".to_owned(),
+            spans: vec![
+                AliasSpan {
+                    from: None,
+                    to: Some("2026-03-01".to_owned()),
+                    canonical: "canon-a".to_owned(),
+                },
+                AliasSpan {
+                    from: None,
+                    to: None,
+                    canonical: "canon-b".to_owned(),
+                },
+            ],
+        }],
+        CanonicalMap::default(),
+        0,
+    );
+    // `canon-a` has no rows, so the alias first prices on 03-01 at canon-b's
+    // then-current 5e-6 — never the later row's 9e-6.
+    assert_eq!(t.first_rate_day("api-alias"), Some("2026-03-01"));
+    assert_rate(
+        t.rate_at("api-alias", "2026-03-01", 0).map(|r| r.input),
+        5e-6,
+    );
+    assert!(t.rate_at("api-alias", "2026-02-28", 0).is_none());
+}
+
+#[test]
+fn clone_shares_immutable_data_with_an_independent_memo() {
+    let original = store_table();
+    let cloned = original.clone();
+    assert!(Arc::ptr_eq(&original.data, &cloned.data));
+    assert!(original.same_data(&cloned));
+    assert!(!original.same_data(&store_table()));
+    assert_eq!((original.walks(), cloned.walks()), (0, 0));
+
+    let a = original.rate_at("deepseek-v4-pro", "2026-09-01", 0);
+    assert!(a.is_some());
+    assert_eq!((original.walks(), cloned.walks()), (1, 0));
+
+    let b = cloned.rate_at("deepseek-v4-pro", "2026-09-01", 0);
+    assert_eq!(a, b);
+    assert_eq!((original.walks(), cloned.walks()), (1, 1));
 }

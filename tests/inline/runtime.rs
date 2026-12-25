@@ -34612,3 +34612,46 @@ fn a_reconcile_follows_the_append_rule_at_every_prefix_boundary() {
         );
     });
 }
+
+#[test]
+fn codex_prompt_homes_lists_operator_and_each_profile_once() {
+    let home = HomeSandbox::new();
+    let op = home.home().join(".codex");
+    let clauth_dir = home.home().join(".clauth");
+    std::fs::create_dir_all(&op).unwrap();
+    std::fs::create_dir_all(&clauth_dir).unwrap();
+    // Register two codex profiles (one listed twice in a hand-edited file).
+    std::fs::write(
+        clauth_dir.join("codex-profiles.toml"),
+        "profiles = [\"work\", \"side\", \"work\"]\n",
+    )
+    .unwrap();
+    let work = clauth_dir.join("profiles").join("work").join("codex-home");
+    let side = clauth_dir.join("profiles").join("side").join("codex-home");
+    std::fs::create_dir_all(&work).unwrap();
+    // Symlink `side`'s codex-home to the operator's codex home on unix to verify
+    // canonical deduplication alongside raw duplicate profile names.
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&op, &side).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(&side).unwrap();
+    }
+
+    let got = codex_prompt_homes();
+    #[cfg(unix)]
+    assert_eq!(
+        got,
+        vec![op, work],
+        "operator home and unique profile home once each; symlinked and duplicate entries deduped"
+    );
+    #[cfg(not(unix))]
+    assert_eq!(
+        got,
+        vec![op, work, side],
+        "operator home and unique profile homes once each; duplicate profile deduped"
+    );
+}

@@ -1133,6 +1133,10 @@ fn owner_selection(app: &App) -> String {
     }
     match owner {
         Some(KeyOwner::Modal) => modal_selection(app),
+        Some(KeyOwner::Wrapped) => app
+            .wrapped
+            .as_ref()
+            .map_or_else(String::new, |d| format!("{d:?}")),
         Some(KeyOwner::SetupField | KeyOwner::NewAccountField) => app
             .config_draft
             .as_ref()
@@ -1537,6 +1541,7 @@ fn owner_index(owner: KeyOwner) -> usize {
         KeyOwner::HerdrTag => 8,
         KeyOwner::ShuntField => 9,
         KeyOwner::NoteEditor => 10,
+        KeyOwner::Wrapped => 11,
     }
 }
 
@@ -1544,20 +1549,22 @@ fn owner_index(owner: KeyOwner) -> usize {
 /// Bumped with `owner_index` — the coverage test reds when an index has no
 /// case. That guard fires only once `OWNER_COUNT` is bumped past the new arm's
 /// index.
-const OWNER_COUNT: usize = 11;
+const OWNER_COUNT: usize = 12;
 
 /// Every `KeyOwner` variant has a case driving its row. The modal owner's row
-/// is the top modal's, driven by [`modal_cases`], so its index is skipped.
+/// is the top modal's, driven by [`modal_cases`], and the wrapped overlay
+/// hides the footer under its own hint row (pinned by its render tests), so
+/// their indices are skipped.
 #[test]
 fn the_owner_case_list_covers_every_variant() {
     let mut covered = [false; OWNER_COUNT];
     for case in owner_cases() {
         covered[owner_index(case.owner)] = true;
     }
-    let modal = owner_index(KeyOwner::Modal);
+    let skipped = [owner_index(KeyOwner::Modal), owner_index(KeyOwner::Wrapped)];
     for (index, is_covered) in covered.iter().enumerate() {
         assert!(
-            *is_covered || index == modal,
+            *is_covered || skipped.contains(&index),
             "no owner case covers variant index {index}"
         );
     }

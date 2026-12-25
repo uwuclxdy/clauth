@@ -2516,6 +2516,9 @@ fn token_help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
             rows.push(("esc", "back to dashboard"));
         }
     }
+    if app.wrapped_window().is_some() {
+        rows.push(("w", "open in context, the yearly recap"));
+    }
     rows.extend([
         ("c", "count cache in token figures"),
         (
@@ -2873,7 +2876,7 @@ fn overview_help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
 /// enumerate every tab's real content without rendering a frame — see
 /// `every_sub_focus_tab_documents_esc_in_help`.
 fn tab_specific_rows(app: &App) -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
-    vec![match app.tab {
+    let mut sections = vec![match app.tab {
         Tab::Overview => ("accounts", overview_help_rows(app)),
         // Derived from the same per-row predicate set as the footer's hints
         // (`usage_key_facts`), so the help never promises a key the shown row
@@ -2887,7 +2890,28 @@ fn tab_specific_rows(app: &App) -> Vec<(&'static str, Vec<(&'static str, &'stati
         Tab::Status => ("status", status_help_rows(app)),
         Tab::Services => ("services", services_help_rows(app)),
         Tab::Fallback => ("fallback chain", fallback_help_rows(app)),
-    }]
+    }];
+    // The overlay owns `?` while it is open, so its keys are listed where `w`
+    // opens it.
+    if app.tab == Tab::Tokens && app.wrapped_window().is_some() {
+        sections.push(("in context", wrapped_help_rows()));
+    }
+    sections
+}
+
+/// The recap overlay's keys.
+fn wrapped_help_rows() -> Vec<(&'static str, &'static str)> {
+    vec![
+        (
+            "\u{2192} \u{b7} space \u{b7} \u{21b5}",
+            "next card (space and \u{21b5} close the last)",
+        ),
+        ("\u{2190}", "previous card"),
+        ("h", "hide or show folder names"),
+        ("[ ]", "previous / next year"),
+        ("any key", "skip a card's animation"),
+        ("esc \u{b7} q", "close in context"),
+    ]
 }
 
 /// The shunt card's `check output` modal: the masked failed-check stderr,

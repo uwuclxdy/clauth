@@ -507,6 +507,9 @@ pub(crate) struct TokenStats {
     /// The same ledger days per (account, model) cell, so a day the producer's
     /// cache also holds merges per model, as the fold stores it.
     pub(crate) speed_cells: crate::tps::DaySums,
+    /// The ledger's per-day rate peaks (date → the busiest 10 s window's rate
+    /// for the total and per account and model).
+    pub(crate) speed_rate_peaks: std::collections::BTreeMap<String, crate::tps::DayRatePeaks>,
 }
 
 impl TokenStats {
@@ -1070,6 +1073,7 @@ fn parse_stats_json(raw: &[u8]) -> Result<TokenStats, TokensLoadError> {
         topped_up_through: None,
         speed_days: Default::default(),
         speed_cells: Default::default(),
+        speed_rate_peaks: std::collections::BTreeMap::new(),
         today: None,
     };
 
@@ -2176,10 +2180,12 @@ fn persist_ledger(
     }
 }
 
-/// The speed ledger's days onto `base`: summed per date, and per cell.
+/// The speed ledger's days onto `base`: summed per date, per cell, and its
+/// per-day rate peaks.
 fn apply_speed_ledger(base: &mut TokenStats, speed: crate::token_ledger::SpeedLedger) {
     base.speed_days = speed.speed_days();
     base.speed_cells = speed.days;
+    base.speed_rate_peaks = speed.rate_peaks;
 }
 
 // ── Background thread ─────────────────────────────────────────────────────────

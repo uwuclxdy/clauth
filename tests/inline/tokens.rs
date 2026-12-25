@@ -1071,6 +1071,7 @@ fn cache_hit_ratio_math() {
         topped_up_through: None,
         speed_days: Default::default(),
         speed_cells: Default::default(),
+        speed_rate_peaks: std::collections::BTreeMap::new(),
         today: None,
     };
     // cache_read / (cache_read + cache_create + input) = 500 / 2000 = 0.25
@@ -1097,6 +1098,7 @@ fn cache_hit_ratio_zero_denominator() {
         topped_up_through: None,
         speed_days: Default::default(),
         speed_cells: Default::default(),
+        speed_rate_peaks: std::collections::BTreeMap::new(),
         today: None,
     };
     assert_eq!(stats.cache_hit_ratio(), 0.0);
@@ -4260,6 +4262,57 @@ fn persist_ledger_does_not_write_the_speed_ledger() {
             .is_empty(),
         "an empty speed ledger loads empty"
     );
+}
+
+/// The worker hands the speed ledger's per-day rate peaks to the TUI in both
+/// phases, so a reader of `TokenStats` needs no file read of its own.
+#[test]
+fn the_spawn_worker_carries_the_speed_ledgers_rate_peaks() {
+    let home = HomeSandbox::new();
+    let claude_dir = make_claude_dir(&home);
+    let clauth_dir = home.home().join(".clauth");
+    std::fs::create_dir_all(&clauth_dir).expect("mkdir");
+    std::fs::write(
+        clauth_dir.join("token_speed.json"),
+        r#"{"version":2,"days":{"2026-11-09":{"acct":{"m1":{"output":100,"gen_ms":1000}}}},"rate_peaks":{"2026-11-09":{"total":{"value":517.0,"at":1762700000000},"models":{"m1":{"value":330.0,"at":1762700000001}}}}}"#,
+    )
+    .expect("write the speed ledger");
+    let want = std::collections::BTreeMap::from([(
+        "2026-11-09".to_owned(),
+        crate::tps::DayRatePeaks {
+            total: Some(crate::tps::PeakAt {
+                value: 517.0,
+                at: 1_762_700_000_000,
+            }),
+            accounts: std::collections::BTreeMap::new(),
+            models: std::collections::BTreeMap::from([(
+                "m1".to_owned(),
+                crate::tps::PeakAt {
+                    value: 330.0,
+                    at: 1_762_700_000_001,
+                },
+            )]),
+        },
+    )]);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (refresh_tx, refresh_rx) = std::sync::mpsc::channel::<()>();
+    spawn(tx, refresh_rx, claude_dir, Some(clauth_dir));
+    let mut base = None;
+    let loaded = loop {
+        match rx.recv_timeout(Duration::from_secs(60)) {
+            Ok(TokensEvent::Base(stats)) => base = Some(stats.speed_rate_peaks.clone()),
+            Ok(TokensEvent::Loaded(stats)) => break stats.speed_rate_peaks.clone(),
+            Ok(TokensEvent::Failed(cause)) => {
+                panic!("the tokens worker failed: {}", cause.cause_line())
+            }
+            Ok(TokensEvent::Progress { .. }) => {}
+            Err(e) => panic!("no Loaded event from the tokens worker: {e}"),
+        }
+    };
+    drop(refresh_tx);
+    assert_eq!(base, Some(want.clone()), "the Base phase");
+    assert_eq!(loaded, want, "the Loaded phase");
 }
 
 // ── advisor iterations ───────────────────────────────────────────────────────

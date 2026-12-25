@@ -27,7 +27,9 @@ mod status;
 mod tabs;
 pub(crate) mod toasts;
 mod tokens;
+pub(super) use tokens::period_cost_backdated;
 mod usage;
+mod wrapped;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
@@ -45,6 +47,18 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     // caret can avoid them; the toasts themselves draw last, over any open
     // modal.
     let toast_rects = toasts::stack_rects(area, app);
+
+    // The wrapped overlay takes the whole frame: no header, tab or footer
+    // under it. A modal raised meanwhile still draws over it, and the toasts
+    // over both.
+    if let Some(deck) = &app.wrapped {
+        wrapped::draw(frame, area, app, deck);
+        if let Some(modal) = app.modals.last() {
+            modals::draw(frame, area, app, modal, &toast_rects);
+        }
+        toasts::draw(frame, area, app);
+        return;
+    }
 
     // While a modal is open, body editors under it must not leave a caret
     // visible on the modal (the same stray-cursor class the toast check
@@ -82,6 +96,17 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         rest
     } else {
         content_area
+    };
+
+    // The recap's banner takes the next row on every tab, until its year is
+    // opened.
+    let body_area = if let Some(year) = app.wrapped_banner() {
+        let [banner_area, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(body_area);
+        wrapped::banner::draw(frame, banner_area, app, year);
+        rest
+    } else {
+        body_area
     };
 
     match app.tab {

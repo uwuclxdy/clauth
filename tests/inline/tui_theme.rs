@@ -239,7 +239,8 @@ fn colour_sgrs_finds_colour_and_skips_other_escapes() {
     );
 }
 
-/// Every tab drawn through the real terminal backend, on `tier`, with the
+/// Every tab, then the wrapped overlay in each of its states
+/// ([`draw_wrapped_states`]), drawn through the real terminal backend, on `tier`, with the
 /// terminal library's own `NO_COLOR` switch forced to `no_color` — or, with
 /// `None`, left as crossterm reads it from `NO_COLOR` on first use.
 fn draw_every_tab_bytes(tier: super::Tier, no_color: Option<bool>) -> Vec<u8> {
@@ -272,6 +273,8 @@ fn draw_every_tab_bytes(tier: super::Tier, no_color: Option<bool>) -> Vec<u8> {
         Colored::set_ansi_color_disabled(no_color);
         restore
     });
+    // What production reads, so the overlay draws as it would there.
+    let _colour = super::ColourOffSandbox::new(super::colour_switch());
     // A fixed viewport: the backend never asks a real terminal for its size.
     let out = Shared::default();
     let mut term = Terminal::with_options(
@@ -286,8 +289,86 @@ fn draw_every_tab_bytes(tier: super::Tier, no_color: Option<bool>) -> Vec<u8> {
         term.draw(|f| crate::tui::render::draw(f, &app))
             .expect("draw");
     }
+    draw_wrapped_states(&mut app, |app| {
+        term.draw(|f| crate::tui::render::draw(f, app))
+            .expect("draw");
+    });
     drop(term);
     out.0.take()
+}
+
+/// The recap's banner as it starts compacting, mid-fill, under a calm crest
+/// and settled, then the overlay over the tab in each state it draws:
+/// loading, the failed load, the compactor, a year's own cards, then two
+/// cards and the change between them.
+fn draw_wrapped_states(
+    app: &mut crate::tui::app::App,
+    mut draw: impl FnMut(&crate::tui::app::App),
+) {
+    use crate::testutil::key;
+    use crate::tui::app::handle_key;
+    use crate::tui::wrapped::opening;
+    use ratatui::crossterm::event::KeyCode;
+
+    app.tab = crate::tui::app::Tab::Tokens;
+    app.local_today_override = chrono::NaiveDate::from_ymd_opt(2026, 12, 20);
+    // An earlier draw in the same sandbox opened 2026 and recorded it.
+    app.wrapped_seen = crate::tui::wrapped::Seen::default();
+    assert_eq!(app.wrapped_banner(), Some(2026), "the banner is due");
+    for at in [0, crate::tui::wrapped::BANNER_CREST_MS / 2, 7_800, 30_000] {
+        app.anim_phase_ms = Some(at);
+        draw(app);
+    }
+    app.anim_phase_ms = Some(0);
+    handle_key(app, key(KeyCode::Char('w')));
+    draw(app);
+    app.tokens_failed = true;
+    app.tokens_failed_cause = Some(crate::tokens::TokensLoadError::Missing);
+    draw(app);
+    app.tokens_failed = false;
+    app.tokens_failed_cause = None;
+    handle_key(app, key(KeyCode::Esc));
+    app.token_stats = Some(crate::tokens::TokenStats {
+        daily_models: vec![crate::tokens::DayModelTokens {
+            date: "2026-08-13".to_owned(),
+            model: "a".to_owned(),
+            in_out: 2_000,
+            split: None,
+            hours: None,
+        }],
+        ..Default::default()
+    });
+    handle_key(app, key(KeyCode::Char('w')));
+    crate::tui::app::join_test_workers();
+    crate::tui::app::on_tick(app);
+    // The year opens on its compactor and has its real story cards, then is
+    // told two openings: opening, mid-sentence and settled, then closing on
+    // the way to the next.
+    draw(app);
+    for _ in 0..app
+        .wrapped
+        .as_ref()
+        .map_or(0, crate::tui::wrapped::Deck::len)
+    {
+        draw(app);
+        handle_key(app, key(KeyCode::Right));
+    }
+    // The last card: a `→` on the goodbye would close the overlay.
+    draw(app);
+    let cards = ["dotfiles", "проект"].map(|f| opening(Some("opus 4.5"), Some(f)));
+    let still = app.wrapped_still();
+    let deck = app.wrapped.as_mut().expect("w opens wrapped");
+    let recap = deck.recap().cloned().expect("the recap is in");
+    deck.start(recap, cards.into(), 0, still);
+    for at in [100, 2_000, 10_000] {
+        app.anim_phase_ms = Some(at);
+        draw(app);
+    }
+    handle_key(app, key(KeyCode::Right));
+    for at in [10_100, 10_400, 20_000] {
+        app.anim_phase_ms = Some(at);
+        draw(app);
+    }
 }
 
 /// A writer whose bytes the test reads back after the backend has them.
@@ -340,6 +421,7 @@ fn an_env_no_color_process_draws_no_colour_on_both_tiers() {
         return;
     }
     let _home = crate::testutil::HomeSandbox::new();
+    assert!(super::colour_switch(), "wrapped tells its story in text");
     for tier in [super::Tier::Full, super::Tier::Compatible] {
         assert_eq!(
             colour_sgrs(&draw_every_tab_bytes(tier, None)),
@@ -599,6 +681,85 @@ fn no_mark_glyph_is_spelled_in_a_render_file() {
         offenders.is_empty(),
         "draw marks through the theme module: {offenders:?}"
     );
+}
+
+#[test]
+fn paint_mixes_lights_and_averages_by_channel() {
+    use super::Paint;
+    let (low, high) = (Paint(10, 20, 30), Paint(110, 120, 130));
+    assert_eq!(low.mix(high, 0.5), Paint(60, 70, 80));
+    assert_eq!(low.mix(high, 0.0), low);
+    assert_eq!(low.mix(high, 1.0), high);
+    assert_eq!(low.mix(high, 7.0), high, "no further than all of it");
+    assert_eq!(low.mix(high, -7.0), low);
+    // Each channel gains half of what it lacks, by the light's own share:
+    // 55 + 200 / 2, 55 + 200 * (51 / 255) / 2, and a channel the light lacks
+    // gains nothing.
+    let lit = Paint(55, 55, 55).lit(Paint(255, 51, 0), 0.5);
+    assert_eq!(lit, Paint(155, 75, 55));
+    assert_eq!(Paint(100, 50, 10).shaded(0.5), Paint(50, 25, 5));
+    assert_eq!(low.distance(Paint(13, 16, 30)), 9 + 16);
+    let mean = Paint::mean(&[Paint(0, 1, 2), Paint(1, 1, 3)]);
+    assert_eq!(mean, Paint(1, 1, 3), "a half rounds up");
+    assert_eq!(Paint::mean(&[]), Paint(0, 0, 0));
+}
+
+#[test]
+fn a_paint_is_itself_on_the_full_tier_and_keeps_its_hue_on_the_compatible_one() {
+    use super::{Paint, Tier, scene};
+    let _full = TierSandbox::new(Tier::Full);
+    assert_eq!(Paint(1, 2, 3).color(), Color::Rgb(1, 2, 3));
+    assert_eq!(
+        scene::family(crate::tui::wrapped::Family::Claude).color(),
+        super::accent_2_color(),
+        "the mascot's colour is the header's"
+    );
+    let _compatible = TierSandbox::new(Tier::Compatible);
+    assert_eq!(
+        scene::family(crate::tui::wrapped::Family::Claude).color(),
+        super::accent_2_color()
+    );
+    // Half way down the night sky, (25, 29, 70), whose nearest index as it
+    // stands is a gray, 235; 17 is the cube's darkest blue.
+    let [top, horizon] = scene::NIGHT;
+    assert_eq!(top.mix(horizon, 0.5), Paint(25, 29, 70));
+    assert_eq!(super::nearest_index((25, 29, 70)), 235);
+    assert_eq!(top.mix(horizon, 0.5).color(), Color::Indexed(17));
+    // A light paint snaps as it stands.
+    assert_eq!(Paint(255, 209, 102).color(), Color::Indexed(221));
+}
+
+/// Words are set on the sky, so every tone a sentence takes reads on every
+/// sky, at its top and at its horizon.
+#[test]
+fn every_tone_reads_on_every_sky() {
+    use super::{Paint, scene};
+    use crate::tui::wrapped::{Family, Tone};
+    let families = [
+        Family::Claude,
+        Family::Haiku,
+        Family::DeepSeek,
+        Family::Glm,
+        Family::Qwen,
+        Family::Gpt,
+    ];
+    let tones = [Tone::Cream, Tone::Moon, Tone::Gold, Tone::Mint]
+        .into_iter()
+        .chain(
+            families
+                .into_iter()
+                .chain((0..6).map(Family::Guest))
+                .map(Tone::Family),
+        );
+    let rgb = |Paint(r, g, b): Paint| (r, g, b);
+    for tone in tones {
+        for sky in [scene::NIGHT, scene::DAWN, scene::DAY, scene::DUSK] {
+            for at in sky {
+                let ratio = contrast(rgb(scene::tone(tone)), rgb(at));
+                assert!(ratio >= 3.0, "{tone:?} on {at:?}: {ratio:.2}");
+            }
+        }
+    }
 }
 
 /// The reviewed provider palette: Anthropic's crest is `ACCENT_2`, Codex's the

@@ -97,6 +97,7 @@ fn tokens_dashboard_uses_alignment_not_middot() {
         topped_up_through: Some("2026-06-15".into()),
         speed_days: Default::default(),
         speed_cells: Default::default(),
+        speed_rate_peaks: std::collections::BTreeMap::new(),
         today: Some(DaySummary {
             date: "2026-06-15".into(),
             input: 12_300_000,
@@ -169,6 +170,7 @@ fn count_cache_toggle_switches_token_basis() {
         topped_up_through: None,
         speed_days: Default::default(),
         speed_cells: Default::default(),
+        speed_rate_peaks: std::collections::BTreeMap::new(),
         today: Some(DaySummary {
             date: "2026-06-15".into(),
             input: 10_000_000,

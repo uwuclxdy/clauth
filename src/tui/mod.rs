@@ -6,6 +6,7 @@ mod clawd;
 mod mascot;
 mod render;
 pub(crate) mod theme;
+mod wrapped;
 
 pub(crate) use clawd::full_sprite;
 // A scheduler test draws a stood-down TUI's frame over the stores its tick
@@ -432,14 +433,19 @@ fn exit_outcome(frames: Result<()>, signal: Option<i32>, shutdown: Result<()>) -
     shutdown
 }
 
-/// Where the frame loop reads its input: the terminal's own queue in the TUI
-/// ([`TerminalEvents`]), a scripted one in tests.
+/// Where the frame loop reads its input and its clock: the terminal's own
+/// queue and the monotonic clock in the TUI ([`TerminalEvents`]), a scripted
+/// queue in tests, on a virtual clock where a test drives the loop's timing.
 trait EventSource {
     /// Whether an event is ready within `timeout`; [`Duration::ZERO`] answers
     /// for what is queued now.
     fn poll(&mut self, timeout: Duration) -> std::io::Result<bool>;
     /// The next event, waiting for one when none is queued.
     fn read(&mut self) -> std::io::Result<Event>;
+    /// The clock the loop times its ticks and draws by.
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
 }
 
 /// The terminal's input queue, through crossterm.
@@ -465,7 +471,7 @@ where
     B: ratatui::backend::Backend,
     B::Error: Send + Sync + 'static,
 {
-    let mut last_tick = Instant::now();
+    let mut last_tick = events.now();
 
     while !application.quit {
         // A stop signal ends the loop before the next draw or event read, so
@@ -475,16 +481,21 @@ where
         }
         run_frame(terminal, application, events, last_tick)?;
 
-        if last_tick.elapsed() >= TICK {
+        // A pass that ended early (a key, or a fast frame's draw coming due)
+        // leaves the tick to the pass that reaches it: the tick keeps its
+        // cadence whatever the draw rate.
+        if events.now().saturating_duration_since(last_tick) >= TICK {
             app::on_tick(application);
-            last_tick = Instant::now();
+            last_tick = events.now();
         }
     }
     Ok(())
 }
 
 /// One pass of the frame loop: draw, then handle at most one event, waiting
-/// for one until the next tick is due. A frame that shows the transcript
+/// for one until the next tick is due, or until the next frame is due while
+/// something on screen moves faster than the tick ([`app::App::fast_frame`],
+/// timed from this pass's draw). A frame that shows the transcript
 /// question a meaning no earlier frame showed, or takes it off the screen,
 /// first drops every key already queued: those keys were typed before the
 /// frame that shows what they would answer. A focus report reaches the app
@@ -510,6 +521,7 @@ where
     if !events.poll(Duration::ZERO)? {
         application.queue_seen_empty();
     }
+    let drawn_at = events.now();
     terminal.draw(|frame| render::draw(frame, application))?;
     if application.frame_drawn() {
         // Zero-timeout polls read only what is queued now, so the drop ends
@@ -532,10 +544,15 @@ where
     // clears when it grows back).
     application.update_compact(size.height, size.width);
 
-    let tick_wait = TICK.saturating_sub(last_tick.elapsed());
-    let timeout = application
-        .key_window_wait()
-        .map_or(tick_wait, |left| tick_wait.min(left));
+    let now = events.now();
+    let tick_wait = TICK.saturating_sub(now.saturating_duration_since(last_tick));
+    let frame_wait = application
+        .fast_frame()
+        .map(|every| every.saturating_sub(now.saturating_duration_since(drawn_at)));
+    let timeout = [application.key_window_wait(), frame_wait]
+        .into_iter()
+        .flatten()
+        .fold(tick_wait, Duration::min);
     if events.poll(timeout)? {
         match events.read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
