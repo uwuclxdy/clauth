@@ -1563,7 +1563,11 @@ fn chain_would_act(
         &usage,
         &third_party_names,
         crate::fallback::ActiveBurnRate::FromDisk,
-        false,
+        // The nudge fires on a projected cap, so the question is where the
+        // chain goes once the active has to leave — not whether a still-healthy
+        // active would be switched away this instant (it would not, which
+        // read as "no fallback is set").
+        true,
         false,
     )
     .is_some()

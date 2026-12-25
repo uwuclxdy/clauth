@@ -2135,6 +2135,35 @@ fn the_real_reader_replays_the_decision_leg_over_the_disk_cache() {
     );
 }
 
+/// A healthy active that is burning fast enough to reach its cap before the
+/// window resets, with a clear sibling behind it in the chain: the daemon
+/// moves to that sibling once the active hits its threshold, so the nudge
+/// must not claim "no fallback is set". The replay asks where the chain goes
+/// when the active has to leave, not whether it would switch this instant.
+#[test]
+fn a_healthy_active_with_a_clear_chain_member_gets_no_nudge() {
+    let _home = HomeSandbox::new();
+    seed_chain_with_active_at(64.0);
+    seed_burn_history_samples(30.0, 47.0, 64.0);
+    let fire = task_fire("conv-healthy-covered");
+
+    let read = read_nudge(&fire, None).expect("eligible and readable");
+    assert!(
+        read.headroom.is_some_and(|h| projection_arm(&h).is_some()),
+        "the projection reaches the cap before the reset, so only the chain \
+         replay can silence the nudge",
+    );
+    assert!(
+        read.chain_acts,
+        "the chain holds a clear member to leave to"
+    );
+    assert_eq!(
+        nudge_note(&fire, &read),
+        None,
+        "a covered session stays silent"
+    );
+}
+
 /// Claude Code 2.1.285 renamed the agent-spawn tool `Task` -> `Agent` (0
 /// `Task` of 250 measured spawns); the gate must take both spellings, so an
 /// `Agent` fire is eligible over the same disk bytes and lands the same nudge
@@ -2301,9 +2330,9 @@ fn the_replay_takes_a_sibling_with_a_credit_refusal_like_the_live_leg() {
     );
     drop(home);
 
-    // A healthy active whose per-model weekly line is crossed hops only to a
-    // clear sibling, as the live leg's scoped trigger does, so there b on
-    // record catches nothing.
+    // A healthy active whose per-model weekly line is crossed: the live leg's
+    // scoped trigger hops only to a clear sibling, but the replay answers for
+    // the cap the nudge projects, where the active has to leave.
     let _home = HomeSandbox::new();
     seed_chain_with_active_at(92.0);
     seed_burn_history_samples(80.0, 86.0, 90.0);
@@ -2343,11 +2372,14 @@ fn the_replay_takes_a_sibling_with_a_credit_refusal_like_the_live_leg() {
             uuid: None,
         },
     );
+    // The replay asks where the chain goes once the active has to leave, and
+    // the leg takes a credit-refused sibling after its serving-sink pass when
+    // no clear member is left, so b still catches the cap.
     assert!(
-        !read_nudge(&fire, None)
+        read_nudge(&fire, None)
             .expect("eligible and readable")
             .chain_acts,
-        "a healthy active hops only to a clear sibling, and b on record is none"
+        "once the active has to leave, the leg takes b after the sink pass"
     );
 }
 
@@ -2672,15 +2704,18 @@ mod hybrid_burn_replay {
         }
         std::fs::write(&path, body).expect("write history");
 
+        // The replay asks where the chain goes once the active has to leave,
+        // so the clear sibling `b` answers true whether or not the walk is
+        // burn-aware; the hybrid's OAuth burn never changes that answer.
         let mut off = config.clone();
         off.state.burn_aware_switching = false;
         assert!(
-            !crate::hook_note::chain_would_act(&off, &h),
-            "the static replay stays put at 92 < 95"
+            crate::hook_note::chain_would_act(&off, &h),
+            "the static replay finds the clear sibling"
         );
         assert!(
-            !crate::hook_note::chain_would_act(&config, &h),
-            "the burn-aware replay never projects a hybrid's OAuth burn"
+            crate::hook_note::chain_would_act(&config, &h),
+            "the burn-aware replay finds it too"
         );
     }
 }
