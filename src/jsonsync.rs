@@ -1088,7 +1088,8 @@ fn write_staged(
     if owner_only {
         atomic_write_600_with(path, write)
     } else {
-        atomic_write_with(path, write)
+        // The user's own file: a link they keep there stays a link.
+        atomic_write_with(&crate::canonical::rename_target(path)?, write)
     }
 }
 

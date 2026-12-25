@@ -117,6 +117,31 @@ fn live_recorded_json(home: &Path, path: &Path, value: &Value, when: SystemTime)
     marker
 }
 
+/// The operator's `settings.json` can be a link into a dotfiles repo: a merge
+/// lands in the linked file and the link stays.
+#[cfg(unix)]
+#[test]
+fn a_merge_writes_through_the_operators_settings_link() {
+    let home = HomeSandbox::new();
+    let base = base_path(home.home());
+    let linked = home.home().join("dotfiles/settings.json");
+    write_json(&linked, &json!({"theme": "light", "env": {}}), t(1));
+    fs::create_dir_all(base.parent().expect("has parent")).expect("mkdir");
+    std::os::unix::fs::symlink(&linked, &base).expect("link");
+    let _live = live_recorded_json(
+        home.home(),
+        &runtime_path(home.home(), "p1"),
+        &json!({"theme": "dark", "env": {}}),
+        t(10),
+    );
+
+    sync();
+
+    let meta = fs::symlink_metadata(&base).expect("stat");
+    assert!(meta.is_symlink(), "the merge replaced the link");
+    assert_eq!(read_json(&linked)["theme"], json!("dark"));
+}
+
 #[test]
 fn shared_field_reaches_the_base_and_every_sibling_runtime() {
     let home = HomeSandbox::new();

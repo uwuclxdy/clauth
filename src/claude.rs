@@ -7883,9 +7883,14 @@ fn live_settings_build(
 /// writes anything: the same live build, its record read included, and none
 /// where that apply would land no build. A caller that must settle the live
 /// apply's refusals before an irreversible step runs this first; a failed
-/// write is not decided here.
+/// write is not decided here, save one a link makes likely: its target's
+/// directory (a read-only store, say) takes no temp file.
 pub(crate) fn refuse_live_apply_build(profile: &Profile, prev_env_keys: &[String]) -> Result<()> {
     let path = claude_settings_path()?;
+    let target = live_settings_target(&path)?;
+    if target != path {
+        crate::profile::refuse_unwritable(&target).context(LIVE_SETTINGS_WRITE_FAILED)?;
+    }
     drop(live_settings_build(&path, profile, prev_env_keys, &[])?);
     Ok(())
 }
@@ -7903,7 +7908,7 @@ pub(crate) fn rename_live_api_key_helper(
 ) -> Result<()> {
     let path = claude_settings_path()?;
     match live_settings_for_rename(&path, new, old, new, roster)? {
-        Some(content) => write_live_settings(&path, content),
+        Some(content) => write_live_settings(&live_settings_target(&path)?, content),
         None => Ok(()),
     }
 }
@@ -7919,7 +7924,8 @@ pub(crate) fn refuse_live_helper_rename(
 ) -> Result<()> {
     let path = claude_settings_path()?;
     if live_settings_for_rename(&path, stored, old, new, roster)?.is_some() {
-        crate::profile::refuse_unwritable(&path).context(LIVE_SETTINGS_WRITE_FAILED)?;
+        crate::profile::refuse_unwritable(&live_settings_target(&path)?)
+            .context(LIVE_SETTINGS_WRITE_FAILED)?;
     }
     Ok(())
 }
@@ -8087,7 +8093,12 @@ pub(crate) fn release_saved_base_env(
 /// leave a live value its entry does not name, which reads as the user's and
 /// keeps the account's value as theirs. The marker written before it would
 /// end an older clauth's evidence over a live file this apply never wrote.
+///
+/// The write goes through a link the user keeps at `path` (a dotfiles repo, say)
+/// and leaves the link in place. The target resolves before the record moves,
+/// so a refused link changes nothing.
 fn land_live_settings(path: &Path, content: Option<String>, record: &RecordPlan) -> Result<()> {
+    let target = live_settings_target(path)?;
     let saves_first = match &record.found {
         Found::Absent => true,
         Found::Read(saved) => record.captured != *saved,
@@ -8097,7 +8108,7 @@ fn land_live_settings(path: &Path, content: Option<String>, record: &RecordPlan)
         write_saved_base_env(&record.captured)?;
     }
     if let Some(content) = content {
-        write_live_settings(path, content)?;
+        write_live_settings(&target, content)?;
     }
     if !matches!(record.found, Found::Unread)
         && record.landed != record.captured
@@ -8109,6 +8120,14 @@ fn land_live_settings(path: &Path, content: Option<String>, record: &RecordPlan)
     Ok(())
 }
 
+/// The file a live settings write renames onto: `path`, or the file a link the
+/// user keeps there resolves to.
+fn live_settings_target(path: &Path) -> Result<PathBuf> {
+    crate::canonical::rename_target(path)
+        .with_context(|| format!("failed to resolve {}", path.display()))
+}
+
+/// Write `content` onto `path`, a [`live_settings_target`].
 fn write_live_settings(path: &Path, content: String) -> Result<()> {
     #[cfg(test)]
     if FAIL_LIVE_SETTINGS_WRITE.load(std::sync::atomic::Ordering::Relaxed) {

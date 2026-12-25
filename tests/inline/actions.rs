@@ -26668,6 +26668,50 @@ fn a_refused_switch_leaves_the_live_credentials_link_as_it_was() {
     );
 }
 
+/// A `settings.json` link the switch cannot write through (dangling, or into a
+/// read-only directory) refuses before the credentials install too.
+#[cfg(unix)]
+#[test]
+fn a_switch_over_an_unwritable_settings_link_fails_whole() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    for dangling in [true, false] {
+        let home = HomeSandbox::new();
+        let (a, b) = seed_two_captured();
+        give_every_model_row(&a, "a");
+        let mut config = crate::profile::load_config().expect("read");
+        land_on_rows(&mut config, &a, &b);
+        let login = std::fs::read_link(live_credentials_path()).expect("control: a is linked");
+        let settings = crate::claude::claude_settings_path().expect("settings path");
+        let dir = home.home().join("dotfiles");
+        let linked = dir.join("settings.json");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::rename(&settings, &linked).expect("move the live file");
+        symlink(&linked, &settings).expect("link");
+        if dangling {
+            std::fs::remove_file(&linked).expect("drop the target");
+        }
+        let record = std::fs::read(base_env_path()).ok();
+        let mode = |mode| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        };
+        mode(0o500);
+        let switched = switch_profile_locked(&mut config, &b);
+        mode(0o700);
+
+        let err = switched.expect_err("the switch refuses");
+        assert!(err.to_string().contains("settings.json"), "{err}");
+        assert_eq!(
+            std::fs::read_link(live_credentials_path()).expect("read the live link"),
+            login,
+            "{dangling}: the live login stays"
+        );
+        assert_eq!(std::fs::read_link(&settings).expect("still a link"), linked);
+        assert_eq!(std::fs::read(base_env_path()).ok(), record, "{dangling}");
+        let state = crate::profile::load_app_state().expect("state");
+        assert_eq!(state.active_profile.as_ref(), Some(&a), "{dangling}");
+    }
+}
+
 /// The discard flavor's refusal is decided before the relink too.
 #[test]
 fn a_refused_discard_switch_leaves_the_live_credentials_link_as_it_was() {

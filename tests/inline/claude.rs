@@ -845,6 +845,45 @@ fn build_settings_api_key_helper_strips_deleted_exe_marker() {
     assert_eq!(cmd, "/home/uwuclxdy/.cargo/bin/clauth __api-key acme");
 }
 
+/// A rename of the active account writes its helper through the user's
+/// `settings.json` link, and refuses first when the linked file's directory
+/// takes no write.
+#[cfg(unix)]
+#[test]
+fn a_rename_writes_the_helper_through_the_users_settings_link() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let home = HomeSandbox::new();
+    let (old, new) = (
+        crate::profile::ProfileName::from("old"),
+        crate::profile::ProfileName::from("new"),
+    );
+    let link = claude_settings_path().expect("settings path");
+    let dir = home.home().join("dotfiles");
+    let linked = dir.join("settings.json");
+    fs::create_dir_all(&dir).expect("mkdir");
+    fs::create_dir_all(link.parent().expect("parent")).expect("mkdir");
+    fs::write(
+        &linked,
+        r#"{"apiKeyHelper":"/usr/bin/clauth __api-key old"}"#,
+    )
+    .expect("seed");
+    symlink(&linked, &link).expect("link");
+    let roster = [old.clone()];
+
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).expect("chmod");
+    let refused = refuse_live_helper_rename(&old, &old, &new, &roster);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
+    refused.expect_err("the linked file's directory takes no write");
+
+    refuse_live_helper_rename(&old, &old, &new, &roster).expect("writable");
+    with_state_lock(|held| rename_live_api_key_helper(&old, &new, &roster, held)).expect("rename");
+
+    assert_eq!(fs::read_link(&link).expect("still a link"), linked);
+    let settings: serde_json::Value = read_json_file(&linked).expect("linked file");
+    let helper = settings["apiKeyHelper"].as_str().expect("helper");
+    assert_eq!(account_in_clauth_helper(helper).as_deref(), Some("new"));
+}
+
 /// The Windows spelling of a helper reads back to its account, and a command
 /// of the user's that ends the same way does not. The Unix spellings run
 /// through the real rename in `tests/rename_cli.rs`.
