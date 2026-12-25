@@ -25736,6 +25736,7 @@ fn namespaced_keychain_owner_records_service_profile_session_owner_only() {
             service: owned.service().to_string(),
             profile,
             session: "700-1".to_string(),
+            taken: None,
         }],
         "the durable row carries the semantic service/profile/session owner"
     );
@@ -26654,6 +26655,36 @@ fn one_collectors_clear_cannot_erase_anothers_live_tracking() {
 
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// A collector that waited for the flock past the age its record is trusted for
+/// stamps it anew while it stands, so a seed keeps refusing; once a seed swept it
+/// and wrote its item, the collector refuses instead of deleting that item.
+#[test]
+fn a_waiting_collector_never_deletes_what_a_seed_wrote_meanwhile() {
+    let _home = HomeSandbox::new();
+    let service = "Claude Code-credentials-0a1b2c3d";
+    let seed = || {
+        namespaced_keychain_ledger::record_with(
+            service,
+            &crate::profile::ProfileName::from("seed"),
+            &SessionId::for_test("818-1"),
+            namespaced_keychain_ledger::save,
+        )
+    };
+    let in_flight =
+        with_state_lock(|_held| namespaced_keychain_ledger::record_in_flight_locked(service))
+            .expect("the record");
+    let record = namespaced_keychain_ledger::in_flight_path().expect("path");
+    let aged = serde_json::json!({"deletes": [{"service": service, "stamp_secs": 1}]}).to_string();
+
+    fs::write(&record, &aged).expect("the wait");
+    with_state_lock(|_held| in_flight.restamp_locked()).expect("it still stands");
+    seed().expect_err("the delete can still come");
+
+    fs::write(&record, &aged).expect("the wait");
+    seed().expect("nothing refuses it any more");
+    with_state_lock(|_held| in_flight.restamp_locked()).expect_err("the item is the seed's");
 }
 
 /// The guarded delete stamps EACH spawned child's pid into the in-flight
@@ -29454,6 +29485,7 @@ fn a_background_sessions_item_is_adopted_on_its_own_tree() {
             service: owned.service().to_string(),
             profile,
             session: "704-1".to_string(),
+            taken: None,
         }]
     );
     namespaced_keychain_ledger::authorize_owned_write(&tree).expect("owned now");
@@ -31678,7 +31710,7 @@ fn mcp_sync_keeps_a_give_up_whose_row_does_not_read() {
             .iter()
             .map(|s| (s.key.as_deref(), s.value.is_some()))
             .collect::<Vec<_>>(),
-        [(Some("item:/r/runtime-921-0"), false)],
+        [(Some("item:/r/runtime-921-0#acct"), false)],
         "a session whose row does not read is a source that did not read"
     );
     assert_eq!(

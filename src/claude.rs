@@ -2144,21 +2144,24 @@ pub(crate) fn keychain_mirror_source_for_config_dir(
 /// stores nor CC-written items carry a top-level account anchor on real blobs,
 /// and a skipped rescue overwrites the account's only live refresh token — so
 /// any item whose login expires later is adopted.
+///
+/// Returns the item as read, carried or not; `None` for one that is absent or
+/// unparseable.
 #[cfg(target_os = "macos")]
 pub(crate) fn carry_session_item_into(
     store: &Path,
     config_dir: &Path,
     row: Option<&crate::live_sessions::LiveSession>,
-) -> Result<()> {
+) -> Result<Option<serde_json::Value>> {
     let blob = match crate::keychain::read_config_dir_item(config_dir) {
         Ok(Some(blob)) => blob,
-        Ok(None) => return Ok(()),
+        Ok(None) => return Ok(None),
         Err(e) if crate::keychain::read_failed_unparseable(&e) => {
             logline!(
                 "clauth: the per-session Keychain item is not valid JSON; the swap's write \
                  replaces it rather than carrying its bytes"
             );
-            return Ok(());
+            return Ok(None);
         }
         Err(e) => return Err(e),
     };
@@ -2173,7 +2176,7 @@ pub(crate) fn carry_session_item_into(
         )
     })?;
     if parsed.claude_ai_oauth.is_none() {
-        return Ok(());
+        return Ok(Some(blob));
     }
     let mut copied = false;
     crate::lock::with_state_lock(|held| {
@@ -2235,7 +2238,7 @@ pub(crate) fn carry_session_item_into(
     if copied {
         crate::actions::spawn_copyback_anchor(store);
     }
-    Ok(())
+    Ok(Some(blob))
 }
 
 /// The spent-token gate of `carry_session_item_into`: `Ok(true)` lets the
@@ -4994,11 +4997,16 @@ pub(crate) enum SalvageOutcome {
 }
 
 /// The shared destructive-collection core for a namespaced Keychain item:
-/// salvage any readable bytes through the caller's `quarantine`, then delete —
+/// salvage any readable bytes through the caller's `quarantine`, give the item's
+/// MCP server logins back to their account through `hand_back`, then delete —
 /// in that order, never the reverse — and report what the salvage saw. The
 /// delete lands whatever the salvage did: the salvage preserves evidence, it
 /// does not refuse the collection, and a failed one is named rather than
-/// fabricated as success. `read`, `quarantine` and `delete` are injected so the
+/// fabricated as success. A failed `hand_back` does refuse it: the item may
+/// hold the only copy of a login, so it stays for a later collection. It is
+/// asked with no bytes over an item that did not read, and refuses where that
+/// item still owes its logins. `read`, `quarantine`, `hand_back` and `delete`
+/// are injected so the
 /// ORDER is pinned on every platform while the real `/usr/bin/security` legs
 /// compile on macOS alone (the `census_orphan_keychain_services` split).
 /// Guarded on the service SHAPE like every delete-by-name in this family, so a
@@ -5016,6 +5024,7 @@ pub(crate) fn salvage_delete_namespaced_item_with(
     account: &str,
     read: impl FnOnce(&str, &str) -> Result<Option<String>>,
     quarantine: impl FnOnce(&str, &str) -> Result<PathBuf>,
+    hand_back: impl FnOnce(&str, Option<&str>) -> Result<()>,
     delete: impl FnOnce(&str, &str) -> Result<()>,
 ) -> Result<SalvageOutcome> {
     anyhow::ensure!(
@@ -5024,12 +5033,19 @@ pub(crate) fn salvage_delete_namespaced_item_with(
          per-config-dir item name"
     );
     let salvage = match read(service, account) {
-        Ok(Some(raw)) => match quarantine(service, &raw) {
-            Ok(path) => SalvageOutcome::Preserved(path),
-            Err(e) => SalvageOutcome::Failed(e),
-        },
+        Ok(Some(raw)) => {
+            let salvage = match quarantine(service, &raw) {
+                Ok(path) => SalvageOutcome::Preserved(path),
+                Err(e) => SalvageOutcome::Failed(e),
+            };
+            hand_back(service, Some(&raw)).context("its MCP server logins could not be saved")?;
+            salvage
+        }
         Ok(None) => SalvageOutcome::Absent,
-        Err(e) => SalvageOutcome::Failed(e),
+        Err(e) => match hand_back(service, None) {
+            Ok(()) => SalvageOutcome::Failed(e),
+            Err(owes) => return Err(e.context(owes)),
+        },
     };
     delete(service, account)?;
     Ok(salvage)
@@ -5658,11 +5674,18 @@ pub(crate) fn mcp_carrier_store_paths() -> Vec<PathBuf> {
 }
 
 /// Every account's parked MCP logins ([`crate::profile_cache::MCP_LOGINS_FILE`])
-/// that exists. The MCP login sync reads them as sources and never writes
-/// them: a restore merges the parked block back whole, and the next sync pass
-/// then brings that store up to date.
+/// that exists. The MCP login sync reads them as sources and writes them only
+/// to drop what a session handed back, once the account's stores follow it
+/// ([`crate::mcp_hand_back::drop_landed`]): a restore merges the parked
+/// block back whole, and the next sync pass then brings that store up to date.
 pub(crate) fn mcp_parked_login_paths() -> Vec<PathBuf> {
     roster_profile_files(&[crate::profile_cache::MCP_LOGINS_FILE])
+}
+
+/// The account whose profile dir holds the credential store `store`.
+pub(crate) fn store_account(store: &Path) -> Option<ProfileName> {
+    let name = store.parent()?.file_name()?.to_str()?;
+    Some(ProfileName::from(name))
 }
 
 /// Each configured Claude account's `files` that exist, account by account.
@@ -5778,7 +5801,11 @@ pub(crate) fn sync_mcp_into_stores(
 /// changed with their servers. A store that is absent, unreadable, not JSON or
 /// not a carrier is skipped; a failure on one is logged and the rest still
 /// run. The record is written back once, after the stores
-/// ([`crate::mcp_sync::write_back`]). Names only on the event line, never
+/// ([`crate::mcp_sync::write_back`]). A login or a sign-out a session handed
+/// back, waiting in a parked file of `sources`, is recorded against what it
+/// replaced ([`crate::mcp_hand_back::record`]) and leaves that file once its
+/// account's stores follow it
+/// ([`crate::mcp_hand_back::drop_landed`]). Names only on the event line, never
 /// values. A pass whose sources hold no `mcpOAuth` at all reads and writes
 /// nothing.
 pub(crate) fn sync_mcp_pass(
@@ -5798,8 +5825,12 @@ pub(crate) fn sync_mcp_pass(
     }
     let loaded = crate::mcp_sync::SyncState::load();
     let mut state = loaded.clone();
+    let waiting = crate::mcp_hand_back::waiting_in(stores, sources, &loaded);
+    let sources = &*crate::mcp_hand_back::less_the_refused(sources, &waiting);
     let mut rewritten = state.observe(sources, crate::usage::now_ms(), full);
-    let plan = state.plan(sources);
+    rewritten.extend(crate::mcp_hand_back::record(&waiting, &mut state));
+    let mut plan = state.plan(sources);
+    crate::mcp_hand_back::prefer(&waiting, &state, &mut plan);
     let due: Vec<(&PathBuf, String)> = stores
         .iter()
         .map(|store| (store, crate::mcp_sync::path_key(store)))
@@ -5894,15 +5925,8 @@ pub(crate) fn sync_mcp_pass(
                 return Ok(None);
             }
             written.with_context(|| format!("failed to write {}", store.display()))?;
-            if let Some(member) = store
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str())
-                && let Err(e) = crate::runtime::stamp_rewritten_store(
-                    &ProfileName::from(member),
-                    store,
-                    login_written,
-                )
+            if let Some(member) = store_account(store)
+                && let Err(e) = crate::runtime::stamp_rewritten_store(&member, store, login_written)
             {
                 logline!(
                     "{}: could not record that the MCP login sync left the login in {} alone: \
@@ -5917,7 +5941,7 @@ pub(crate) fn sync_mcp_pass(
         match outcome {
             Ok(None) => {}
             Ok(Some((servers, value))) => {
-                state.note_written(key, &value, &servers);
+                state.note_written(key, &value, &servers, &plan);
                 rewritten.insert(key.clone());
                 changed.push(((*store).clone(), servers));
             }
@@ -5929,12 +5953,16 @@ pub(crate) fn sync_mcp_pass(
             ),
         }
     }
-    if let Err(e) = crate::mcp_sync::write_back(&loaded, &state, &rewritten) {
-        logline!(
+    match crate::mcp_sync::write_back(&loaded, &state, &rewritten) {
+        // Past the record: a login dropped ahead of it would leave the other
+        // accounts' copies of the old one with nothing that names their
+        // successor.
+        Ok(()) => crate::mcp_hand_back::drop_landed(stores, &waiting, &state),
+        Err(e) => logline!(
             "{}: could not save what the MCP login sync saw this pass: {e:#}. The next pass \
              treats the logins it could not place as new ones and only fills gaps with them",
             crate::logline::role(crate::logline::stamped())
-        );
+        ),
     }
     changed
 }
@@ -6189,7 +6217,7 @@ fn mcp_sync_carry_rule() -> Option<crate::mcp_sync::SyncState> {
 /// to be merged into a store) every copy of a login the sync's record holds
 /// as signed out of, so no merge carries one back into a store. Unchanged
 /// with the sync off.
-fn drop_signed_out_logins(source: &mut serde_json::Value) {
+pub(crate) fn drop_signed_out_logins(source: &mut serde_json::Value) {
     if let Some(state) = mcp_sync_carry_rule()
         && let Some(obj) = source.as_object_mut()
     {
@@ -6216,11 +6244,18 @@ fn park_mcp_logins(name: &ProfileName, source: &serde_json::Value) {
     if parked.is_empty() {
         return;
     }
+    let mut parked = serde_json::Value::Object(parked);
+    if let Some(waiting) = crate::profile_cache::load_profile_cache::<serde_json::Value>(
+        name,
+        crate::profile_cache::MCP_LOGINS_FILE,
+    ) {
+        parked = crate::mcp_hand_back::beside_waiting(parked, &waiting);
+    }
     crate::profile_cache::write_profile_cache_for(
         Harness::Claude,
         name,
         crate::profile_cache::MCP_LOGINS_FILE,
-        &serde_json::Value::Object(parked),
+        &parked,
     );
 }
 
@@ -6238,42 +6273,93 @@ pub(crate) fn park_mcp_logins_from_store(name: &ProfileName, store: &Path) {
 }
 
 /// Merge `name`'s parked MCP-server logins back into a credential store it has
-/// just regained, then drop the parked copy. The parked block wins outright
-/// over the store's: a capture writes the login alone and carries no `mcpOAuth`
-/// at all, so there is nothing newer for it to lose to. The parked copy is
+/// just regained, then drop the parked copy. A capture writes the login alone
+/// and carries no `mcpOAuth`, so a login the store does hold came after the
+/// block left it, out of a session's own file, and stays. The parked copy is
 /// dropped only once the merged write has landed, so a failure here costs a
-/// retry rather than the logins.
+/// retry rather than the logins. With the MCP login sync off the block wins
+/// outright.
 ///
 /// Re-filtered through [`CARRIED_CREDENTIAL_KEYS`] on the way back in: the park
 /// already filtered, so this only bounds what a hand-edited parked file can put
 /// into a credential store.
+///
+/// What a session handed back ([`crate::mcp_hand_back`]) stays parked too, for
+/// the sync pass that tells the other accounts; its logins are part of the
+/// block only where the store holds no MCP logins at all. With the MCP login
+/// sync off no pass comes, so they merge into the store here, server by server.
 pub(crate) fn restore_parked_mcp_logins(name: &ProfileName, store: &Path) {
-    let Some(mut parked) = crate::profile_cache::load_profile_cache::<serde_json::Value>(
+    let Some(parked) = crate::profile_cache::load_profile_cache::<serde_json::Value>(
         name,
         crate::profile_cache::MCP_LOGINS_FILE,
     ) else {
         return;
     };
-    drop_signed_out_logins(&mut parked);
-    let (Some(parked_obj), Ok(mut stored)) = (
-        parked.as_object(),
-        read_json_file::<serde_json::Value>(store),
-    ) else {
+    let Ok(mut stored) = read_json_file::<serde_json::Value>(store) else {
         return;
     };
     let Some(stored_obj) = stored.as_object_mut() else {
         return;
     };
+    let handed_back = crate::mcp_hand_back::handed_back_part(&parked);
+    let sync = sync_mcp_logins();
+    let waits = handed_back.is_some() && sync;
+    let holds_logins = stored_obj
+        .get(MCP_OAUTH_KEY)
+        .is_some_and(serde_json::Value::is_object);
+    let mut block = if handed_back.is_some() && holds_logins {
+        crate::mcp_hand_back::without_handed_back(&parked)
+    } else {
+        parked
+    };
+    drop_signed_out_logins(&mut block);
+    let Some(block) = block.as_object() else {
+        return;
+    };
+    if waits
+        && !CARRIED_CREDENTIAL_KEYS
+            .iter()
+            .any(|key| block.contains_key(*key))
+    {
+        return;
+    }
     for key in CARRIED_CREDENTIAL_KEYS {
-        if let Some(value) = parked_obj.get(key) {
-            stored_obj.insert(key.to_string(), value.clone());
+        if let Some(mut value) = block.get(key).cloned() {
+            if let Some(held) = stored_obj.get(key).and_then(|held| held.as_object())
+                && let Some(restored) = value.as_object_mut().filter(|_| sync)
+            {
+                for (server, entry) in held {
+                    if token_entry_usable(entry) || !restored.contains_key(server) {
+                        restored.insert(server.clone(), entry.clone());
+                    }
+                }
+            }
+            stored_obj.insert(key.to_string(), value);
         }
+    }
+    if !waits
+        && let Some(logins) = handed_back
+            .as_ref()
+            .and_then(|part| part.get(MCP_OAUTH_KEY))
+    {
+        merge_fresher_key(stored_obj, MCP_OAUTH_KEY, logins, true);
     }
     let landed = serde_json::to_string_pretty(&stored)
         .ok()
         .is_some_and(|bytes| atomic_write_600(store, bytes).is_ok());
-    if landed {
-        crate::profile_cache::remove_profile_cache(name, crate::profile_cache::MCP_LOGINS_FILE);
+    if !landed {
+        return;
+    }
+    match handed_back.filter(|_| waits) {
+        Some(waiting) => crate::profile_cache::write_profile_cache_for(
+            Harness::Claude,
+            name,
+            crate::profile_cache::MCP_LOGINS_FILE,
+            &waiting,
+        ),
+        None => {
+            crate::profile_cache::remove_profile_cache(name, crate::profile_cache::MCP_LOGINS_FILE);
+        }
     }
 }
 
@@ -6554,17 +6640,24 @@ fn fresher_token(
         (false, true) => return Some(source.clone()),
         _ => {}
     }
-    let expiry = |value: &serde_json::Value| {
-        value.get("expiresAt").and_then(|at| {
-            at.as_i64()
-                .or_else(|| at.as_f64().map(|at| at.trunc() as i64))
-        })
-    };
-    Some(match (expiry(held), expiry(source)) {
+    Some(match (token_expiry(held), token_expiry(source)) {
         (Some(held_at), Some(source_at)) if held_at > source_at => held.clone(),
         (Some(_), None) => held.clone(),
         _ => source.clone(),
     })
+}
+
+fn token_expiry(entry: &serde_json::Value) -> Option<i64> {
+    let at = entry.get("expiresAt")?;
+    at.as_i64()
+        .or_else(|| at.as_f64().map(|at| at.trunc() as i64))
+}
+
+/// Whether both token entries carry an expiry date and `new`'s is the later.
+pub(crate) fn token_expires_later(new: &serde_json::Value, held: &serde_json::Value) -> bool {
+    token_expiry(new)
+        .zip(token_expiry(held))
+        .is_some_and(|(new, held)| new > held)
 }
 
 /// The names of `value`'s non-login keys, for an event line (names only).

@@ -5847,6 +5847,11 @@ fn the_namespaced_delete_salvages_readable_bytes_before_delete() {
             assert_eq!(raw, "raw credential bytes");
             Ok(preserved.clone())
         },
+        |_, raw| {
+            order.borrow_mut().push("hand back");
+            assert_eq!(raw, Some("raw credential bytes"));
+            Ok(())
+        },
         |_, _| {
             order.borrow_mut().push("delete");
             Ok(())
@@ -5860,17 +5865,41 @@ fn the_namespaced_delete_salvages_readable_bytes_before_delete() {
     );
     assert_eq!(
         order.into_inner(),
-        vec!["read", "quarantine", "delete"],
-        "readable bytes are preserved before the destructive call"
+        vec!["read", "quarantine", "hand back", "delete"],
+        "readable bytes are preserved and handed back before the destructive call"
     );
 
-    // A refused read is named and the delete still lands — never fabricated
-    // success, never a skipped collection.
+    // Logins that could not be saved, or not even read, keep the item: it may
+    // be the only copy.
+    for read in [Some("raw credential bytes"), None] {
+        assert!(
+            salvage_delete_namespaced_item_with(
+                "Claude Code-credentials-deadbeef",
+                "test-account",
+                |_, _| match read {
+                    Some(raw) => Ok(Some(raw.to_string())),
+                    None => anyhow::bail!("read refused"),
+                },
+                |_, _| Ok(preserved.clone()),
+                |_, raw| {
+                    assert_eq!(raw, read);
+                    anyhow::bail!("the item still owes its logins")
+                },
+                |_, _| unreachable!("the delete never runs over unsaved logins"),
+            )
+            .is_err(),
+            "a refused hand-back refuses the collection of {read:?}"
+        );
+    }
+
+    // A refused read over an item that owes nothing is named and the delete
+    // still lands — never fabricated success, never a skipped collection.
     let failed = salvage_delete_namespaced_item_with(
         "Claude Code-credentials-deadbeef",
         "test-account",
         |_, _| anyhow::bail!("read refused"),
         |_, _| unreachable!("no bytes to quarantine after a refused read"),
+        |_, _| Ok(()),
         |_, _| Ok(()),
     )
     .expect("the delete still runs after a refused read");
@@ -5892,6 +5921,7 @@ fn the_namespaced_delete_salvages_readable_bytes_before_delete() {
             "test-account",
             |_, _| unreachable!("the shape guard refuses before the read"),
             |_, _| unreachable!("the shape guard refuses before the quarantine"),
+            |_, _| unreachable!("the shape guard refuses before the hand-back"),
             |_, _| unreachable!("the shape guard refuses before the delete"),
         )
         .is_err(),
@@ -12248,8 +12278,13 @@ mod rolling_live_slots {
         }
     }
 
-    /// `clauth start <name>` up to the spawn of Claude Code.
+    /// A `clauth start <name>` that ends right after the spawn of Claude Code.
     fn start(name: &str) {
+        drop(started(name));
+    }
+
+    /// `clauth start <name>` up to the spawn of Claude Code.
+    fn started(name: &str) -> crate::runtime::ProfileRuntime {
         crate::runtime::ProfileRuntime::acquire(
             &crate::profile::read_profile(&ProfileName::from(name)).expect("read the profile"),
             crate::runtime::Isolation::Shared,
@@ -12257,7 +12292,7 @@ mod rolling_live_slots {
             false,
             crate::live_sessions::Launcher::Own,
         )
-        .expect("the session starts");
+        .expect("the session starts")
     }
 
     /// The start that finds the sidecar expired is the one that stamps it, so
@@ -12715,7 +12750,8 @@ mod rolling_live_slots {
             let lines = crate::logline::LogLines::new();
             let capture = lines.capture_here();
 
-            start("roll");
+            // Held past the count: its end reads the session's own item.
+            let _running = started("roll");
 
             drop(capture);
             assert_eq!(item_in(&keychain), stale);

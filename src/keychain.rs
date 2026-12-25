@@ -471,8 +471,8 @@ pub(crate) fn enabled() -> bool {
 
 /// The in-memory Keychain behind `cfg(test)`'s [`enabled`], for a test that
 /// drives a real entry point down the macOS path. Thread-local, so it arms the
-/// test's own thread and no other. The read, write and delete call sites
-/// consult it first; [`dump_keychain`] does not, so its census spawn trips
+/// test's own thread and no other. The read, write, delete and dump call sites
+/// consult it first; a `security` call past them trips
 /// [`run_with_deadline_witnessing`]'s panic while the fake is armed.
 #[cfg(test)]
 pub(crate) mod fake {
@@ -604,6 +604,22 @@ pub(crate) mod fake {
             ITEMS.with_borrow(|items| items.as_ref()?.get(super::SERVICE).cloned())
         }
 
+        /// A session's Claude Code saves `item` as its per-session item at
+        /// `service`.
+        pub(crate) fn save_session_item(&self, service: &str, item: &serde_json::Value) {
+            assert!(write(service, &item.to_string()), "the fake is armed");
+        }
+
+        /// The per-session item at `service`, as `security -w` would print it.
+        pub(crate) fn session_item(&self, service: &str) -> Option<String> {
+            ITEMS.with_borrow(|items| items.as_ref()?.get(service).cloned())
+        }
+
+        /// Every read answers again.
+        pub(crate) fn unlock_reads(&self) {
+            READ_FAILURE.set(None);
+        }
+
         /// How many reads this fake has answered, failed ones included.
         pub(crate) fn reads(&self) -> usize {
             READS.get()
@@ -668,6 +684,17 @@ pub(crate) mod fake {
             return Some(Err(super::security_error(super::SecurityOp::Read, &failed)));
         }
         Some(Ok(item))
+    }
+
+    /// The service lines `security dump-keychain` would print when armed.
+    pub(super) fn dump() -> Option<String> {
+        ITEMS.with_borrow(|items| {
+            let lines = items
+                .as_ref()?
+                .keys()
+                .map(|service| format!("    0x00000007 <blob>=\"{service}\"\n"));
+            Some(lines.collect())
+        })
     }
 
     /// The modified time `security` would print for the item at `service`
@@ -1718,6 +1745,9 @@ fn delete_at_witnessing(
 
 /// Collect a NAMESPACED Keychain item through the shared salvage-then-delete
 /// core: any readable bytes are quarantined first ([`quarantine_item_bytes`]),
+/// its MCP server logins go back to the account its ownership row names
+/// ([`crate::runtime::hand_back_collected_item`], which keeps an item with a row
+/// that did not read),
 /// then the item is deleted, and what the salvage saw rides the outcome for
 /// the caller's event line — a refused or prompted read (a foreign item's ACL,
 /// a locked keychain) is named, never fabricated as success. The ordering is
@@ -1731,6 +1761,9 @@ fn delete_at_witnessing(
 pub(crate) fn salvage_delete_namespaced_item(
     in_flight: &crate::runtime::namespaced_keychain_ledger::InFlightDelete,
 ) -> Result<crate::claude::SalvageOutcome> {
+    // Told by the delete: the logins are saved by then, so a stamp that failed is
+    // no failed hand-back.
+    let stamped = std::cell::Cell::new(Ok(()));
     crate::claude::salvage_delete_namespaced_item_with(
         in_flight.service(),
         &account()?,
@@ -1738,7 +1771,19 @@ pub(crate) fn salvage_delete_namespaced_item(
             read_raw_at_witnessing(service, account, |pid| in_flight.record_child(pid))
         },
         quarantine_item_bytes,
+        |service, raw| {
+            // A peer can hold the flock for longer than the item's whole window,
+            // and than the in-flight record stands for without a stamp.
+            crate::lock::off_the_keychain_window(|| {
+                crate::lock::with_state_lock(|_held| {
+                    crate::runtime::hand_back_collected_item(service, raw)?;
+                    stamped.set(in_flight.restamp_locked());
+                    Ok(())
+                })
+            })
+        },
         |service, account| {
+            stamped.replace(Ok(()))?;
             delete_at_witnessing(service, account, |pid| in_flight.record_child(pid))
         },
     )
@@ -1746,7 +1791,7 @@ pub(crate) fn salvage_delete_namespaced_item(
 
 /// The census half of the m4 LEAVE ruling's collector (2026-09-12): collect
 /// the orphaned namespaced items the walk-derived sweep cannot reach — a clean
-/// teardown's `Drop` removes the tree and pays no `security` subprocess, a
+/// teardown's `Drop` removes the tree and only reads the item, a
 /// profile deletion takes every tree without a sweep, and the sweep's own
 /// stranding inputs (a canonicalize failure, a crash between the tombstone
 /// rename and the post-closure delete, a stuck-keychain delete failure) leave
@@ -1838,7 +1883,7 @@ pub(crate) fn census_namespaced_items() {
                 "clauth: the Keychain census's window is spent; the remaining orphaned items \
                  stay in the Keychain until a later census"
             );
-            return;
+            break;
         }
         // One state-lock hold re-derives the live set AND stamps the
         // in-flight record for a service still orphaned — a seed serialized
@@ -1853,7 +1898,7 @@ pub(crate) fn census_namespaced_items() {
                     "clauth: the Keychain census cannot gate the delete of {service} ({e:#}); \
                      stopping the census, the remaining items stay for a later one"
                 );
-                return;
+                break;
             }
         };
         // macOS: this orphan's salvage read and delete share one subprocess
@@ -1886,6 +1931,7 @@ pub(crate) fn census_namespaced_items() {
             }
         }
     }
+    crate::mcp_hand_back::land_waiting();
 }
 
 /// Run `security dump-keychain` and return its whole stdout. The text is the
@@ -1893,6 +1939,10 @@ pub(crate) fn census_namespaced_items() {
 /// the macOS version — so it is held only long enough for the pure parser to
 /// read the service attributes and is never logged or carried on an error.
 fn dump_keychain() -> Result<String> {
+    #[cfg(test)]
+    if let Some(dump) = fake::dump() {
+        return Ok(dump);
+    }
     let mut cmd = Command::new(SECURITY_BIN);
     cmd.arg("dump-keychain");
     let output = run_with_deadline(cmd, security_deadline(), None)

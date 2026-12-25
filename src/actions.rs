@@ -3230,6 +3230,12 @@ pub(crate) fn rename_profile(
             offers_force: false,
         },
     )?;
+    // A tree's Keychain item is named by the tree's path, so the move below
+    // would leave nothing that leads from one to the other.
+    #[cfg(target_os = "macos")]
+    if crate::keychain::enabled() {
+        crate::runtime::rescue_profile_trees(&old_dir);
+    }
     with_state_lock(|held| {
         let old_dir = profile_dir(old)?;
         let new_dir = profile_dir(new)?;
@@ -3274,6 +3280,7 @@ pub(crate) fn rename_profile(
         // leaves the live file written for it), so the marker save below never
         // sees this rename.
         crate::claude::note_renamed_account(old, new, held)?;
+        crate::runtime::rename_ended_sessions(old, new)?;
         save_app_state(&state)?;
         config.rename_all_occurrences(old, new, held);
         config.state = state.into_inner();
@@ -3466,6 +3473,82 @@ fn rename_preflight(
         );
     }
     Ok(())
+}
+
+/// A rename of this account stopped between moving its directory and saving the
+/// roster, so its files stand under a name the roster does not hold.
+#[derive(Debug)]
+pub(crate) struct HalfRenamed(ProfileName);
+
+impl std::fmt::Display for HalfRenamed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "'{}' is only half renamed, run the rename again",
+            self.0.as_str()
+        )
+    }
+}
+
+impl std::error::Error for HalfRenamed {}
+
+/// The accounts a rename left halfway, under both names: each roster name with
+/// no directory, and each directory with no roster name that running the rename
+/// again would take for that account's ([`rename_preflight`]). None unless there
+/// is one of each: an account deleted leaves at most a directory, and one whose
+/// directory was removed by hand only a name.
+///
+/// # Errors
+/// A roster or the directory of accounts did not read.
+pub(crate) fn half_renamed() -> Result<Vec<ProfileName>> {
+    let roster = crate::profile::claude_roster_names()?;
+    let root = crate::profile::clauth_dir()?.join("profiles");
+    let entries = match std::fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("failed to read {}", root.display())),
+    };
+    // By the listing, never a lookup: a filesystem that ignores letter case finds
+    // the old name's directory under one that differs in case alone.
+    let mut on_disk = Vec::new();
+    for entry in entries {
+        let entry = entry.with_context(|| format!("failed to read {}", root.display()))?;
+        on_disk.extend(entry.file_name().into_string().map(ProfileName::from));
+    }
+    let mut half: Vec<ProfileName> = roster
+        .iter()
+        .filter(|name| !on_disk.contains(name))
+        .cloned()
+        .collect();
+    if half.is_empty() {
+        return Ok(half);
+    }
+    let codex = crate::codex_profiles::CodexState::load()?;
+    on_disk.retain(|name| {
+        let dir = root.join(name.as_str());
+        !roster.contains(name)
+            && !codex.profiles().contains(name)
+            && validate_name_chars(name.as_str()).is_ok()
+            && dir.is_dir()
+            && dir.join("auth.json").symlink_metadata().is_err()
+    });
+    if on_disk.is_empty() {
+        return Ok(on_disk);
+    }
+    half.append(&mut on_disk);
+    Ok(half)
+}
+
+/// Refuse where one of `accounts` is only half renamed ([`half_renamed`]), naming
+/// the first that is.
+pub(crate) fn refuse_half_renamed<'a>(
+    accounts: impl IntoIterator<Item = &'a ProfileName>,
+) -> Result<()> {
+    let half = half_renamed()?;
+    match accounts.into_iter().find(|name| half.contains(name)) {
+        Some(name) => Err(HalfRenamed(name.clone()).into()),
+        None => Ok(()),
+    }
 }
 
 /// Whether two sibling paths name one directory entry, which only a filesystem

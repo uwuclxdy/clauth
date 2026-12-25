@@ -2815,8 +2815,14 @@ pub(crate) fn gc_stale_runtimes() {
         gc_runtime_trees(&foreign_stale);
     }
     gc_live_session_rows(&foreign_stale);
+    if !probe {
+        // Past both sweeps: a start that runs this one next reads the logins
+        // the collected sessions left.
+        crate::mcp_hand_back::land_waiting();
+    }
     gc_bare_markers();
     gc_spawn_settings_files();
+    gc_mcp_login_notes();
     crate::hook_note::gc_conversation_records();
     gc_codex_homes();
 }
@@ -3250,7 +3256,7 @@ fn child_names(dir: &Path) -> Vec<String> {
 }
 
 /// Rescue what a profile's dead runtime trees alone hold, ahead of the
-/// profile's deletion: [`gc_profile_trees`] over this profile alone, with no
+/// profile's deletion, or on macOS its rename: [`gc_profile_trees`] over this profile alone, with no
 /// state flock held. Returns the first runtime tree or tombstone (by name)
 /// still standing under `profile`: a tombstone whose rescue left files, one
 /// another sweep is finishing, or a tree the walk spared. An unreadable
@@ -3273,6 +3279,9 @@ pub(crate) fn rescue_profile_trees(profile: &Path) -> Option<PathBuf> {
         &LivePluginDirs::Off,
         &foreign_stale,
     );
+    // The accounts sharing a login these sessions left take it before this
+    // profile, and what waits in it, is gone.
+    crate::mcp_hand_back::land_waiting();
     let children = match std::fs::read_dir(profile) {
         Ok(children) => children,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
@@ -3398,6 +3407,10 @@ pub(crate) mod namespaced_keychain_ledger {
         pub(crate) service: String,
         pub(crate) profile: ProfileName,
         pub(crate) session: String,
+        /// The logins the ended session had taken over, which its item's are
+        /// judged by once its tree is gone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub(crate) taken: Option<crate::mcp_hand_back::Taken>,
     }
 
     #[derive(Debug, Default, Serialize, Deserialize)]
@@ -3483,21 +3496,83 @@ pub(crate) mod namespaced_keychain_ledger {
             // delete from catching the item this call is about to authorize.
             refuse_while_in_flight_locked(service)?;
             let mut owners = load()?;
-            if let Some(owner) = owners
-                .owners
-                .iter_mut()
-                .find(|owner| owner.service == service)
-            {
-                owner.profile = profile.clone();
-                owner.session = session.as_str().to_string();
-            } else {
-                owners.owners.push(Owner {
-                    service: service.to_string(),
-                    profile: profile.clone(),
-                    session: session.as_str().to_string(),
-                });
-            }
+            owners.set(Owner {
+                service: service.to_string(),
+                profile: profile.clone(),
+                session: session.as_str().to_string(),
+                taken: None,
+            });
             persist(&owners)
+        })
+    }
+
+    impl Owners {
+        /// Put `row` in the place of its service's row.
+        fn set(&mut self, row: Owner) {
+            match self.owners.iter_mut().find(|o| o.service == row.service) {
+                Some(owner) => *owner = row,
+                None => self.owners.push(row),
+            }
+        }
+    }
+
+    pub(crate) fn owner_of(service: &str) -> Result<Option<Owner>> {
+        Ok(load()?.owners.into_iter().find(|o| o.service == service))
+    }
+
+    /// Name the account an ended session's item hands its MCP server logins
+    /// back to and what the session had `taken` over, before its tree, the only
+    /// thing that knows either, goes. An item Claude Code made itself has no row
+    /// until here. `session` is `None` for a tree every session of its account
+    /// shares: the row's own id stays, or one no session carries stands in.
+    pub(crate) fn owe_hand_back(
+        service: &str,
+        profile: &ProfileName,
+        session: Option<&str>,
+        taken: Option<crate::mcp_hand_back::Taken>,
+    ) -> Result<()> {
+        with_state_lock(|_held| {
+            let mut owners = load()?;
+            let before = owners.owners.iter().find(|o| o.service == service).cloned();
+            let id = session
+                .map(str::to_string)
+                .or_else(|| before.as_ref().map(|o| o.session.clone()))
+                .unwrap_or_else(|| "0-0".to_string());
+            let same_session = before
+                .as_ref()
+                .filter(|o| o.session == id && o.profile == *profile);
+            let row = Owner {
+                service: service.to_string(),
+                profile: profile.clone(),
+                session: id.clone(),
+                taken: taken.or_else(|| same_session?.taken.clone()),
+            };
+            if before.as_ref() == Some(&row) {
+                return Ok(());
+            }
+            owners.set(row);
+            save(&owners)
+        })
+    }
+
+    /// The account `old` is called `new` now: say so in every row naming it. A
+    /// ledger that does not read authorizes nothing and is left as it is.
+    pub(crate) fn rename(old: &ProfileName, new: &ProfileName) -> Result<()> {
+        with_state_lock(|_held| {
+            let Ok(mut owners) = load() else {
+                return Ok(());
+            };
+            let mut renamed = false;
+            for owner in &mut owners.owners {
+                if owner.profile == *old {
+                    owner.profile = new.clone();
+                    renamed = true;
+                }
+                if let Some(taken) = &mut owner.taken {
+                    renamed |= taken.rename(old, new);
+                }
+            }
+            if renamed { save(&owners) } else { Ok(()) }
         })
     }
 
@@ -3524,7 +3599,8 @@ pub(crate) mod namespaced_keychain_ledger {
     /// is the guarded delete's own worst-case wall duration: two `security`
     /// invocations — the salvage read, then the delete — each capped at
     /// `keychain::SECURITY_TIMEOUT` and sharing the one
-    /// [`crate::lock::SUBPROCESS_BUDGET`] both collectors arm. The tie is a
+    /// [`crate::lock::SUBPROCESS_BUDGET`] both collectors arm; the flock wait
+    /// between the two stamps the row anew. The tie is a
     /// compile-time assert beside `SECURITY_TIMEOUT`, on the one platform the
     /// number exists.
     pub(crate) const IN_FLIGHT_STALE_AFTER: Duration = crate::lock::SUBPROCESS_BUDGET;
@@ -3806,6 +3882,26 @@ pub(crate) mod namespaced_keychain_ledger {
             Ok(())
         }
 
+        /// Stamp the record anew after a flock wait the delete's window does not
+        /// count, so the record outlasts what is left of that window. The caller
+        /// holds the state flock.
+        ///
+        /// # Errors
+        /// No record stands: it was swept as stale during the wait, and a seed
+        /// may have been admitted since, whose item the delete would take.
+        pub(crate) fn restamp_locked(&self) -> Result<()> {
+            let mut deletes = load_in_flight()?;
+            let Some(row) = deletes
+                .deletes
+                .iter_mut()
+                .find(|row| row.service == self.service)
+            else {
+                anyhow::bail!("its delete waited too long");
+            };
+            row.stamp_secs = now_secs();
+            save_in_flight(&deletes)
+        }
+
         /// Clear the record once the delete's outcome is known (landed or
         /// failed), removing exactly this witness's own children; a crashed
         /// delete's record is swept once every stamped child is dead and the
@@ -3944,10 +4040,11 @@ pub(crate) mod namespaced_keychain_ledger {
             refuse_while_in_flight_locked(&service)?;
             let mut owners = load()?;
             if !owners.owners.iter().any(|owner| owner.service == service) {
-                owners.owners.push(Owner {
+                owners.set(Owner {
                     service: service.clone(),
                     profile: profile.clone(),
                     session: session.to_string(),
+                    taken: None,
                 });
                 save(&owners)?;
             }
@@ -3974,6 +4071,63 @@ pub(crate) mod namespaced_keychain_ledger {
             &self.service
         }
     }
+}
+
+/// Drop the note of what its session took over ([`crate::mcp_hand_back::Taken`])
+/// where the tree `runtime` is gone. Inside a state-flock hold: a start builds a
+/// tree and writes its note in one.
+fn forget_gone_tree(runtime: &Path) {
+    let gone = matches!(
+        runtime.symlink_metadata(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    );
+    if gone && let Err(e) = crate::mcp_hand_back::forget_note(runtime) {
+        logline!("clauth: {e:#}");
+    }
+}
+
+/// The session trees some note names, under every account, standing or not.
+fn noted_trees() -> Vec<PathBuf> {
+    let Ok(profiles) = profiles_root_dir().and_then(|root| Ok(std::fs::read_dir(root)?)) else {
+        return Vec::new();
+    };
+    profiles
+        .flatten()
+        .filter_map(|profile| std::fs::read_dir(profile.path()).ok())
+        .flat_map(std::iter::Iterator::flatten)
+        .filter_map(|child| crate::mcp_hand_back::tree_of_note(&child.path()))
+        .collect()
+}
+
+/// The account `old`, whose directory has moved already, is called `new` now:
+/// what its ended sessions still owe it goes to that name. A tree of its own is
+/// not the only one: a session moved onto it keeps the one it started in.
+///
+/// # Errors
+/// A note, the ownership ledger or the MCP login sync's record could not be
+/// written: running the rename again moves what is left.
+pub(crate) fn rename_ended_sessions(old: &ProfileName, new: &ProfileName) -> Result<()> {
+    for tree in noted_trees() {
+        crate::mcp_hand_back::rename_in_note(&tree, old, new)?;
+    }
+    namespaced_keychain_ledger::rename(old, new)?;
+    crate::mcp_sync::rename_sources(old, new)
+}
+
+/// Collect the notes whose tree went without them: a crash between the two, or
+/// a tree removed by hand.
+fn gc_mcp_login_notes() {
+    let mut strays = noted_trees();
+    strays.retain(|tree| !tree.exists());
+    if strays.is_empty() {
+        return;
+    }
+    drop(with_state_lock(|_held| {
+        for tree in &strays {
+            forget_gone_tree(tree);
+        }
+        Ok(())
+    }));
 }
 
 /// Collect `spawn-settings[-isolated]-<sid>.json` files no live session and no
@@ -4181,6 +4335,145 @@ fn gc_live_session_rows(foreign_stale_sample: &ForeignStaleSample) {
             logline!("clauth: dropping stale live-session row failed: {e}");
         }
     }
+}
+
+/// The account whose store the session of `row` read last. Never the profile
+/// its tree sits under, which a move to another account leaves behind.
+fn row_account(row: &crate::live_sessions::LiveSession) -> ProfileName {
+    row.launch_store
+        .as_deref()
+        .and_then(crate::claude::store_account)
+        .unwrap_or_else(|| {
+            ProfileName::from(row.current_member.as_deref().unwrap_or(&row.start_profile))
+        })
+}
+
+/// The account the session of `runtime` hands its MCP server logins back to:
+/// the one its tree's note names ([`crate::mcp_hand_back::Taken`]), else its
+/// row's ([`row_account`]), else its Keychain item's owner. `None` where nothing
+/// names it: the logins then go to no account rather than to the one the tree
+/// sits under. A tree every session of its account shares is that account's by
+/// construction.
+fn tree_account(runtime: &Path) -> Option<ProfileName> {
+    if let Some(taken) = crate::mcp_hand_back::Taken::of_tree(runtime) {
+        return Some(taken.account().clone());
+    }
+    let home = runtime.parent()?.file_name()?.to_str()?;
+    let Some(sid) = sid_of_runtime_dir_name(runtime.file_name()?.to_str()?) else {
+        return Some(ProfileName::from(home));
+    };
+    // An id is a recycled pid's: another tree's row names another session.
+    if let Some(row) = crate::live_sessions::get(&sid).filter(|row| row.start_profile == home) {
+        return Some(row_account(&row));
+    }
+    let service =
+        crate::claude::namespaced_keychain_service(&crate::canonical::identity(runtime).ok()?);
+    let owner = namespaced_keychain_ledger::owner_of(&service).ok()??;
+    (owner.session == sid).then_some(owner.profile)
+}
+
+/// Hand back what the dead session of `runtime` kept, before the tree goes:
+/// the logins of its own `.credentials.json`, and in `service`'s ownership row
+/// what its Keychain item's are judged by ([`owe_item`]), which its collection
+/// reads.
+///
+/// # Errors
+/// The logins could not be saved, or the session's account or the one the tree
+/// sits under is only half renamed: the tree must stay.
+fn hand_back_dead_tree(
+    runtime: &Path,
+    service: Option<&str>,
+    seen: crate::mcp_hand_back::Seen,
+    held: &crate::lock::StateLockHeld,
+) -> Result<()> {
+    if crate::sessions::is_symlink(runtime) || !crate::claude::sync_mcp_logins() {
+        return Ok(());
+    }
+    let file = runtime.join(".credentials.json");
+    let account = tree_account(runtime);
+    let home = crate::claude::store_account(runtime);
+    crate::actions::refuse_half_renamed(account.iter().chain(&home))?;
+    let Some(account) = account else {
+        if crate::mcp_hand_back::own_copy(&file)?.is_some() {
+            logline!(
+                "clauth: dropped the MCP server logins in {}: no record of the session's account",
+                file.display()
+            );
+        }
+        return Ok(());
+    };
+    crate::mcp_hand_back::hand_back_file(&file, &account, seen, held)?;
+    match service {
+        Some(service) => owe_item(runtime, service, &account),
+        None => Ok(()),
+    }
+}
+
+/// Record in `service`'s ownership row the account the Keychain item of
+/// `runtime`'s session hands its logins back to, and what they are judged by
+/// once the tree is gone.
+fn owe_item(runtime: &Path, service: &str, account: &ProfileName) -> Result<()> {
+    let sid = runtime
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(sid_of_runtime_dir_name);
+    let own_key = crate::mcp_sync::item_key(runtime, account.as_str());
+    let taken =
+        crate::mcp_hand_back::Taken::of_tree(runtime).map(|taken| taken.beyond_the_tree(&own_key));
+    namespaced_keychain_ledger::owe_hand_back(service, account, sid.as_deref(), taken)
+}
+
+/// Say why a dead tree, or an ended session's Keychain item, stays: it holds
+/// logins that could not be saved.
+fn announce_unsaved_logins(e: &anyhow::Error) {
+    logline!("clauth: could not save MCP server logins of an ended session: {e:#}");
+}
+
+/// Hand a collected Keychain item's MCP server logins back to the account its
+/// ownership row names, ahead of its delete; `raw` is `None` for an item that
+/// did not read. Nothing for an item with no row, or bytes that are no JSON,
+/// which the quarantine file keeps.
+///
+/// # Errors
+/// The ownership row did not read, the logins could not be saved, or the item
+/// with a row did not read: it must stay.
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "the only caller is the macOS item collection")
+)]
+pub(crate) fn hand_back_collected_item(service: &str, raw: Option<&str>) -> Result<()> {
+    if !crate::claude::sync_mcp_logins() {
+        return Ok(());
+    }
+    let Some(owner) = namespaced_keychain_ledger::owner_of(service)? else {
+        return Ok(());
+    };
+    let Some(raw) = raw else {
+        anyhow::bail!("its MCP server logins could not be read");
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw.trim_end()) else {
+        return Ok(());
+    };
+    with_state_lock(|held| {
+        crate::mcp_hand_back::hand_back(
+            &crate::mcp_hand_back::SessionCopy {
+                account: &owner.profile,
+                value: &value,
+                taken: owner.taken.as_ref(),
+                // The tree's row in the sync's record goes with the tree:
+                // `taken` holds what it said.
+                own_key: "",
+                is_item: true,
+                seen: crate::mcp_hand_back::Seen::Late,
+            },
+            held,
+        )
+    })
+    .inspect_err(|e| {
+        if e.is::<crate::actions::HalfRenamed>() {
+            announce_unsaved_logins(e);
+        }
+    })
 }
 
 /// Test seam for [`gc_live_session_rows`]'s per-row re-read: a hook run once
@@ -5145,7 +5438,7 @@ fn gc_one_pair_synced_with(
     // so the removal keys on the world it runs in — markers, the job store AND
     // the lock file, all re-read fresh — the same shape the macOS Keychain
     // delete below takes.
-    let renamed = with_state_lock(|_held| {
+    let renamed = with_state_lock(|held| {
         let spares = prune_stale_sessions(sessions).unwrap_or(1) != 0
             || plugin_spare
             || gc_spares_recorded_child_tree(runtime, foreign_stale)
@@ -5157,10 +5450,18 @@ fn gc_one_pair_synced_with(
         if spares {
             return Ok(None);
         }
+        // The tree is the only copy of the logins its session made in it, and
+        // the only thing that names its Keychain item.
+        let late = crate::mcp_hand_back::Seen::Late;
+        if let Err(e) = hand_back_dead_tree(runtime, item_service.as_deref(), late, held) {
+            announce_unsaved_logins(&e);
+            return Ok(None);
+        }
         // The rename is what stops an `acquire` adopting the tree while the
         // rescue reads it: the tombstone name matches no pairing predicate.
         let tombstone = retire_tree(runtime);
         let _ = std::fs::remove_dir(sessions);
+        forget_gone_tree(runtime);
         Ok(tombstone)
     })?;
 
@@ -6271,10 +6572,12 @@ fn chain_opt_in_survives(requested: bool, isolation: Isolation, mode: LinkMode) 
 /// dir, then [`detect_link_mode`] under the state lock, so two concurrent
 /// starts cannot interleave their probe dotfiles and read a spurious
 /// [`LinkMode::Fake`]. An IO failure propagates rather than reading as either
-/// answer — a probe that could not run says nothing about the host.
+/// answer — a probe that could not run says nothing about the host. So does the
+/// refusal of a half renamed account, whose directory must not come back.
 fn probe_profile_link_mode(name: &ProfileName) -> Result<LinkMode> {
     let profile_root = profile_dir(name)?;
     with_state_lock(|_held| {
+        crate::actions::refuse_half_renamed([name])?;
         crate::profile::mkdir_700(&profile_root)
             .with_context(|| format!("failed to create {}", profile_root.display()))?;
         detect_link_mode(&profile_root)
@@ -7589,19 +7892,20 @@ impl SessionSwap {
                 Drain::Unjudged => return Ok(SwapOutcome::Refused(drain_unjudged(&self.member()))),
             }
 
-            let paths = self.paths_for(&plan.member)?;
-            let claim = self.claim_markers(&paths)?;
-            if matches!(claim, MarkerClaim::Foreign) {
-                return Ok(SwapOutcome::Refused(SwapRefused::MarkerNotLockable));
-            }
             // Re-checked in the hold, where it means something: both paths that
             // remove a stored login (`clear_profile_credentials`, `delete_profile`)
             // do the removal inside their own `with_state_lock`, so this cannot go
             // stale while we hold it. Without the re-check, `relink_to_canonical`
             // takes its store-is-gone branch and UNLINKS the live session's
-            // credential file.
+            // credential file. Ahead of the marker claim, which would make the
+            // directory of an account renamed or deleted since anew.
             if !plan.store.exists() {
                 return Ok(SwapOutcome::Refused(SwapRefused::NoCredentialStore));
+            }
+            let paths = self.paths_for(&plan.member)?;
+            let claim = self.claim_markers(&paths)?;
+            if matches!(claim, MarkerClaim::Foreign) {
+                return Ok(SwapOutcome::Refused(SwapRefused::MarkerNotLockable));
             }
             touch_store(&plan, file_mtime(&current))?;
             // Known gap: nothing is carried onto the incoming member's store
@@ -7963,9 +8267,10 @@ impl SessionSwap {
                 })
                 .and_then(|store| {
                     crate::claude::carry_session_item_into(store, &self.runtime, row.as_ref())
-                });
+                })
+                .and_then(|item| self.hand_back_left_item(item));
             match carried {
-                Ok(()) => match converge_item_arm(
+                Ok(item) => match converge_item_arm(
                     crate::profile::read_json_file::<crate::profile::ClaudeCredentials>(
                         &plan.store,
                     )
@@ -7991,7 +8296,9 @@ impl SessionSwap {
                             },
                         );
                         match sign_out {
-                            Ok(crate::keychain::SignOutOutcome::SignedOut) => {}
+                            Ok(crate::keychain::SignOutOutcome::SignedOut) => {
+                                self.note_move(&plan.store, item.as_ref());
+                            }
                             // The item still serves the rotating pair (locked,
                             // or the sign-out failed): committing would repoint
                             // the link and row while the session keeps reading
@@ -8181,8 +8488,13 @@ impl SessionSwap {
         target: &SwapItemRetry,
         carry_row: Option<&crate::live_sessions::LiveSession>,
     ) -> Result<(), SwapItemFailure> {
-        crate::claude::carry_session_item_into(&target.previous_store, &self.runtime, carry_row)
-            .map_err(SwapItemFailure::Carry)?;
+        let item = crate::claude::carry_session_item_into(
+            &target.previous_store,
+            &self.runtime,
+            carry_row,
+        )
+        .and_then(|item| self.hand_back_left_item(item))
+        .map_err(SwapItemFailure::Carry)?;
         // The refreshless skip the start site carries, at the one site where
         // the item already exists: a rolling sidecar or static mint swapped in
         // mid-session must never be INSTALLED into the item (CC would read that
@@ -8225,7 +8537,7 @@ impl SessionSwap {
                 {
                     logline!("{line}");
                 }
-                write.map_err(SwapItemFailure::Write)
+                write.map_err(SwapItemFailure::Write)?;
             }
             SwapItemArm::SignOut => {
                 let sign_out = owned_keychain_leg(
@@ -8246,17 +8558,54 @@ impl SessionSwap {
                     },
                 );
                 match sign_out {
-                    Ok(crate::keychain::SignOutOutcome::SignedOut) => Ok(()),
+                    Ok(crate::keychain::SignOutOutcome::SignedOut) => {}
                     // The locked keychain left the item untouched, so the
                     // session still reads the outgoing member's login out of
                     // it: the row keeps naming that member's store, the same
                     // fail-closed direction a failed write takes.
                     Ok(crate::keychain::SignOutOutcome::SkippedLocked) => {
-                        Err(SwapItemFailure::SkippedLocked)
+                        return Err(SwapItemFailure::SkippedLocked);
                     }
-                    Err(e) => Err(SwapItemFailure::SignOut(e)),
+                    Err(e) => return Err(SwapItemFailure::SignOut(e)),
                 }
             }
+        }
+        self.note_move(&target.store, item.as_ref());
+        Ok(())
+    }
+
+    /// Hand `item`, which this session's per-session Keychain item still holds
+    /// as it leaves a store, back to the account it was made on: the swap's
+    /// next leg replaces it. Returns it for [`SessionSwap::note_move`].
+    #[cfg(target_os = "macos")]
+    fn hand_back_left_item(
+        &self,
+        item: Option<serde_json::Value>,
+    ) -> Result<Option<serde_json::Value>> {
+        if let Some(item) = &item
+            && let Some(taken) = crate::mcp_hand_back::Taken::of_tree(&self.runtime)
+        {
+            with_state_lock(|held| hand_back_own_item(&self.runtime, taken.account(), item, held))?;
+        }
+        Ok(item)
+    }
+
+    /// Note that this session reads `store` from here on; its Keychain item,
+    /// which held `item`, carries the MCP server logins that store lacks. A note
+    /// that cannot follow goes, so nothing made from here on is judged by the
+    /// account the session left.
+    #[cfg(target_os = "macos")]
+    fn note_move(&self, store: &Path, item: Option<&serde_json::Value>) {
+        let link = self.runtime.join(".credentials.json");
+        let noted = with_state_lock(|_held| {
+            crate::mcp_hand_back::took_over(&link, store, item)
+                .or_else(|_| crate::mcp_hand_back::forget_note(&self.runtime))
+        });
+        if let Err(e) = noted {
+            logline!(
+                "clauth: could not check which MCP server logins session {} started from: {e:#}",
+                self.session.as_str()
+            );
         }
     }
 
@@ -8903,6 +9252,7 @@ impl ProfileRuntime {
                 if member != member_name {
                     anyhow::bail!("the session moved accounts while the adoption waited; retrying");
                 }
+                crate::actions::refuse_half_renamed([&start_profile, &member])?;
                 // The tree is the start profile's per-session runtime dir; the
                 // marker is the member's. A copy host could not have launched
                 // this session (the launch refuses), but the mode is probed
@@ -9174,10 +9524,13 @@ impl ProfileRuntime {
         pre_lock_done();
 
         let (session, paths, pid_lock, mode, fresh, notes, dead, copied) =
-            with_state_lock(|_held| {
+            with_state_lock(|held| {
                 // Inside the hold, and ahead of every write this closure does — see
                 // `refuse_if_unconfigured` for which mechanism each half buys.
                 refuse_if_unconfigured(name)?;
+                // The build would make the old name's directory anew, and the
+                // rename run again then refuses over it.
+                crate::actions::refuse_half_renamed([name])?;
                 // The record passed the gate; now re-read its FIELDS from disk,
                 // inside the same hold: `acquire_synced` carries only the name, so
                 // this is the one copy a base_url/api_key/env/models edit cannot
@@ -9338,7 +9691,18 @@ impl ProfileRuntime {
                     && !crate::claude_jobs::job_trees().spares(runtime)
                     && !supervisor_may_be_alive(runtime)
                 {
-                    retire_tree(runtime)
+                    // The seed below reads the item this path names, and hands
+                    // it back by the row this leaves. Logins that could not be
+                    // saved keep the tree, which the build then goes over.
+                    let service = tree_keychain_service(runtime);
+                    let late = crate::mcp_hand_back::Seen::Late;
+                    match hand_back_dead_tree(runtime, service.as_deref(), late, held) {
+                        Ok(()) => retire_tree(runtime),
+                        Err(e) => {
+                            announce_unsaved_logins(&e);
+                            None
+                        }
+                    }
                 } else {
                     None
                 };
@@ -9359,6 +9723,7 @@ impl ProfileRuntime {
                     isolation,
                     stale_env_keys,
                 )?;
+                crate::mcp_hand_back::start_note(runtime, name, &canonical)?;
                 let file = open_pid_file(pid_file)
                     .with_context(|| format!("failed to open {}", pid_file.display()))?;
                 claim_session_marker(&file, pid_file)?;
@@ -9622,8 +9987,21 @@ impl ProfileRuntime {
     /// goes through [`retire_tree`], so what only it holds (an isolated store a
     /// failed teardown rescue left, a sidecar dir `~/.claude` lacked at the
     /// build) is rescued once the hold drops, and kept if that rescue fails.
-    fn retire_own_tree(&self, mirrored: bool) -> Option<PathBuf> {
+    /// Logins no earlier step handed back go to their account first; a tree
+    /// whose logins could not be saved stays.
+    fn retire_own_tree(&self, mirrored: bool, handed_back: &HandBack) -> Option<PathBuf> {
         let runtime = &self.swap.runtime;
+        if matches!(handed_back, HandBack::Skipped) {
+            let service = tree_keychain_service(runtime);
+            let ending = crate::mcp_hand_back::Seen::Ending;
+            let saved = with_state_lock(|held| {
+                hand_back_dead_tree(runtime, service.as_deref(), ending, held)
+            });
+            if let Err(e) = saved {
+                announce_unsaved_logins(&e);
+                return None;
+            }
+        }
         let tombstone = if mirrored && !crate::sessions::is_symlink(runtime) {
             repoint_browser_manifests(runtime, TreeScope::Resolved);
             let _ = std::fs::remove_dir_all(runtime);
@@ -9632,6 +10010,7 @@ impl ProfileRuntime {
             retire_tree(runtime)
         };
         let _ = std::fs::remove_dir(&self.sessions);
+        forget_gone_tree(runtime);
         tombstone
     }
 }
@@ -9737,8 +10116,147 @@ fn drop_held_marker_set(file: File) {
     DROP_HELD_MARKER.with(|slot| *slot.borrow_mut() = Some(file));
 }
 
+/// What became of an ending session's own copy of its MCP server logins.
+enum HandBack {
+    /// They are saved, or there were none to save: the tree may go.
+    Done,
+    /// Something else still runs in the tree, or the MCP login sync is off:
+    /// nothing was read. A tree that turns out free in the teardown's hold
+    /// after all is handed back there.
+    Skipped,
+    /// They could not be saved: the tree stays for the next cleanup.
+    Failed(anyhow::Error),
+}
+
+/// An ended session's per-session Keychain item; `None` where it has none, or
+/// there is no Keychain.
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(clippy::unnecessary_wraps, reason = "the macOS arm's read can fail")
+)]
+fn read_ended_item(runtime: &Path) -> Result<Option<serde_json::Value>> {
+    #[cfg(target_os = "macos")]
+    if crate::keychain::enabled() {
+        return crate::keychain::read_config_dir_item(runtime);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = runtime;
+    Ok(None)
+}
+
+/// Hand back `item`, what the per-session Keychain item of `runtime` holds as
+/// its session ends or leaves `account`, to that account.
+fn hand_back_own_item(
+    runtime: &Path,
+    account: &ProfileName,
+    item: &serde_json::Value,
+    held: &crate::lock::StateLockHeld,
+) -> Result<()> {
+    crate::mcp_hand_back::hand_back(
+        &crate::mcp_hand_back::SessionCopy {
+            account,
+            value: item,
+            taken: crate::mcp_hand_back::Taken::of_tree(runtime).as_ref(),
+            own_key: &crate::mcp_sync::item_key(runtime, account.as_str()),
+            is_item: true,
+            seen: crate::mcp_hand_back::Seen::Ending,
+        },
+        held,
+    )
+}
+
 impl Drop for ProfileRuntime {
     fn drop(&mut self) {
+        self.tear_down();
+        // Past the teardown, so this session's own link holds no store.
+        crate::mcp_hand_back::land();
+    }
+}
+
+impl ProfileRuntime {
+    /// Hand this session's MCP server logins back to its account
+    /// ([`crate::mcp_hand_back`]) before anything takes its own copies away: the
+    /// final credential sync the file, a later collection the item. Not while
+    /// another holder, its child or a background job still uses the tree. The
+    /// item is read here, with no state flock held; one that does not read
+    /// stays in the Keychain until a collection reads it.
+    fn hand_back_logins(&self) -> HandBack {
+        let runtime = &self.swap.runtime;
+        let still_used = || {
+            crate::live_sessions::get(self.swap.session.as_str())
+                .is_some_and(|row| row.claude_child_may_run())
+                || live_sessions_at(&self.sessions) != Some(1)
+                || child_running_row_owns(runtime)
+                || crate::claude_jobs::job_trees().spares(runtime)
+        };
+        if !crate::claude::sync_mcp_logins() || still_used() {
+            return HandBack::Skipped;
+        }
+        let canonical = self.swap.canonical();
+        let Some(account) =
+            tree_account(runtime).or_else(|| crate::claude::store_account(&canonical))
+        else {
+            return HandBack::Skipped;
+        };
+        let item = read_ended_item(runtime);
+        let file = runtime.join(".credentials.json");
+        let own_file = match crate::mcp_hand_back::own_copy(&file) {
+            Ok(own) => own.is_some(),
+            Err(e) => return HandBack::Failed(e),
+        };
+        if !own_file && matches!(item, Ok(None)) {
+            return HandBack::Done;
+        }
+        let saved = acquire_state_lock_for_teardown().and_then(|_guard| {
+            with_state_lock(|held| {
+                self.hand_back_item(item, &account, held)?;
+                let ending = crate::mcp_hand_back::Seen::Ending;
+                crate::mcp_hand_back::hand_back_file(&file, &account, ending, held)?;
+                crate::mcp_hand_back::leave_the_stores_logins(&file, &account, &canonical)
+            })
+        });
+        match saved {
+            Ok(()) => HandBack::Done,
+            Err(e) => HandBack::Failed(e),
+        }
+    }
+
+    /// [`ProfileRuntime::hand_back_logins`]'s half for the per-session item, as
+    /// `item` read. Its ownership row takes what a later collection judges the
+    /// item by, read or not: the collection meets the item again.
+    fn hand_back_item(
+        &self,
+        item: Result<Option<serde_json::Value>>,
+        account: &ProfileName,
+        held: &crate::lock::StateLockHeld,
+    ) -> Result<()> {
+        if matches!(item, Ok(None)) {
+            return Ok(());
+        }
+        let runtime = &self.swap.runtime;
+        let dir = crate::canonical::identity(runtime)
+            .with_context(|| format!("failed to canonicalize {}", runtime.display()))?;
+        owe_item(
+            runtime,
+            &crate::claude::namespaced_keychain_service(&dir),
+            account,
+        )?;
+        match item {
+            Ok(None) => Ok(()),
+            Ok(Some(value)) => hand_back_own_item(runtime, account, &value, held),
+            Err(e) => {
+                logline!(
+                    "clauth: could not read session {}'s macOS Keychain item: {e:#}",
+                    self.swap.session.as_str()
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// End this hold on the session: its last sync, its row and markers, and
+    /// the tree unless something else still uses it.
+    fn tear_down(&mut self) {
         // Before the signal, not after: the watchdog may be mid-tick, and a swap
         // STARTED from here would hold this join for the state-lock timeout plus
         // an unbounded rotation-flock wait.
@@ -9748,6 +10266,8 @@ impl Drop for ProfileRuntime {
         if let Some(h) = self.watchdog_handle.take() {
             let _ = h.join();
         }
+
+        let handed_back = self.hand_back_logins();
 
         // The final tick is an exiting path: teardown and the process's exit
         // follow it, so a detached copy-back worker spawned here could die
@@ -9867,6 +10387,8 @@ impl Drop for ProfileRuntime {
                         "clauth: spared runtime tree {}: its final sync failed: {e:#}",
                         self.swap.runtime.display()
                     );
+                } else if !live && let HandBack::Failed(e) = &handed_back {
+                    announce_unsaved_logins(e);
                 } else if !live {
                     // `claude --bg` handed this session to Claude Code's
                     // background service before this teardown runs, so the
@@ -9878,7 +10400,7 @@ impl Drop for ProfileRuntime {
                     if !job_trees.spares(&self.swap.runtime) {
                         match supervisor_state(&self.swap.runtime) {
                             SupervisorState::None | SupervisorState::Gone => {
-                                retired = self.retire_own_tree(mirrored);
+                                retired = self.retire_own_tree(mirrored, &handed_back);
                             }
                             SupervisorState::Unverifiable { stale_start } => {
                                 announce_supervisor_spare(
@@ -9952,7 +10474,7 @@ impl Drop for ProfileRuntime {
                     clear_stop_in_flight(&self.swap.runtime);
                     spared = true;
                 } else {
-                    retired = self.retire_own_tree(mirrored);
+                    retired = self.retire_own_tree(mirrored, &handed_back);
                 }
             }
             Err(e) => logline!("clauth: drop cleanup failed: {e}"),
@@ -14088,8 +14610,8 @@ fn sync_mcp_logins_into(
     }
 }
 
-/// Every source of the MCP login sync, read and never written: the parked
-/// logins, `store_paths` themselves, the live credential files
+/// Every source of the MCP login sync: the parked logins, `store_paths`
+/// themselves, the live credential files
 /// ([`mcp_sync_live_files`]) and, on macOS, the live sessions' items.
 fn mcp_sync_sources(store_paths: &[PathBuf]) -> Vec<crate::mcp_sync::Source> {
     let mut sources = crate::claude::read_mcp_sources(&crate::claude::mcp_parked_login_paths());
@@ -14123,12 +14645,67 @@ fn mcp_sync_sources(store_paths: &[PathBuf]) -> Vec<crate::mcp_sync::Source> {
     // A live `.credentials.json` Claude Code has turned into a regular file
     // holds a login made inside that running session, and writing it would
     // race Claude Code's own refresh of the same file.
-    sources.extend(crate::claude::read_mcp_sources(&mcp_sync_live_files(
-        &live, &job_trees,
-    )));
+    for file in mcp_sync_live_files(&live, &job_trees) {
+        let own_key = own_file_source_key(&file);
+        let mut read = crate::claude::read_mcp_sources(&[file]);
+        if let (Some(source), Some(key)) = (read.first_mut(), own_key) {
+            source.key = Some(key);
+        }
+        sources.extend(read);
+    }
     #[cfg(target_os = "macos")]
     mcp_sync_item_sources(&live, &mut sources);
+    // An ended session's own copy no cleanup has handed back yet, and every file
+    // of an account a rename left halfway: not read, so what the record knows of
+    // it stays.
+    let state = crate::mcp_sync::SyncState::load();
+    let half_renamed = crate::actions::half_renamed()
+        .and_then(|accounts| crate::mcp_sync::keys_of(state.source_keys(), &accounts))
+        .ok();
+    let running: Vec<&Path> = live
+        .iter()
+        .map(|live| live.runtime.as_path())
+        .chain(job_trees.iter().map(PathBuf::as_path))
+        .collect();
+    sources.extend(
+        state
+            .source_keys()
+            .filter(|key| {
+                ended_copy_stands(key, &running)
+                    || half_renamed.as_ref().is_none_or(|keys| keys.contains(key))
+            })
+            .map(|key| crate::mcp_sync::Source {
+                key: Some(key.to_string()),
+                value: None,
+            }),
+    );
     sources
+}
+
+/// The key of `file`, a session's `.credentials.json`, while it is the
+/// session's own file rather than a link, by the account the session reads.
+fn own_file_source_key(file: &Path) -> Option<String> {
+    if !file.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let taken = crate::mcp_hand_back::Taken::of_tree(file.parent()?)?;
+    Some(crate::mcp_sync::own_file_key(
+        file,
+        taken.account().as_str(),
+    ))
+}
+
+/// Whether `key` names a session's own copy that still stands, in none of the
+/// trees `running`.
+fn ended_copy_stands(key: &str, running: &[&Path]) -> bool {
+    crate::mcp_sync::own_copy_of_key(key).is_some_and(|copy| {
+        copy.symlink_metadata()
+            .is_ok_and(|meta| !meta.file_type().is_symlink())
+            && !running.iter().any(|tree| {
+                copy == *tree
+                    || crate::canonical::identity(tree).is_ok_and(|tree| copy.starts_with(tree))
+            })
+    })
 }
 
 /// macOS: read every live session's per-session Keychain item into `sources`,
@@ -14181,8 +14758,13 @@ pub(crate) fn mcp_sync_item_sources_with(
     gave_up.retain(|key| {
         keyed.iter().any(|(_, live_key)| live_key == key) || unread.contains(&key.0.as_str())
     });
+    let item_key = |live: &LiveRuntime| {
+        let account = crate::mcp_hand_back::Taken::of_tree(&live.runtime)
+            .map_or_else(|| live.profile.clone(), |taken| taken.account().clone());
+        crate::mcp_sync::item_key(&live.runtime, account.as_str())
+    };
     let not_read = |live: &LiveRuntime| crate::mcp_sync::Source {
-        key: Some(crate::mcp_sync::item_key(&live.runtime)),
+        key: Some(item_key(live)),
         value: None,
     };
     let mut items: Vec<crate::mcp_sync::Source> = sessions
@@ -14197,7 +14779,7 @@ pub(crate) fn mcp_sync_item_sources_with(
         }
         match read_item(live) {
             Ok(LiveItemRead::Item(item)) => items.push(crate::mcp_sync::Source {
-                key: Some(crate::mcp_sync::item_key(&live.runtime)),
+                key: Some(item_key(live)),
                 value: Some(item),
             }),
             Ok(LiveItemRead::Locked) => items.push(not_read(live)),
@@ -14686,7 +15268,9 @@ fn seed_session_keychain_item(
                 canonical,
                 runtime,
                 crate::live_sessions::get(session.as_str()).as_ref(),
-            ) {
+            )
+            .and_then(|item| settle_seeded_over_item(runtime, canonical, item))
+            {
                 Ok(()) => {
                     let write = owned_keychain_leg(
                         SESSION_SEED_BUDGET,
@@ -14728,6 +15312,38 @@ fn seed_session_keychain_item(
             seed_degraded(session, name, canonical, what, consequence, &e)
         }
     }
+}
+
+/// Settle `item`, which a seed is about to write `store` over: the MCP server
+/// logins an ended session still owes in it go back first, and the ones the
+/// write keeps beside `store`'s are noted as taken over, since the starting
+/// session made none of them. A shared tree's item with nothing owed is a
+/// running sibling's: its logins stay that sibling's to hand back.
+#[cfg(target_os = "macos")]
+fn settle_seeded_over_item(
+    runtime: &Path,
+    store: &Path,
+    item: Option<serde_json::Value>,
+) -> Result<()> {
+    let Some(item) = item else {
+        return Ok(());
+    };
+    let service = crate::keychain::keychain_service_for_config_dir(runtime)?;
+    let owes =
+        namespaced_keychain_ledger::owner_of(&service)?.is_some_and(|owner| owner.taken.is_some());
+    if owes {
+        hand_back_collected_item(&service, Some(&item.to_string()))?;
+    }
+    let own_tree = runtime
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(sid_of_runtime_dir_name)
+        .is_some();
+    if owes || own_tree {
+        let file = runtime.join(".credentials.json");
+        with_state_lock(|_held| crate::mcp_hand_back::took_over(&file, store, Some(&item)))?;
+    }
+    Ok(())
 }
 
 /// Log one of the seed's loud-not-fatal leg failures and decide whether it
@@ -14794,8 +15410,10 @@ fn retry_seeded_keychain_item(swap: &SessionSwap, seed_retry: &std::sync::Mutex<
         &target,
         &swap.runtime,
         crate::live_sessions::get(swap.session.as_str()).as_ref(),
-    ) {
-        Ok(()) => owned_keychain_leg(
+    )
+    .and_then(|item| swap.hand_back_left_item(item))
+    {
+        Ok(item) => owned_keychain_leg(
             SESSION_SEED_BUDGET,
             || {
                 namespaced_keychain_ledger::authorize_write(
@@ -14808,6 +15426,7 @@ fn retry_seeded_keychain_item(swap: &SessionSwap, seed_retry: &std::sync::Mutex<
                 crate::claude::keychain_mirror_source_for_config_dir(&target, &swap.runtime, owned)
             },
         )
+        .map(|()| swap.note_move(&target, item.as_ref()))
         .err(),
         Err(e) => Some(e),
     };
@@ -15094,6 +15713,8 @@ fn drain_session_login(
         return Ok(Drain::Unchanged);
     };
     if meta.file_type().is_symlink() {
+        // What the store holds now is what a sign-in here replaces.
+        settle_own_file(link_path, canonical)?;
         return Ok(Drain::Unchanged);
     }
     let runtime_bytes = std::fs::read(link_path).context("failed to read live credentials")?;
@@ -15131,6 +15752,7 @@ fn drain_session_login(
     {
         if crate::claude::preserve_non_login_keys() {
             crate::claude::sync_live_extra_best_effort(link_path, canonical);
+            crate::mcp_hand_back::follow_own_file(link_path, canonical)?;
         }
         logline!(
             "clauth: watchdog kept the static session token \
@@ -15301,11 +15923,26 @@ fn resolve_credential_winner(
     }
 }
 
+/// Hand back what a session's Claude Code did about its MCP server logins in
+/// its own `file`, which is about to become a link to `store` or a copy of it,
+/// and note what the session reads there ([`crate::mcp_hand_back::Taken`]).
+fn settle_own_file(file: &Path, store: &Path) -> Result<()> {
+    let own = crate::mcp_hand_back::drop_own_file(file, store)?;
+    // With a Keychain the session reads its item, whatever the file becomes.
+    #[cfg(target_os = "macos")]
+    if crate::keychain::enabled() {
+        return Ok(());
+    }
+    crate::mcp_hand_back::took_over(file, store, own.as_ref())
+}
+
 /// Repoint the runtime credential link at canonical so canonical stays the
 /// single source of truth, through the same staged publish every other
 /// credential link takes, so a sibling session never sees the path missing. If
-/// canonical is gone, removes the file.
+/// canonical is gone, removes the file. A file Claude Code saved is settled
+/// first ([`settle_own_file`]): the relink deletes it.
 fn relink_to_canonical(link_path: &Path, canonical: &Path) -> Result<()> {
+    settle_own_file(link_path, canonical)?;
     if canonical.exists() {
         crate::claude::publish_credential_link(link_path, canonical)
     } else {
@@ -15535,6 +16172,7 @@ fn mirror_credentials(
                 crate::oauth::SessionLoginCopy::Copyable
                 | crate::oauth::SessionLoginCopy::Spent => {
                     if canonical.exists() {
+                        settle_own_file(runtime_path, canonical)?;
                         copy_if_valid_creds(canonical, runtime_path)?;
                     }
                     return Ok(None);
@@ -15542,7 +16180,15 @@ fn mirror_credentials(
                 crate::oauth::SessionLoginCopy::Unknown => return Ok(None),
             }
         }
+        // The copy overwrites the file, so it is settled first; the other way
+        // round the store has to hold the file's bytes by then.
+        if src == canonical {
+            settle_own_file(runtime_path, canonical)?;
+        }
         let wrote = copy_if_valid_creds(src, dst)?;
+        if src == runtime_path && std::fs::read(src).ok() == std::fs::read(dst).ok() {
+            settle_own_file(runtime_path, canonical)?;
+        }
         if src == runtime_path {
             // Settled here, in the same hold as this write, the fake-mode
             // twin of the real drain: a store that took the login never
@@ -17094,3 +17740,7 @@ impl Drop for CodexRuntime {
 #[cfg(test)]
 #[path = "../tests/inline/runtime.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "../tests/inline/runtime_mcp_hand_back.rs"]
+mod mcp_hand_back_tests;

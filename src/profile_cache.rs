@@ -539,8 +539,9 @@ impl CreditRefusalWatch {
 /// ([`TouchReceipt`]). Sits beside the store it describes, so
 /// [`effective_write_time`] resolves it from the store's own path.
 /// Per-profile parked MCP-server logins (`claude::park_mcp_logins_from_store`),
-/// written only while a profile stores no credentials file of its own to hold
-/// them. Carries none of the account's own credential material: the blocks
+/// written while a profile stores no credentials file of its own to hold
+/// them, and for a login an ended session handed back until the profile's stores
+/// hold it ([`crate::mcp_hand_back`]). Carries none of the account's own credential material: the blocks
 /// inside are minted per (MCP server, endpoint) and belong to no Claude account,
 /// which is why a profile that stops storing a login still has to keep them.
 pub(crate) const MCP_LOGINS_FILE: &str = "mcp-logins.json";

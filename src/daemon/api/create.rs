@@ -379,6 +379,16 @@ fn admit_claude_profile(body: &SessionCreateBody, profile: &str) -> Result<Strin
         Ok(_) => Ok(canonical),
         Err(e) => match e.downcast_ref::<crate::start::StartRefusal>() {
             Some(refusal) => Err(refusal_response(refusal)),
+            // Only the two forms `admit` probes the account's directory for reach
+            // this; any other start refuses in its pane.
+            None if e.is::<crate::actions::HalfRenamed>() => {
+                let code = if body.with_fallback {
+                    "with_fallback_unavailable"
+                } else {
+                    "background_unavailable"
+                };
+                Err(Response::refused(409, code, &e.to_string()))
+            }
             None => {
                 logline!("clauth api: session creation refused: {e:#}");
                 Err(Response::error(500, "internal"))
@@ -591,7 +601,7 @@ fn close_tab(ctx: &ApiContext, tab_id: &str, device: &str) {
         (status = 401, description = "no bearer, or one matching no paired device (`unauthorized`)", body = ErrorBody),
         (status = 403, description = "a page's origin outside the app_origins list (`origin_not_allowed`); a device paired by a newer clauth with a tier this one does not know (`device_tier_unknown`), a view-only device (`control_required`), session creation off in profiles.toml (`session_creation_off`), or a device without the sessions grant (`sessions_grant_required`)", body = ErrorBody),
         (status = 404, description = "the profile is not stored in the claude or codex roster (`profile_not_found`)", body = ErrorBody),
-        (status = 409, description = "the named workspace is missing, or none was open and clauth could not open one (`workspace_not_found`); a disabled account (`profile_disabled`); a with_fallback refusal from clauth start (`with_fallback_unavailable`); a background launch refused on a copy host (`background_unavailable`); or a quarantined codex login (`login_quarantined`)", body = ErrorBody),
+        (status = 409, description = "the named workspace is missing, or none was open and clauth could not open one (`workspace_not_found`); a disabled account (`profile_disabled`); a with_fallback refusal from clauth start (`with_fallback_unavailable`); a background launch refused on a copy host or on an account whose rename is only half done (`background_unavailable`); or a quarantined codex login (`login_quarantined`)", body = ErrorBody),
         (status = 502, description = "herdr refused the creation for another reason (`herdr_refused`), or the background session did not start (`background_refused`), recorded in daemon.log", body = ErrorBody),
         (status = 503, description = "herdr is not installed, or no server answered on its socket (`herdr_unavailable`); or clauth is stopping that account's background service (`background_busy`)", body = ErrorBody),
         (status = 500, description = "the device list does not read, or profiles.toml or a roster does not read (`internal`)", body = ErrorBody)

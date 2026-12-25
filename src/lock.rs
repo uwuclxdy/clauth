@@ -244,6 +244,25 @@ pub(crate) fn clamp_to_hold_budget(base: Duration) -> Duration {
     }
 }
 
+/// Run `hold`, a state-flock hold taken between two `security` calls of one
+/// item's window, off that window's clock: the window, and the walk's sweep cap
+/// it is charged to, have as much left after it as before, however long a peer
+/// kept the flock. Under a window that bounds flock waits too
+/// ([`SharedSubprocessBudget::arm_clamped`]) the hold spends it as any other.
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "the only caller is the macOS item collection")
+)]
+pub(crate) fn off_the_keychain_window<T>(hold: impl FnOnce() -> T) -> T {
+    let deadline = HOLD_DEADLINE.get().filter(|_| !CLAMP_FLOCK_WAIT.get());
+    let from = Instant::now();
+    let out = hold();
+    if let Some(deadline) = deadline {
+        HOLD_DEADLINE.set(Some(deadline + from.elapsed()));
+    }
+    out
+}
+
 /// Whether this thread holds the state flock right now (any depth).
 pub(crate) fn state_lock_held() -> bool {
     DEPTH.get() > 0
@@ -791,11 +810,10 @@ pub(crate) struct SharedSubprocessBudget {
     // Whether THIS guard armed the flock-wait clamp; false when a wider scope
     // already opted in, or when this scope armed via [`Self::arm`].
     _armed_clamp: bool,
-    // The walk's sweep cap this guard's window opened under, with the window
-    // and the instant it opened: drop charges the sweep what the window ran,
-    // capped at the window. None when no sweep was armed, or when a wider
-    // scope's budget was adopted instead.
-    sweep_charge: Option<(Duration, Instant)>,
+    // The window this guard opened under a walk's sweep cap: drop charges the
+    // sweep what the window spent, capped at the window. None when no sweep was
+    // armed, or when a wider scope's budget was adopted instead.
+    sweep_charge: Option<Duration>,
 }
 
 impl SharedSubprocessBudget {
@@ -833,7 +851,7 @@ impl SharedSubprocessBudget {
             let window = match SWEEP_LEFT.with(Cell::get) {
                 Some(remaining) => {
                     let window = budget.min(remaining);
-                    sweep_charge = Some((window, Instant::now()));
+                    sweep_charge = Some(window);
                     window
                 }
                 None => budget,
@@ -877,14 +895,15 @@ impl SharedSubprocessBudget {
 
 impl Drop for SharedSubprocessBudget {
     fn drop(&mut self) {
+        if let Some(window) = self.sweep_charge {
+            let left = armed_budget_remaining().unwrap_or_default();
+            charge_sweep(window.saturating_sub(left));
+        }
         if self._armed_budget {
             HOLD_DEADLINE.set(None);
         }
         if self._armed_clamp {
             CLAMP_FLOCK_WAIT.set(false);
-        }
-        if let Some((window, opened)) = self.sweep_charge {
-            charge_sweep(opened.elapsed().min(window));
         }
     }
 }

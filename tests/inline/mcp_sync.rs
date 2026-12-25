@@ -349,6 +349,83 @@ fn a_record_write_back_keeps_a_concurrent_fan_outs_observation() {
     );
 }
 
+/// A hand-back that joins two logins while a pass has them apart: the pass's
+/// write-back keeps them one login, so an account still holding the old one
+/// follows, whichever of the two the record happened to name first.
+#[test]
+fn a_record_write_back_keeps_a_concurrent_hand_backs_join() {
+    for (old, new) in [("ra", "rb"), ("rb", "ra")] {
+        a_concurrent_join_survives(&login("a", old, 200), &login("b", new, 100));
+    }
+}
+
+fn a_concurrent_join_survives(old: &Value, new: &Value) {
+    let _home = HomeSandbox::new();
+    let save = |state: &SyncState| {
+        crate::lock::with_state_lock(|_held| {
+            crate::profile::atomic_write_600(&state_path()?, serde_json::to_vec(state)?)
+                .map_err(anyhow::Error::from)
+        })
+        .expect("save the record");
+    };
+    let mut loaded = SyncState::default();
+    let sources = [
+        source("path:home", serde_json::json!({ "srv": old })),
+        source("item:/t/runtime-1#work", serde_json::json!({ "srv": new })),
+    ];
+    loaded.observe(&sources, 1, true);
+    save(&loaded);
+
+    let mut theirs = loaded.clone();
+    theirs.succeed("srv", &fingerprint(old).into_iter().collect(), new);
+    save(&theirs);
+    let mut ours = loaded.clone();
+    let rewritten = ours.observe(
+        &[source("path:other", serde_json::json!({ "srv": new }))],
+        3,
+        false,
+    );
+    write_back(&loaded, &ours, &rewritten).expect("write back");
+
+    let mut on_disk = SyncState::load();
+    on_disk.observe(&sources, 4, false);
+    let plan = on_disk.plan(&sources);
+    let mut home = store_value(serde_json::json!({ "srv": old }));
+    on_disk.apply(Some("path:home"), &mut home, &plan);
+    assert_eq!(home["mcpOAuth"]["srv"], *new);
+}
+
+/// A login leaves a parked file by landing in a store: gone from it, it is no
+/// sign-out, and every store keeps its copy.
+#[test]
+fn a_login_gone_from_a_parked_file_is_no_sign_out() {
+    let l = login("l", "rl", 100);
+    let keep = login("k", "rk", 100);
+    let mut state = SyncState::default();
+    let store = source(
+        "path:/p/work/credentials.json",
+        serde_json::json!({ "srv": l }),
+    );
+    let parked = |mcp| source("path:/p/work/mcp-logins.json", mcp);
+    state.observe(
+        &[
+            store.clone(),
+            parked(serde_json::json!({ "srv": l, "keep": keep })),
+        ],
+        1,
+        true,
+    );
+    let sources = [store.clone(), parked(serde_json::json!({ "keep": keep }))];
+    state.observe(&sources, 2, true);
+    let mut target = store.value.expect("value");
+    state.apply(
+        Some("path:/p/work/credentials.json"),
+        &mut target,
+        &state.plan(&sources),
+    );
+    assert_eq!(target["mcpOAuth"]["srv"], l);
+}
+
 // ── a vanished entry is a removal, never a gap ─────────────────────────────
 
 /// A sign-out in one store removes that login from every store the sync may

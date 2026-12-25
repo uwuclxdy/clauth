@@ -4912,7 +4912,13 @@ fn run_delegate(opts: DelegateOpts<'_>) -> std::result::Result<serde_json::Value
         false,
         crate::live_sessions::Launcher::Delegate,
     )
-    .map_err(|e| format!("failed to acquire runtime: {e}"))?;
+    .map_err(|e| {
+        if e.is::<crate::actions::HalfRenamed>() {
+            e.to_string()
+        } else {
+            format!("failed to acquire runtime: {e}")
+        }
+    })?;
 
     // The acquire above is the longest thing that can happen before a child
     // exists, and the supervision loop that reads this flag does not exist until

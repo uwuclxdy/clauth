@@ -3,15 +3,21 @@
 //! were signed out.
 //!
 //! A lineage is one login's refresh chain, as a set of fingerprints known to
-//! be that chain. It grows by two events only: the sync's own write of a copy
-//! into a store ([`SyncState::note_written`]), and a source's own entry
+//! be that chain. It grows by three events only: the sync's own write of a copy
+//! into a store ([`SyncState::note_written`]), a source's own entry
 //! changing between passes ([`SyncState::observe`]: Claude Code's refresh, or a
-//! re-login in that session), unless that lineage was signed out of. So a
+//! re-login in that session), unless that lineage was signed out of, and a
+//! session's login taking the place of the one its account stored
+//! ([`SyncState::succeed`]). So a
 //! copy left holding a token its chain has
 //! since rotated away still reads as a copy of that chain, never as an
 //! independent login. With the record lost, torn or of another version every
 //! entry is a first sight: identical fingerprints group, every other usable
 //! entry is kept, and only gaps fill.
+//!
+//! A fingerprint a chain moved on from is superseded: its refresh token may be
+//! spent, so a copy of it never replaces a later one of its chain, whichever
+//! expires later.
 //!
 //! A source that held a server on the previous pass and lacks it now, read
 //! cleanly, signed out of it: the lineage is tombstoned, its copies are
@@ -47,6 +53,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::profile::ProfileName;
+
 /// The record's file name under `~/.clauth`.
 pub(crate) const STATE_FILE: &str = "mcp-sync-state.json";
 
@@ -54,7 +62,7 @@ pub(crate) const STATE_FILE: &str = "mcp-sync-state.json";
 const VERSION: u32 = 1;
 
 /// The credential-store key holding Claude Code's MCP-server logins.
-const MCP_OAUTH_KEY: &str = "mcpOAuth";
+pub(crate) const MCP_OAUTH_KEY: &str = "mcpOAuth";
 
 /// The whole record. See the module doc.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +98,32 @@ struct Lineage {
     /// pass or later is a new one.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     rivals: BTreeSet<String>,
+    /// Those of `fps` this chain moved on from.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    superseded: BTreeSet<String>,
+}
+
+impl Lineage {
+    fn new(server: &str) -> Self {
+        Self {
+            server: server.to_string(),
+            fps: BTreeSet::new(),
+            tombstoned_at_ms: None,
+            rivals: BTreeSet::new(),
+            superseded: BTreeSet::new(),
+        }
+    }
+
+    /// Take in what `other`, the same login under another id, knows. A
+    /// sign-out of either is a sign-out of both.
+    fn absorb(&mut self, other: Self) {
+        self.fps.extend(other.fps);
+        self.superseded.extend(other.superseded);
+        if self.tombstoned_at_ms.is_none() {
+            self.tombstoned_at_ms = other.tombstoned_at_ms;
+        }
+        self.rivals.extend(other.rivals);
+    }
 }
 
 /// What one source held for one server.
@@ -109,6 +143,29 @@ struct Seen {
     /// ends, until the store holds the server again: the store signed out.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     refused: BTreeSet<String>,
+    /// For a removal mark: a time by which the store had held the login and
+    /// after which it lacks it, so a session that took over nothing earlier
+    /// than this started before the sign-out. 0 in a record an older clauth
+    /// wrote.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    removed_at_ms: u64,
+    /// Where the sync brought `fp` here from another account: the login this
+    /// account's own sessions had left in its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    placed_over: Option<String>,
+}
+
+impl Seen {
+    fn holding(lineage: Option<String>, fp: Option<String>, placed_over: Option<String>) -> Self {
+        Self {
+            lineage,
+            fp,
+            removed: false,
+            refused: BTreeSet::new(),
+            removed_at_ms: 0,
+            placed_over,
+        }
+    }
 }
 
 #[expect(
@@ -117,6 +174,14 @@ struct Seen {
 )]
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// One source of a pass. `key` is `None` for a transient source (a handed-off
@@ -136,13 +201,100 @@ pub(crate) fn path_key(path: &Path) -> String {
     format!("path:{}", id.display())
 }
 
-/// The key of a live session's per-session Keychain item, by its tree.
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(dead_code, reason = "the only caller is the macOS item read")
-)]
-pub(crate) fn item_key(runtime: &Path) -> String {
-    format!("item:{}", runtime.display())
+/// The key of a session's per-session Keychain item, by its tree and the
+/// account the session reads it for: a session moved to another account holds
+/// that account's logins in the same item, and a login made there must never
+/// read as the old account's own changing in place.
+pub(crate) fn item_key(runtime: &Path, account: &str) -> String {
+    format!("item:{}#{account}", runtime.display())
+}
+
+/// The key of a session's own credential file, by the account the session reads
+/// it for, as [`item_key`].
+pub(crate) fn own_file_key(file: &Path, account: &str) -> String {
+    format!("{}#{account}", path_key(file))
+}
+
+/// The session's own copy an [`item_key`] or [`own_file_key`] names, by a path
+/// that stands while the copy does: the item's tree, or the file. `None` for
+/// any other source's key.
+pub(crate) fn own_copy_of_key(key: &str) -> Option<&Path> {
+    let (copy, Some(_account)) = key_parts(key) else {
+        return None;
+    };
+    let path = copy
+        .strip_prefix("item:")
+        .or_else(|| copy.strip_prefix("path:"))?;
+    Some(Path::new(path))
+}
+
+/// A source key's copy, and the account after it in an [`item_key`] or an
+/// [`own_file_key`]. A `#` with no account after it is the path's own.
+fn key_parts(key: &str) -> (&str, Option<&str>) {
+    match key.rsplit_once('#') {
+        Some((copy, account)) if account.chars().all(crate::actions::is_name_char) => {
+            (copy, Some(account))
+        }
+        _ => (key, None),
+    }
+}
+
+/// `key` once the account `old` is called `new`; `None` for a key that holds
+/// `old` neither in its path, under one of `roots`, nor as its account.
+fn renamed_key(key: &str, roots: &[PathBuf], old: &str, new: &str) -> Option<String> {
+    let (copy, account) = key_parts(key);
+    let (kind, path) = copy.split_once(':')?;
+    let moved = roots.iter().find_map(|root| {
+        let rest = Path::new(path).strip_prefix(root.join(old)).ok()?;
+        Some(root.join(new).join(rest).display().to_string())
+    });
+    if moved.is_none() && account != Some(old) {
+        return None;
+    }
+    let path = moved.as_deref().unwrap_or(path);
+    Some(match account {
+        Some(account) => {
+            let account = if account == old { new } else { account };
+            format!("{kind}:{path}#{account}")
+        }
+        None => format!("{kind}:{path}"),
+    })
+}
+
+/// The directory holding every account's, as a source key can spell it: a file
+/// is keyed by its resolved path, an item by its tree's path as it stands.
+fn key_roots() -> Result<Vec<PathBuf>> {
+    let root = crate::profile::clauth_dir()?.join("profiles");
+    Ok(crate::canonical::identity(&root)
+        .into_iter()
+        .chain([root])
+        .collect())
+}
+
+/// Of `keys`, those naming a store of one of `accounts`, or a session's own copy
+/// that sits in its directory or belongs to it.
+///
+/// # Errors
+/// `~/.clauth` did not resolve.
+pub(crate) fn keys_of<'a>(
+    keys: impl Iterator<Item = &'a str>,
+    accounts: &[ProfileName],
+) -> Result<BTreeSet<&'a str>> {
+    let roots = key_roots()?;
+    let names_one = |key: &&str| {
+        accounts
+            .iter()
+            .any(|name| renamed_key(key, &roots, name.as_str(), name.as_str()).is_some())
+    };
+    Ok(keys.filter(names_one).collect())
+}
+
+/// Whether a server gone from the source `key` names was signed out of there.
+/// Never in a parked file: a login leaves it by landing in a store.
+fn signs_out(key: &str) -> bool {
+    Path::new(key)
+        .file_name()
+        .is_none_or(|name| name != crate::profile_cache::MCP_LOGINS_FILE)
 }
 
 /// An entry's fingerprint: the first 16 hex chars of a SHA-256 over its
@@ -172,6 +324,40 @@ fn usable(entry: &Value) -> bool {
 #[derive(Debug, Default)]
 pub(crate) struct Plan {
     by_lineage: BTreeMap<String, (String, Value)>,
+    /// Per store key, per server: the lineage of the login that account's own
+    /// session handed back, which a gap there takes first, and the fingerprint
+    /// of the usable login it takes the place of there.
+    first_choice: BTreeMap<String, BTreeMap<String, (String, Option<String>)>>,
+}
+
+impl Plan {
+    /// Make `login` the one the store `key` names takes for `server`, whatever
+    /// that store refuses: over a gap, and over `held`, what it stores now.
+    pub(crate) fn prefer(
+        &mut self,
+        state: &SyncState,
+        key: &str,
+        server: &str,
+        login: &Value,
+        held: Option<&Value>,
+    ) {
+        if let Some(id) = state.entry_lineage(server, login) {
+            self.first_choice
+                .entry(key.to_string())
+                .or_default()
+                .insert(server.to_string(), (id, held.and_then(fingerprint)));
+        }
+    }
+
+    /// What the store `key` names takes for `server` over `held`, by
+    /// [`Plan::prefer`].
+    fn own_choice(&self, key: Option<&str>, server: &str, held: Option<&Value>) -> Option<&Value> {
+        let (id, over) = self.first_choice.get(key?)?.get(server)?;
+        if held.is_some_and(|entry| fingerprint(entry) != *over) {
+            return None;
+        }
+        self.by_lineage.get(id).map(|(_, winner)| winner)
+    }
 }
 
 impl SyncState {
@@ -189,6 +375,209 @@ impl SyncState {
             .iter()
             .find(|(_, l)| l.server == server && l.fps.contains(fp))
             .map(|(id, _)| id.clone())
+    }
+
+    /// Whether `entry` is a copy its own chain has moved on from.
+    fn superseded(&self, server: &str, entry: &Value) -> bool {
+        fingerprint(entry).is_some_and(|fp| {
+            self.lineages
+                .values()
+                .any(|l| l.server == server && l.superseded.contains(&fp))
+        })
+    }
+
+    /// Whether `store`, a credential object, holds a login signed out of or one
+    /// its own chain has moved on from.
+    pub(crate) fn lags(&self, store: &Value) -> bool {
+        entries(store).into_iter().flatten().any(|(server, entry)| {
+            self.superseded(server, entry) || self.signed_out_at(server, entry).is_some()
+        })
+    }
+
+    /// When the login `entry` copies was signed out of, if it was.
+    pub(crate) fn signed_out_at(&self, server: &str, entry: &Value) -> Option<u64> {
+        let id = self.entry_lineage(server, entry)?;
+        self.lineages.get(&id)?.tombstoned_at_ms
+    }
+
+    /// When the store `key` names signed out of `server`, if it has held no
+    /// login of it since.
+    pub(crate) fn removed_at(&self, key: &str, server: &str) -> Option<u64> {
+        let seen = self.seen.get(key)?.get(server)?;
+        seen.removed.then_some(seen.removed_at_ms)
+    }
+
+    /// Where the sync brought `entry`, which the store `key` names holds for
+    /// `server`, from another account: the login its own sessions had left there.
+    pub(crate) fn placed_over(&self, key: &str, server: &str, entry: &Value) -> Option<&String> {
+        let seen = self.seen.get(key)?.get(server)?;
+        seen.placed_over
+            .as_ref()
+            .filter(|_| seen.fp == fingerprint(entry))
+    }
+
+    /// Per server, the fingerprint of the login the source `key` names held on
+    /// the last pass that read it.
+    pub(crate) fn held_by(&self, key: &str) -> BTreeMap<String, String> {
+        self.seen
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter_map(|(server, seen)| Some((server.clone(), seen.fp.clone()?)))
+            .collect()
+    }
+
+    /// Whether the record knows `fp` as a link of the chain one of `others` is.
+    pub(crate) fn one_login(&self, server: &str, fp: &str, others: &BTreeSet<String>) -> bool {
+        self.lineage_holding(server, fp)
+            .and_then(|id| self.lineages.get(&id))
+            .is_some_and(|lineage| !lineage.fps.is_disjoint(others))
+    }
+
+    /// The keys of every source the record knows.
+    pub(crate) fn source_keys(&self) -> impl Iterator<Item = &str> {
+        self.seen.keys().map(String::as_str)
+    }
+
+    /// `login` took the place of the logins `replaced` names: from here on they
+    /// are one login, and those are superseded. `login` stays superseded where a
+    /// newer link took its own place already. Not one signed out of, nor one whose
+    /// chain moved on to a login `replaced` does not name: two accounts that
+    /// shared it each signed in anew, and each keeps its own. Nothing where
+    /// `login` itself was signed out of.
+    pub(crate) fn succeed(&mut self, server: &str, replaced: &BTreeSet<String>, login: &Value) {
+        let Some(fp) = fingerprint(login) else {
+            return;
+        };
+        let into = self.lineage_of(server, &fp);
+        if self.tombstoned(&into) {
+            return;
+        }
+        for old in replaced.iter().filter(|old| **old != fp) {
+            match self.lineage_holding(server, old) {
+                Some(id) if self.tombstoned(&id) => continue,
+                Some(id) if id != into => {
+                    let replaces_its_head = self.lineages.get(&id).is_some_and(|l| {
+                        l.fps
+                            .difference(&l.superseded)
+                            .any(|head| replaced.contains(head))
+                    });
+                    if !replaces_its_head {
+                        continue;
+                    }
+                    self.merge(&id, &into);
+                }
+                _ => {}
+            }
+            if let Some(lineage) = self.lineages.get_mut(&into) {
+                lineage.fps.insert(old.clone());
+                lineage.superseded.insert(old.clone());
+            }
+        }
+    }
+
+    /// A session signed out of the logins `fps` names, seen at `at_ms`: their
+    /// lineages are tombstoned, and the stores `gone_from` names, which already
+    /// lack `server`, take no login of it the record knows by now. `since_ms`
+    /// is when those stores were last known to hold one of them.
+    pub(crate) fn sign_out(
+        &mut self,
+        server: &str,
+        fps: &BTreeSet<String>,
+        at_ms: u64,
+        gone_from: &[String],
+        since_ms: u64,
+    ) {
+        let Some(first) = fps.first() else {
+            return;
+        };
+        let mut ids: BTreeSet<String> = fps
+            .iter()
+            .filter_map(|fp| self.lineage_holding(server, fp))
+            .collect();
+        if ids.is_empty() {
+            ids.insert(self.lineage_of(server, first));
+        }
+        let rivals: BTreeSet<String> = self
+            .lineages
+            .iter()
+            .filter(|(id, l)| l.server == server && !ids.contains(*id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &ids {
+            let Some(lineage) = self.lineages.get_mut(id) else {
+                continue;
+            };
+            if lineage.tombstoned_at_ms.is_none() {
+                lineage.rivals.clone_from(&rivals);
+            }
+            lineage.tombstoned_at_ms =
+                Some(lineage.tombstoned_at_ms.map_or(at_ms, |at| at.min(at_ms)));
+        }
+        for key in gone_from {
+            let row = self
+                .seen
+                .entry(key.clone())
+                .or_default()
+                .entry(server.to_string())
+                .or_insert_with(|| Seen {
+                    removed: true,
+                    refused: rivals.clone(),
+                    removed_at_ms: since_ms,
+                    ..Seen::holding(ids.first().cloned(), None, None)
+                });
+            // A mark this pass made carries the pass's own time, one an earlier
+            // sign-out left that one's.
+            row.removed_at_ms = since_ms;
+        }
+    }
+
+    /// Make the lineage `from` part of `into`, everywhere the record names it.
+    fn merge(&mut self, from: &str, into: &str) {
+        let Some(absorbed) = self.lineages.remove(from) else {
+            return;
+        };
+        if let Some(lineage) = self.lineages.get_mut(into) {
+            lineage.absorb(absorbed);
+        }
+        let rename = |ids: &mut BTreeSet<String>| {
+            if ids.remove(from) {
+                ids.insert(into.to_string());
+            }
+        };
+        for lineage in self.lineages.values_mut() {
+            rename(&mut lineage.rivals);
+        }
+        if let Some(lineage) = self.lineages.get_mut(into) {
+            lineage.rivals.remove(into);
+        }
+        for seen in self.seen.values_mut().flat_map(BTreeMap::values_mut) {
+            if seen.lineage.as_deref() == Some(from) {
+                seen.lineage = Some(into.to_string());
+            }
+            rename(&mut seen.refused);
+        }
+    }
+
+    /// Make one lineage of any two that share a fingerprint: two writers can
+    /// each have placed one login under an id of its own.
+    fn unite_shared(&mut self) {
+        while let Some((from, into)) = self.shared_pair() {
+            self.merge(&from, &into);
+        }
+    }
+
+    fn shared_pair(&self) -> Option<(String, String)> {
+        let mut holder: BTreeMap<(&str, &str), &String> = BTreeMap::new();
+        for (id, lineage) in &self.lineages {
+            for fp in &lineage.fps {
+                let first = *holder.entry((&lineage.server, fp)).or_insert(id);
+                if first != id {
+                    return Some((id.clone(), first.clone()));
+                }
+            }
+        }
+        None
     }
 
     fn tombstoned(&self, id: &str) -> bool {
@@ -210,6 +599,7 @@ impl SyncState {
             .and_then(|s| s.lineage.clone())
     }
 
+    /// The lineage holding `entry`'s fingerprint for `server`.
     fn entry_lineage(&self, server: &str, entry: &Value) -> Option<String> {
         fingerprint(entry).and_then(|fp| self.lineage_holding(server, &fp))
     }
@@ -218,6 +608,8 @@ impl SyncState {
     /// or folding it into `prev`'s for an in-place change. A change made in
     /// place on a copy of a login signed out of is a new login: a refresh and
     /// a re-login look alike by fingerprint, and the re-login must survive.
+    /// The copy an in-place change replaced is superseded; where it was already,
+    /// another source moved the chain on, and the change is a login of its own.
     fn resolve(&mut self, server: &str, fp: Option<&str>, prev: Option<&Seen>) -> Option<String> {
         let Some(fp) = fp else {
             return prev.and_then(|p| p.lineage.clone());
@@ -225,28 +617,38 @@ impl SyncState {
         if let Some(id) = self.lineage_holding(server, fp) {
             return Some(id);
         }
-        let id = prev
-            .and_then(|p| p.lineage.clone())
-            .filter(|id| {
-                self.lineages
-                    .get(id)
-                    .is_some_and(|l| l.server == server && l.tombstoned_at_ms.is_none())
+        if let Some(prev) = prev
+            && let Some(id) = &prev.lineage
+            && let Some(lineage) = self.lineages.get_mut(id).filter(|l| {
+                l.server == server
+                    && l.tombstoned_at_ms.is_none()
+                    && prev.fp.as_ref().is_none_or(|fp| !l.superseded.contains(fp))
             })
-            .unwrap_or_else(|| format!("l-{}", short_digest(format!("{server}\0{fp}").as_bytes())));
+        {
+            lineage.fps.insert(fp.to_string());
+            if let Some(moved_on) = &prev.fp {
+                lineage.superseded.insert(moved_on.clone());
+            }
+            return Some(id.clone());
+        }
+        Some(self.lineage_of(server, fp))
+    }
+
+    /// The lineage holding `fp` for `server`, minted where none does.
+    fn lineage_of(&mut self, server: &str, fp: &str) -> String {
+        if let Some(id) = self.lineage_holding(server, fp) {
+            return id;
+        }
+        let id = format!("l-{}", short_digest(format!("{server}\0{fp}").as_bytes()));
         if !self.lineages.contains_key(&id) {
             self.forget_refusals_of(&id);
         }
         self.lineages
             .entry(id.clone())
-            .or_insert_with(|| Lineage {
-                server: server.to_string(),
-                fps: BTreeSet::new(),
-                tombstoned_at_ms: None,
-                rivals: BTreeSet::new(),
-            })
+            .or_insert_with(|| Lineage::new(server))
             .fps
             .insert(fp.to_string());
-        Some(id)
+        id
     }
 
     /// Fold one pass's sources into the record: every entry's lineage, every
@@ -305,6 +707,9 @@ impl SyncState {
             else {
                 continue;
             };
+            if !signs_out(key) {
+                continue;
+            }
             let vanished: Vec<(String, String)> = self
                 .seen
                 .get(key)
@@ -332,15 +737,10 @@ impl SyncState {
         for (i, server, fp, prev) in in_place.into_iter().chain(first) {
             let lineage = self.resolve(&server, fp.as_deref(), prev.as_ref());
             if let Some(key) = sources[i].key.clone() {
-                next.entry(key).or_default().insert(
-                    server,
-                    Seen {
-                        lineage,
-                        fp,
-                        removed: false,
-                        refused: BTreeSet::new(),
-                    },
-                );
+                let placed_over = prev.filter(|p| p.fp == fp).and_then(|p| p.placed_over);
+                next.entry(key)
+                    .or_default()
+                    .insert(server, Seen::holding(lineage, fp, placed_over));
             }
         }
         let mut rewritten = BTreeSet::new();
@@ -368,19 +768,19 @@ impl SyncState {
                     }
                     continue;
                 }
-                if let Some(id) = prev.lineage {
-                    let refused = if prev.removed {
-                        prev.refused
+                if let Some(id) = prev.lineage.filter(|_| signs_out(key)) {
+                    let (refused, removed_at_ms) = if prev.removed {
+                        (prev.refused, prev.removed_at_ms)
                     } else {
-                        self.rivals_of(&id)
+                        (self.rivals_of(&id), now_ms)
                     };
                     now.insert(
                         server,
                         Seen {
-                            lineage: Some(id),
-                            fp: None,
                             removed: true,
                             refused,
+                            removed_at_ms,
+                            ..Seen::holding(Some(id), None, None)
                         },
                     );
                 }
@@ -446,6 +846,7 @@ impl SyncState {
                 return !all_clean || lineage.fps.iter().any(|fp| held.contains(fp));
             }
             lineage.fps.retain(|fp| held.contains(fp));
+            lineage.superseded.retain(|fp| held.contains(fp));
             !lineage.fps.is_empty() || named.contains(id)
         });
     }
@@ -496,7 +897,13 @@ impl SyncState {
             }
         }
         let mut plan = Plan::default();
-        for (id, group) in groups {
+        for (id, mut group) in groups {
+            let moved_on = |copy: &Value| {
+                entries(copy).is_some_and(|m| m.iter().any(|(s, e)| self.superseded(s, e)))
+            };
+            if !group.iter().all(moved_on) {
+                group.retain(|copy| !moved_on(copy));
+            }
             if let Some((server, winner)) =
                 crate::claude::mcp_sync_winners(&group).into_iter().next()
             {
@@ -524,8 +931,8 @@ impl SyncState {
     /// signed-out one takes the newest copy, except where the store signed
     /// out of that server (a removal mark, or a copy of a tombstoned lineage
     /// removed now): there no login the record knew before that sign-out
-    /// lands ([`Lineage::rivals`]). Every other key of `target` is left as it
-    /// was. PURE.
+    /// lands ([`Lineage::rivals`]). A login [`Plan::prefer`] names goes ahead of
+    /// all three rules. Every other key of `target` is left as it was. PURE.
     pub(crate) fn apply(&self, key: Option<&str>, target: &mut Value, plan: &Plan) -> Vec<String> {
         let Some(obj) = target.as_object_mut() else {
             return Vec::new();
@@ -549,12 +956,26 @@ impl SyncState {
         let marks = key.and_then(|k| self.seen.get(k));
         let servers: BTreeSet<&String> = plan.by_lineage.values().map(|(s, _)| s).collect();
         let mut chosen = Map::new();
+        let mut moved_on: Vec<&String> = Vec::new();
         for server in servers {
             match held.get(server) {
                 Some(entry) if usable(entry) => {
-                    if let Some(id) = self.lineage_for(key, server, entry)
+                    if let Some(winner) = plan.own_choice(key, server, Some(entry))
+                        && fingerprint(winner) != fingerprint(entry)
+                    {
+                        moved_on.push(server);
+                        chosen.insert(server.clone(), winner.clone());
+                    } else if let Some(id) = self.lineage_for(key, server, entry)
                         && let Some((_, winner)) = plan.by_lineage.get(&id)
                     {
+                        match (
+                            self.superseded(server, entry),
+                            self.superseded(server, winner),
+                        ) {
+                            (false, true) => continue,
+                            (true, false) => moved_on.push(server),
+                            _ => {}
+                        }
                         chosen.insert(server.clone(), winner.clone());
                     }
                 }
@@ -566,13 +987,21 @@ impl SyncState {
                             .filter(|s| s.removed)
                             .map(|s| s.refused.clone()),
                     };
-                    if let Some(winner) = Self::newest_for(plan, server, refused.as_ref()) {
+                    if let Some(winner) = plan
+                        .own_choice(key, server, None)
+                        .cloned()
+                        .or_else(|| Self::newest_for(plan, server, refused.as_ref()))
+                    {
                         chosen.insert(server.clone(), winner);
                     }
                 }
             }
         }
-        if !removed.is_empty() {
+        // A superseded copy goes first, so its later expiry cannot keep it.
+        for server in &moved_on {
+            held.remove(*server);
+        }
+        if !removed.is_empty() || !moved_on.is_empty() {
             obj.insert(MCP_OAUTH_KEY.to_string(), Value::Object(held));
         }
         let mut changed = crate::claude::mcp_sync_apply(target, &chosen);
@@ -585,33 +1014,43 @@ impl SyncState {
     }
 
     /// Record that `target` (the store `key` names) now holds what the sync
-    /// wrote for `changed`: a copy's lineage, or a removal mark.
-    pub(crate) fn note_written(&mut self, key: &str, target: &Value, changed: &[String]) {
+    /// wrote for `changed` by `plan`: a copy's lineage, or a removal mark.
+    pub(crate) fn note_written(
+        &mut self,
+        key: &str,
+        target: &Value,
+        changed: &[String],
+        plan: &Plan,
+    ) {
         let held = entries(target);
         let rows: Vec<(String, Seen)> = changed
             .iter()
             .map(|server| {
                 let seen = match held.and_then(|m| m.get(server)) {
-                    Some(entry) => Seen {
-                        lineage: self.entry_lineage(server, entry),
-                        fp: fingerprint(entry),
-                        removed: false,
-                        refused: BTreeSet::new(),
-                    },
+                    Some(entry) => {
+                        let fp = fingerprint(entry);
+                        let own = plan.own_choice(Some(key), server, None);
+                        let before = self.seen.get(key).and_then(|m| m.get(server));
+                        let placed_over = before
+                            .filter(|_| own.and_then(fingerprint) != fp)
+                            .and_then(|b| b.placed_over.clone().or_else(|| b.fp.clone()));
+                        Seen::holding(self.entry_lineage(server, entry), fp, placed_over)
+                    }
                     None => {
                         let lineage = self
                             .seen
                             .get(key)
                             .and_then(|m| m.get(server))
                             .and_then(|s| s.lineage.clone());
+                        let signed_out = lineage.as_ref().and_then(|id| self.lineages.get(id));
                         Seen {
-                            refused: lineage
-                                .as_deref()
-                                .map(|id| self.rivals_of(id))
+                            refused: signed_out.map_or_else(BTreeSet::new, |l| l.rivals.clone()),
+                            removed_at_ms: signed_out
+                                .and_then(|l| l.tombstoned_at_ms)
                                 .unwrap_or_default(),
                             lineage,
-                            fp: None,
                             removed: true,
+                            ..Seen::holding(None, None, None)
                         }
                     }
                 };
@@ -733,25 +1172,33 @@ impl SyncState {
                 .filter(|fp| base.is_none_or(|b| !b.fps.contains(*fp)))
                 .cloned()
                 .collect();
+            let moved_on: Vec<String> = lineage
+                .superseded
+                .iter()
+                .filter(|fp| base.is_none_or(|b| !b.superseded.contains(*fp)))
+                .cloned()
+                .collect();
             let tombstoned = lineage.tombstoned_at_ms.is_some()
                 && base.is_none_or(|b| b.tombstoned_at_ms.is_none());
-            if added.is_empty() && !tombstoned {
+            if added.is_empty() && moved_on.is_empty() && !tombstoned {
                 continue;
             }
             // A lineage this pass dropped comes back as the other writer left
             // it, a tombstone included: a copy it saw means the end was early.
             let entry = out.lineages.entry(id.clone()).or_insert_with(|| Lineage {
-                server: lineage.server.clone(),
-                fps: BTreeSet::new(),
                 tombstoned_at_ms: lineage.tombstoned_at_ms,
                 rivals: lineage.rivals.clone(),
+                ..Lineage::new(&lineage.server)
             });
             entry.fps.extend(added);
+            entry.fps.extend(moved_on.iter().cloned());
+            entry.superseded.extend(moved_on);
             if tombstoned && entry.tombstoned_at_ms.is_none() {
                 entry.tombstoned_at_ms = lineage.tombstoned_at_ms;
                 entry.rivals.clone_from(&lineage.rivals);
             }
         }
+        out.unite_shared();
         out
     }
 }
@@ -813,6 +1260,41 @@ pub(crate) fn write_back(
         }
         let bytes = serde_json::to_vec_pretty(&merged)
             .context("failed to serialize the MCP sync record")?;
+        crate::profile::atomic_write_600(&path, bytes)
+            .with_context(|| format!("failed to write {}", path.display()))
+    })
+}
+
+/// The account `old`, whose directory has moved already, is called `new` now:
+/// the record's rows of its stores and of its sessions' own copies follow. Rows
+/// already under `new` go then: they are a deleted account's of that name, or an
+/// earlier move's that a pass running beside it wrote back under `old` since. A
+/// record that does not read is left as it is.
+///
+/// # Errors
+/// The flock, the record path or the write failed; the rows are all still
+/// under `old`.
+pub(crate) fn rename_sources(old: &ProfileName, new: &ProfileName) -> Result<()> {
+    crate::lock::with_state_lock(|_held| {
+        let path = state_path()?;
+        let Disk::Read(mut state) = read_disk(&path) else {
+            return Ok(());
+        };
+        let roots = key_roots()?;
+        let (old, new) = (old.as_str(), new.as_str());
+        let renamed = |key: &str| renamed_key(key, &roots, old, new);
+        if old == new || !state.seen.keys().any(|key| renamed(key).is_some()) {
+            return Ok(());
+        }
+        state
+            .seen
+            .retain(|key, _| renamed_key(key, &roots, new, new).is_none());
+        state.seen = std::mem::take(&mut state.seen)
+            .into_iter()
+            .map(|(key, row)| (renamed(&key).unwrap_or(key), row))
+            .collect();
+        let bytes =
+            serde_json::to_vec_pretty(&state).context("failed to serialize the MCP sync record")?;
         crate::profile::atomic_write_600(&path, bytes)
             .with_context(|| format!("failed to write {}", path.display()))
     })

@@ -2079,6 +2079,51 @@ fn a_copy_host_refuses_a_background_create() {
     assert!(launches_of(&launches).is_empty(), "nothing was launched");
 }
 
+/// An account a rename left halfway refuses the two creates that look at its
+/// directory first, each with that form's own code and the CLI's sentence.
+#[test]
+fn a_half_renamed_account_refuses_a_create_with_its_reason() {
+    let sb = HomeSandbox::new();
+    let cwd = cwd(&sb);
+    seed_accounts(&["acme", "solo"], &[], &["acme", "solo"]);
+    let accounts = sb.home().join(".clauth/profiles");
+    std::fs::rename(accounts.join("acme"), accounts.join("new")).expect("the rename stops");
+    let _daemon = crate::daemon::hold_daemon_lock();
+    let (probe, calls) = herdr_untouched();
+    let (spawn, launches) = launch_seam(None);
+    let ctx = ctx_bg(probe, spawn);
+    let reason = crate::actions::refuse_half_renamed([&"acme".into()])
+        .expect_err("halfway")
+        .to_string();
+
+    for (extra, code) in [
+        (
+            r#"{"profile":"acme","background":true}"#,
+            "background_unavailable",
+        ),
+        (
+            r#"{"profile":"acme","with_fallback":true}"#,
+            "with_fallback_unavailable",
+        ),
+    ] {
+        let resp = call(
+            &ctx,
+            &req("POST", path(), Some(TOKEN), &body_with(&cwd, extra)),
+        );
+        assert_eq!(
+            (resp.status, body_json(&resp)),
+            (
+                409,
+                serde_json::json!({"ok": false, "error": code, "reason": reason, "notice": null})
+            ),
+            "{extra}"
+        );
+    }
+    assert!(!accounts.join("acme").exists());
+    assert!(calls_of(&calls).is_empty(), "no tab was opened");
+    assert!(launches_of(&launches).is_empty(), "nothing was launched");
+}
+
 /// A launch that fails, never answers, or prints no job id answers 502 with
 /// the fixed sentence; the cause reaches daemon.log only.
 #[test]
