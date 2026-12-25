@@ -74,6 +74,83 @@ pub(crate) fn set_tick_fetch_deadline_override(deadline: Option<Duration>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = deadline;
 }
 
+/// The bound a posed worker waits for its fetch to reach its hang.
+#[cfg(test)]
+const HUNG_FETCH_HANG_BOUND: Duration = Duration::from_secs(30);
+
+/// What a test poses for its hung fetches: the account names whose fetch
+/// must reach its hang, how many of them did, and when the last one did.
+#[cfg(test)]
+struct HungFetchPose {
+    names: Vec<String>,
+    reached: usize,
+    last_reached: Option<Instant>,
+}
+
+// Process-global like the deadline override, for the same reason, and cleared
+// by `HomeSandbox`.
+#[cfg(test)]
+static HUNG_FETCH_POSE: std::sync::Mutex<Option<HungFetchPose>> = std::sync::Mutex::new(None);
+
+/// Set the accounts whose fetch hangs, or clear the pose with `None`. Until
+/// the last of them reaches its hang, no short deadline counts. A pose that
+/// names no account lasts until a request queues ([`note_request_queued`]).
+#[cfg(test)]
+pub(crate) fn set_hung_fetch_pose(names: Option<&[&str]>) {
+    *HUNG_FETCH_POSE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = names.map(|names| HungFetchPose {
+        names: names.iter().map(|name| (*name).to_string()).collect(),
+        reached: 0,
+        last_reached: None,
+    });
+}
+
+/// Report that one posed fetch reached the point where it hangs.
+#[cfg(test)]
+pub(crate) fn note_hung_fetch_reached() {
+    let mut pose = HUNG_FETCH_POSE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(pose) = pose.as_mut() else {
+        return;
+    };
+    if pose.reached < pose.names.len() {
+        pose.reached += 1;
+        pose.last_reached = (pose.reached == pose.names.len()).then(Instant::now);
+    }
+}
+
+/// End a pose that names no account: a request is booked behind its host's
+/// spacing and about to sleep there, so from here only its request clock keeps
+/// the drain off it.
+#[cfg(test)]
+pub(super) fn note_request_queued() {
+    let mut pose = HUNG_FETCH_POSE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if pose.as_ref().is_some_and(|pose| pose.names.is_empty()) {
+        *pose = None;
+    }
+}
+
+/// Assert every posed account hung and return the moment the last one did.
+#[cfg(test)]
+pub(crate) fn assert_hung_fetch_pose_reached() -> Instant {
+    let pose = HUNG_FETCH_POSE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let pose = pose.as_ref().expect("a hung fetch pose is set");
+    assert!(
+        pose.reached == pose.names.len(),
+        "only {} of the fetches posed as hung reached their hang: {:?}",
+        pose.reached,
+        pose.names,
+    );
+    pose.last_reached
+        .expect("a reached pose recorded its moment")
+}
+
 /// How often the fetch-lease holder re-trims the usage-history logs to their
 /// retention window. Coarse on purpose: the trim is a full read + rewrite per
 /// profile, and the window it enforces is measured in days.
@@ -5571,6 +5648,56 @@ fn abandon_worker(activity: &ActivityStore, ticket: &WorkerTicket) -> bool {
     true
 }
 
+/// Whether a set pose still waits: for a posed fetch to reach its hang, or for
+/// a request to queue when it names no account.
+#[cfg(test)]
+fn hung_fetch_pose_pending() -> bool {
+    HUNG_FETCH_POSE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|pose| pose.last_reached.is_none())
+}
+
+/// The instant `worker`'s fetch deadline counts from: `started` with no pose
+/// set, and for a posed worker the later of that and the last posed hang.
+/// `None` before that hang, and for any worker beside a pose: only the bound
+/// applies there.
+#[cfg(test)]
+fn posed_start(
+    pose: Option<&HungFetchPose>,
+    worker: &FanoutWorker,
+    started: Instant,
+) -> Option<Instant> {
+    let Some(pose) = pose else {
+        return Some(started);
+    };
+    let posed = pose
+        .names
+        .iter()
+        .any(|name| *name == worker.ticket.key.name.as_str());
+    pose.last_reached
+        .filter(|_| posed)
+        .map(|reached| started.max(reached))
+}
+
+/// When a worker is due: its fetch deadline past its request clock. A posed
+/// hang moves only the start, so a posed test runs the sum production runs.
+fn worker_due_at(worker: &FanoutWorker, deadline: Duration) -> Instant {
+    // Locked before the clock is read, so a pose a worker's queued request ended
+    // is never paired with a clock read before that request was booked.
+    #[cfg(test)]
+    let pose = HUNG_FETCH_POSE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let started = worker.ticket.clock.started();
+    #[cfg(test)]
+    let Some(started) = posed_start(pose.as_ref(), worker, started) else {
+        return started + HUNG_FETCH_HANG_BOUND;
+    };
+    started + deadline
+}
+
 /// Stream fan-out outcomes in the order their fetches COMPLETE (each worker
 /// sends its index and outcome on `rx` when its fetch returns), so a slow entry
 /// never stalls a faster one's spinner-clear and countdown behind it in the `due`
@@ -5611,19 +5738,32 @@ fn drain_completions<'a, T>(
             }
             let now = std::time::Instant::now();
             let deadline = tick_fetch_deadline();
+            // Read before the due times, so a hang reached in between costs one
+            // more short wait and never a sleep to the bound.
+            #[cfg(test)]
+            let pose_pending = hung_fetch_pose_pending();
             let next_due = workers
                 .iter()
                 .zip(&pending)
                 .filter(|(_, pending)| **pending)
-                .map(|(worker, _)| worker.ticket.clock.started() + deadline)
+                .map(|(worker, _)| worker_due_at(worker, deadline))
                 .filter(|due| *due > now)
                 .min();
             let (index, outcome) = match next_due {
-                Some(due) => match rx.recv_timeout(due - now) {
-                    Ok(sent) => sent,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
-                },
+                Some(due) => {
+                    let wait = due - now;
+                    #[cfg(test)]
+                    let wait = if pose_pending {
+                        wait.min(Duration::from_millis(10))
+                    } else {
+                        wait
+                    };
+                    match rx.recv_timeout(wait) {
+                        Ok(sent) => sent,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+                    }
+                }
                 None => match rx.try_recv() {
                     Ok(sent) => sent,
                     Err(_) => {

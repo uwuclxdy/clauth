@@ -2733,6 +2733,7 @@ fn header_value<'a>(req: &'a str, name: &str) -> Option<&'a str> {
 
 #[test]
 fn get_json_emits_cc_per_client_wire_headers() {
+    let _home = crate::testutil::HomeSandbox::new();
     // /usage: the claude-cli client.
     let usage = capture_get_json_headers(AuthClient::Usage, "/api/oauth/usage");
     assert!(

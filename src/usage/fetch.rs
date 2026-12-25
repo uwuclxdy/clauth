@@ -198,6 +198,8 @@ pub(crate) fn await_request_slot(host: &str) {
         }
     });
     if wait_ms > 0 {
+        #[cfg(test)]
+        super::scheduler::note_request_queued();
         std::thread::sleep(wait);
     }
 }

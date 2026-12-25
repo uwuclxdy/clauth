@@ -35069,6 +35069,7 @@ static HUNG_GATE: (std::sync::Mutex<bool>, std::sync::Condvar) =
 fn wait_on_hung_gate() {
     let (lock, cvar) = &HUNG_GATE;
     let guard = lock.lock().unwrap();
+    crate::usage::note_hung_fetch_reached();
     let _released = cvar
         .wait_timeout_while(guard, std::time::Duration::from_secs(30), |open| !*open)
         .unwrap();
@@ -35125,12 +35126,13 @@ const OK_URL: &str = "https://ok.tick-deadline.example";
 
 #[test]
 fn a_hung_third_party_worker_is_left_running_and_its_account_marked_failed() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let _home = crate::testutil::HomeSandbox::new();
     *HUNG_GATE.0.lock().unwrap() = false;
     let _release = HungRelease;
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["hung"]));
     let state = hung_third_party_state(&[("hung", HUNG_URL), ("ok", OK_URL)]);
     let due = vec![
         join_order_entry("hung", HUNG_URL),
@@ -35139,9 +35141,8 @@ fn a_hung_third_party_worker_is_left_running_and_its_account_marked_failed() {
 
     let lines = crate::logline::LogLines::new();
     let capture = lines.capture_here();
-    let started = Instant::now();
     fetch_third_party_due(&state, due);
-    let took = started.elapsed();
+    let took = crate::usage::assert_hung_fetch_pose_reached().elapsed();
     drop(capture);
 
     assert!(
@@ -35184,18 +35185,18 @@ fn a_hung_third_party_worker_is_left_running_and_its_account_marked_failed() {
 
 #[test]
 fn a_hung_oauth_worker_is_left_running_and_its_account_marked_failed() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let _home = crate::testutil::HomeSandbox::new();
     crate::testutil::register_names(&["hung", "ok"]);
     *HUNG_GATE.0.lock().unwrap() = false;
     let _release = HungRelease;
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["hung"]));
     let state = completion_order_state();
 
     let lines = crate::logline::LogLines::new();
     let capture = lines.capture_here();
-    let started = Instant::now();
     super::fetch_oauth_due_with(
         &state,
         vec![token("hung"), token("ok")],
@@ -35207,7 +35208,7 @@ fn a_hung_oauth_worker_is_left_running_and_its_account_marked_failed() {
             cached_outcome(&entry.name)
         },
     );
-    let took = started.elapsed();
+    let took = crate::usage::assert_hung_fetch_pose_reached().elapsed();
     drop(capture);
 
     assert!(
@@ -35251,18 +35252,18 @@ fn a_hung_oauth_worker_is_left_running_and_its_account_marked_failed() {
 
 #[test]
 fn a_tick_returns_while_one_third_party_fetch_hangs() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let _home = crate::testutil::HomeSandbox::new();
     *HUNG_GATE.0.lock().unwrap() = false;
     let _release = HungRelease;
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["hung"]));
     let state = hung_third_party_state(&[("hung", HUNG_URL)]);
     *state.third_party_tokens.lock().unwrap() = vec![join_order_entry("hung", HUNG_URL)];
 
-    let started = Instant::now();
     super::tick(&state);
-    let took = started.elapsed();
+    let took = crate::usage::assert_hung_fetch_pose_reached().elapsed();
     assert!(
         took < Duration::from_secs(5),
         "the tick waited {took:?} on a hung worker past a 300 ms deadline"
@@ -35319,9 +35320,11 @@ fn a_worker_left_running_holds_its_accounts_next_fetches_until_it_exits() {
     let _release = HungRelease;
     RESPAWN_FETCHES.store(0, Ordering::SeqCst);
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["respawn"]));
     let state = respawn_state();
 
     super::tick(&state);
+    crate::usage::assert_hung_fetch_pose_reached();
     assert_eq!(
         state.third_party_status.lock().unwrap().get("respawn"),
         Some(&super::FetchStatus::Failed),
@@ -35354,6 +35357,7 @@ fn a_worker_left_running_raises_no_spinner_when_it_reaches_its_request() {
     *HUNG_GATE.0.lock().unwrap() = false;
     let release = HungRelease;
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["hung"]));
     let state = completion_order_state();
     let activity = Arc::clone(&state.activity);
     let (marked_tx, marked_rx) = std::sync::mpsc::channel::<()>();
@@ -35369,6 +35373,7 @@ fn a_worker_left_running_raises_no_spinner_when_it_reaches_its_request() {
             cached_outcome(&entry.name)
         },
     );
+    crate::usage::assert_hung_fetch_pose_reached();
     assert_eq!(
         state.status.lock().unwrap().get("hung"),
         Some(&super::FetchStatus::Failed),
@@ -35417,9 +35422,11 @@ fn a_late_leg_draws_no_queued_spinner_over_its_failed_row() {
     *HUNG_GATE.0.lock().unwrap() = false;
     let _release = HungRelease;
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["respawn"]));
     let state = respawn_state();
 
     super::tick(&state);
+    crate::usage::assert_hung_fetch_pose_reached();
     assert_eq!(
         state.third_party_status.lock().unwrap().get("respawn"),
         Some(&super::FetchStatus::Failed),
@@ -35441,14 +35448,13 @@ fn a_late_leg_draws_no_queued_spinner_over_its_failed_row() {
     );
 }
 
+/// Takes the 5 s spacing: the second account on the host really queues. The
+/// deadline is the real one, because a short one would time how fast a healthy
+/// worker sends; where the deadline counts from is
+/// `a_queued_worker_is_given_up_on_only_a_deadline_past_its_slot`.
 #[test]
 fn a_worker_queued_behind_the_request_spacing_is_not_late() {
-    use std::time::Duration;
-
     let _home = crate::testutil::HomeSandbox::new();
-    // Below the 5 s spacing: the second account on the host leaves the queue
-    // after its deadline would have run out had it counted from the spawn.
-    crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_secs(1)));
     let second_url = "https://ok.tick-deadline.example/second";
     let state = hung_third_party_state(&[("first", OK_URL), ("second", second_url)]);
 
@@ -35473,6 +35479,62 @@ fn a_worker_queued_behind_the_request_spacing_is_not_late() {
     );
 }
 
+/// Takes the 5 s spacing plus the deadline: the drain has to sit out a real
+/// queue to show it does not give up inside it.
+#[test]
+fn a_queued_worker_is_given_up_on_only_a_deadline_past_its_slot() {
+    use std::time::{Duration, Instant};
+
+    const DEADLINE: Duration = Duration::from_millis(300);
+    const QUEUED_URL: &str = "https://hung.queued.tick-deadline.example";
+
+    let _home = crate::testutil::HomeSandbox::new();
+    *HUNG_GATE.0.lock().unwrap() = false;
+    let _release = HungRelease;
+    let state = hung_third_party_state(&[
+        ("landed", OK_URL),
+        ("ahead", HUNG_URL),
+        ("queued", QUEUED_URL),
+    ]);
+    crate::usage::set_tick_fetch_deadline_override(Some(DEADLINE));
+    // A pose that names nobody keeps the drain off the short deadline only
+    // until a request queues: the drain then sits out the queue on the request
+    // clocks alone. `landed` and `ahead`, each on a free host, pass their own
+    // deadlines early in that queue, one done and one still out, so a drain
+    // that takes either one's clock for `queued` gives up inside it.
+    crate::usage::set_hung_fetch_pose(Some(&[]));
+    let booked = Instant::now();
+    crate::usage::book_request_slots(QUEUED_URL, 1);
+
+    fetch_third_party_due(
+        &state,
+        vec![
+            join_order_entry("landed", OK_URL),
+            join_order_entry("ahead", HUNG_URL),
+            join_order_entry("queued", QUEUED_URL),
+        ],
+    );
+    let waited = booked.elapsed();
+
+    // The slot is booked in wall-clock milliseconds and the request clock keeps
+    // milliseconds, each rounded down: together up to 2 ms under the spacing.
+    // A slow box only gives up later.
+    let earliest = Duration::from_millis(crate::usage::REQUEST_SPACING_MS - 2) + DEADLINE;
+    assert!(
+        waited >= earliest,
+        "the leg gave up {waited:?} after the booking: before the worker's slot plus its deadline"
+    );
+    assert!(
+        !super::hung_fetch_pose_pending(),
+        "no request was queued: `queued` never had to wait for the booked slot"
+    );
+    assert_eq!(
+        state.third_party_status.lock().unwrap().get("queued"),
+        Some(&super::FetchStatus::Failed),
+        "the account given up on past its deadline is marked Failed"
+    );
+}
+
 #[test]
 fn an_account_is_fetched_again_once_its_late_worker_exits() {
     use std::sync::atomic::Ordering;
@@ -35483,9 +35545,11 @@ fn an_account_is_fetched_again_once_its_late_worker_exits() {
     let release = HungRelease;
     RESPAWN_FETCHES.store(0, Ordering::SeqCst);
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["respawn"]));
     let state = respawn_state();
 
     super::tick(&state);
+    crate::usage::assert_hung_fetch_pose_reached();
     assert_eq!(
         state.third_party_status.lock().unwrap().get("respawn"),
         Some(&super::FetchStatus::Failed),
@@ -35500,6 +35564,8 @@ fn an_account_is_fetched_again_once_its_late_worker_exits() {
         "the worker exited, so its account is no longer busy"
     );
 
+    // This tick's fetch has to finish, so it gets the real deadline.
+    crate::usage::set_tick_fetch_deadline_override(None);
     crate::usage::reset_request_slots();
     super::tick(&state);
     assert_eq!(
@@ -36342,6 +36408,7 @@ impl SilentEndpoint {
                                     "the watchdog releases the holder"
                                 );
                             }
+                            crate::usage::note_hung_fetch_reached();
                             let gate = Arc::clone(&gate);
                             let handle = std::thread::spawn(move || {
                                 let mut sock = sock;
@@ -36410,6 +36477,7 @@ fn a_post_reset_anchor_does_not_respawn_a_late_oauth_worker() {
 
     let _home = crate::testutil::HomeSandbox::new();
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["anchor-late"]));
     let silent = SilentEndpoint::new();
     let _endpoints = crate::testutil::EndpointSandbox::new(&_home, &silent.base);
     let name = "anchor-late";
@@ -36446,6 +36514,7 @@ fn a_post_reset_anchor_does_not_respawn_a_late_oauth_worker() {
     );
 
     super::tick(&state);
+    crate::usage::assert_hung_fetch_pose_reached();
     assert_eq!(
         state.status.lock().unwrap().get(name),
         Some(&super::FetchStatus::Failed),
@@ -36616,7 +36685,7 @@ fn a_tick_returns_while_three_codex_usage_fetches_hang() {
 /// abandon registered.
 #[test]
 fn a_hung_codex_worker_is_left_running_and_its_account_marked_failed() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let _home = crate::testutil::HomeSandbox::new();
     let silent = SilentEndpoint::new();
@@ -36625,6 +36694,7 @@ fn a_hung_codex_worker_is_left_running_and_its_account_marked_failed() {
     write_codex_account(name);
     crate::usage::set_codex_usage_url_override(&silent.base);
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["cxstall-late"]));
     crate::usage::reset_request_slots();
 
     let state = hung_third_party_state(&[("landed", OK_URL)]);
@@ -36632,9 +36702,8 @@ fn a_hung_codex_worker_is_left_running_and_its_account_marked_failed() {
 
     let lines = crate::logline::LogLines::new();
     let capture = lines.capture_here();
-    let started = Instant::now();
     super::tick(&state);
-    let took = started.elapsed();
+    let took = crate::usage::assert_hung_fetch_pose_reached().elapsed();
 
     assert!(
         took < Duration::from_secs(5),
@@ -36744,7 +36813,7 @@ fn a_tick_returns_while_three_probes_hang() {
 /// abandon registered.
 #[test]
 fn a_hung_probe_worker_is_left_running_and_its_account_marked_failed() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let _home = crate::testutil::HomeSandbox::new();
     let silent = SilentEndpoint::new();
@@ -36757,13 +36826,13 @@ fn a_hung_probe_worker_is_left_running_and_its_account_marked_failed() {
     };
     assert_eq!(entries.len(), 1, "fixture: one due probe");
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["probe-late"]));
     crate::usage::reset_request_slots();
 
     let lines = crate::logline::LogLines::new();
     let capture = lines.capture_here();
-    let started = Instant::now();
     super::fetch_probe_due_flagged(&state, entries, None, None);
-    let took = started.elapsed();
+    let took = crate::usage::assert_hung_fetch_pose_reached().elapsed();
 
     assert!(
         took < Duration::from_secs(5),
@@ -36818,6 +36887,7 @@ fn an_oauth_worker_abandoned_after_the_lease_was_spent_records_no_failed() {
     *HUNG_GATE.0.lock().unwrap() = false;
     let _release = HungRelease;
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(400)));
+    crate::usage::set_hung_fetch_pose(Some(&["oauth-lease-late"]));
     let state = completion_order_state();
     let ticket = state
         .fetch_lease
@@ -36845,6 +36915,7 @@ fn an_oauth_worker_abandoned_after_the_lease_was_spent_records_no_failed() {
             cached_outcome(&entry.name)
         },
     );
+    crate::usage::assert_hung_fetch_pose_reached();
 
     assert!(
         state
@@ -36875,6 +36946,7 @@ fn an_oauth_worker_abandoned_after_the_lease_was_spent_records_no_failed() {
         .fetch_lease
         .acquire_ticket()
         .expect("re-take the released lease");
+    crate::usage::set_hung_fetch_pose(Some(&["oauth-lease-late"]));
     super::fetch_oauth_due_with_flagged(
         &state,
         vec![token("oauth-lease-late")],
@@ -36888,6 +36960,7 @@ fn an_oauth_worker_abandoned_after_the_lease_was_spent_records_no_failed() {
             cached_outcome(&entry.name)
         },
     );
+    crate::usage::assert_hung_fetch_pose_reached();
     assert_eq!(
         state.status.lock().unwrap().get("oauth-lease-late"),
         Some(&super::FetchStatus::Failed),
@@ -36938,6 +37011,7 @@ fn a_third_party_worker_abandoned_after_the_lease_was_spent_records_no_failed() 
     *HUNG_GATE.0.lock().unwrap() = false;
     let _release = HungRelease;
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(400)));
+    crate::usage::set_hung_fetch_pose(Some(&["tp-lease-late"]));
     let mut state = hung_third_party_state(&[("tp-lease-late", HUNG_URL)]);
     state.fetcher = lease_spending_hung_fetcher;
     *state.third_party_tokens.lock().unwrap() = vec![join_order_entry("tp-lease-late", HUNG_URL)];
@@ -36952,6 +37026,7 @@ fn a_third_party_worker_abandoned_after_the_lease_was_spent_records_no_failed() 
         None,
         Some(ticket),
     );
+    crate::usage::assert_hung_fetch_pose_reached();
 
     assert!(
         state
@@ -36982,12 +37057,14 @@ fn a_third_party_worker_abandoned_after_the_lease_was_spent_records_no_failed() 
         .fetch_lease
         .acquire_ticket()
         .expect("re-take the released lease");
+    crate::usage::set_hung_fetch_pose(Some(&["tp-lease-late"]));
     super::fetch_third_party_due_flagged(
         &state,
         vec![join_order_entry("tp-lease-late", HUNG_URL)],
         None,
         Some(ticket),
     );
+    crate::usage::assert_hung_fetch_pose_reached();
     assert_eq!(
         state
             .third_party_status
@@ -37016,6 +37093,7 @@ fn a_codex_worker_abandoned_after_the_lease_was_spent_records_no_failed() {
     write_codex_account(name);
     crate::usage::set_codex_usage_url_override(&silent.base);
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(400)));
+    crate::usage::set_hung_fetch_pose(Some(&["cx-lease-late"]));
     crate::usage::reset_request_slots();
     let state = hung_third_party_state(&[("landed", OK_URL)]);
     *state.third_party_tokens.lock().unwrap() = vec![join_order_entry("landed", OK_URL)];
@@ -37025,6 +37103,7 @@ fn a_codex_worker_abandoned_after_the_lease_was_spent_records_no_failed() {
         .expect("the test thread takes the fetch lease");
     silent.release_lease_on_accept(Arc::clone(&state.fetch_lease));
     super::codex_usage_tick_flagged(&state, None, Some(ticket));
+    crate::usage::assert_hung_fetch_pose_reached();
 
     assert!(
         state.status.lock().unwrap().get(name).is_none(),
@@ -37036,12 +37115,14 @@ fn a_codex_worker_abandoned_after_the_lease_was_spent_records_no_failed() {
     wait_for_no_activity(&state, name);
     let silent = SilentEndpoint::new();
     crate::usage::set_codex_usage_url_override(&silent.base);
+    crate::usage::set_hung_fetch_pose(Some(&["cx-lease-late"]));
     crate::usage::reset_request_slots();
     let ticket = state
         .fetch_lease
         .acquire_ticket()
         .expect("re-take the released lease");
     super::codex_usage_tick_flagged(&state, None, Some(ticket));
+    crate::usage::assert_hung_fetch_pose_reached();
     crate::usage::clear_codex_usage_url_override();
     assert_eq!(
         state.status.lock().unwrap().get(name),
@@ -37070,6 +37151,7 @@ fn a_probe_worker_abandoned_after_the_lease_was_spent_records_no_failed() {
     };
     assert_eq!(entries.len(), 1, "fixture: one due probe");
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(400)));
+    crate::usage::set_hung_fetch_pose(Some(&["probe-lease-late"]));
     crate::usage::reset_request_slots();
     let ticket = state
         .fetch_lease
@@ -37077,6 +37159,7 @@ fn a_probe_worker_abandoned_after_the_lease_was_spent_records_no_failed() {
         .expect("the test thread takes the fetch lease");
     silent.release_lease_on_accept(Arc::clone(&state.fetch_lease));
     super::fetch_probe_due_flagged(&state, entries, None, Some(ticket));
+    crate::usage::assert_hung_fetch_pose_reached();
 
     assert!(
         state.status.lock().unwrap().get(name).is_none(),
@@ -37093,12 +37176,14 @@ fn a_probe_worker_abandoned_after_the_lease_was_spent_records_no_failed() {
         let config = state.config.lock().unwrap();
         super::build_probe_entries(super::collect_probe_seeds(&config))
     };
+    crate::usage::set_hung_fetch_pose(Some(&["probe-lease-late"]));
     crate::usage::reset_request_slots();
     let ticket = state
         .fetch_lease
         .acquire_ticket()
         .expect("re-take the released lease");
     super::fetch_probe_due_flagged(&state, entries, None, Some(ticket));
+    crate::usage::assert_hung_fetch_pose_reached();
     assert_eq!(
         state.status.lock().unwrap().get(name),
         Some(&super::FetchStatus::Failed),
@@ -37243,11 +37328,13 @@ fn a_late_probe_withdraws_its_countdown_and_a_verdict_only_retry_keeps_the_pairs
         next.insert(retry_key.clone(), stamp);
     }
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["probe-late", "probe-paired-late"]));
     crate::usage::reset_request_slots();
 
     let lines = crate::logline::LogLines::new();
     let capture = lines.capture_here();
     super::fetch_probe_due_flagged(&state, vec![normal, retry], None, None);
+    crate::usage::assert_hung_fetch_pose_reached();
     drop(capture);
 
     let next = state.next_refresh_per_profile.lock().unwrap();
@@ -37318,9 +37405,11 @@ fn an_abandoned_verdict_only_retry_keeps_the_pairs_fetch_mark() {
     let retry_key = retry.key();
     crate::usage::mark_fetch_activity(&state.activity, &retry_key, ProfileActivity::Fetching);
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["probe-paired-late"]));
     crate::usage::reset_request_slots();
 
     super::fetch_probe_due_flagged(&state, vec![retry], None, None);
+    crate::usage::assert_hung_fetch_pose_reached();
 
     assert_eq!(
         state
@@ -37358,6 +37447,7 @@ fn a_failed_probe_spawn_keeps_each_workers_verdict_only_flag() {
         next.insert(normal_key.clone(), stamp);
     }
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["probe-paired", "probe-normal"]));
     crate::usage::reset_request_slots();
 
     let lines = crate::logline::LogLines::new();
@@ -37373,6 +37463,7 @@ fn a_failed_probe_spawn_keeps_each_workers_verdict_only_flag() {
         None,
         None,
     );
+    crate::usage::assert_hung_fetch_pose_reached();
     drop(arm);
     drop(capture);
 
@@ -39772,6 +39863,7 @@ impl ParkedResets {
                         let _ = sock.set_nonblocking(false);
                         let _ = crate::testutil::read_request_head(&mut sock);
                         reads.fetch_add(1, Ordering::SeqCst);
+                        crate::usage::note_hung_fetch_reached();
                         let (open, cvar) = &*gate;
                         let guard = open.lock().unwrap_or_else(|e| e.into_inner());
                         let _open = cvar
@@ -39911,9 +40003,10 @@ fn wait_for_reads(stub: &ParkedResets, count: usize) {
 /// nothing.
 #[test]
 fn a_hung_resets_read_is_left_running_and_its_late_answer_lands_nothing() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     let home = crate::testutil::HomeSandbox::new();
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["lrh1"]));
     let p = save_unanchored_login("lrh1", "lrh1-tok");
     crate::testutil::register_names(&["lrh1"]);
     let stub = ParkedResets::new();
@@ -39930,9 +40023,8 @@ fn a_hung_resets_read_is_left_running_and_its_late_answer_lands_nothing() {
     crate::usage::reset_request_slots();
     let lines = crate::logline::LogLines::new();
     let capture = lines.capture_here();
-    let started = Instant::now();
     super::claude_resets_tick_at(&state, t);
-    let took = started.elapsed();
+    let took = crate::usage::assert_hung_fetch_pose_reached().elapsed();
     drop(capture);
 
     assert!(
@@ -39966,6 +40058,8 @@ fn a_hung_resets_read_is_left_running_and_its_late_answer_lands_nothing() {
     super::claude_resets_tick_at(&state, t + 1);
     assert_eq!(stub.reads(), 1, "the given-up read dates the hour");
 
+    // This read has to finish, so it gets the real deadline.
+    crate::usage::set_tick_fetch_deadline_override(None);
     crate::usage::reset_request_slots();
     super::claude_resets_tick_at(&state, t + hour);
     assert_eq!(stub.reads(), 2, "the next hour reads again");
@@ -40121,6 +40215,7 @@ fn a_left_running_resets_read_gets_no_second_read_until_it_exits() {
     use std::time::Duration;
     let home = crate::testutil::HomeSandbox::new();
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["lrh2"]));
     let p = save_unanchored_login("lrh2", "lrh2-tok");
     crate::testutil::register_names(&["lrh2"]);
     let stub = ParkedResets::new();
@@ -40129,9 +40224,8 @@ fn a_left_running_resets_read_gets_no_second_read_until_it_exits() {
     let t = 1_900_000_000_000;
 
     crate::usage::reset_request_slots();
-    let started = std::time::Instant::now();
     super::claude_resets_tick_at(&state, t);
-    let took = started.elapsed();
+    let took = crate::usage::assert_hung_fetch_pose_reached().elapsed();
     assert!(
         took < Duration::from_secs(5),
         "the pass waited {took:?} on a hung read past a 300 ms deadline"
@@ -40155,6 +40249,8 @@ fn a_left_running_resets_read_gets_no_second_read_until_it_exits() {
 
     stub.release();
     wait_for_no_activity(&state, "lrh2");
+    // This read has to finish, so it gets the real deadline.
+    crate::usage::set_tick_fetch_deadline_override(None);
     crate::usage::reset_request_slots();
     super::claude_resets_tick_at(&state, t + 2);
     assert_eq!(stub.reads(), 2, "the due mark fires once the read exited");
@@ -40187,7 +40283,9 @@ fn a_left_running_resets_read_leaves_the_passes_one_read_to_the_next_account() {
     let t = 1_900_000_000_000;
 
     crate::usage::reset_request_slots();
+    crate::usage::set_hung_fetch_pose(Some(&["lrl1"]));
     super::claude_resets_tick_flagged(&state, t, None, Some(1), None);
+    crate::usage::assert_hung_fetch_pose_reached();
     wait_for_reads(&stub, 1);
 
     state
@@ -40197,7 +40295,9 @@ fn a_left_running_resets_read_leaves_the_passes_one_read_to_the_next_account() {
         .due
         .insert("lrl1".to_string());
     crate::usage::reset_request_slots();
+    crate::usage::set_hung_fetch_pose(Some(&["lrl2"]));
     super::claude_resets_tick_flagged(&state, t + 1, None, Some(1), None);
+    crate::usage::assert_hung_fetch_pose_reached();
     wait_for_reads(&stub, 2);
     assert!(
         state
@@ -40334,6 +40434,7 @@ fn a_left_running_resets_read_leaves_the_account_free_to_switch() {
     use std::time::Duration;
     let home = crate::testutil::HomeSandbox::new();
     crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_hung_fetch_pose(Some(&["lrf1"]));
     let p = save_unanchored_login("lrf1", "lrf1-tok");
     crate::testutil::register_names(&["lrf1"]);
     let stub = ParkedResets::new();
@@ -40342,6 +40443,7 @@ fn a_left_running_resets_read_leaves_the_account_free_to_switch() {
 
     crate::usage::reset_request_slots();
     super::claude_resets_tick_at(&state, 1_900_000_000_000);
+    crate::usage::assert_hung_fetch_pose_reached();
     wait_for_reads(&stub, 1);
 
     assert!(
@@ -43109,13 +43211,17 @@ fn a_kick_whose_lease_died_before_its_rotation_writes_nothing() {
 
 /// The codex leg's spawn loop breaks (not returns) on a ticket spent between
 /// two spawns, so the first worker still reaches the drain and its late
-/// count: the re-take starts no second worker for that account.
+/// count: the re-take starts no second worker for that account. Takes the 5 s
+/// spacing plus the deadline: the re-take's own worker queues, and the leg does
+/// not give up on it inside the queue.
 #[test]
 fn a_codex_leg_that_loses_the_lease_between_spawns_starts_no_second_worker_on_the_retake() {
     use std::time::Duration;
 
+    const DEADLINE: Duration = Duration::from_millis(300);
+
     let home = crate::testutil::HomeSandbox::new();
-    crate::usage::set_tick_fetch_deadline_override(Some(Duration::from_millis(300)));
+    crate::usage::set_tick_fetch_deadline_override(Some(DEADLINE));
     let silent = SilentEndpoint::new();
     let _endpoints = crate::testutil::EndpointSandbox::new(&home, &silent.base);
     crate::usage::set_codex_usage_url_override(&silent.base);
@@ -43140,7 +43246,9 @@ fn a_codex_leg_that_loses_the_lease_between_spawns_starts_no_second_worker_on_th
         .fetch_lease
         .acquire_ticket()
         .expect("take the fetch lease");
+    crate::usage::set_hung_fetch_pose(Some(&["cx-lost-a"]));
     super::codex_usage_tick_flagged(&state, None, Some(ticket));
+    crate::usage::assert_hung_fetch_pose_reached();
     crate::usage::clear_codex_usage_url_override();
     // The first worker's poll gets out (it spawned before the release); wait
     // for its connection, then assert no second worker followed it.
@@ -43174,7 +43282,33 @@ fn a_codex_leg_that_loses_the_lease_between_spawns_starts_no_second_worker_on_th
         .fetch_lease
         .acquire_ticket()
         .expect("re-take the fetch lease");
+    // One booked slot queues `cx-lost-b`, and the pose that names nobody ends
+    // there: only its worker's request clock keeps the drain off it.
+    crate::usage::reset_request_slots();
+    crate::usage::set_hung_fetch_pose(Some(&[]));
+    let booked = std::time::Instant::now();
+    crate::usage::book_request_slots(super::CODEX_USAGE_ORIGIN, 1);
     super::codex_usage_tick_flagged(&state, None, Some(ticket));
+    let waited = booked.elapsed();
+    // 2 ms of rounding, as in
+    // `a_queued_worker_is_given_up_on_only_a_deadline_past_its_slot`.
+    let earliest = Duration::from_millis(crate::usage::REQUEST_SPACING_MS - 2) + DEADLINE;
+    assert!(
+        waited >= earliest,
+        "the codex leg gave up {waited:?} after the booking: before its worker's slot plus its deadline"
+    );
+    assert!(
+        !super::hung_fetch_pose_pending(),
+        "no request was queued: `cx-lost-b` never had to wait for the booked slot"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while silent.accepted() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the second account's worker never connected"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     crate::usage::clear_codex_usage_url_override();
     assert_eq!(
         silent.accepted(),
