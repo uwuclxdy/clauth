@@ -2418,89 +2418,27 @@ fn a_below_threshold_projection_fire_still_replays_the_chain_walk() {
     );
 }
 
-/// The walk anchors on the account the gate resolved, never the global
-/// active. A pinned runtime session sits on the profile its own
-/// `CLAUDE_CONFIG_DIR` names even after a switch moves `active_profile`
-/// elsewhere, and a walk anchored on the global active answers "the chain
-/// would act" about that switch — which never moves this session. Here the
-/// session resolves to `a`, not a chain member at all, while the global
-/// active `b` is exhausted and `c` is clear: the global walk would land
-/// `b -> c`, but nothing catches the session on `a`, whose own window is
-/// burning to the cap, so the nudge must land.
+/// A pinned session hears the nudge though its account sits in a chain with
+/// room: a switch along that chain repoints the global login, never this
+/// session's.
 #[test]
-fn a_switch_that_never_moves_a_pinned_session_does_not_suppress_its_nudge() {
+fn a_pinned_session_on_a_chain_member_is_not_caught_by_the_chain() {
     let home = HomeSandbox::new();
-    // Three profiles; the chain covers only `b` and `c`, and `b` is the
-    // global active. The session's own account, `a`, sits outside the chain.
-    let mut config = crate::profile::AppConfig {
-        state: crate::profile::AppState::default(),
-        profiles: Vec::new(),
+    seed_chain_with_active_at(64.0);
+    seed_burn_history_samples(30.0, 47.0, 64.0);
+    let fire = task_fire("conv-pinned-member");
+    let caught = || {
+        read_nudge(&fire, None)
+            .expect("eligible and readable")
+            .chain_acts
     };
-    crate::actions::create_blank_profile(
-        &mut config,
-        "a".to_string(),
-        None,
-        None,
-        Default::default(),
-        None,
-    )
-    .expect("create a");
-    crate::actions::create_blank_profile(
-        &mut config,
-        "b".to_string(),
-        None,
-        None,
-        Default::default(),
-        None,
-    )
-    .expect("create b");
-    crate::actions::create_blank_profile(
-        &mut config,
-        "c".to_string(),
-        None,
-        None,
-        Default::default(),
-        None,
-    )
-    .expect("create c");
-    config.state.active_profile = Some(ProfileName::from("b"));
-    config.state.fallback_chain = vec![ProfileName::from("b"), ProfileName::from("c")];
-    crate::profile::save_app_state(&config.state).expect("save state");
+    assert!(caught(), "a session on the global login moves to `b`");
 
-    let now_secs = crate::usage::now_epoch_secs();
-    let live_at = |pct: f64| crate::usage::UsageInfo {
-        five_hour: Some(crate::usage::UsageWindow {
-            utilization: pct,
-            resets_at: Some(crate::usage::epoch_secs_to_iso(now_secs + 3600)),
-        }),
-        ..Default::default()
-    };
-    // The session's own window at 97% with a measured burn; `b` exhausted and
-    // `c` clear, so the walk anchored on the GLOBAL active would land a switch.
-    write_profile_cache(&ProfileName::from("a"), USAGE_CACHE_FILE, &live_at(97.0));
-    write_profile_cache(&ProfileName::from("b"), USAGE_CACHE_FILE, &live_at(97.0));
-    write_profile_cache(&ProfileName::from("c"), USAGE_CACHE_FILE, &live_at(10.0));
-    seed_burn_history();
-
-    // Pinned runtime on `a`, no registry row: nothing may move it, and the
-    // reader's row check stays silent — the fire is eligible.
     let _dir = crate::testutil::ConfigDirSandbox::new(
         &home,
         &home.home().join(".clauth/profiles/a/runtime-456-7"),
     );
-    let fire = task_fire("conv-pinned");
-
-    let read = read_nudge(&fire, None).expect("eligible and readable");
-    assert!(
-        !read.chain_acts,
-        "the walk is anchored on the resolved account `a`, outside the chain: \
-         nothing would catch the session"
-    );
-    let note = nudge_note(&fire, &read).expect("the nudge fires");
-    assert!(
-        note.starts_with("clauth note: 5h window 97% used ("),
-        "the session's own window earns it: {note}",
-    );
+    assert!(!caught(), "no switch reaches a session pinned to `a`");
 }
 
 /// (c): a session the chain may move is covered by the account note one tool
@@ -2654,12 +2592,15 @@ mod hybrid_burn_replay {
     }
 
     /// The replay agrees with the live leg: a third-party-classified active at
-    /// 92% of a 95% threshold stays put on the static threshold, and its rising
-    /// OAuth burn history never projects onto its provider window.
+    /// 92% of a 95% threshold is not spent, and its rising OAuth burn history
+    /// never projects onto its provider window. The sibling is spent and the
+    /// chain signs out once the active is, so a projection would show as that
+    /// sign-out.
     #[test]
     fn the_replay_never_projects_a_hybrids_oauth_burn_onto_its_provider_window() {
         let _home = crate::testutil::HomeSandbox::new();
-        let config = setup(true);
+        let mut config = setup(true);
+        config.state.switch_off_when_spent = true;
         let h = ProfileName::from("h");
         assert!(
             crate::profile::stored_usage_cache_is_third_party(&h),
@@ -2687,7 +2628,7 @@ mod hybrid_burn_replay {
         crate::profile_cache::write_profile_cache(
             &ProfileName::from("b"),
             crate::profile_cache::USAGE_CACHE_FILE,
-            &live(10.0),
+            &live(96.0),
         );
         let path = crate::profile::profile_history_path(&h).expect("history path");
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
@@ -2704,18 +2645,15 @@ mod hybrid_burn_replay {
         }
         std::fs::write(&path, body).expect("write history");
 
-        // The replay asks where the chain goes once the active has to leave,
-        // so the clear sibling `b` answers true whether or not the walk is
-        // burn-aware; the hybrid's OAuth burn never changes that answer.
         let mut off = config.clone();
         off.state.burn_aware_switching = false;
         assert!(
-            crate::hook_note::chain_would_act(&off, &h),
-            "the static replay finds the clear sibling"
+            !crate::hook_note::chain_would_act(&off, &h),
+            "the static replay signs nobody out at 92 < 95"
         );
         assert!(
-            crate::hook_note::chain_would_act(&config, &h),
-            "the burn-aware replay finds it too"
+            !crate::hook_note::chain_would_act(&config, &h),
+            "the burn-aware replay never projects a hybrid's OAuth burn"
         );
     }
 }

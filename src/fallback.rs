@@ -1604,11 +1604,9 @@ fn codex_chain_members(state: &crate::codex_profiles::CodexState) -> CodexChain 
 
 /// [`snapshot_chain`] anchored on an explicit member instead of the global
 /// active. The headroom nudge's replay (`hook_note::chain_would_act`) is the
-/// one caller: its gate reads the account the session's credentials RESOLVE
-/// to, which a pinned runtime session or a divergence can keep apart from
-/// `active_profile`, and a walk anchored on the global active would answer
-/// about a switch that never moves that session. Same `None` contract, same
-/// walk — the anchor is the only difference.
+/// one outside caller: it names the account the session's credentials RESOLVE
+/// to, once it knows that account is the active one. Same `None` contract,
+/// same walk — the anchor is the only difference.
 pub(crate) fn snapshot_chain_from(
     config: &AppConfig,
     member: &ProfileName,
@@ -3052,6 +3050,25 @@ pub(crate) fn next_auto_switch_target_with_usage(
         must_leave,
         credit_demand,
     )
+}
+
+/// Whether `member` can still serve a session the walk lands on: room in its
+/// windows at the hard cap — the serving-sink pass's own "real headroom"
+/// test — or a paid budget that covers it, the credit-gated spend condition
+/// the spend-armed pass accepts. The headroom nudge reads it: a move that only
+/// parks the session on a spent sink catches no cap.
+pub(crate) fn member_can_serve(
+    snapshot: &ChainSnapshot,
+    member: &ChainMember,
+    usage: &HashMap<String, UsageInfo>,
+) -> bool {
+    !is_exhausted_from_usage(member, usage, WEEKLY_HARD_BLOCK_PCT)
+        || (!credit_capped_from_usage(member, usage)
+            && spend_armed(
+                usage.get(member.name.as_str()),
+                snapshot.spend_budget,
+                member.max_spend,
+            ))
 }
 
 /// Evaluate twice and compare: once on `with_snapshot` (key rejection folded

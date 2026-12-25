@@ -1231,10 +1231,10 @@ struct NudgeRead {
     /// (a lapsed window means the pool is open again) — any of which answers
     /// the gate "no" rather than failing the fire.
     headroom: Option<Headroom>,
-    /// (b): the decision leg's walk replayed over the disk cache — `true` when
-    /// a switch, or a wrap-off sign-out, would land instead of the refusal.
-    /// Recomputed only when the projection arm already passed, since it costs
-    /// one cache read per chain member.
+    /// (b): whether the chain catches this session's cap
+    /// ([`chain_would_act`]). Always false for a session the chain cannot
+    /// move. Recomputed only when the projection arm already passed, since it
+    /// costs one cache read per chain member.
     chain_acts: bool,
 }
 
@@ -1303,8 +1303,7 @@ fn read_nudge(payload: &Payload, shared: Option<&crate::profile::AppConfig>) -> 
     // the clauth runtime sid, which this hook child reaches through the
     // `CLAUDE_CONFIG_DIR` `clauth start` sets (the payload's `session_id` is
     // Claude Code's conversation id, a different namespace). One lock-free row
-    // read; no runtime dir (a bare `claude`) means no row, and no chain may
-    // move a bare session either.
+    // read; a row that follows the chain silences the whole reader.
     if crate::which::session_config_dir()
         .as_deref()
         .and_then(std::path::Path::file_name)
@@ -1328,16 +1327,23 @@ fn read_nudge(payload: &Payload, shared: Option<&crate::profile::AppConfig>) -> 
     };
     // The account this conversation runs on, through the same tier walk the
     // account note resolves with — never `config.state.active_profile`, which
-    // a runtime session or a divergence can differ from. The walk below
-    // anchors on the SAME account: `snapshot_chain`'s global-active anchor
-    // would answer about a switch that never moves a pinned session.
+    // a runtime session or a divergence can differ from.
     let (account, _) = crate::which::resolve_active(config)?;
     let anchor = crate::profile::ProfileName::from(account);
     let profile = config.find(&anchor)?;
     let headroom = headroom_of(profile);
-    let chain_acts = headroom
-        .as_ref()
-        .is_some_and(|h| projection_arm(h).is_some())
+    // The replay is the daemon's walk for the global login, which starts at
+    // `active_profile`. A `clauth start` session on the chain returned above, so
+    // a runtime left here, a custom `CLAUDE_CONFIG_DIR` and a live login that is
+    // not the active one are moved by nothing at their cap.
+    let chain_moves_session = matches!(
+        crate::which::session_auth(),
+        crate::which::SessionAuth::Global
+    ) && config.state.active_profile.as_ref() == Some(&anchor);
+    let chain_acts = chain_moves_session
+        && headroom
+            .as_ref()
+            .is_some_and(|h| projection_arm(h).is_some())
         && chain_would_act(config, &anchor);
     Some(NudgeRead {
         headroom,
@@ -1495,25 +1501,29 @@ fn render_nudge(f: &NudgeFigures) -> Option<String> {
     ))
 }
 
-/// The decision leg's walk replayed over the disk cache: `true` when the daemon
-/// would land a switch — or a wrap-off sign-out — instead of the refusal.
-/// Anchored on `anchor` — the account the gate resolved — never the global
-/// active: a pinned runtime session can resolve to a member a switch never
-/// moves, and a walk anchored on the global active would answer "the chain
-/// would act" about that switch
-/// ([`crate::fallback::snapshot_chain_from`]). Same walk the leg runs,
+/// The chain's verdict for this session's cap. The decision leg's walk is
+/// replayed over the disk cache twice: on the figures as they stand, then with
+/// `anchor`'s 5h window read as full, which is what the daemon decides once the
+/// account gets there. `true` when either replay lands on an account that can
+/// still serve ([`crate::fallback::member_can_serve`]), so parking on a spent
+/// `last_resort` sink catches nothing, or when the first one signs out.
+/// Same walk the leg runs,
 /// `fallback::next_auto_switch_target_with_usage`, fed each member's windows
 /// off its own disk cache by the same `usage_cache_is_third_party` split the
 /// live leg's picker makes (`profile_windows_for`): OAuth caches as they are,
 /// third-party caches through `to_usage_info`, and the third-party names
 /// passed along so a burn-aware walk never projects a provider window from
 /// OAuth burn history here either. A member with no cached usage reads
-/// exactly as it reads in the live leg (absent entry = headroom). The walk's `fresh` and
-/// `kick_rejected` channels stay empty, which the snapshot type documents as
-/// "not config state": freshness is a preference the any-fresh pass renders
-/// moot, and a kick-rejected member reads as headroom here where the live
-/// leg would walk around it — a bounded corner this note trades for reusing
-/// the leg rather than reimplementing it. The live leg's `reading_is_actionable` pre-gate is absent too (no `StatusStore` in a hook process); that omission can only SUPPRESS — a stale reading the live leg would ignore reads as actionable here, and `chain_acts` true never emits.
+/// exactly as it reads in the live leg (absent entry = headroom). The walk's
+/// `fresh` channel stays empty, which the snapshot type documents as "not
+/// config state": freshness is a preference the any-fresh pass renders moot.
+/// The switch-grade kick blocks come off each member's `kick_block.json`
+/// through the same disk mirror the live scheduler bootstraps from, so a
+/// limiter-rejected member reads as skipped here as it does there. The live
+/// leg's `reading_is_actionable` pre-gate is absent too (no `StatusStore` in a
+/// hook process); that omission can only SUPPRESS — a stale reading the live
+/// leg would ignore reads as actionable here, and `chain_acts` true never
+/// emits.
 fn chain_would_act(
     config: &crate::profile::AppConfig,
     anchor: &crate::profile::ProfileName,
@@ -1532,6 +1542,13 @@ fn chain_would_act(
     // replay that reads it as headroom would answer "the chain would act"
     // about a switch nothing will make.
     snapshot.broken.extend(key_rejected);
+    // The messages limiter's switch-grade blocks have the same disk mirror as
+    // the key-rejected verdict: the live leg walks around a rejected member,
+    // so leaving the channel empty would read its frozen idle-looking usage
+    // as room.
+    let names: Vec<_> = snapshot.chain.iter().map(|m| m.name.clone()).collect();
+    snapshot.kick_rejected =
+        crate::usage::switch_grade_kick_blocked_from_cache(&names, crate::usage::now_epoch_secs());
     // A member on record as refusing a credit-billed request is one the leg
     // passes over in its headroom and home passes and takes after its
     // serving-sink pass, for the global account's unknown demand.
@@ -1558,19 +1575,41 @@ fn chain_would_act(
             }
         }
     }
-    crate::fallback::next_auto_switch_target_with_usage(
-        &snapshot,
-        &usage,
-        &third_party_names,
-        crate::fallback::ActiveBurnRate::FromDisk,
-        // The nudge fires on a projected cap, so the question is where the
-        // chain goes once the active has to leave — not whether a still-healthy
-        // active would be switched away this instant (it would not, which
-        // read as "no fallback is set").
-        true,
-        false,
+    let replay = |usage: &std::collections::HashMap<String, crate::usage::UsageInfo>| {
+        crate::fallback::next_auto_switch_target_with_usage(
+            &snapshot,
+            usage,
+            &third_party_names,
+            crate::fallback::ActiveBurnRate::FromDisk,
+            false,
+            false,
+        )
+    };
+    let serves =
+        |target: &str, usage: &std::collections::HashMap<String, crate::usage::UsageInfo>| {
+            snapshot
+                .chain
+                .iter()
+                .find(|m| m.name.as_str() == target)
+                .is_some_and(|m| crate::fallback::member_can_serve(&snapshot, m, usage))
+        };
+    match replay(&usage) {
+        Some(crate::fallback::SwitchAction::To(target)) => return serves(&target, &usage),
+        Some(crate::fallback::SwitchAction::Off) => return true,
+        None => {}
+    }
+    // The nudge warns about the cap ahead, so the second replay reads the
+    // anchor's 5h window as full: what the daemon does once it gets there.
+    if let Some(window) = usage
+        .get_mut(anchor.as_str())
+        .and_then(|info| info.five_hour.as_mut())
+    {
+        window.utilization = 100.0;
+    }
+    matches!(
+        replay(&usage),
+        Some(crate::fallback::SwitchAction::To(target)) if serves(&target, &usage)
     )
-    .is_some()
 }
 
 /// The nudge verdict against the state this scope remembers.
