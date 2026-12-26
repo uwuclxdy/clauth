@@ -7914,6 +7914,7 @@ fn the_projected_switch_prefers_a_fresh_reading_over_a_dead_reading_member() {
                 rate_limit: crate::usage::ACTIVE_CAP_MAX_STREAK + 1,
                 refresh_fail: 0,
                 last_fetch_failed: false,
+                rate_limit_since: None,
             },
         );
         app.usage_status

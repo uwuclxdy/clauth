@@ -39657,6 +39657,7 @@ fn turning_the_probe_off_clears_what_the_probe_left() {
             rate_limit: 3,
             refresh_fail: 0,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
     );
     super::handle_key(&mut app, key(KeyCode::Char(' ')));

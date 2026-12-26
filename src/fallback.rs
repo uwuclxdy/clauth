@@ -1405,20 +1405,19 @@ pub(crate) struct ChainSnapshot {
     /// member can never be linked, so it is walked around like `broken`; unlike
     /// `broken` it is transient, cleared the scan its store reads again.
     pub(crate) skipped_unreadable: Vec<ProfileName>,
-    /// Members whose usage-reading channel is DEAD: deep-slot stuck
-    /// `RateLimited` (the streak that already opens the scan bypass
-    /// `reading_is_actionable`) with a windowless or absent store entry, so
-    /// the live window this walk's exhaustion gate needs as evidence can
-    /// never arrive (issue #83: a persistent `/usage` 429 writes no windows).
-    /// Not config state — [`snapshot_chain`] leaves it empty and the
-    /// scheduler's scans fill it from the status/streak/store triple (like
-    /// `kick_rejected`). A dead-reading ACTIVE bypasses the exhaustion gate
-    /// like `broken`/`kick_rejected`/`canceled` — windowless reads as
-    /// never-exhausted, which would hold the walk on the member forever.
-    /// Deliberately NOT a member holding any window at all: a lapsed or
-    /// headroom window is a trustworthy last read the existing rules already
-    /// judge (RLS-1). The codex twin stays empty — its usage leg is passive
-    /// polling with no stuck-RateLimited concept.
+    /// Members whose usage-reading channel is DEAD: a deep-stuck `RateLimited`
+    /// with a windowless or absent store entry (issue #83), or a `RateLimited`
+    /// member whose last reading is older than the scheduler's refusal bound,
+    /// whatever window it holds (issue #193). Not config state —
+    /// [`snapshot_chain`] leaves it empty and the scheduler's scans fill it
+    /// from the status/streak/store triple (like `kick_rejected`). A
+    /// dead-reading ACTIVE bypasses the exhaustion gate like
+    /// `broken`/`kick_rejected`/`canceled`, since its channel can supply no
+    /// trustworthy exhaustion evidence and the gate would hold the walk on it.
+    /// The member the walk starts from is left out while it has been in use for
+    /// less than that bound.
+    /// The codex twin stays empty — its usage leg is passive polling with no
+    /// stuck-RateLimited concept.
     pub(crate) reading_dead: Vec<ProfileName>,
     /// Members whose last store read was live (`FetchStatus::Fresh`) — the same
     /// freshness `decision_fresh` gates the ACTIVE on. Not config state:
@@ -3157,15 +3156,11 @@ fn next_auto_switch_target_core(
     // channel.
     let active_canceled = refuses_service_from_usage(&active.name, usage);
     // A dead-reading active is the family's fourth member: its usage-reading
-    // channel is dead (deep-stuck `RateLimited`, windowless or absent store
-    // entry), so the live window this gate needs as evidence can never
-    // arrive — windowless reads as never-exhausted, which held the walk on
-    // the member forever while a viable sibling idled (issue #83). Unlike
-    // the neighbors the account itself may be fine; what is dead is the
-    // CHANNEL, and only a deep streak plus no window at all qualifies — a
-    // lapsed or headroom window keeps the walk's own judgment, since the
-    // last Fresh read is a trustworthy verdict the existing rules already
-    // weigh.
+    // channel can supply no trustworthy exhaustion evidence — windowless on a
+    // deep-stuck `RateLimited` (issue #83), or refused past the reading bound
+    // whatever window it holds (issue #193) — so it bypasses the gate as the
+    // neighbors do. Unlike them, the account itself may be fine; what is dead
+    // is the CHANNEL.
     let active_reading_dead = snapshot.reading_dead.iter().any(|n| n == &active.name);
     let active_exhausted = is_exhausted_active_from_usage(
         active,

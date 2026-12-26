@@ -1003,6 +1003,15 @@ impl UsageInfo {
             .try_fold(u64::MAX, |oldest, stamp| stamp.map(|at| oldest.min(at)))
     }
 
+    /// The later read time of the 5h and 7d figures, so a status line landing
+    /// after the poll dates the body by its reply. `None` = undated.
+    pub(crate) fn latest_read_at(&self) -> Option<u64> {
+        [self.window_read_at(LABEL_5H), self.window_read_at(LABEL_7D)]
+            .into_iter()
+            .flatten()
+            .max()
+    }
+
     /// The body with every read time cleared: what a history line and its
     /// unchanged check compare, since two reads of the same figures differ
     /// only in when they were read.
@@ -2550,11 +2559,73 @@ fn profile_fetch_error(e: FetchError) -> anyhow::Error {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Per-thread [`now_ms`] override; `None` reads the system clock.
+    static TEST_NOW_MS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Per-thread [`awake_now`] override in posed milliseconds; `None` reads
+    /// the system monotonic clock.
+    static TEST_AWAKE_MS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Real instant and posed millisecond an [`awake_now`] override is anchored
+    /// at, so posed durations compare as [`Instant`]s do.
+    static TEST_AWAKE_ORIGIN: std::cell::Cell<Option<(Instant, u64)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Pose this test thread's [`now_ms`]; `None` restores the system clock.
+#[cfg(test)]
+pub(crate) fn set_now_ms(now: Option<u64>) {
+    TEST_NOW_MS.with(|clock| clock.set(now));
+}
+
+/// Pose this test thread's [`awake_now`] at `awake_ms`, in the same posed
+/// milliseconds as [`set_now_ms`]; `None` restores the monotonic clock.
+#[cfg(test)]
+pub(crate) fn set_awake_ms(awake: Option<u64>) {
+    TEST_AWAKE_MS.with(|clock| clock.set(awake));
+    if awake.is_none() {
+        TEST_AWAKE_ORIGIN.with(|origin| origin.set(None));
+    }
+}
+
 pub(crate) fn now_ms() -> u64 {
+    #[cfg(test)]
+    {
+        if let Some(now) = TEST_NOW_MS.with(std::cell::Cell::get) {
+            return now;
+        }
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// The monotonic clock the refusal bound measures: Linux (`CLOCK_MONOTONIC`)
+/// and macOS (`CLOCK_UPTIME_RAW`) pause it while the machine sleeps, so time
+/// asleep does not count as refusal time.
+pub(crate) fn awake_now() -> Instant {
+    #[cfg(test)]
+    {
+        if let Some(awake) = TEST_AWAKE_MS.with(std::cell::Cell::get) {
+            let (origin, posed_at) = TEST_AWAKE_ORIGIN.with(|cell| {
+                cell.get().unwrap_or_else(|| {
+                    let base = (Instant::now(), awake);
+                    cell.set(Some(base));
+                    base
+                })
+            });
+            return match awake.checked_sub(posed_at) {
+                Some(ahead) => origin
+                    .checked_add(Duration::from_millis(ahead))
+                    .unwrap_or(origin),
+                None => origin
+                    .checked_sub(Duration::from_millis(posed_at - awake))
+                    .unwrap_or(origin),
+            };
+        }
+    }
+    Instant::now()
 }
 
 /// True iff `info`'s 5h usage window is still open — its reset time is in the

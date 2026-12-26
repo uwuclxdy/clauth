@@ -903,6 +903,7 @@ fn partition_due_ladders_a_profile_whose_refresh_keeps_failing() {
                 rate_limit: 0,
                 refresh_fail,
                 last_fetch_failed: false,
+                rate_limit_since: None,
             },
         )])
     };
@@ -987,6 +988,7 @@ fn partition_due_clamps_composed_deferral_where_both_axes_meet() {
             rate_limit: 50,
             refresh_fail: 50,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
     )]);
 
@@ -1030,6 +1032,7 @@ fn apply_outcome_records_the_ladder_it_baked_for_the_clamp_to_compose_on() {
             rate_limit: 50,
             refresh_fail: 50,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
     );
 
@@ -1126,6 +1129,7 @@ fn partition_due_keeps_the_refresh_fail_ladder_when_the_stamp_baked_nothing() {
             rate_limit: 50,
             refresh_fail: 50,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
     )]);
 
@@ -1169,6 +1173,7 @@ fn partition_due_clamps_the_active_capped_bake_exactly() {
             rate_limit: 5,
             refresh_fail: 50,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
     )]);
 
@@ -1219,6 +1224,7 @@ fn partition_due_clamp_leaves_single_axis_profiles_untouched() {
                 rate_limit: 2,
                 refresh_fail: 0,
                 last_fetch_failed: false,
+                rate_limit_since: None,
             },
         )]),
     );
@@ -1245,6 +1251,7 @@ fn partition_due_clamp_leaves_single_axis_profiles_untouched() {
                 rate_limit: 0,
                 refresh_fail: 2,
                 last_fetch_failed: false,
+                rate_limit_since: None,
             },
         )]),
     );
@@ -1276,6 +1283,7 @@ fn partition_due_clamp_leaves_third_party_untouched() {
             rate_limit: 50,
             refresh_fail: 50,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
     )]);
 
@@ -1729,7 +1737,7 @@ fn streak_axes_move_independently_and_a_live_body_clears_both() {
             &crate::profile::ProfileName::from("never-seen"),
             FetchStatus::Failed,
             false,
-            false
+            false,
         ),
         super::StreakCounts::default(),
     );
@@ -2185,6 +2193,7 @@ fn a_stand_down_tick_drops_the_instances_own_failed_fetch_mark() {
             rate_limit: 0,
             refresh_fail: 2,
             last_fetch_failed: true,
+            rate_limit_since: None,
         },
     );
 
@@ -2214,6 +2223,7 @@ fn a_stand_down_tick_drops_the_instances_own_failed_fetch_mark() {
             rate_limit: 0,
             refresh_fail: 2,
             last_fetch_failed: false,
+            rate_limit_since: None,
         }),
         "a stand-down tick keeps every count and drops only the mark"
     );
@@ -3495,10 +3505,10 @@ fn a_marked_body_never_stores_a_just_kicked_synthetic_window() {
     );
 }
 
-/// The dead-reading bypass is for a blind channel, not for a plan that has no
-/// 5h window at all: a stuck reading channel never reports a marked member.
+/// The windowless arm is for a blind channel, not for a plan with no 5h
+/// window: a deep-stuck channel never reports a marked member on that arm.
 #[test]
-fn reading_dead_names_never_flags_a_plan_with_no_five_hour_limit() {
+fn reading_dead_names_windowless_arm_never_flags_a_plan_with_no_five_hour_limit() {
     use super::{
         ACTIVE_CAP_MAX_STREAK, FetchStatus, PollStreaks, StatusStore, StreakCounts,
         ThirdPartyStatusStore, ThirdPartyStreaks, reading_dead_names,
@@ -3516,6 +3526,7 @@ fn reading_dead_names_never_flags_a_plan_with_no_five_hour_limit() {
             rate_limit: ACTIVE_CAP_MAX_STREAK + 1,
             refresh_fail: 0,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
     )])));
     let tp_status: ThirdPartyStatusStore = Arc::new(RankedMutex::new(HashMap::new()));
@@ -3532,6 +3543,7 @@ fn reading_dead_names_never_flags_a_plan_with_no_five_hour_limit() {
     usage.insert("a".to_string(), marked);
     let names = reading_dead_names(
         &[reset_member("a")],
+        None,
         &status,
         &tp_status,
         &streaks,
@@ -3549,6 +3561,7 @@ fn reading_dead_names_never_flags_a_plan_with_no_five_hour_limit() {
     usage.insert("a".to_string(), UsageInfo::default());
     let names = reading_dead_names(
         &[reset_member("a")],
+        None,
         &status,
         &tp_status,
         &streaks,
@@ -3801,6 +3814,7 @@ fn midstorm_kick_fires_for_a_member_hosting_a_live_chain_session() {
             rate_limit: 3,
             refresh_fail: 0,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
     )])));
     // The persistent-429 shape: a plan-only, windowless store entry.
@@ -3843,6 +3857,7 @@ fn midstorm_kick_stays_gated_for_a_member_hosting_no_live_chain_session() {
             rate_limit: 3,
             refresh_fail: 0,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
     )])));
     let lapsed_store: super::UsageStore = Arc::new(RankedMutex::new(HashMap::from([(
@@ -3883,6 +3898,7 @@ fn midstorm_kick_keeps_the_block_ladder_for_a_hosting_member() {
             rate_limit: 3,
             refresh_fail: 0,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
     )])));
     let lapsed_store: super::UsageStore = Arc::new(RankedMutex::new(HashMap::from([(
@@ -3945,6 +3961,7 @@ fn chain_session_hosts_reads_rows_the_decision_leg_would_move() {
                 rate_limit: 2,
                 refresh_fail: 0,
                 last_fetch_failed: false,
+                rate_limit_since: None,
             },
         )])))
     };
@@ -4316,6 +4333,7 @@ fn run_fetch_consumes_the_weekly_reset_mark_only_on_a_fired_kick() {
             rate_limit: 1,
             refresh_fail: 0,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
     );
     let _ = super::run_fetch(
@@ -5464,6 +5482,7 @@ fn scan_auto_switch_distrusts_a_deep_slot_stuck_rate_limited_active() {
                 rate_limit: streak,
                 refresh_fail: 0,
                 last_fetch_failed: false,
+                rate_limit_since: None,
             },
         )])));
         let activity = crate::testutil::fresh_activity();
@@ -6778,12 +6797,21 @@ fn seed_bare_record_in(
 /// Switch the global active to `name`, in this process's config and in
 /// `~/.clauth/profiles.toml`, where the drain reads it, as a switch lands for
 /// both.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn switch_global_active(config: &crate::profile::ConfigHandle, name: &str) {
     config.lock().unwrap().state.active_profile = Some(name.into());
     let mut state = crate::profile::load_app_state().expect("profiles.toml");
     state.active_profile = Some(name.into());
     crate::profile::save_app_state(&state).expect("save profiles.toml");
+}
+
+/// Let these scans have seen the global active `name` since `since_ms`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn active_seen_since(name: Option<crate::profile::ProfileName>, since_ms: u64) {
+    super::GLOBAL_ACTIVE_SEEN.set(Some(super::GlobalActiveSeen {
+        name,
+        since_ms,
+        since_awake: std::time::Instant::now(),
+    }));
 }
 
 /// Let these scans have seen the global active for ten minutes, unless they
@@ -6797,10 +6825,9 @@ fn active_seen_long_ago(config: &crate::profile::ConfigHandle) {
         .active_profile
         .as_ref()
         .cloned();
-    super::GLOBAL_ACTIVE_SEEN.with(|seen| {
-        seen.borrow_mut()
-            .get_or_insert((active, crate::usage::now_ms() - 600_000));
-    });
+    if super::GLOBAL_ACTIVE_SEEN.with_borrow(Option::is_none) {
+        active_seen_since(active, crate::usage::now_ms() - 600_000);
+    }
 }
 
 /// Run a credit-required 429 a second old of the live `child` on `conv`, its
@@ -7864,9 +7891,7 @@ fn a_switch_the_scan_sees_opens_the_grace() {
         Some("a".to_string()),
         "fixture: a is the active"
     );
-    super::GLOBAL_ACTIVE_SEEN.with(|seen| {
-        *seen.borrow_mut() = Some((before, crate::usage::now_ms() - 600_000));
-    });
+    active_seen_since(before, crate::usage::now_ms() - 600_000);
     switch_global_active(&config, "b");
     let child = LiveChild::spawn();
     refuse_bare_session(&home, &child, "conv-s", &config, &store, &status);
@@ -7890,11 +7915,7 @@ fn a_bare_session_started_before_a_switch_lands_on_the_new_active_past_the_grace
     seed_transcripts(&home, &["conv-w"]);
     switch_global_active(&config, "b");
     let now = crate::usage::now_ms();
-    let seen_ago = |ago: u64| {
-        super::GLOBAL_ACTIVE_SEEN.with(|seen| {
-            *seen.borrow_mut() = Some((Some("b".into()), now - ago));
-        });
-    };
+    let seen_ago = |ago: u64| active_seen_since(Some("b".into()), now - ago);
     let before = LiveChild::spawn();
     seed_bare_session_record(&home, "conv-w", &before, Some(now - 60_000));
     // The scans saw the switch to `b` ten seconds ago, so the second-old 429
@@ -9135,9 +9156,7 @@ fn a_bare_refusal_lands_on_the_active_profiles_toml_names() {
     let mut on_disk = crate::profile::load_app_state().expect("profiles.toml");
     on_disk.active_profile = Some("b".into());
     crate::profile::save_app_state(&on_disk).expect("another process's switch");
-    super::GLOBAL_ACTIVE_SEEN.with(|seen| {
-        *seen.borrow_mut() = Some((Some("b".into()), crate::usage::now_ms() - 600_000));
-    });
+    active_seen_since(Some("b".into()), crate::usage::now_ms() - 600_000);
     let child = LiveChild::spawn();
     refuse_bare_session(
         &home,
@@ -9386,9 +9405,7 @@ fn a_bare_429_from_before_the_first_scan_lands_on_no_one() {
     append_and_tail(&home, "conv-c", &[spend_cap_row(60_000)]);
     scan_sessions(&config, &store, &status);
     assert!(refusal_on("a").is_none(), "drained on the first scan");
-    super::GLOBAL_ACTIVE_SEEN.with(|seen| {
-        *seen.borrow_mut() = Some((Some("a".into()), crate::usage::now_ms() - 40_000));
-    });
+    active_seen_since(Some("a".into()), crate::usage::now_ms() - 40_000);
     append_and_tail(&home, "conv-c", &[spend_cap_row(0)]);
     scan_sessions(&config, &store, &status);
     assert!(refusal_on("a").is_some(), "past the first scan's grace");
@@ -9475,9 +9492,7 @@ fn a_turn_served_on_another_member_leaves_a_refusal() {
         "fixture control: a refused the session"
     );
     switch_global_active(&config, "b");
-    super::GLOBAL_ACTIVE_SEEN.with(|seen| {
-        *seen.borrow_mut() = Some((Some("b".into()), crate::usage::now_ms() - 600_000));
-    });
+    active_seen_since(Some("b".into()), crate::usage::now_ms() - 600_000);
     append_and_tail(
         &home,
         "conv-m",
@@ -13528,6 +13543,7 @@ fn a_session_on_a_distrusted_member_gets_no_decision_unless_that_member_is_broke
                 rate_limit: streak,
                 refresh_fail: 0,
                 last_fetch_failed: false,
+                rate_limit_since: None,
             },
         )])));
         scan_sessions_with_streaks(&config, &frozen_store(), &frozen_status(), &streaks);
@@ -18885,6 +18901,7 @@ fn apply_outcome_threads_is_active_into_the_deferral() {
         rate_limit: 5,
         refresh_fail: 0,
         last_fetch_failed: false,
+        rate_limit_since: None,
     };
     streaks.lock().unwrap().insert("act".to_string(), at_five);
     streaks.lock().unwrap().insert("idle".to_string(), at_five);
@@ -25909,6 +25926,7 @@ fn issue83_inputs(
             rate_limit: streak,
             refresh_fail: 0,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
     )])));
     (store, status, streaks)
@@ -25945,99 +25963,151 @@ fn a_reading_dead_member_releases_a_pinned_session() {
     );
 }
 
-/// The shallow bound: a windowless member whose streak has NOT passed the
-/// active cap's depth is a transient storm, not a dead channel — the cap's
-/// frequent retries may still return a Fresh read, so the bypass stays closed
-/// and the walk holds the session. Keys on `is_stuck_streak`'s bound:
-/// `ACTIVE_CAP_MAX_STREAK` itself is shallow.
+/// A shallow refused run on a windowless member is a transient storm until it
+/// outlasts the reading bound.
 #[test]
-fn a_windowless_member_with_a_shallow_streak_is_not_reading_dead() {
+fn a_windowless_member_with_a_shallow_streak_stays_until_the_bound() {
     let _home = crate::testutil::HomeSandbox::new();
     let _marker = register_live_row(&session_row("4242-0", "a"));
-    let (store, status, streaks) = issue83_inputs(
-        Some(crate::usage::UsageInfo::default()),
-        super::ACTIVE_CAP_MAX_STREAK,
+    let state = chain_state(&session_config(&["a", "b"], Some("a")), Vec::new());
+    let t0 = crate::usage::now_ms();
+    let clock = PosedClock::start(t0);
+    let pn = crate::profile::ProfileName::from("a");
+    land_polled(
+        &state,
+        super::FetchOutcome::live(
+            &pn,
+            crate::usage::UsageInfo {
+                plan: Some(crate::usage::PlanInfo::default()),
+                ..Default::default()
+            },
+            None,
+        ),
     );
+    pose_live(&state, "b", 10.0, 10.0);
+    land_429s(&state, "a", 1);
 
     scan_sessions_with_streaks(
-        &session_config(&["a", "b"], Some("a")),
-        &store,
-        &status,
-        &streaks,
+        &state.config,
+        &state.store,
+        &state.status,
+        &state.poll_streaks,
     );
-
     assert_eq!(
         decision_of("4242-0"),
         (None, None),
-        "the bypass needs the dead channel, not just a missing window — a shallow \
-         streak may still drain and return a Fresh read"
+        "under the bound a windowless shallow streak may still drain and return \
+         a Fresh read"
+    );
+
+    clock.set(t0 + super::READING_DEAD_AFTER_MS);
+    pose_live(&state, "b", 10.0, 10.0);
+    scan_sessions_with_streaks(
+        &state.config,
+        &state.store,
+        &state.status,
+        &state.poll_streaks,
+    );
+    assert_eq!(
+        decision_of("4242-0"),
+        (Some("b".to_string()), Some(1)),
+        "past the bound a shallow refused run on a windowless member counts dead"
     );
 }
 
-/// A LAPSED window never qualifies: the last Fresh read is a trustworthy
-/// verdict the existing rules already weigh (RLS-1 case 3 — a reset account
-/// must not be walked away from), so only a windowless-or-absent entry marks
-/// the channel dead.
+/// A lapsed window holds the session only until the refused run outlasts the
+/// bound, even though it still reads as regained headroom.
 #[test]
-fn a_lapsed_window_is_not_reading_dead() {
+fn a_lapsed_window_stays_until_the_bound() {
     use crate::usage::{UsageInfo, UsageWindow, epoch_secs_to_iso, now_epoch_secs};
     let _home = crate::testutil::HomeSandbox::new();
     let _marker = register_live_row(&session_row("4242-0", "a"));
-    let (store, status, streaks) = issue83_inputs(
-        Some(UsageInfo {
-            five_hour: Some(UsageWindow {
-                utilization: 100.0,
-                resets_at: Some(epoch_secs_to_iso(now_epoch_secs() - 3600)),
-            }),
-            ..Default::default()
-        }),
-        super::ACTIVE_CAP_MAX_STREAK + 1,
+    let state = chain_state(&session_config(&["a", "b"], Some("a")), Vec::new());
+    let pn = crate::profile::ProfileName::from("a");
+    let t0 = crate::usage::now_ms();
+    let clock = PosedClock::start(t0);
+    land_polled(
+        &state,
+        super::FetchOutcome::live(
+            &pn,
+            UsageInfo {
+                five_hour: Some(UsageWindow {
+                    utilization: 100.0,
+                    resets_at: Some(epoch_secs_to_iso(now_epoch_secs() - 3600)),
+                }),
+                ..Default::default()
+            },
+            None,
+        ),
     );
+    pose_live(&state, "b", 10.0, 10.0);
+    land_429s(&state, "a", super::ACTIVE_CAP_MAX_STREAK + 1);
 
     scan_sessions_with_streaks(
-        &session_config(&["a", "b"], Some("a")),
-        &store,
-        &status,
-        &streaks,
+        &state.config,
+        &state.store,
+        &state.status,
+        &state.poll_streaks,
     );
-
     assert_eq!(
         decision_of("4242-0"),
         (None, None),
-        "a stuck member whose maxed window has since lapsed reads as regained \
-         headroom — untouched by the dead-reading bypass"
+        "under the bound a stuck member whose maxed window has since lapsed \
+         reads as regained headroom"
+    );
+
+    clock.set(t0 + super::READING_DEAD_AFTER_MS);
+    pose_live(&state, "b", 10.0, 10.0);
+    scan_sessions_with_streaks(
+        &state.config,
+        &state.store,
+        &state.status,
+        &state.poll_streaks,
+    );
+    assert_eq!(
+        decision_of("4242-0"),
+        (Some("b".to_string()), Some(1)),
+        "past the bound the refused member's lapsed window no longer holds it"
     );
 }
 
-/// A HEADROOM window never qualifies either — same rule, opposite side: the
-/// live idle window is the exhaustion gate's own evidence, and it says stay.
+/// A headroom window holds the session only until the refused run outlasts
+/// the bound, even at a deep streak.
 #[test]
-fn a_headroom_window_is_not_reading_dead() {
-    use crate::usage::{UsageInfo, UsageWindow, epoch_secs_to_iso, now_epoch_secs};
+fn a_headroom_window_stays_until_the_bound() {
     let _home = crate::testutil::HomeSandbox::new();
     let _marker = register_live_row(&session_row("4242-0", "a"));
-    let (store, status, streaks) = issue83_inputs(
-        Some(UsageInfo {
-            five_hour: Some(UsageWindow {
-                utilization: 10.0,
-                resets_at: Some(epoch_secs_to_iso(now_epoch_secs() + 3600)),
-            }),
-            ..Default::default()
-        }),
-        super::ACTIVE_CAP_MAX_STREAK + 1,
-    );
+    let state = chain_state(&session_config(&["a", "b"], Some("a")), Vec::new());
+    let t0 = crate::usage::now_ms();
+    let clock = PosedClock::start(t0);
+    pose_live(&state, "a", 10.0, 30.0);
+    pose_live(&state, "b", 10.0, 10.0);
+    land_429s(&state, "a", super::ACTIVE_CAP_MAX_STREAK + 1);
 
     scan_sessions_with_streaks(
-        &session_config(&["a", "b"], Some("a")),
-        &store,
-        &status,
-        &streaks,
+        &state.config,
+        &state.store,
+        &state.status,
+        &state.poll_streaks,
     );
-
     assert_eq!(
         decision_of("4242-0"),
         (None, None),
-        "a stuck member holding live headroom stays put — the throttle artifact pin"
+        "under the bound a stuck member holding live headroom stays put"
+    );
+
+    clock.set(t0 + super::READING_DEAD_AFTER_MS);
+    pose_live(&state, "b", 10.0, 10.0);
+    scan_sessions_with_streaks(
+        &state.config,
+        &state.store,
+        &state.status,
+        &state.poll_streaks,
+    );
+    assert_eq!(
+        decision_of("4242-0"),
+        (Some("b".to_string()), Some(1)),
+        "past the bound the headroom window no longer holds the refused member"
     );
 }
 
@@ -26642,6 +26712,7 @@ fn a_windowless_provider_hybrid_with_a_fresh_provider_leg_is_not_reading_dead() 
             rate_limit: super::ACTIVE_CAP_MAX_STREAK + 1,
             refresh_fail: 0,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
     )])));
     let tp_status = tp_status_with("a", super::FetchStatus::Fresh);
@@ -43557,6 +43628,7 @@ const TAP_STREAKS: super::StreakCounts = super::StreakCounts {
     rate_limit: 3,
     refresh_fail: 0,
     last_fetch_failed: true,
+    rate_limit_since: None,
 };
 const TAP_STAMP: FetchStamp = FetchStamp {
     due: EpochMs::from_millis(1_794_000_500_000),
@@ -44586,6 +44658,7 @@ fn a_provider_members_dead_set_judgment_ignores_the_oauth_legs_landing() {
     )]);
     let names = reading_dead_names(
         &[reset_member("zai")],
+        None,
         &status,
         &tp_status,
         &streaks,
@@ -44686,5 +44759,597 @@ fn a_marker_held_foreign_rows_plain_pid_places_its_refusal() {
         refusal_on("a").map(|r| r.at_ms),
         Some(control),
         "a marker-held foreign row whose pid no service runs places"
+    );
+}
+
+// ── issue #193: a refused `/usage` channel past the reading bound ────────────
+//
+// Refused polls and a posed clock drive the real landing and scan, never a
+// hand-built dead set.
+
+/// Poses this thread's wall and awake clocks until dropped, so refused polls
+/// and scans read one clock without sleeping.
+struct PosedClock {
+    wall_ms: std::cell::Cell<u64>,
+    awake_ms: std::cell::Cell<u64>,
+}
+
+impl PosedClock {
+    fn start(at_ms: u64) -> Self {
+        let clock = Self {
+            wall_ms: std::cell::Cell::new(at_ms),
+            awake_ms: std::cell::Cell::new(at_ms),
+        };
+        clock.pose();
+        clock
+    }
+
+    /// Moves both clocks to `at_ms`, as awake time does.
+    fn set(&self, at_ms: u64) {
+        self.wall_ms.set(at_ms);
+        self.awake_ms.set(at_ms);
+        self.pose();
+    }
+
+    /// Advances awake time by `delta_ms`: both clocks move together.
+    fn pass(&self, delta_ms: u64) {
+        self.wall_ms.set(self.wall_ms.get() + delta_ms);
+        self.awake_ms.set(self.awake_ms.get() + delta_ms);
+        self.pose();
+    }
+
+    /// Jumps the wall clock ahead while the awake clock stands still, as a
+    /// machine sleeping does on Linux and macOS.
+    fn sleep(&self, delta_ms: u64) {
+        self.wall_ms.set(self.wall_ms.get() + delta_ms);
+        self.pose();
+    }
+
+    fn pose(&self) {
+        crate::usage::set_now_ms(Some(self.wall_ms.get()));
+        crate::usage::set_awake_ms(Some(self.awake_ms.get()));
+    }
+}
+
+impl Drop for PosedClock {
+    fn drop(&mut self) {
+        crate::usage::set_now_ms(None);
+        crate::usage::set_awake_ms(None);
+    }
+}
+
+/// Seeds `name` with a live 5h/7d reading at the posed clock.
+fn pose_live(state: &super::SchedulerState, name: &str, five: f64, seven: f64) {
+    use crate::usage::{UsageInfo, UsageWindow};
+    let pn = crate::profile::ProfileName::from(name);
+    let body = UsageInfo {
+        five_hour: Some(UsageWindow {
+            utilization: five,
+            resets_at: Some(TAP_5H_RESET_ISO.to_string()),
+        }),
+        seven_day: Some(UsageWindow {
+            utilization: seven,
+            resets_at: Some(TAP_7D_RESET_ISO.to_string()),
+        }),
+        ..UsageInfo::default()
+    };
+    land_polled(state, super::FetchOutcome::live(&pn, body, None));
+}
+
+/// The targets `state`'s global scan queued this call, sorted.
+fn queued_targets(state: &super::SchedulerState) -> Vec<String> {
+    let mut targets: Vec<String> = global_switch_over(state)
+        .into_iter()
+        .map(|decision| decision.target)
+        .collect();
+    targets.sort();
+    targets
+}
+
+/// A refused active holding a headroom window leaves only at the
+/// bound, for a fresh member with room.
+#[test]
+fn issue_193_a_refused_active_leaves_only_after_the_bound() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let state = chain_state(&session_config(&["a", "b"], Some("a")), Vec::new());
+    let t0 = crate::usage::now_ms();
+    let clock = PosedClock::start(t0);
+    pose_live(&state, "a", 23.0, 30.0);
+    pose_live(&state, "b", 10.0, 10.0);
+    land_429s(&state, "a", 1);
+    assert_eq!(rate_limit_streak_of(&state, "a"), Some(1));
+
+    clock.set(t0 + super::READING_DEAD_AFTER_MS - 1);
+    assert!(
+        queued_targets(&state).is_empty(),
+        "just short of the bound, the refused active stays"
+    );
+    assert!(
+        !*state.pending_switch_off.lock().unwrap(),
+        "a held active is never switched off"
+    );
+
+    clock.set(t0 + super::READING_DEAD_AFTER_MS);
+    pose_live(&state, "b", 10.0, 10.0);
+    assert_eq!(
+        queued_targets(&state),
+        ["b"],
+        "at the bound the dead-reading active takes the fresh clear member, \
+         though its held 5h window still reads headroom"
+    );
+}
+
+/// A chain-following session on a refused account moves at the bound
+/// too.
+#[test]
+fn issue_193_a_refused_session_account_moves_after_the_bound() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let state = chain_state(&session_config(&["a", "b"], Some("a")), Vec::new());
+    let _marker = register_live_row(&session_row("1932-0", "a"));
+    let t0 = crate::usage::now_ms();
+    let clock = PosedClock::start(t0);
+    pose_live(&state, "a", 23.0, 30.0);
+    pose_live(&state, "b", 10.0, 10.0);
+    land_429s(&state, "a", 1);
+
+    clock.set(t0 + super::READING_DEAD_AFTER_MS - 1);
+    scan_sessions_with_streaks(
+        &state.config,
+        &state.store,
+        &state.status,
+        &state.poll_streaks,
+    );
+    assert_eq!(
+        decision_of("1932-0"),
+        (None, None),
+        "just short of the bound, the session stays on the refused member"
+    );
+
+    clock.set(t0 + super::READING_DEAD_AFTER_MS);
+    pose_live(&state, "b", 10.0, 10.0);
+    scan_sessions_with_streaks(
+        &state.config,
+        &state.store,
+        &state.status,
+        &state.poll_streaks,
+    );
+    assert_eq!(
+        decision_of("1932-0"),
+        (Some("b".to_string()), Some(1)),
+        "at the bound the session moves off the refused member to the fresh clear one"
+    );
+}
+
+/// A status line reading dates the body anew and restarts the bound.
+#[test]
+fn issue_193_a_status_line_reading_restarts_the_bound() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let state = chain_state(&session_config(&["a", "b"], Some("a")), Vec::new());
+    let t0 = crate::usage::now_ms();
+    let clock = PosedClock::start(t0);
+    pose_live(&state, "a", 23.0, 30.0);
+    pose_live(&state, "b", 10.0, 10.0);
+    land_429s(&state, "a", 1);
+
+    clock.set(t0 + 10 * 60_000);
+    land_tap(&state, "a", 24.0, 31.0, 0);
+
+    clock.set(t0 + 24 * 60_000);
+    assert!(
+        queued_targets(&state).is_empty(),
+        "a status line reading landed 14 minutes ago keeps the refused active"
+    );
+
+    clock.set(t0 + 25 * 60_000);
+    pose_live(&state, "b", 10.0, 10.0);
+    assert_eq!(
+        queued_targets(&state),
+        ["b"],
+        "15 minutes after the last status line reading with the polls still \
+         refused, the active is left"
+    );
+}
+
+/// With no fresh member holding room the refused active stays and
+/// nobody is signed out.
+#[test]
+fn issue_193_a_refused_active_stays_with_no_fresh_member_holding_room() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let state = chain_state(&session_config(&["a", "b", "c"], Some("a")), Vec::new());
+    let t0 = crate::usage::now_ms();
+    let clock = PosedClock::start(t0);
+    pose_live(&state, "a", 23.0, 30.0);
+    // `b` has room but its status is Cached, not read live; `c` was read live
+    // but is spent.
+    pose_live(&state, "b", 10.0, 10.0);
+    pose_live(&state, "c", 100.0, 100.0);
+    state
+        .status
+        .lock()
+        .unwrap()
+        .insert("b".to_string(), super::FetchStatus::Cached);
+    land_429s(&state, "a", 1);
+
+    clock.set(t0 + super::READING_DEAD_AFTER_MS);
+    let usage = state.store.lock().unwrap().clone();
+    let dead = super::reading_dead_names(
+        &[reset_member("a")],
+        None,
+        &state.status,
+        &state.third_party_status,
+        &state.poll_streaks,
+        &state.third_party_streaks,
+        &HashSet::new(),
+        &usage,
+    );
+    assert_eq!(
+        dead,
+        vec![crate::profile::ProfileName::from("a")],
+        "fixture: the refused active is past the bound"
+    );
+    assert!(
+        queued_targets(&state).is_empty(),
+        "no fresh member with room: the refused active stays put"
+    );
+    assert!(
+        !*state.pending_switch_off.lock().unwrap(),
+        "nobody is signed out"
+    );
+}
+
+/// A non-429 poll failure never counts as a refusal, however long it
+/// lasts, though one refusal came before it. The time it took counts once the
+/// polls are refused again: the account had no reading in it either.
+#[test]
+fn issue_193_a_failed_poll_never_counts_as_a_refusal() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let state = chain_state(&session_config(&["a", "b"], Some("a")), Vec::new());
+    let pn = crate::profile::ProfileName::from("a");
+    let t0 = crate::usage::now_ms();
+    let clock = PosedClock::start(t0);
+    pose_live(&state, "a", 23.0, 30.0);
+    pose_live(&state, "b", 10.0, 10.0);
+    land_429s(&state, "a", 1);
+    for step in 0..5u64 {
+        clock.set(t0 + step * 30 * 60_000);
+        land_polled(
+            &state,
+            super::FetchOutcome::cached(&pn, super::FetchStatus::Cached, None, None)
+                .with_fetch_failed(),
+        );
+        assert!(
+            queued_targets(&state).is_empty(),
+            "a non-429 poll failure never counts as a refusal"
+        );
+    }
+    assert_eq!(
+        rate_limit_streak_of(&state, "a"),
+        Some(1),
+        "the failed polls add nothing to the refusal streak"
+    );
+
+    land_429s(&state, "a", 1);
+    assert_eq!(
+        queued_targets(&state),
+        ["b"],
+        "refused again after two hours with no reading, the active is left"
+    );
+}
+
+/// An old reading at start leaves only at the bound from the first
+/// refusal.
+#[test]
+fn issue_193_an_old_reading_waits_for_the_bound_from_the_first_refusal() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let state = chain_state(&session_config(&["a", "b"], Some("a")), Vec::new());
+    let t0 = crate::usage::now_ms();
+    {
+        let _clock = PosedClock::start(t0 - 2 * 60 * 60 * 1000);
+        pose_live(&state, "a", 23.0, 30.0);
+        pose_live(&state, "b", 10.0, 10.0);
+    }
+    let clock = PosedClock::start(t0);
+    land_429s(&state, "a", 1);
+    assert!(
+        queued_targets(&state).is_empty(),
+        "a two-hour-old reading with the first refusal just landed leaves nothing to do"
+    );
+
+    clock.set(t0 + super::READING_DEAD_AFTER_MS - 1);
+    assert!(
+        queued_targets(&state).is_empty(),
+        "the bound runs from the first refusal, not the old reading"
+    );
+
+    clock.set(t0 + super::READING_DEAD_AFTER_MS);
+    pose_live(&state, "b", 10.0, 10.0);
+    assert_eq!(
+        queued_targets(&state),
+        ["b"],
+        "at the bound the old-reading active leaves for the fresh clear member"
+    );
+}
+
+/// Time the machine spends asleep is not refusal time; the
+/// bound runs from the first refusal after waking.
+#[test]
+fn issue_193_sleep_does_not_count_as_refusal_time() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let state = chain_state(&session_config(&["a", "b"], Some("a")), Vec::new());
+    let t0 = crate::usage::now_ms();
+    let clock = PosedClock::start(t0);
+    pose_live(&state, "a", 23.0, 30.0);
+    pose_live(&state, "b", 10.0, 10.0);
+    land_429s(&state, "a", 1);
+
+    clock.sleep(8 * 60 * 60_000);
+    pose_live(&state, "b", 10.0, 10.0);
+    assert!(
+        queued_targets(&state).is_empty(),
+        "hours asleep are not refusal time: the refused active stays at wake"
+    );
+
+    clock.pass(super::READING_DEAD_AFTER_MS - 1);
+    pose_live(&state, "b", 10.0, 10.0);
+    assert!(
+        queued_targets(&state).is_empty(),
+        "just short of the bound awake, the refused active stays"
+    );
+
+    clock.pass(1);
+    pose_live(&state, "b", 10.0, 10.0);
+    assert_eq!(
+        queued_targets(&state),
+        ["b"],
+        "after the bound awake, the refused active leaves for the fresh clear member"
+    );
+}
+
+/// A refused member is never a target; after the move a reread
+/// account can return.
+#[test]
+fn issue_193_a_refused_member_is_never_a_target_and_a_reread_account_can_return() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let state = chain_state(&session_config(&["a", "b", "c"], Some("a")), Vec::new());
+    let t0 = crate::usage::now_ms();
+    let clock = PosedClock::start(t0 - 30 * 60_000);
+    pose_live(&state, "a", 23.0, 30.0);
+    pose_live(&state, "b", 20.0, 20.0);
+    pose_live(&state, "c", 10.0, 10.0);
+    clock.set(t0 - 20 * 60_000);
+    land_429s(&state, "a", 1);
+    land_429s(&state, "b", 1);
+
+    clock.set(t0);
+    assert_eq!(
+        queued_targets(&state),
+        ["c"],
+        "a leaves for the freshly read c, never for the refused b"
+    );
+    {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.state.active_profile = Some("c".into());
+    }
+    state.pending_switch.lock().unwrap().clear();
+    assert!(
+        queued_targets(&state).is_empty(),
+        "right after the move to c nothing bounces"
+    );
+
+    clock.set(t0 + 60_000);
+    pose_live(&state, "a", 23.0, 30.0);
+    assert!(
+        queued_targets(&state).is_empty(),
+        "a healthy fresh active c stays under today's rules after a is read again"
+    );
+
+    land_429s(&state, "c", 1);
+    clock.set(t0 + 60_000 + super::READING_DEAD_AFTER_MS);
+    pose_live(&state, "a", 23.0, 30.0);
+    assert_eq!(
+        queued_targets(&state),
+        ["a"],
+        "c refused past the bound leaves for the fresh clear a, not the still-refused b"
+    );
+}
+
+/// A plan with no 5h limit is exempt from the windowless arm alone: refused
+/// past the reading bound it counts dead and leaves for a fresh member.
+#[test]
+fn issue_193_a_plan_with_no_five_hour_limit_leaves_past_the_bound() {
+    use crate::usage::{UsageInfo, UsageWindow};
+    let _home = crate::testutil::HomeSandbox::new();
+    let state = chain_state(&session_config(&["a", "b"], Some("a")), Vec::new());
+    let pn = crate::profile::ProfileName::from("a");
+    let t0 = crate::usage::now_ms();
+    let clock = PosedClock::start(t0);
+    let body = UsageInfo {
+        seven_day: Some(UsageWindow {
+            utilization: 1.0,
+            resets_at: Some(TAP_7D_RESET_ISO.to_string()),
+        }),
+        ..UsageInfo::default()
+    };
+    land_polled(&state, super::FetchOutcome::live(&pn, body, None));
+    assert!(
+        state
+            .store
+            .lock()
+            .unwrap()
+            .get("a")
+            .is_some_and(|info| info.no_five_hour_limit),
+        "fixture: the body marks a plan with no 5h limit"
+    );
+    pose_live(&state, "b", 10.0, 10.0);
+    land_429s(&state, "a", 1);
+
+    clock.set(t0 + super::READING_DEAD_AFTER_MS - 1);
+    let usage = state.store.lock().unwrap().clone();
+    let dead = super::reading_dead_names(
+        &[reset_member("a")],
+        None,
+        &state.status,
+        &state.third_party_status,
+        &state.poll_streaks,
+        &state.third_party_streaks,
+        &HashSet::new(),
+        &usage,
+    );
+    assert!(
+        dead.is_empty(),
+        "under the bound the no-5h-limit plan is not dead: {dead:?}"
+    );
+    assert!(
+        queued_targets(&state).is_empty(),
+        "under the bound the scan leaves it in place"
+    );
+
+    clock.set(t0 + super::READING_DEAD_AFTER_MS);
+    pose_live(&state, "b", 10.0, 10.0);
+    let usage = state.store.lock().unwrap().clone();
+    let dead = super::reading_dead_names(
+        &[reset_member("a")],
+        None,
+        &state.status,
+        &state.third_party_status,
+        &state.poll_streaks,
+        &state.third_party_streaks,
+        &HashSet::new(),
+        &usage,
+    );
+    assert_eq!(
+        dead,
+        vec![crate::profile::ProfileName::from("a")],
+        "past the bound a plan with no 5h limit counts dead"
+    );
+    assert_eq!(
+        queued_targets(&state),
+        ["b"],
+        "and the scan leaves it for the fresh clear member"
+    );
+}
+
+/// The switch scans of one tick, the global one first: the targets that one
+/// queued.
+fn tick_scans(state: &super::SchedulerState) -> Vec<String> {
+    let targets = queued_targets(state);
+    scan_sessions_with_streaks(
+        &state.config,
+        &state.store,
+        &state.status,
+        &state.poll_streaks,
+    );
+    targets
+}
+
+/// The user goes back by hand to the account clauth just left, its
+/// polls still refused. It stays for the whole bound, counted awake from the
+/// switch, whichever rule reads its channel as dead: the timed one, or the
+/// stuck streak of an account with no 5h window.
+#[test]
+fn issue_193_a_switch_by_hand_onto_a_refused_account_holds_for_the_bound() {
+    type SeedReading = fn(&super::SchedulerState);
+    let cases: [(&str, SeedReading, u32); 2] = [
+        (
+            "a 5h window with room",
+            |state| pose_live(state, "a", 23.0, 30.0),
+            1,
+        ),
+        (
+            "no 5h window",
+            |state| seed_poll(state, "a", crate::usage::UsageInfo::default()),
+            super::ACTIVE_CAP_MAX_STREAK + 1,
+        ),
+    ];
+    for (case, seed_reading, refusals) in cases {
+        // Each case is a scheduler of its own, which has seen no active yet.
+        super::GLOBAL_ACTIVE_SEEN.set(None);
+        let _home = crate::testutil::HomeSandbox::new();
+        let state = chain_state(&session_config(&["a", "b"], Some("a")), Vec::new());
+        let clock = PosedClock::start(crate::usage::now_ms());
+        seed_reading(&state);
+        pose_live(&state, "b", 10.0, 10.0);
+        land_429s(&state, "a", refusals);
+        clock.pass(super::READING_DEAD_AFTER_MS);
+        assert_eq!(
+            tick_scans(&state),
+            ["b"],
+            "{case}: fixture: a refused for the bound"
+        );
+        state.pending_switch.lock().unwrap().clear();
+        switch_global_active(&state.config, "b");
+        clock.pass(60_000);
+        assert!(
+            tick_scans(&state).is_empty(),
+            "{case}: nothing bounces off b"
+        );
+
+        switch_global_active(&state.config, "a");
+        clock.pass(1_000);
+        assert!(
+            tick_scans(&state).is_empty(),
+            "{case}: the scan right after the switch by hand leaves it alone"
+        );
+        clock.sleep(8 * 60 * 60_000);
+        pose_live(&state, "b", 10.0, 10.0);
+        assert!(
+            tick_scans(&state).is_empty(),
+            "{case}: hours asleep are no time the account was in use"
+        );
+        clock.pass(super::READING_DEAD_AFTER_MS - 1);
+        assert!(
+            tick_scans(&state).is_empty(),
+            "{case}: just short of the bound awake, the picked account stays"
+        );
+        clock.pass(1);
+        assert_eq!(
+            tick_scans(&state),
+            ["b"],
+            "{case}: after the bound, the still-refused account is left as any other"
+        );
+    }
+}
+
+/// A session started on an account long refused, and one moved
+/// onto it, stay there for the whole bound.
+#[test]
+fn issue_193_a_session_put_on_a_refused_account_holds_for_the_bound() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let state = chain_state(&session_config(&["a", "b"], Some("b")), Vec::new());
+    let clock = PosedClock::start(crate::usage::now_ms());
+    pose_live(&state, "a", 23.0, 30.0);
+    pose_live(&state, "b", 10.0, 10.0);
+    land_429s(&state, "a", 1);
+    clock.pass(super::READING_DEAD_AFTER_MS);
+
+    let mut started = session_row("1938-0", "a");
+    started.started_at = crate::usage::now_ms();
+    let mut moved = session_row("1938-1", "b");
+    moved.current_member = Some("a".to_string());
+    moved.last_swap_at = Some(crate::usage::now_ms());
+    let _markers = [register_live_row(&started), register_live_row(&moved)];
+    let decisions = || {
+        tick_scans(&state);
+        [decision_of("1938-0"), decision_of("1938-1")]
+    };
+
+    clock.pass(1_000);
+    assert_eq!(
+        decisions(),
+        [(None, None), (None, None)],
+        "the next scan leaves both sessions where the user put them"
+    );
+    clock.pass(super::READING_DEAD_AFTER_MS - 1_001);
+    assert_eq!(
+        decisions(),
+        [(None, None), (None, None)],
+        "just short of the bound, both stay"
+    );
+    clock.pass(1);
+    let left = (Some("b".to_string()), Some(1));
+    assert_eq!(
+        decisions(),
+        [left.clone(), left],
+        "after the bound, both leave the still-refused account"
     );
 }

@@ -3052,6 +3052,7 @@ fn the_block_leads_its_own_line_and_never_abuts_the_fetch_state() {
                 rate_limit: 3,
                 refresh_fail: 0,
                 last_fetch_failed: false,
+                rate_limit_since: None,
             },
             kick_block: Some(KickBlock {
                 streak: 2,
@@ -3136,6 +3137,7 @@ fn status_lines_connects_two_plus_hints_into_one_rail() {
                 rate_limit: 0,
                 refresh_fail: 3,
                 last_fetch_failed: false,
+                rate_limit_since: None,
             },
             kick_block: Some(KickBlock {
                 streak: 2,
@@ -3579,6 +3581,7 @@ fn rate_limited_suffix_counts_the_retry() {
             rate_limit: streak,
             refresh_fail: 0,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
         kick_block: None,
         queue_slot: None,
@@ -3625,6 +3628,7 @@ fn a_failing_refresh_names_itself_on_the_cached_row() {
             rate_limit: 0,
             refresh_fail,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
         kick_block: None,
         queue_slot: None,
@@ -3699,12 +3703,14 @@ fn a_streak_pill_turns_red_only_once_it_is_stuck() {
                 rate_limit: n,
                 refresh_fail: 0,
                 last_fetch_failed: false,
+                rate_limit_since: None,
             }) as fn(u32) -> StreakCounts,
         ),
         (FetchStatus::Cached, |n| StreakCounts {
             rate_limit: 0,
             refresh_fail: n,
             last_fetch_failed: false,
+            rate_limit_since: None,
         }),
     ] {
         let profile = crate::testutil::blank_profile(&crate::profile::ProfileName::from("a"));
@@ -5625,6 +5631,7 @@ fn auth_broken_suppresses_the_lesser_pills() {
                 rate_limit: 0,
                 refresh_fail: 3,
                 last_fetch_failed: false,
+                rate_limit_since: None,
             },
             kick_block: Some(KickBlock {
                 streak: 2,
@@ -5948,6 +5955,7 @@ fn effective_rate_limit_is_oauth_first_with_a_third_party_fallback() {
             rate_limit: 3,
             refresh_fail: 0,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
     )]);
     let third_party = HashMap::from([("zai".to_string(), crate::usage::ACTIVE_CAP_MAX_STREAK + 1)]);
@@ -6067,6 +6075,7 @@ fn a_hybrid_stuck_hint_names_the_winning_reading_source() {
             rate_limit: deep,
             refresh_fail: 0,
             last_fetch_failed: false,
+            rate_limit_since: None,
         },
     )]);
     let healthy_tp = HashMap::from([("hybrid".to_string(), 1u32)]);

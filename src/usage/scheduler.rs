@@ -14,7 +14,7 @@ use crate::providers::ThirdPartyStats;
 use super::claude_reset;
 use super::fetch::{
     ANTHROPIC_ORIGIN, FetchError, LimitResets, PlanInfo, RequestClock, UsageInfo, UsageWindow,
-    await_request_slot, body_plan_verdict, epoch_secs_to_iso, fetch_raw, five_hour_live,
+    await_request_slot, awake_now, body_plan_verdict, epoch_secs_to_iso, fetch_raw, five_hour_live,
     humanize_duration, iso_to_epoch_secs, now_epoch_secs, now_ms, usage_endpoint,
     watch_request_slots, windows_maxed,
 };
@@ -163,6 +163,13 @@ const HISTORY_PRUNE_INTERVAL_MS: u64 = 6 * 60 * 60 * 1000;
 /// so `profile_json::MAX_LIVE_REFRESH_GAP_MS` derives from the ceiling
 /// interval instead.
 pub(crate) const MAX_RETRY_AFTER_MS: u64 = 15 * 60 * 1000;
+
+/// How long a reading stays trustworthy while `/usage` polls keep being
+/// refused, counted from the later of the reading and the streak's first
+/// refusal (#193, [`reading_is_stale_under_refusals`]), and how long an account
+/// is in use before any dead channel counts against it
+/// ([`reading_dead_names`]).
+const READING_DEAD_AFTER_MS: u64 = 15 * 60 * 1000;
 
 /// Longest gap a degraded fetch can leave to a NON-TERMINAL profile's next poll
 /// (#74): the 5-minute floor every backoff ladder and the generic rescan clamp
@@ -338,6 +345,10 @@ pub(crate) type LastFetchedAt = Arc<RankedMutex<HashMap<LegKey, FetchStamp>, ran
 pub(crate) struct StreakCounts {
     /// Consecutive 429s from `/usage`.
     pub(crate) rate_limit: u32,
+    /// Monotonic instant of the running 429 streak's first refusal; cleared
+    /// with the count and by a stand-down tick, so a refusal run this process
+    /// handed over with the fetch lease starts anew when retaken.
+    pub(crate) rate_limit_since: Option<Instant>,
     /// Consecutive token refreshes the endpoint rejected WITHOUT confirming the
     /// token is dead ([`crate::oauth::RefreshError::Transient`]). A confirmed
     /// dead token quarantines instead and carries its own, wider backoff.
@@ -2446,16 +2457,21 @@ fn weekly_reset_pending(prev: &UsageInfo, info: &UsageInfo, now_secs: i64) -> bo
     new_reset > prev_reset && five_hour_live(info, now_secs)
 }
 
-/// Current consecutive-429 streak for `name` (0 when absent or poisoned). Read
-/// alone and released before any higher-ranked lock — POLL_STREAK(220)
+/// Current poll-health counts for `name` (default when absent or poisoned).
+/// Read alone and released before any higher-ranked lock — POLL_STREAK(220)
 /// sits below USAGE_STORE(300), so it must not be held across `window_lapsed`.
-fn rate_limit_streak(streaks: &PollStreaks, name: &ProfileName) -> u32 {
+fn poll_streak(streaks: &PollStreaks, name: &ProfileName) -> StreakCounts {
     streaks
         .lock()
         .ok()
         .and_then(|m| m.get(name.as_str()).copied())
         .unwrap_or_default()
-        .rate_limit
+}
+
+/// Current consecutive-429 streak for `name` (0 when absent or poisoned) — the
+/// rate-limit axis of [`poll_streak`].
+fn rate_limit_streak(streaks: &PollStreaks, name: &ProfileName) -> u32 {
+    poll_streak(streaks, name).rate_limit
 }
 
 /// Every profile's streak counts, copied out under one short lock. Taken at the
@@ -3577,12 +3593,13 @@ fn deadline_spread(name: &ProfileName, now: EpochMs, interval_ms: u64) -> Interv
 /// Update `name`'s failure records from a fetch `status` (plus whether its
 /// refresh leg just failed transiently and whether the attempt served no live
 /// body), returning the post-update counts. `Fresh` clears all of it (a live
-/// body breaks the storm). Otherwise `RateLimited` bumps the 429 axis and a
-/// transient refresh failure bumps its own; `fetch_failed` sets the
-/// `last_fetch_failed` mark. A status that says nothing about any of them — a
-/// seeded `Cached`/`Failed` that rode no attempt — leaves the entry as is so the
-/// ramp is not reset. Leaf lock, taken and released before the caller writes
-/// `last_fetched`/`status`.
+/// body breaks the storm). Otherwise `RateLimited` bumps the 429 axis, stamping
+/// the run's first refusal on the monotonic clock whenever none is recorded
+/// (it opens, or a stand-down cleared it); a transient refresh
+/// failure bumps its own; `fetch_failed` sets the `last_fetch_failed` mark. A
+/// status that says nothing about any of them — a seeded `Cached`/`Failed` that
+/// rode no attempt — leaves the entry as is so the ramp is not reset. Leaf
+/// lock, taken and released before the caller writes `last_fetched`/`status`.
 fn update_streaks(
     streaks: &PollStreaks,
     name: &ProfileName,
@@ -3610,6 +3627,7 @@ fn update_streaks(
     }
     let counts = m.entry(name.to_string()).or_default();
     if rate_limited {
+        counts.rate_limit_since.get_or_insert_with(awake_now);
         counts.rate_limit = counts.rate_limit.saturating_add(1);
     }
     if refresh_failed {
@@ -6920,6 +6938,15 @@ struct SpendCapLatchEntry {
 /// latches.
 const SPEND_CAP_IN_FLIGHT_GRACE_MS: u64 = 30_000;
 
+/// The global active the scans last saw (`None` = no account active) and the
+/// moment they first saw it, on both clocks: a transcript line's stamp compares
+/// with the wall clock alone, and time asleep is no time in use.
+struct GlobalActiveSeen {
+    name: Option<ProfileName>,
+    since_ms: u64,
+    since_awake: Instant,
+}
+
 // The tps producer, one per thread. The scheduler tick runs on one
 // dedicated thread for the process lifetime (the TUI's and the daemon's
 // alike), and a test drives `tick` on its own test thread, so thread-local
@@ -6976,14 +7003,43 @@ thread_local! {
     /// row live, so the mark survives it.
     static SPEND_CAP_CREDIT_SEEN: std::cell::RefCell<HashMap<String, u64>> =
         std::cell::RefCell::new(HashMap::new());
-    /// The global active these scans last saw, and since when. The grace runs
-    /// from the scan that first saw the current active, and this process's
-    /// first scan counts as one: a fresh lease holder reads hot transcripts
-    /// whole, so a refusal from before it saw the active may have answered an
-    /// earlier one, and charging it to today's active would be the wrong
-    /// account.
-    static GLOBAL_ACTIVE_SEEN: std::cell::RefCell<Option<(Option<ProfileName>, u64)>> =
+    /// The global active these scans last saw, and since when; the drain in
+    /// [`note_credit_refusal_records`] keeps it. The grace runs from the scan
+    /// that first saw the current active, and this process's first scan counts
+    /// as one: a fresh lease holder reads hot transcripts whole, so a refusal
+    /// from before it saw the active may have answered an earlier one, and
+    /// charging it to today's active would be the wrong account. How long the
+    /// active is held against a dead reading runs from the same moment
+    /// ([`global_active_held_for`]).
+    static GLOBAL_ACTIVE_SEEN: std::cell::RefCell<Option<GlobalActiveSeen>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// How long, awake, `active` has been the global active, off
+/// [`GLOBAL_ACTIVE_SEEN`]. The global scan runs ahead of the drain that keeps
+/// it, so an account other than the one the drain last saw counts as just come
+/// into use. `None` where no drain ran on this thread: the first tick, whose
+/// refusals are no older than itself, and the TUI's render thread, whose
+/// caption names where the walk will land once the bound is over.
+fn global_active_held_for(active: &ProfileName) -> Option<Duration> {
+    GLOBAL_ACTIVE_SEEN.with_borrow(|seen| {
+        seen.as_ref().map(|seen| {
+            if seen.name.as_ref() == Some(active) {
+                awake_now().saturating_duration_since(seen.since_awake)
+            } else {
+                Duration::ZERO
+            }
+        })
+    })
+}
+
+/// How long `row`'s session has been on its member, by the wall clock its row
+/// is stamped with: since its last swap, or its start when it never swapped.
+/// `None` for a stamp ahead of the clock, which dates nothing.
+fn session_member_held_for(row: &crate::live_sessions::LiveSession) -> Option<Duration> {
+    now_ms()
+        .checked_sub(row.last_swap_at.unwrap_or(row.started_at))
+        .map(Duration::from_millis)
 }
 
 /// The end of the in-flight grace after `row`'s last swap, or its start when it
@@ -7433,14 +7489,16 @@ fn note_credit_refusal_records(
     let active = crate::profile::load_app_state()
         .ok()
         .and_then(|state| state.active_profile.as_ref().cloned());
-    let since = GLOBAL_ACTIVE_SEEN.with(|seen| {
-        let mut seen = seen.borrow_mut();
-        let since = match seen.as_ref() {
-            Some((last, since)) if *last == active => *since,
-            _ => now,
-        };
-        *seen = Some((active.clone(), since));
-        since
+    let since = GLOBAL_ACTIVE_SEEN.with_borrow_mut(|seen| match seen {
+        Some(seen) if seen.name == active => seen.since_ms,
+        _ => {
+            *seen = Some(GlobalActiveSeen {
+                name: active.clone(),
+                since_ms: now,
+                since_awake: awake_now(),
+            });
+            now
+        }
     });
     let mut attribution = CreditAttribution {
         claims,
@@ -10537,6 +10595,9 @@ fn standdown_tick(state: &SchedulerState, interval_ms: u64) {
     if let Ok(mut streaks) = state.poll_streaks.lock() {
         streaks.retain(|_, counts| {
             counts.last_fetch_failed = false;
+            // The same holds for when its refusals began: the time another
+            // instance fetches in is no time this one was refused.
+            counts.rate_limit_since = None;
             *counts != StreakCounts::default()
         });
     }
@@ -11005,12 +11066,11 @@ pub(crate) fn decision_fresh_any(
 /// holding retries frequent: past it, the `/usage` throttle window is not
 /// draining on its own.
 ///
-/// The switch scans read this half alone, through [`reading_is_actionable`]'s
-/// fresh-gate bypass: their question is whether the walk may judge the member,
-/// which stays yes for one whose status line readings landed since its streak
-/// began (a spent one must still move). The feed's distrust and
-/// [`reading_dead_names`] pair it with the landing mark
-/// ([`is_stuck_rate_limited`]).
+/// The switch scans read this half in [`reading_is_actionable`]'s fresh-gate
+/// bypass, without the landing mark: a spent member must still move. The
+/// feed's distrust and
+/// [`reading_dead_names`]'s windowless arm use [`is_stuck_rate_limited`],
+/// which pairs it with the landing mark.
 fn is_deep_rate_limited(status: FetchStatus, streak: u32) -> bool {
     matches!(status, FetchStatus::RateLimited) && is_stuck_streak(streak)
 }
@@ -11025,14 +11085,13 @@ fn is_deep_rate_limited(status: FetchStatus, streak: u32) -> bool {
 /// The DISTRUST judgment, read by the two consumers that question a reading:
 ///   * `status.json`'s per-profile `stale` flag publishes it so a menu-bar
 ///     reader renders the reading as distrusted, not current truth.
-///   * [`reading_dead_names`] reads a stuck member with no 5h window as one
-///     whose exhaustion evidence can never arrive.
+///   * [`reading_dead_names`]'s windowless arm reads a stuck member with no
+///     5h window as one whose exhaustion evidence can never arrive.
 ///
-/// The switch scans read [`is_deep_rate_limited`] alone instead, through
-/// [`reading_is_actionable`]'s fresh-gate bypass: their question is whether the
-/// walk may judge the member, and a landing since its streak began must not
-/// keep a spent one from moving. Two helpers, each judgment with one home, so
-/// neither drifts.
+/// The switch scans read [`is_deep_rate_limited`] without the landing mark
+/// (a landing since the streak began must not keep a spent member from
+/// moving); the timed arm is
+/// [`reading_is_stale_under_refusals`].
 ///
 /// The `status`+`streak` pair each consumer hands it is OAuth-first with a
 /// third-party fallback (see [`reading_is_actionable`]), so a member with no
@@ -11046,12 +11105,57 @@ pub(crate) fn is_stuck_rate_limited(
     is_deep_rate_limited(status, streak) && !tapped_in_streak
 }
 
+/// Whether a refused channel's last reading is too old to trust: at least
+/// [`READING_DEAD_AFTER_MS`] of awake time since the streak's first refusal
+/// and at least that much wall-clock age on the last reading, so sleep is not
+/// refusal time, an old reading waits out a full bound from the first refusal,
+/// a future-dated reading dates nothing, and a status line landing restarts it.
+fn reading_is_stale_under_refusals(
+    status: FetchStatus,
+    counts: StreakCounts,
+    info: Option<&UsageInfo>,
+    now_ms: u64,
+) -> bool {
+    if !matches!(status, FetchStatus::RateLimited) || counts.rate_limit == 0 {
+        return false;
+    }
+    let Some(first_refusal) = counts.rate_limit_since else {
+        return false;
+    };
+    let bound = Duration::from_millis(READING_DEAD_AFTER_MS);
+    if awake_now().saturating_duration_since(first_refusal) < bound {
+        return false;
+    }
+    info.and_then(UsageInfo::latest_read_at)
+        .filter(|read| *read <= now_ms)
+        .is_none_or(|read| now_ms - read >= READING_DEAD_AFTER_MS)
+}
+
+/// Whether `name`'s usage-reading channel is dead: its reading is stale under
+/// refusals, or it is windowless or absent on a deep-stuck `RateLimited`
+/// channel. A plan with no 5h window by design (`no_five_hour_limit`) is
+/// exempt from the windowless arm alone.
+fn is_dead_reading(
+    status: FetchStatus,
+    counts: StreakCounts,
+    info: Option<&UsageInfo>,
+    now_ms: u64,
+) -> bool {
+    reading_is_stale_under_refusals(status, counts, info, now_ms)
+        || (info.is_none_or(|i| i.five_hour.is_none() && !i.no_five_hour_limit)
+            && is_stuck_rate_limited(
+                status,
+                counts.rate_limit,
+                info.is_some_and(|i| i.tapped_in_streak),
+            ))
+}
+
 /// Whether a member's last store reading may drive a switch decision.
 ///
 /// Only a confirmed-live (`Fresh`) read qualifies — a stale or synthetic entry
-/// would drive a false switch (see [`decision_fresh`]). TWO exceptions bypass it,
-/// both because the member can never come back `Fresh` on its own, so requiring
-/// one wedges the scan on it:
+/// would drive a false switch (see [`decision_fresh`]). THREE exceptions bypass
+/// it, each because the member can never come back `Fresh` on its own, so
+/// requiring one wedges the scan on it:
 ///   * an auth-broken member (AUTH-4) — its login is dead (observed 2026-07-09);
 ///     the walk never consults its usage.
 ///   * a deep `RateLimited` member ([`is_deep_rate_limited`], the `RateLimited`
@@ -11062,28 +11166,32 @@ pub(crate) fn is_stuck_rate_limited(
 ///     ([`is_stuck_rate_limited`]) plays no part here. Unlike auth-broken, it
 ///     still faces the walk's own last-known exhaustion gate, so a member with
 ///     headroom stays put and only a genuinely spent one moves.
+///   * a member whose reading channel the snapshot counts dead
+///     ([`reading_dead_names`], issue #193): the held window can no longer be
+///     trusted, so it must not hold the walk.
 ///
 /// ONE predicate for the global active ([`scan_auto_switch`]) and for each
-/// chain-following session's own member ([`scan_session_switches`]): the rule is
-/// about what a reading is worth, which does not change with who is reading it.
+/// chain-following session's own member ([`scan_session_switches`]), either one
+/// its snapshot's `active`: the rule is about what a reading is worth, which
+/// does not change with who is reading it.
 /// The reading follows the picker's side: a third-party-classified member is
 /// judged off its third-party status + streak alone (its OAuth leg still fetches
 /// but its windows no longer come from it); any other member is OAuth-first,
 /// falling back to the third-party reading when it has no OAuth status entry (a
 /// pure third-party profile classified OAuth by a stale config).
 fn reading_is_actionable(
-    broken: bool,
+    snapshot: &crate::fallback::ChainSnapshot,
     status: &StatusStore,
     third_party_status: &ThirdPartyStatusStore,
     streaks: &PollStreaks,
     third_party_streaks: &ThirdPartyStreaks,
     third_party: bool,
-    name: &ProfileName,
 ) -> bool {
-    if broken {
+    let name = &snapshot.active;
+    if snapshot.broken.contains(name) || snapshot.reading_dead.contains(name) {
         return true;
     }
-    let actionable = |s: FetchStatus, streak: u32| {
+    let fresh_or_deep = |s: FetchStatus, streak: u32| {
         matches!(s, FetchStatus::Fresh) || is_deep_rate_limited(s, streak)
     };
     let third_party_actionable = || {
@@ -11092,7 +11200,7 @@ fn reading_is_actionable(
             .ok()
             .and_then(|m| m.get(name.as_str()).copied())
             .is_some_and(|s| {
-                actionable(s, third_party_rate_limit_streak(third_party_streaks, name))
+                fresh_or_deep(s, third_party_rate_limit_streak(third_party_streaks, name))
             })
     };
     if third_party {
@@ -11109,7 +11217,7 @@ fn reading_is_actionable(
     match reading {
         // OAuth reading first; a hybrid member's OAuth verdict stays
         // authoritative even when the third-party leg disagrees.
-        Some(s) => actionable(s, rate_limit_streak(streaks, name)),
+        Some(s) => fresh_or_deep(s, rate_limit_streak(streaks, name)),
         // No OAuth entry (a pure third-party member never enters the OAuth leg):
         // fall back to the third-party reading so it isn't invisible to the scan.
         None => third_party_actionable(),
@@ -11125,25 +11233,28 @@ pub(crate) fn is_stuck_streak(streak: u32) -> bool {
     streak > ACTIVE_CAP_MAX_STREAK
 }
 
-/// Members whose usage-reading channel is dead: deep-slot stuck `RateLimited`
-/// ([`is_stuck_rate_limited`], so no status line reading landed since the
-/// streak began) whose usage-store entry carries no 5h window at all —
-/// windowless or absent, the shape a persistent `/usage` 429 leaves (a 429
-/// outcome never inserts windows; the plan-only cold fill records at most the
-/// tier). A plan with no 5h limit never qualifies: its channel is not blind,
-/// the window simply does not exist. Filled by both chain-driving scans beside
-/// `kick_rejected`/`fresh` and consulted by the walk as the fourth
+/// Members whose usage-reading channel is dead: a reading stale under
+/// refusals ([`reading_is_stale_under_refusals`], issue #193), or a windowless
+/// or absent entry on a deep-stuck `RateLimited` channel
+/// ([`is_stuck_rate_limited`], issue #83). Filled by both chain-driving scans
+/// beside `kick_rejected`/`fresh` and consulted by the walk as the fourth
 /// exhaustion-gate bypass: a dead-reading ACTIVE's exhaustion evidence can
-/// never arrive, so the gate must not hold the chain on it (issue #83). A
-/// member holding ANY window — lapsed or headroom — never qualifies: that
-/// last Fresh read is a trustworthy verdict the existing rules already judge
-/// (RLS-1), and only the channel's death, not a missing reading, opens the
-/// bypass. The stuck check follows the picker's side, as [`reading_is_actionable`]
-/// does: a third-party-classified member reads its third-party status + streak
-/// alone, every other member is OAuth-first with the third-party fallback for a
-/// member with no OAuth status entry.
+/// never arrive, so the gate must not hold the chain on it. A plan with no 5h
+/// limit (`no_five_hour_limit`) keeps the windowless arm's exemption alone.
+/// A third-party leg's in-memory reading carries no read time, so its members
+/// keep the windowless arm alone too.
+///
+/// `in_use` is the member the walk starts from and how long it has been the
+/// one in use, where that is known. Under [`READING_DEAD_AFTER_MS`] of use it
+/// is never listed, whatever its channel says: refusals from before the user
+/// picked it would undo the pick on the next scan.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the scheduler's stores are separate handles, one parameter each"
+)]
 pub(crate) fn reading_dead_names(
     members: &[crate::fallback::ChainMember],
+    in_use: Option<(&ProfileName, Duration)>,
     status: &StatusStore,
     third_party_status: &ThirdPartyStatusStore,
     streaks: &PollStreaks,
@@ -11151,17 +11262,10 @@ pub(crate) fn reading_dead_names(
     third_party_names: &HashSet<ProfileName>,
     usage: &HashMap<String, UsageInfo>,
 ) -> Vec<ProfileName> {
-    // The windowless check reads the picker snapshot the caller built — the
-    // same map the walk clones a moment later — released before the
-    // status/streak reads below, so no two leaf locks are ever held at once.
-    let windowless: Vec<&crate::fallback::ChainMember> = members
-        .iter()
-        .filter(|m| {
-            usage
-                .get(m.name.as_str())
-                .is_none_or(|i| i.five_hour.is_none() && !i.no_five_hour_limit)
-        })
-        .collect();
+    let now = now_ms();
+    let just_picked = in_use
+        .filter(|(_, held)| *held < Duration::from_millis(READING_DEAD_AFTER_MS))
+        .map(|(name, _)| name);
     let third_party_stuck = |m: &crate::fallback::ChainMember| {
         third_party_status
             .lock()
@@ -11175,30 +11279,29 @@ pub(crate) fn reading_dead_names(
                 )
             })
     };
-    windowless
-        .into_iter()
+    members
+        .iter()
         .filter(|m| {
+            if just_picked == Some(&m.name) {
+                return false;
+            }
+            let info = usage.get(m.name.as_str());
+            let windowless = info.is_none_or(|i| i.five_hour.is_none() && !i.no_five_hour_limit);
             if third_party_names.contains(&m.name) {
                 // The picker reads this member's windows from the provider
                 // store, so its reading channel is the provider leg.
-                return third_party_stuck(m);
+                return windowless && third_party_stuck(m);
             }
             let reading = status
                 .lock()
                 .ok()
                 .and_then(|s| s.get(m.name.as_str()).copied());
             match reading {
-                Some(s) => is_stuck_rate_limited(
-                    s,
-                    rate_limit_streak(streaks, &m.name),
-                    usage
-                        .get(m.name.as_str())
-                        .is_some_and(|i| i.tapped_in_streak),
-                ),
+                Some(s) => is_dead_reading(s, poll_streak(streaks, &m.name), info, now),
                 // A pure third-party member has no OAuth status entry: fall back
                 // to the third-party reading so a stuck windowless one is still
                 // flagged dead, mirroring `reading_is_actionable`'s fallback.
-                None => third_party_stuck(m),
+                None => windowless && third_party_stuck(m),
             }
         })
         .map(|m| m.name.clone())
@@ -11263,7 +11366,10 @@ pub(crate) fn read_skipped_unreadable(skipped: &SkippedUnreadable) -> HashSet<Pr
 /// mutexes at once, and never called while a `Config` guard is held (the stores
 /// rank below `Config` in `lockorder.rs`). The caller builds the snapshot under
 /// the config lock and drops that guard first.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the scheduler's stores are separate handles, one parameter each"
+)]
 pub(crate) fn fill_chain_snapshot_stores(
     snapshot: &mut crate::fallback::ChainSnapshot,
     store: &UsageStore,
@@ -11287,6 +11393,7 @@ pub(crate) fn fill_chain_snapshot_stores(
     );
     snapshot.reading_dead = reading_dead_names(
         &snapshot.chain,
+        global_active_held_for(&snapshot.active).map(|held| (&snapshot.active, held)),
         status,
         third_party_status,
         streaks,
@@ -11372,7 +11479,10 @@ pub(crate) fn scan_auto_switch(
 /// current, read under the queue's own lock, so a tick that resumed after
 /// losing the lease queues nothing. The release takes no queue lock: a release
 /// landing between that read and the insert can still queue one decision.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the scheduler's stores are separate handles, one parameter each"
+)]
 fn scan_auto_switch_leased(
     config: &crate::profile::ConfigHandle,
     store: &UsageStore,
@@ -11428,10 +11538,7 @@ fn scan_auto_switch_leased(
         third_party_names,
         polled,
     ) = {
-        let cfg = match config.lock() {
-            Ok(c) => c,
-            Err(_) => return,
-        };
+        let Ok(cfg) = config.lock() else { return };
         let key_rejected: HashSet<ProfileName> =
             current_key_rejected_names(&broken_snapshot, &cfg.profiles)
                 .into_iter()
@@ -11524,10 +11631,9 @@ fn scan_auto_switch_leased(
         .broken
         .extend(key_rejected_without_active.iter().cloned());
 
-    // Only act on a reading worth acting on. The rule, and the two bypasses that
-    // keep it from wedging the scan, live in `reading_is_actionable` — shared with
-    // the per-session leg, which applies it to each session's own member.
-    let active_broken = snapshot.broken.iter().any(|b| b == &snapshot.active);
+    // Only act on a reading worth acting on. The rule, and the bypasses that keep
+    // it from wedging the scan, live in `reading_is_actionable` — shared with the
+    // per-session leg, which applies it to each session's own member.
     let active_capped = usage.get(snapshot.active.as_str()).is_some_and(|info| {
         crate::fallback::weekly_blocked_info(
             info,
@@ -11536,13 +11642,12 @@ fn scan_auto_switch_leased(
         )
     });
     if !reading_is_actionable(
-        active_broken,
+        &snapshot,
         status,
         third_party_status,
         streaks,
         third_party_streaks,
         third_party_names.contains(&snapshot.active),
-        &snapshot.active.clone(),
     ) {
         if active_capped {
             note_capped_active_held(&format!(
@@ -11793,7 +11898,10 @@ fn reads_member_store(row: &crate::live_sessions::LiveSession, member: &ProfileN
 /// and it fires once the row is back on `X`. One spurious move off `X`, onto a
 /// member the walk had already judged worse; the next scan this process runs
 /// prunes it.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the scheduler's stores are separate handles, one parameter each"
+)]
 fn scan_session_switches(
     config: &crate::profile::ConfigHandle,
     store: &UsageStore,
@@ -11921,16 +12029,7 @@ fn scan_session_switches(
     let skipped_names: HashSet<ProfileName> = read_skipped_unreadable(skipped_unreadable);
     // Snapshot under `config` only, exactly as `scan_auto_switch` does: holding it
     // while taking `usage_store` is the `App::apply_usage` inversion.
-    // Six store/config-snapshot handles ride out of the one config hold; the
-    // annotation reads clearer than a one-off struct for them.
-    #[allow(clippy::type_complexity)]
-    let (chain, pending, key_rejected, third_party_names, polled): (
-        Vec<String>,
-        Vec<SessionDecision>,
-        HashSet<ProfileName>,
-        HashSet<ProfileName>,
-        HashSet<ProfileName>,
-    ) = {
+    let (chain, pending, key_rejected, third_party_names, polled) = {
         let Ok(cfg) = config.lock() else {
             // Rows are non-empty here (the empty-rows arm above returned), so a
             // dead session's latch and mark must still be pruned: the loop that
@@ -11956,13 +12055,13 @@ fn scan_session_switches(
             .map(|p| p.name.clone())
             .collect();
         let polled = polled_third_party_names(&cfg);
-        let chain = cfg
+        let chain: Vec<String> = cfg
             .state
             .fallback_chain
             .iter()
             .map(|n| n.as_str().to_string())
             .collect();
-        let pending = rows
+        let pending: Vec<SessionDecision> = rows
             .into_iter()
             .filter_map(|row| {
                 // `current_member` is `None` until a session's FIRST swap, which
@@ -12045,6 +12144,7 @@ fn scan_session_switches(
         );
         snapshot.reading_dead = reading_dead_names(
             &walk_members,
+            session_member_held_for(&row).map(|held| (&member, held)),
             status,
             third_party_status,
             streaks,
@@ -12068,7 +12168,6 @@ fn scan_session_switches(
         // session snapshot carries the SAME read-only set every pass of the walk
         // below shares, and the re-walk appends its own rejected names to it.
         snapshot.skipped_unreadable = skipped_names.iter().cloned().collect();
-        let member_broken = snapshot.broken.contains(&member);
         // The session's own spend-cap 429 row (direct evidence), joined through
         // the row's claude child pid -> its session record's `sessionId`, never
         // by account. A freshly drained 429 is latched only while its row
@@ -12195,13 +12294,12 @@ fn scan_session_switches(
         // may be last month's); the session's own 429 bypasses it (the 429 row
         // is direct evidence).
         let reading_actionable = reading_is_actionable(
-            member_broken,
+            &snapshot,
             status,
             third_party_status,
             streaks,
             third_party_streaks,
             third_party_names.contains(&member),
-            &member,
         );
         if !reading_actionable && !trigger_b {
             continue;

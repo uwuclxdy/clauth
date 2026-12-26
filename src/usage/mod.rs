@@ -109,9 +109,6 @@ pub(crate) use auto_start_queue::{
 // tests robust against a change to the constant's value.
 #[cfg(test)]
 pub(crate) use scheduler::ACTIVE_CAP_MAX_STREAK;
-// Test-only: the daemon producer→drain integration drives `scan_auto_switch`
-// (the pending-switch producer) directly, so a queued record's cause is the
-// producer's own output rather than a hand-built one.
 pub(crate) use scheduler::DEGRADED_GAP_CEILING_MS;
 #[cfg(test)]
 pub(crate) use scheduler::LAST_REFRESHER_SKIP_STORE;
@@ -124,6 +121,9 @@ pub(crate) use scheduler::clear_claude_resets_seed_apply_hooks_for_test;
 pub(crate) use scheduler::clear_codex_compare_hooks_for_test;
 #[cfg(test)]
 pub(crate) use scheduler::clear_seed_hooks_for_test;
+// Test-only: the daemon producer→drain integration drives `scan_auto_switch`
+// (the pending-switch producer) directly, so a queued record's cause is the
+// producer's own output rather than a hand-built one.
 #[cfg(test)]
 pub(crate) use scheduler::scan_auto_switch;
 pub(crate) use scheduler::token_clock_expired;
@@ -156,6 +156,10 @@ pub(crate) use fetch::{clear_usage_endpoint_override, set_usage_endpoint_overrid
 // halves of the clock (memo + durable stamp), which no fixture of it would.
 #[cfg(test)]
 pub(crate) use fetch::take_profile_fetch;
+// Test-only: lets a test pose `now_ms` and `awake_now` on its own thread so
+// the refused-poll reading bound can pass without sleeping it out.
+#[cfg(test)]
+pub(crate) use fetch::{set_awake_ms, set_now_ms};
 
 pub(crate) use forget::{
     ForgetPlan, Half, MemoryStores, OAuthIdentity, SnapshotMap, apply_pending_forgets,
