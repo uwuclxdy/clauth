@@ -1,6 +1,6 @@
 # Contributing
 
-Issues and PRs are welcome. File an issue through the [chooser](https://github.com/uwuclxdy/clauth/issues/new/choose), or open a PR against the default branch.
+Issues are welcome: file one through the [chooser](https://github.com/uwuclxdy/clauth/issues/new/choose). PRs are paused until 1.0 while the architecture is reworked (see the [pinned issue](https://github.com/uwuclxdy/clauth/issues/211)).
 
 Found a security issue? Report it privately through the [security policy](https://github.com/uwuclxdy/clauth/security/policy). Don't file a public issue.
 
