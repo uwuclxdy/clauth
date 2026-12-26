@@ -635,6 +635,69 @@ fn a_prefixed_subagent_type_reaches_the_spawn_unchanged() {
     }
 }
 
+/// A delegate on an account that sets no effort passes profiles.toml's
+/// `start_effort` as `--effort`: a bare call and one whose `args` hold a word
+/// (no gate here, since argv opens with `-p`) both get it, while an `--effort`
+/// of the caller's own in `args` stands alone. With the key unset the argv
+/// carries no `--effort`.
+#[cfg(unix)]
+#[test]
+fn a_delegate_starts_at_the_start_effort_unless_its_args_name_one() {
+    use crate::testutil::FakeClaude;
+
+    // (start effort, the call's `args`, the level argv carries)
+    let cases = [
+        (Some("max"), None, Some("max")),
+        (Some("max"), Some(&["notes.md"][..]), Some("max")),
+        (Some("max"), Some(&["--effort", "low"][..]), Some("low")),
+        (None, None, None),
+    ];
+    for (start_effort, args, expected) in cases {
+        let home = HomeSandbox::new();
+        // `ProfileRuntime::acquire` refuses a start when `~/.claude` is absent.
+        std::fs::create_dir_all(home.home().join(".claude")).expect("~/.claude");
+        seed_profiles(&["solo"], false);
+        let mut state = crate::profile::load_app_state().expect("load app state");
+        state.start_effort = start_effort.map(str::to_string);
+        crate::profile::save_app_state(&state).expect("save app state");
+        let fake = FakeClaude::new(&home);
+        // The shim prints no stream-json, so the envelope may be an error: the
+        // run under test is the argv, not the result.
+        let _ = call_delegate(DelegateArgs {
+            profiles: Some(vec!["solo".to_string()]),
+            prompt: Some("hi".to_string()),
+            args: args.map(|words| words.iter().map(|w| (*w).to_string()).collect()),
+            ..base()
+        });
+        let spawns: Vec<String> = fake
+            .spawns()
+            .into_iter()
+            .map(|(_, argv)| argv)
+            .filter(|argv| argv.starts_with("-p hi "))
+            .collect();
+        assert_eq!(spawns.len(), 1, "{args:?}: one delegate spawn: {spawns:?}");
+        let words: Vec<&str> = spawns[0].split(' ').collect();
+        let efforts: Vec<usize> = words
+            .iter()
+            .enumerate()
+            .filter(|(_, word)| **word == "--effort")
+            .map(|(i, _)| i)
+            .collect();
+        match expected {
+            Some(level) => {
+                assert_eq!(efforts.len(), 1, "{args:?}: one --effort: {words:?}");
+                assert_eq!(words[efforts[0] + 1], level, "{args:?}: {words:?}");
+                assert_eq!(
+                    words.iter().filter(|word| **word == "max").count(),
+                    usize::from(level == "max"),
+                    "{args:?}: {words:?}"
+                );
+            }
+            None => assert!(efforts.is_empty(), "{words:?}"),
+        }
+    }
+}
+
 /// The session-identity flags are clauth-owned, not a typed-vs-raw duplicate:
 /// a raw spelling would land AFTER the pin (`args` run last) and move the
 /// child off the id `CLAUTH_DELEGATE_SESSION_ID` names. Every spelling that
