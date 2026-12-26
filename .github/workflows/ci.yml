@@ -172,6 +172,11 @@ jobs:
           # macOS images carry openssl, so require it there; Windows images do
           # not reliably, and a hard requirement would red on that alone.
           CLAUTH_REQUIRE_TLS_FIXTURE: ${{ runner.os == 'Windows' && '0' || '1' }}
+          # Coverage writes its counters when a test process exits. By default
+          # each process gets a file of its own (`%p`), and one per test filled
+          # the disk even after the step above. `%8m` merges them into at most
+          # eight files per test binary; the counts stay the same.
+          LLVM_PROFILE_FILE_NAME: clauth-%8m.profraw
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then
             cargo llvm-cov nextest --lcov --output-path lcov.info --locked --release --all-targets --all-features --no-fail-fast
