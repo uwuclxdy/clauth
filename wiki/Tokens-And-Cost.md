@@ -50,6 +50,12 @@ Every token prices at the rate its model charged for the day and hour it was ser
 
 Rates are dated snapshots, and a feed-carried peak/off-peak window prices each recorded hour at the rate live at that date and hour. The same windows drive the live peak indicator: a `▲` on an Overview row and a `pricing` row on the Usage tab while the account's provider is inside a peak window. The indicator is provider-bound: it follows the provider's own schedule, never which models the profile pins, and an account on an endpoint clauth doesn't recognize shows none. Hours only exist from the hourly ledger onward, so past days recorded before it price flat at their day's hour-0 tier. The days from Claude Code's own rollup keep that flat rate permanently; ledger days get their hours backfilled once from the stored transcripts (visible one refresh later; a day the transcripts no longer fully cover keeps the flat rate). The lifetime card prices everything at today's rate.
 
+## Yearly recap (`in context`)
+
+The Tokens tab's <kbd>w</kbd> opens the yearly recap: a ten-card story of the user's year. December shows the current year and January the last one, with <kbd>[</kbd> <kbd>]</kbd> reaching back to 2026. Counted are prompts typed in Claude Code and codex, tokens, API-price cost, streaks, the busiest day and each month's leading models; it ends on a type, a poster and a goodbye, and a card with nothing to tell is left out.
+
+On opening, the recap reads `history.jsonl` from Claude Code and every codex home on this machine, keeping counts, dates, folder names and a short fixed word list, never a prompt's text; codex contributes prompts only, no tokens. The bill's `at least...` line says some models or some days lack a known price. Under `NO_COLOR` the cards render as text; with reduced motion each card shows finished; below 80x24 a note asks for a bigger terminal.
+
 ## Model grouping
 
 A model past a million lifetime tokens gets its own row. Smaller non-Anthropic models fold into an `others` row. The <kbd>a</kbd> menu narrows the bars and the breakdown to Claude models only, or to everything else.

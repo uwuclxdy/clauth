@@ -15,7 +15,7 @@ codex login                # once, in your own shell, if you have not already
 clauth login work --codex  # adopt it as codex profile 'work'
 ```
 
-clauth reads your own codex's `auth.json` — the home `$CODEX_HOME` names when you set one, else the home a `clauth start` session carries, else `~/.codex` — copies the chain into `~/.clauth/profiles/work/auth.json` with every key codex wrote and `last_refresh` set to the capture time, records the profile in `~/.clauth/codex-profiles.toml`, then replaces that same `auth.json` with a symlink onto that store. From inside a `clauth start` codex session, where `CODEX_HOME` names the session's own home, the capture refuses instead ([When something is refused](Codex#when-something-is-refused)). It prints:
+clauth reads your own codex's `auth.json` — the home `$CODEX_HOME` names when you set one, else the home a `clauth start` session carries, else `~/.codex` — copies the chain into `~/.clauth/profiles/work/auth.json` with every key codex wrote and `last_refresh` set to the capture time, records the profile in `~/.clauth/codex-profiles.toml`, then replaces that same `auth.json` with a symlink onto that store. When an earlier capture saved the login but never added the account, `clauth login <name> --codex` run again adds the account and leaves the saved login untouched. From inside a `clauth start` codex session, where `CODEX_HOME` names the session's own home, the capture refuses instead ([When something is refused](Codex#when-something-is-refused)). It prints:
 
 ```
 clauth: captured the operator codex login into codex profile 'work'
@@ -25,7 +25,7 @@ clauth: while it does, `codex login` and `codex logout` reach 'work's chain thro
 
 One physical file is the point. A codex refresh token is single-use and rotates on every refresh, so two copies of one chain kill each other: the first copy to refresh spends the token the other still holds. With the link in place your own `codex`, every `clauth start work` session and clauth's own refresher all read and write the same file, and codex reloads it before spending, so they cooperate.
 
-Do not run `codex login` or `codex logout` through that link. codex's own login and logout revoke the login they find at `~/.codex/auth.json` on the server (clauth refuses a capture through such a link for the same reason), and through the link that login is the profile's chain: the profile dies on the server, and no re-capture brings it back. To log your own codex into a different ChatGPT account, remove the link first (`rm ~/.codex/auth.json` leaves the profile intact), then `codex login`, then capture that into a second profile.
+Do not run `codex login` or `codex logout` through that link. codex's own login and logout revoke the login they find at `~/.codex/auth.json` on the server (clauth refuses a capture through such a link for the same reason, except one: a link onto a login whose account was never added, captured under the same name), and through the link that login is the profile's chain: the profile dies on the server, and no re-capture brings it back. To log your own codex into a different ChatGPT account, remove the link first (`rm ~/.codex/auth.json` leaves the profile intact), then `codex login`, then capture that into a second profile.
 
 Running the capture again on an existing codex name re-captures in place. It refuses to swap the ChatGPT account under a name (`'work' stores ChatGPT account <old>, but this login is account <new>. Log into a new profile, or delete 'work' first`), and it refuses while a session of that profile is live.
 
@@ -49,7 +49,7 @@ A name already held by a Claude Code profile is refused for either form: `'work'
 
 ### From the Setup tab
 
-Open the Setup tab, pick `+ new`, cycle the `type` row to `codex`, and fill the name. `+ login` runs codex's browser login itself (as `--browser` above) and stages the mint; `+ capture current login` (shown only while your own codex login exists and is uncaptured) stages your `~/.codex` login the way `--codex` does. `create account` lands the staged login under the name; `+ login` and `+ capture current login` refuse a name either roster already holds on the name row, `create account` with nothing staged refuses on its own `└` line, and a name held by then refuses at `create account` with a `create failed` toast. A codex account's Setup row also offers `re-login` (the same browser login) and `delete account` (press twice) beside the CLI verbs.
+Open the Setup tab, pick `+ new`, cycle the `type` row to `codex`, and fill the name. `+ login` runs codex's browser login itself (as `--browser` above) and stages the mint; `+ capture current login` (shown only while your own codex login exists and is uncaptured, or while `auth.json` links to a saved login whose account was never added, and creating under that name adds the account) stages your `~/.codex` login the way `--codex` does. `create account` lands the staged login under the name; `+ login` and `+ capture current login` refuse a name either roster already holds on the name row, `create account` with nothing staged refuses on its own `└` line, and a name held by then refuses at `create account` with a `create failed` toast. A codex account's Setup row also offers `re-login` (the same browser login) and `delete account` (press twice) beside the CLI verbs.
 
 ## Run
 
@@ -224,8 +224,11 @@ Before every codex start clauth reads `/etc/codex/managed_config.toml`, the file
 | ``no codex login to capture: <path> does not exist. Run `codex login` first`` | log your own codex in first |
 | `failed to parse <path>: codex writes this file in place, so a login caught mid-write reads half-written. Re-run the capture` | run it again |
 | ``<path> holds no ChatGPT token chain (an API-key-only setup?). Only a `codex login` chain can be captured`` | this setup has no chain; log in with `codex login` |
-| `clauth: <path> already follows codex profile '<name>'. Nothing to capture` | not a refusal: that login is already this profile |
-| `<path> is already captured as codex profile '<other>': one chain, one profile.` | the slot is another profile's link; the line names the steps (remove the link, `codex login`, capture into the new name) |
+| `clauth: <path> already follows codex profile '<name>'. Nothing to capture` | not a refusal: that login is already this profile; it does not appear for a login whose account was never added (the same name finishes that account) |
+| `<path> is already captured as codex profile '<other>': one chain, one profile.` | the slot is another profile's link; the line names the steps (remove the link, `codex login`, capture into the new name); it does not appear for a login whose account was never added (the same name finishes that account, and another name gets the refusal below) |
+| ``<slot> links to a codex login saved as '<holder>', whose account was never created. Finish that one first: `clauth login <holder> --codex` `` | the slot links a saved login whose account was never added; the same name finishes that account, and any other name is refused with this |
+| ``<slot> links to <store>, which holds no usable codex login. Remove the link (`rm <slot>`), run `codex login`, then run this again`` | the saved login is unusable; remove the link and log in again |
+| `profile '<name>' not created: <dir> holds a codex login no account owns, pick another name or move that directory first` | under a name whose folder holds a codex login no account owns, creating a claude account, a browser login, or capturing a different or older codex login is refused; that login is never replaced |
 | ``CODEX_HOME points into a clauth codex session home. Run the capture from a shell outside `clauth start` `` | run it from a shell that is not inside a clauth codex session |
 | `'<name>' has a live codex session, which holds the chain this capture would replace. Close it first` | close that session |
 | `'<name>' has a live codex session. Close it before re-authenticating` | the browser form's spelling of the same |
