@@ -5561,6 +5561,7 @@ fn session_row(session_id: &str, start_profile: &str) -> crate::live_sessions::L
         cwd: None,
         isolated: false,
         follows_chain: true,
+        chain: None,
         intended_member: None,
         chain_cursor: None,
         credit_leave: false,
@@ -13227,6 +13228,52 @@ fn a_session_that_has_never_swapped_decides_off_its_start_profile() {
         decision_of("4242-0"),
         (Some("c".to_string()), Some(2)),
         "a never-swapped session must be decided off the member it launched on"
+    );
+}
+
+/// A session on a `[chains.<name>]` moves among that chain's members only, in
+/// its order: `b` has room and is next on the shared chain, and the session
+/// passes it over. With its own members spent it stays put, and so does one
+/// whose chain left profiles.toml.
+#[test]
+fn a_session_on_a_directory_chain_never_leaves_its_members() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let on = |sid: &str, chain: &str| {
+        let mut row = session_row(sid, "a");
+        row.chain = Some(chain.to_string());
+        row
+    };
+    let rows = [
+        on("4242-0", "own"),
+        on("4242-1", "alone"),
+        on("4242-2", "gone"),
+        session_row("4242-3", "a"),
+    ];
+    let _markers: Vec<_> = rows.iter().map(register_live_row).collect();
+    let config = session_config(&["a", "b", "c"], Some("a"));
+    for (name, members) in [("own", &["a", "c"][..]), ("alone", &["a"])] {
+        config.lock().unwrap().state.chains.insert(
+            name.to_string(),
+            crate::profile::DirChain {
+                directories: Vec::new(),
+                members: members.iter().map(|n| (*n).into()).collect(),
+            },
+        );
+    }
+
+    scan_sessions(
+        &config,
+        &session_store(&[("a", 100.0), ("b", 10.0), ("c", 10.0)]),
+        &all_fresh(&["a", "b", "c"]),
+    );
+
+    assert_eq!(decision_of("4242-0"), (Some("c".to_string()), Some(1)));
+    assert_eq!(decision_of("4242-1"), (None, None));
+    assert_eq!(decision_of("4242-2"), (None, None));
+    assert_eq!(
+        decision_of("4242-3"),
+        (Some("b".to_string()), Some(1)),
+        "a session with no chain of its own still walks the shared one"
     );
 }
 

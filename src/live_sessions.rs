@@ -44,12 +44,14 @@ use crate::runtime::{LaunchTransport, SessionId, is_session_id};
 
 /// Who launched a session. The end user's own sessions — `clauth start` and
 /// codex — are [`Launcher::Own`]; a one-shot headless run the clauth MCP
-/// server spawned for a `delegate` request is [`Launcher::Delegate`]. Carried
+/// server spawned for a `delegate` request is [`Launcher::Delegate`]. An own
+/// session on a `[chains.<name>]` carries that name in [`Launcher::OnChain`]. Carried
 /// into registration the way `follows_chain` is, so the mark is on the row
 /// before any tally can read it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Launcher {
     Own,
+    OnChain(String),
     Delegate,
 }
 
@@ -168,7 +170,13 @@ pub(crate) struct LiveSession {
     /// `serde(default)` is the upgrade gate; serialized absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) credit_leave_aware: bool,
-    /// Daemon-owned: this session's position in the shared `fallback_chain`.
+    /// Session-owned: the `[chains.<name>]` this session moves along, set once at
+    /// registration. `None` follows the shared `fallback_chain`. A name
+    /// profiles.toml no longer holds moves the session nowhere, so an edit never
+    /// lets it onto an account its directory left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) chain: Option<String>,
+    /// Daemon-owned: this session's position in the chain it follows.
     #[serde(default)]
     pub(crate) chain_cursor: Option<usize>,
     /// Session-owned: the member this session's credential link resolves to.
@@ -306,6 +314,10 @@ impl LiveSession {
             cwd: std::env::current_dir().ok(),
             isolated,
             follows_chain,
+            chain: match &launcher {
+                Launcher::OnChain(name) => Some(name.clone()),
+                Launcher::Own | Launcher::Delegate => None,
+            },
             intended_member: None,
             chain_cursor: None,
             credit_leave: false,

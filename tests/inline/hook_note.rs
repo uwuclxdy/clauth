@@ -2483,6 +2483,7 @@ fn an_armed_session_silences_the_reader_before_any_read() {
         cwd: None,
         isolated: false,
         follows_chain: true,
+        chain: None,
         intended_member: None,
         chain_cursor: None,
         credit_leave: false,

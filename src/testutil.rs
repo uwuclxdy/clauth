@@ -3018,6 +3018,7 @@ pub(crate) fn live_row(session_id: &str, profile: &str) -> crate::live_sessions:
         cwd: None,
         isolated: false,
         follows_chain: true,
+        chain: None,
         intended_member: None,
         chain_cursor: None,
         credit_leave: false,

@@ -19,6 +19,7 @@ fn row(session_id: &str, profile: &str) -> LiveSession {
         cwd: Some(PathBuf::from("/w/proj")),
         isolated: false,
         follows_chain: false,
+        chain: None,
         intended_member: None,
         chain_cursor: None,
         credit_leave: false,

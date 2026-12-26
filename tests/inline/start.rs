@@ -538,6 +538,18 @@ fn with_fallback_refuses_a_chain_with_nowhere_to_go() {
          move to; add one on the fallback tab of the `clauth` TUI, or start without it"
     );
 
+    lone.state.scoped_chain = Some("solo".to_owned());
+    let profile = lone
+        .find(&crate::profile::ProfileName::from("onlyone"))
+        .expect("fixture profile");
+    let err = refuse_unless_chain_eligible(&lone, profile, Isolation::Shared)
+        .expect_err("a directory chain of one must refuse too");
+    assert_eq!(
+        err.to_string(),
+        "'onlyone': --with-fallback needs a second account in chain 'solo' to move to; \
+         add one to its `members` in profiles.toml, or start without it"
+    );
+
     let paired = chain_ready_config("onlyone");
     let profile = paired
         .find(&crate::profile::ProfileName::from("onlyone"))
@@ -4346,4 +4358,26 @@ fn the_advisor_does_not_resolve_an_unknown_headline() {
     );
     assert!(demand.unknown);
     assert_eq!(demand.models, ["opus"]);
+}
+
+/// A start scoped to a directory's chain registers its row on that chain, the
+/// one thing that keeps the daemon from walking it along the shared one; a
+/// plain start names none.
+#[test]
+fn a_start_on_a_directory_chain_registers_its_row_on_it() {
+    let _sb = HomeSandbox::new();
+    let mut config = chain_ready_config("work");
+    config.state.chains.insert(
+        "company".to_owned(),
+        crate::profile::DirChain {
+            directories: Vec::new(),
+            members: vec!["work".into()],
+        },
+    );
+    assert_eq!(own_launcher(&config), crate::live_sessions::Launcher::Own);
+    let scoped = config.on_chain("company").expect("the chain exists");
+    assert_eq!(
+        own_launcher(&scoped),
+        crate::live_sessions::Launcher::OnChain("company".to_owned())
+    );
 }

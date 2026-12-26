@@ -1554,6 +1554,12 @@ pub(crate) struct AppState {
     /// does; the serde name is the compatibility surface. Don't "align" them.
     #[serde(rename = "wrap_off", default)]
     pub(crate) switch_off_when_spent: bool,
+    /// The `[chains.<name>]` tables: account orders of their own for sessions
+    /// started with `clauth start --dir` under their `directories`. Read through
+    /// [`AppConfig::chain_for_dir`] and [`AppConfig::on_chain`]; every other
+    /// walk stays on `fallback_chain`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) chains: BTreeMap<String, DirChain>,
     /// Profiles quarantined after a *permanent* OAuth refresh rejection (AUTH-1 /
     /// Incident C) — a transient network/5xx blip never lands here. Excluded from
     /// the fallback chain walk and refused as a switch target so a dead token is
@@ -1802,6 +1808,21 @@ pub(crate) struct AppState {
     /// serialized.
     #[serde(skip)]
     pub(crate) active_moved: bool,
+    /// The `[chains.<name>]` standing in for `fallback_chain` on this copy
+    /// ([`AppConfig::on_chain`]). Never serialized.
+    #[serde(skip)]
+    pub(crate) scoped_chain: Option<String>,
+}
+
+/// One `[chains.<name>]` table of profiles.toml.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DirChain {
+    /// Directory trees that use this chain, as written: absolute, or under `~`.
+    #[serde(default)]
+    pub(crate) directories: Vec<String>,
+    /// The accounts, first choice first.
+    #[serde(default)]
+    pub(crate) members: Vec<ProfileName>,
 }
 
 fn herdr_is_default(herdr: &HerdrSettings) -> bool {
@@ -1856,6 +1877,9 @@ impl AppState {
     pub(crate) fn remove(&mut self, name: &ProfileName, held: &StateLockHeld) {
         self.profiles.retain(|n| n != name);
         self.fallback_chain.retain(|n| n != name);
+        for chain in self.chains.values_mut() {
+            chain.members.retain(|n| n != name);
+        }
         self.auth_broken.retain(|n| n != name);
         if self.active_profile.as_ref() == Some(name) {
             self.set_active(None, held);
@@ -1877,6 +1901,11 @@ impl AppState {
         }
         if let Some(slot) = self.fallback_chain.iter_mut().find(|n| **n == *old) {
             *slot = new.clone();
+        }
+        for chain in self.chains.values_mut() {
+            for slot in chain.members.iter_mut().filter(|n| **n == *old) {
+                *slot = new.clone();
+            }
         }
         if let Some(slot) = self.auth_broken.iter_mut().find(|n| **n == *old) {
             *slot = new.clone();
@@ -2079,6 +2108,7 @@ impl Default for AppState {
             profiles: Vec::new(),
             fallback_chain: Vec::new(),
             switch_off_when_spent: false,
+            chains: BTreeMap::new(),
             auth_broken: Vec::new(),
             burn_aware_switching: false,
             walk_order: None,
@@ -2110,6 +2140,7 @@ impl Default for AppState {
             plugin: PluginSettings::default(),
             preset_binds_offered: None,
             active_moved: false,
+            scoped_chain: None,
         }
     }
 }
@@ -2378,6 +2409,66 @@ impl AppConfig {
             .into_iter()
             .find(|n| n.eq_ignore_ascii_case(query))
             .map(str::to_string)
+    }
+
+    /// The name of the chain whose `directories` hold `cwd`, for `clauth start
+    /// --dir`. Directories match by whole path components (`~/work` does not
+    /// claim `~/workspace`) and the deepest one wins. An error when two chains
+    /// claim that same directory, or when any entry is a relative path: picking
+    /// one, or skipping the entry, would be a silent guess.
+    pub(crate) fn chain_for_dir(&self, cwd: &Path) -> Result<Option<String>> {
+        let home = home_dir().ok();
+        let cwd = resolve_claim_path(cwd);
+        let mut claims: Vec<(PathBuf, &String)> = Vec::new();
+        for (name, chain) in &self.state.chains {
+            for raw in &chain.directories {
+                // Skipping it would start the session on an account the chain
+                // was written to keep out.
+                let Some(dir) = expand_claimed_dir(raw, home.as_deref()) else {
+                    anyhow::bail!(
+                        "chain '{name}' lists the directory \"{raw}\"; write it as an absolute path or under `~/` in profiles.toml"
+                    );
+                };
+                let dir = resolve_claim_path(&dir);
+                if cwd.starts_with(&dir) {
+                    claims.push((dir, name));
+                }
+            }
+        }
+        // Every claim left is an ancestor of `cwd`, so more components is deeper
+        // and an equal count is the same directory.
+        claims.sort_by_key(|(dir, _)| std::cmp::Reverse(dir.components().count()));
+        let Some((deepest, name)) = claims.first() else {
+            return Ok(None);
+        };
+        if let Some((_, rival)) = claims
+            .iter()
+            .find(|(dir, other)| dir == deepest && other != name)
+        {
+            anyhow::bail!(
+                "chains '{name}' and '{rival}' both claim {}; keep it in the `directories` of one of them",
+                deepest.display()
+            );
+        }
+        Ok(Some((*name).clone()))
+    }
+
+    /// This config with `[chains.<name>]` in place of `fallback_chain`, so every
+    /// walk and gate judges that chain unchanged; `None` when there is no such
+    /// chain. The chain runs in the order it is written: its first member is
+    /// home, and `walk_order`, `preferred` and `preferred_days` belong to
+    /// `fallback_chain` alone. A copy to read, never to save.
+    pub(crate) fn on_chain(&self, name: &str) -> Option<Self> {
+        let members = self.state.chains.get(name)?.members.clone();
+        let mut scoped = self.clone();
+        for profile in &mut scoped.profiles {
+            profile.preferred = members.first() == Some(&profile.name);
+            profile.preferred_days.clear();
+        }
+        scoped.state.walk_order = None;
+        scoped.state.fallback_chain = members;
+        scoped.state.scoped_chain = Some(name.to_owned());
+        Some(scoped)
     }
 
     pub(crate) fn add(&mut self, profile: Profile) {
@@ -4916,6 +5007,16 @@ fn set_state_entry(t: &mut dyn toml_edit::TableLike, key: &str, value: &toml::Va
                 return;
             }
             set_value_preserving_decor(t, key, state_edit_value(value));
+        }
+        // A `[chains.<name>]` table stays the block it is, edited key by key.
+        // Both its keys always serialize, so no key ever leaves the value, and a
+        // key the file holds beyond them is not clauth's to drop.
+        Some(item) if item.is_table() && value.is_table() => {
+            if let (Some(t), Some(new)) = (item.as_table_mut(), value.as_table()) {
+                for (sub, v) in new {
+                    set_state_entry(t, sub, v);
+                }
+            }
         }
         Some(_) => {
             t.remove(key);
@@ -7546,6 +7647,26 @@ fn parse_preferred_days(raw: &[String]) -> Vec<Weekday> {
         }
     }
     out
+}
+
+/// A `directories` entry as an absolute path: `~` and `~/…` against `home`,
+/// an absolute path as is. `None` for a relative entry, which names no tree
+/// until something says relative to what.
+fn expand_claimed_dir(raw: &str, home: Option<&Path>) -> Option<PathBuf> {
+    if raw == "~" {
+        return home.map(Path::to_path_buf);
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return home.map(|h| h.join(rest));
+    }
+    let path = Path::new(raw);
+    path.is_absolute().then(|| path.to_path_buf())
+}
+
+/// `path` with its symlinks resolved when it exists, so a claim on `/tmp/x`
+/// and a working directory reported as `/private/tmp/x` (macOS) compare equal.
+fn resolve_claim_path(path: &Path) -> PathBuf {
+    crate::canonical::identity(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The canonical on-disk spelling: lowercase three-letter names, so a rewrite

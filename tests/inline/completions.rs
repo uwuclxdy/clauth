@@ -387,6 +387,7 @@ fn session_id_completion_offers_only_the_sids_switch_takes() {
             cwd: None,
             isolated: false,
             follows_chain: false,
+            chain: None,
             intended_member: None,
             chain_cursor: None,
             credit_leave: false,

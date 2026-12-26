@@ -25713,6 +25713,7 @@ fn a_tick_re_tallies_live_sessions_that_appeared_after_startup() {
         cwd: None,
         isolated: false,
         follows_chain: false,
+        chain: None,
         intended_member: None,
         chain_cursor: None,
         credit_leave: false,

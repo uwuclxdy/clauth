@@ -315,6 +315,14 @@ fn refuse_unless_chain_eligible_with(
         return Err(chain_refusal(name, &ChainIneligible::Isolated));
     }
     if let Some(refusal) = chain_membership_refusal(config, profile) {
+        if let (MembershipRefusal::NoSecondMember, Some(scope)) =
+            (refusal, &config.state.scoped_chain)
+        {
+            return Err(StartRefusal::WithFallback(anyhow::anyhow!(
+                "'{name}': --with-fallback needs a second account in chain '{scope}' to move to; add one to its `members` in profiles.toml, or start without it"
+            ))
+            .into());
+        }
         return Err(chain_refusal(name, &refusal.into()));
     }
     // `singleton_held` is the decision-side reader: it separates "nobody
@@ -1394,6 +1402,15 @@ pub(crate) fn run(
     Ok(())
 }
 
+/// The mark a `clauth start` session registers under: the directory's chain when
+/// `config` is scoped to one, so the daemon never walks the session off it.
+fn own_launcher(config: &AppConfig) -> crate::live_sessions::Launcher {
+    match &config.state.scoped_chain {
+        Some(name) => crate::live_sessions::Launcher::OnChain(name.clone()),
+        None => crate::live_sessions::Launcher::Own,
+    }
+}
+
 /// A session launch's exit code, with the process-exit decision left to the
 /// caller: a caller that must run something after the session ends cannot go
 /// through [`run`].
@@ -1450,7 +1467,7 @@ pub(crate) fn run_for_code(
                 isolation,
                 &stale_env_keys,
                 chain.follows_chain(),
-                crate::live_sessions::Launcher::Own,
+                own_launcher(config),
             )?
         }
     };

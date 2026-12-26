@@ -5740,6 +5740,7 @@ fn deleting_an_account_a_dead_launchers_claude_still_runs_on_is_refused() {
         cwd: None,
         isolated: false,
         follows_chain: false,
+        chain: None,
         intended_member: None,
         chain_cursor: None,
         credit_leave: false,
