@@ -441,12 +441,14 @@ fn dispatch(cli: Cli) -> Result<()> {
             target,
             profile,
             with_fallback,
+            claude_args,
         } => {
-            sessions_cli::run_resume_with(&target, profile.as_deref(), with_fallback).map(|code| {
-                if code != 0 {
-                    std::process::exit(code);
-                }
-            })
+            sessions_cli::run_resume_with(&target, profile.as_deref(), with_fallback, &claude_args)
+                .map(|code| {
+                    if code != 0 {
+                        std::process::exit(code);
+                    }
+                })
         }
         Command::Info { target } => sessions_cli::run_info(&target),
         Command::Daemon {
