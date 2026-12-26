@@ -854,6 +854,42 @@ fn which_and_sessions_take_only_json() {
     assert_eq!(parse_exit_code(&["sessions", "extra"]), 2);
 }
 
+/// `resume` hands on only what follows `--`, so a misspelled clauth flag is
+/// still an error and never reaches `claude`.
+#[test]
+fn resume_takes_claude_args_after_the_separator_alone() {
+    let Command::Resume {
+        target,
+        profile,
+        with_fallback,
+        claude_args,
+    } = command(&[
+        "resume",
+        "latest",
+        "--profile",
+        "acme",
+        "--",
+        "--with-fallback",
+        "--model",
+        "opus",
+    ])
+    else {
+        panic!("must parse");
+    };
+    assert_eq!(target, "latest");
+    assert_eq!(profile.as_deref(), Some("acme"));
+    assert!(!with_fallback, "a flag behind `--` is claude's");
+    assert_eq!(claude_args, ["--with-fallback", "--model", "opus"]);
+
+    let Command::Resume { claude_args, .. } = command(&["resume", "latest"]) else {
+        panic!("must parse");
+    };
+    assert!(claude_args.is_empty());
+
+    assert_eq!(parse_exit_code(&["resume", "latest", "--model", "opus"]), 2);
+    assert_eq!(parse_exit_code(&["resume", "latest", "opus"]), 2);
+}
+
 #[test]
 fn resume_and_info_take_a_target_with_resume_alone_taking_a_profile() {
     let Command::Resume {

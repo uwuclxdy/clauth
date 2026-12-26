@@ -235,13 +235,14 @@ pub(crate) fn resume_chain_opt_in(
 /// pinned-only path; production dispatch always names the flag.
 #[cfg(test)]
 pub(crate) fn run_resume(target: &str, profile_flag: Option<&str>) -> Result<i32> {
-    run_resume_with(target, profile_flag, false)
+    run_resume_with(target, profile_flag, false, &[])
 }
 
-/// `clauth resume <id|latest> [--profile <name>] [--with-fallback]` — resume a
-/// session through the existing `clauth start` spawn path (runtime prep, signal
-/// forwarding, lifetime guard), with `--resume <id>` injected and the session's
-/// recorded workspace as the child cwd. Never a second spawn implementation.
+/// `clauth resume <id|latest> [--profile <name>] [--with-fallback]
+/// [-- CLAUDE_ARGS...]` — resume a session through the existing `clauth start`
+/// spawn path (runtime prep, signal forwarding, lifetime guard), with
+/// `--resume <id>` injected ahead of `claude_args` and the session's recorded
+/// workspace as the child cwd. Never a second spawn implementation.
 /// `latest` = the newest session `clauth sessions` would list first; any other
 /// value is an exact id match. Either can name a session a live isolated run
 /// holds, which is refused by name rather than resumed or silently swapped for
@@ -252,6 +253,7 @@ pub(crate) fn run_resume_with(
     target: &str,
     profile_flag: Option<&str>,
     with_fallback: bool,
+    claude_args: &[String],
 ) -> Result<i32> {
     crate::platform::init();
     crate::runtime::gc_stale_runtimes();
@@ -293,7 +295,8 @@ pub(crate) fn run_resume_with(
 
     let canonical = resolve_profile_name(&config, &chosen)?;
 
-    let resume_args = vec!["--resume".to_string(), session.id.clone()];
+    let mut resume_args = vec!["--resume".to_string(), session.id.clone()];
+    resume_args.extend_from_slice(claude_args);
     // Shared isolation: a resume adopts the chosen account against the shared
     // store, the same lifecycle a bare `clauth start <name>` uses. A
     // `--with-fallback` resume carries the chain it was started with, degrading

@@ -3452,7 +3452,7 @@ fn a_degraded_resume_hands_its_claude_the_notice_and_spawns_pinned() {
 
     let capture = crate::out::ErrCapture::new();
     let guard = capture.capture_here();
-    run_resume_with("known-session", Some("original"), true)
+    run_resume_with("known-session", Some("original"), true, &[])
         .expect("a degrade must resume pinned, not refuse");
     drop(guard);
     let stderr = String::from_utf8(capture.snapshot()).expect("utf8 stderr");
@@ -3525,7 +3525,7 @@ fn a_degraded_resume_that_exits_nonzero_keeps_the_code() {
     resume_with_fallback_rig(&sb, &["original"], &[]);
     let mut fake = crate::testutil::FakeClaude::new(&sb);
     fake.set_session_exit("3");
-    let code = run_resume_with("known-session", Some("original"), true)
+    let code = run_resume_with("known-session", Some("original"), true, &[])
         .expect("a degrade must resume pinned, not refuse");
     assert_eq!(code, 3, "clauth exits with the resumed claude's code");
     assert_eq!(
@@ -3553,7 +3553,7 @@ fn a_no_daemon_resume_spawns_with_the_chain_on() {
 
     let capture = crate::out::ErrCapture::new();
     let guard = capture.capture_here();
-    run_resume_with("known-session", Some("original"), true)
+    run_resume_with("known-session", Some("original"), true, &[])
         .expect("a no-daemon resume must keep the chain, not refuse");
     drop(guard);
 
@@ -3572,6 +3572,26 @@ fn a_no_daemon_resume_spawns_with_the_chain_on() {
     assert_eq!(
         record.restore_notice, None,
         "a no-daemon restore keeps the chain, so no prompt is refused"
+    );
+}
+
+/// The caller's claude args reach the launched `claude` behind `--resume <id>`,
+/// in the order given.
+#[cfg(unix)]
+#[test]
+fn a_resume_hands_its_claude_args_on() {
+    let sb = HomeSandbox::new();
+    resume_with_fallback_rig(&sb, &["original"], &[]);
+    let fake = crate::testutil::FakeClaude::new(&sb);
+    let args = ["--model".to_string(), "opus".to_string()];
+
+    run_resume_with("known-session", Some("original"), false, &args).expect("resume");
+
+    let spawns = resume_spawns(&fake);
+    assert_eq!(spawns.len(), 1, "one resume launch: {spawns:?}");
+    assert!(
+        spawns[0].contains("--resume known-session --model opus"),
+        "the args follow the resumed id: {spawns:?}"
     );
 }
 
@@ -3598,7 +3618,7 @@ fn a_no_daemon_resume_registers_a_row_that_follows_the_chain() {
         )
     });
 
-    run_resume_with("known-session", Some("original"), true)
+    run_resume_with("known-session", Some("original"), true, &[])
         .expect("a no-daemon resume must keep the chain, not refuse");
     let seen = observer.join().expect("observer thread");
     drop(shim);
@@ -3624,7 +3644,7 @@ fn a_refused_degraded_resume_never_says_it_resumed() {
 
     let capture = crate::out::ErrCapture::new();
     let guard = capture.capture_here();
-    let err = run_resume_with("known-session", Some("original"), true)
+    let err = run_resume_with("known-session", Some("original"), true, &[])
         .expect_err("a disabled account refuses the launch");
     drop(guard);
     let stderr = String::from_utf8(capture.snapshot()).expect("utf8 stderr");
@@ -3652,7 +3672,7 @@ fn a_refused_degraded_resume_leaves_no_notice() {
     seed_profiles(&[], &["original"]);
     let fake = crate::testutil::FakeClaude::new(&sb);
 
-    run_resume_with("known-session", Some("original"), true)
+    run_resume_with("known-session", Some("original"), true, &[])
         .expect_err("a disabled account refuses the launch");
 
     let record = crate::hook_note::load_record(
