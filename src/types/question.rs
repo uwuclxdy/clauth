@@ -46,7 +46,7 @@ shapes! {
         /// `wants`, as JSON.
         r#ref?: Option<Ref>,
         short?: Option<QuestionShort>,
-        /// May arrive later.
+        /// Written by a model, only with the setting `question.explain`. May arrive later or never; answers nothing.
         risk?: Option<QuestionRisk>,
         closed: Option<QuestionClosed>,
     }
@@ -318,7 +318,7 @@ actions! {
         #[schemars(length(min = 1, max = 4))]
         questions: Vec<NewChoice>,
     }
-    gives [question, answer]
+    gives QuestionAddResult { question: QuestionId, answer: AnswerBody }
     refuses QuestionAddRefusal {
         NotASession = "not_a_session", FileMissing = "file_missing", NoPicture = "no_picture",
         TooLarge = "too_large",
@@ -331,7 +331,7 @@ actions! {
         back_at: Time,
         say?: Option<String>,
     }
-    gives [sessions]
+    gives QuestionSnoozeResult { sessions: Vec<SessionId> }
     refuses QuestionSnoozeRefusal { NothingOpen = "nothing_open" }
 }
 
@@ -352,6 +352,25 @@ settings! {
         default("ask"),
         risk("A saved answer resolves a later divergence with no question; overwrite or discard can drop the login Claude Code signed in with."),
         was("default_divergence"),
+    }
+
+    /// Adds one sentence on what a waiting command does, and how risky it is.
+    "question.explain" (Host, Choice, "Explain commands") { // PLACEHOLDER(copy)
+        choice("off", "Off", None), // PLACEHOLDER(copy)
+        choice("session", "Session's profile", Some("Uses the smallest model that profile offers.")), // PLACEHOLDER(copy)
+        choice("profile", "Chosen profile", None), // PLACEHOLDER(copy)
+        default("off"),
+        risk("The command's text goes to a model on that profile."), // PLACEHOLDER(copy)
+    }
+
+    /// Counts only with a chosen profile. If it is deleted or disabled, nothing is explained.
+    "question.explain_profile" (Host, Text, "Profile for explaining") { // PLACEHOLDER(copy)
+        needs("question.explain"),
+    }
+
+    /// Counts only with a chosen profile; empty takes that profile's default.
+    "question.explain_model" (Host, Text, "Model for explaining") { // PLACEHOLDER(copy)
+        needs("question.explain"),
     }
 }
 

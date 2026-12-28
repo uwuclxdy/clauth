@@ -1,7 +1,5 @@
-use serde_json::Value;
-
 use super::{
-    common::{Id, Money, Number, reads, shapes, tables},
+    common::{Id, Money, Number, Time, reads, shapes, tables},
     profile::ProfileId,
     setting::settings,
 };
@@ -10,7 +8,7 @@ shapes! {
     HistoryPage {
         by: HistoryPageBy,
         rows: Vec<HistoryRow>,
-        /// Usage over time, `[time, used]`.
+        /// Usage over time.
         usage?: Vec<UsageHistory>,
     }
 
@@ -48,8 +46,12 @@ shapes! {
         profile?: ProfileId,
         #[schemars(with = "String")]
         usage_id: Id,
-        #[schemars(with = "Vec<[Value; 2]>")]
-        points: Vec<(Value, Number)>,
+        points: Vec<UsagePoint>,
+    }
+
+    UsagePoint {
+        at: Time,
+        used: Number,
     }
 }
 

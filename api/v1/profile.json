@@ -304,6 +304,7 @@
           "type": "boolean"
         },
         "id": {
+          "description": "Null: nobody knows the account, and this profile shares its usage with no other.",
           "type": [
             "string",
             "null"
@@ -651,15 +652,19 @@
         "name_taken",
         "login_belongs_to_another"
       ],
-      "gives": [
-        "profile"
-      ],
+      "gives": {
+        "profile": {
+          "kind": "profile",
+          "type": "string"
+        }
+      },
       "needs": [
         "name",
         "how"
       ],
       "on": "-",
       "refuses": [
+        "too_many",
         "name_taken",
         "name_invalid",
         "key_refused",
@@ -740,14 +745,18 @@
     },
     {
       "action": "profile.copy",
-      "gives": [
-        "profile"
-      ],
+      "gives": {
+        "profile": {
+          "kind": "profile",
+          "type": "string"
+        }
+      },
       "needs": [
         "name"
       ],
       "on": "profile",
       "refuses": [
+        "too_many",
         "name_taken",
         "name_invalid"
       ],
@@ -827,11 +836,29 @@
       "asks": [
         "login_belongs_to_another"
       ],
-      "gives": [
-        "done",
-        "skipped",
-        "left"
-      ],
+      "gives": {
+        "done": {
+          "items": {
+            "kind": "profile",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "left": {
+          "items": {
+            "kind": "profile",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "skipped": {
+          "items": {
+            "kind": "profile",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
       "needs": [],
       "on": "-",
       "refuses": [
@@ -883,6 +910,9 @@
     },
     {
       "action": "profile.rename",
+      "expect": [
+        "name"
+      ],
       "needs": [
         "name"
       ],
@@ -910,6 +940,9 @@
     },
     {
       "action": "profile.set_account",
+      "expect": [
+        "account.id"
+      ],
       "needs": [
         "same_as"
       ],
@@ -930,6 +963,9 @@
     },
     {
       "action": "profile.set_note",
+      "expect": [
+        "note"
+      ],
       "needs": [
         "note"
       ],
@@ -948,6 +984,10 @@
       "action": "profile.set_preferred",
       "asks": [
         "day_taken"
+      ],
+      "expect": [
+        "preferred",
+        "preferred_days"
       ],
       "needs": [],
       "on": "profile",

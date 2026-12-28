@@ -41,8 +41,10 @@ actions! {
         session?: Option<SessionId>,
         command?: Option<String>,
     }
-    gives [terminal]
-    refuses TerminalOpenRefusal { NoTerminal = "no_terminal", FolderMissing = "folder_missing" }
+    gives TerminalOpenResult { terminal: TerminalId }
+    refuses TerminalOpenRefusal {
+        TooMany = "too_many", NoTerminal = "no_terminal", FolderMissing = "folder_missing",
+    }
 
     action TerminalSendKeys = "terminal.send_keys" (on Terminal, right Terminal) { now: true }
     with TerminalSendKeysInput {

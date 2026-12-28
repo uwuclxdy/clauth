@@ -539,9 +539,12 @@
     },
     {
       "action": "view.save",
-      "gives": [
-        "view"
-      ],
+      "gives": {
+        "view": {
+          "kind": "view",
+          "type": "string"
+        }
+      },
       "kept": false,
       "needs": [
         "view"

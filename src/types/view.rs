@@ -162,7 +162,7 @@ actions! {
     with ViewSaveInput {
         view: Json,
     }
-    gives [view]
+    gives ViewSaveResult { view: ViewId }
     refuses ViewSaveRefusal { NotAnExtension = "not_an_extension", TooLarge = "too_large" }
 
     /// For an extension, its own views alone.

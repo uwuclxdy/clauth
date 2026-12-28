@@ -57,12 +57,14 @@ actions! {
     refuses SlotSetRefusal {
         IsAPool = "is_a_pool", ProfileUnusable = "profile_unusable", WrongHarness = "wrong_harness",
     }
+    expect ["profiles"]
 
     action SlotSetChain = "slot.set_chain" (on Slot, right Control) {}
     with SlotSetChainInput {
         chain: Option<ChainId>,
     }
     refuses SlotSetChainRefusal { WrongHarness = "wrong_harness" }
+    expect ["chain"]
 
     /// Keeps the login a home holds now.
     action SlotSaveAsProfile = "slot.save_as_profile" (on Slot, right Profiles) {}
@@ -70,9 +72,9 @@ actions! {
         into?: Option<ProfileId>,
         name?: Option<String>,
     }
-    gives [profile]
+    gives SlotSaveAsProfileResult { profile: ProfileId }
     asks SlotSaveAsProfileAsk { LoginBelongsToAnother = "login_belongs_to_another" }
-    refuses SlotSaveAsProfileRefusal { NothingToSave = "nothing_to_save" }
+    refuses SlotSaveAsProfileRefusal { TooMany = "too_many", NothingToSave = "nothing_to_save" }
 }
 
 events! {

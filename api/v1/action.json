@@ -51,7 +51,7 @@
           ]
         },
         "result": {
-          "description": "By action: ids of what it made, a secret shown once.",
+          "description": "The fields that `gives` in actions.yaml names for this action, a secret shown once.",
           "type": [
             "object",
             "null"

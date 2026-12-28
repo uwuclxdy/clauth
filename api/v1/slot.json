@@ -174,12 +174,16 @@
       "asks": [
         "login_belongs_to_another"
       ],
-      "gives": [
-        "profile"
-      ],
+      "gives": {
+        "profile": {
+          "kind": "profile",
+          "type": "string"
+        }
+      },
       "needs": [],
       "on": "slot",
       "refuses": [
+        "too_many",
         "nothing_to_save"
       ],
       "right": "profiles",
@@ -205,6 +209,9 @@
         "unsaved_login",
         "live_sessions_follow"
       ],
+      "expect": [
+        "profiles"
+      ],
       "needs": [
         "profile"
       ],
@@ -227,6 +234,9 @@
     },
     {
       "action": "slot.set_chain",
+      "expect": [
+        "chain"
+      ],
       "needs": [
         "chain"
       ],

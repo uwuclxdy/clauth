@@ -1,0 +1,770 @@
+[
+  {
+    "op": "reset",
+    "topic": "agents"
+  },
+  {
+    "op": "put",
+    "topic": "agents",
+    "n": 1,
+    "kind": "session",
+    "id": "s_helper_cookie",
+    "rev": 3,
+    "is": {
+      "id": "s_helper_cookie",
+      "rev": 3,
+      "as_of": null,
+      "harness": "claude",
+      "harness_id": "f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c",
+      "role": "subagent",
+      "parent": "s_login_loop",
+      "parent_call": "it_login_08",
+      "went_on": null,
+      "by": null,
+      "cause": null,
+      "came_from": null,
+      "attended": false,
+      "title": "Read the cookie code",
+      "named_by": "harness",
+      "project": "prj_web_shop",
+      "folder": "/home/dev/code/web-shop",
+      "branch": "fix/login-cookies",
+      "profile": {
+        "id": "prof_work",
+        "name": "work",
+        "why": "project",
+        "chain": "chn_claude",
+        "next": null
+      },
+      "state": {
+        "is": "working",
+        "since": "2026-12-27T18:28:00.000Z"
+      },
+      "now": {
+        "verb": "read",
+        "text": "Reading auth/session.ts",
+        "since": "2026-12-27T18:28:00.000Z",
+        "step": null
+      },
+      "retry": null,
+      "stopped": null,
+      "plan": null,
+      "context": {
+        "used": 12000,
+        "window": 200000
+      },
+      "model": {
+        "live": "haiku-5",
+        "live_name": "Haiku 5",
+        "picked": null,
+        "picked_name": null,
+        "by": null,
+        "from": null
+      },
+      "effort": null,
+      "mode": null,
+      "usage": {
+        "tokens": 24000,
+        "cost": {
+          "amount": 0.08,
+          "currency": "USD",
+          "estimate": true
+        },
+        "turns": 1
+      },
+      "waiting_messages": 0,
+      "helpers": {
+        "running": 0,
+        "of": 0
+      },
+      "commands": {
+        "running": 0
+      },
+      "changes": null,
+      "goal": null,
+      "last": null,
+      "marks": {
+        "pinned": false,
+        "archived": false
+      },
+      "unread": {
+        "replies": 0,
+        "from": null
+      },
+      "started": "2026-12-27T18:04:01.000Z",
+      "ended": null,
+      "last_active": "2026-12-27T18:29:50.000Z",
+      "runs": [],
+      "reach": {
+        "by": [
+          "mod"
+        ],
+        "terminal": null
+      },
+      "readable": true,
+      "can": {
+        "session.send": true,
+        "session.slash_command": true,
+        "session.interrupt": true,
+        "session.set_model": true,
+        "session.set_effort": true,
+        "session.set_mode": true,
+        "session.cancel_pick": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.set_on_limit": true,
+        "session.set_goal": true,
+        "session.rename": true,
+        "session.pin": true,
+        "session.unpin": true,
+        "session.archive": true,
+        "session.unarchive": true,
+        "session.mark_read": true,
+        "session.fork": true,
+        "session.rewind": true,
+        "session.resume": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.compact": true,
+        "session.clear": true,
+        "session.end": true,
+        "session.delete": true,
+        "session.delegate": true
+      },
+      "unknown": [],
+      "agent_type": "Explore"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "agents",
+    "n": 2,
+    "kind": "session",
+    "id": "s_helper_check",
+    "rev": 3,
+    "is": {
+      "id": "s_helper_check",
+      "rev": 3,
+      "as_of": null,
+      "harness": "claude",
+      "harness_id": "a7b8c9d0-e1f2-4a3b-4c5d-6e7f8a9b0c1d",
+      "role": "delegate",
+      "parent": "s_bucket_move",
+      "parent_call": null,
+      "went_on": null,
+      "by": null,
+      "cause": null,
+      "came_from": null,
+      "attended": false,
+      "title": "Check the copied files",
+      "named_by": "harness",
+      "project": "prj_image_bucket",
+      "folder": "/home/dev/code/web-shop/.worktrees/image-bucket",
+      "branch": "feat/image-bucket",
+      "profile": {
+        "id": "prof_router",
+        "name": "router",
+        "why": "chosen",
+        "chain": null,
+        "next": null
+      },
+      "state": {
+        "is": "working",
+        "since": "2026-12-27T18:22:00.000Z"
+      },
+      "now": {
+        "verb": "read",
+        "text": "812 of 1,204 checked",
+        "since": "2026-12-27T18:22:00.000Z",
+        "step": null
+      },
+      "retry": null,
+      "stopped": null,
+      "plan": null,
+      "context": {
+        "used": 26000,
+        "window": 400000
+      },
+      "model": {
+        "live": "qwen-4-coder",
+        "live_name": "Qwen 4 Coder",
+        "picked": null,
+        "picked_name": null,
+        "by": null,
+        "from": null
+      },
+      "effort": {
+        "live": "medium",
+        "live_name": "Medium",
+        "picked": null,
+        "picked_name": null,
+        "by": null,
+        "from": null
+      },
+      "mode": null,
+      "usage": {
+        "tokens": 61000,
+        "cost": null,
+        "turns": 1
+      },
+      "waiting_messages": 0,
+      "helpers": {
+        "running": 0,
+        "of": 0
+      },
+      "commands": {
+        "running": 0
+      },
+      "changes": null,
+      "goal": null,
+      "last": null,
+      "marks": {
+        "pinned": false,
+        "archived": false
+      },
+      "unread": {
+        "replies": 0,
+        "from": null
+      },
+      "started": "2026-12-27T18:22:00.000Z",
+      "ended": null,
+      "last_active": "2026-12-27T18:29:40.000Z",
+      "runs": [],
+      "reach": {
+        "by": [
+          "mod"
+        ],
+        "terminal": null
+      },
+      "readable": true,
+      "can": {
+        "session.send": true,
+        "session.slash_command": true,
+        "session.interrupt": true,
+        "session.set_model": true,
+        "session.set_effort": true,
+        "session.set_mode": true,
+        "session.cancel_pick": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.set_on_limit": true,
+        "session.set_goal": true,
+        "session.rename": true,
+        "session.pin": true,
+        "session.unpin": true,
+        "session.archive": true,
+        "session.unarchive": true,
+        "session.mark_read": true,
+        "session.fork": true,
+        "session.rewind": true,
+        "session.resume": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.compact": true,
+        "session.clear": true,
+        "session.end": true,
+        "session.delete": true,
+        "session.delegate": true
+      },
+      "unknown": [],
+      "delegate": {
+        "isolated": false,
+        "tools": [
+          "read",
+          "run"
+        ],
+        "until": null,
+        "result": null,
+        "partial": false,
+        "collected": false
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "agents",
+    "n": 3,
+    "kind": "session",
+    "id": "s_helper_checksum",
+    "rev": 2,
+    "is": {
+      "id": "s_helper_checksum",
+      "rev": 2,
+      "as_of": null,
+      "harness": "claude",
+      "harness_id": "b8c9d0e1-f2a3-4b4c-5d6e-7f8a9b0c1d2e",
+      "role": "delegate",
+      "parent": "s_bucket_move",
+      "parent_call": null,
+      "went_on": null,
+      "by": null,
+      "cause": null,
+      "came_from": null,
+      "attended": false,
+      "title": "Verify image checksums",
+      "named_by": "harness",
+      "project": "prj_image_bucket",
+      "folder": "/home/dev/code/web-shop/.worktrees/image-bucket",
+      "branch": "feat/image-bucket",
+      "profile": {
+        "id": "prof_router",
+        "name": "router",
+        "why": "chosen",
+        "chain": null,
+        "next": null
+      },
+      "state": {
+        "is": "working",
+        "since": "2026-12-27T18:24:00.000Z"
+      },
+      "now": {
+        "verb": "run",
+        "text": "Comparing 640 checksums",
+        "since": "2026-12-27T18:24:00.000Z",
+        "step": null
+      },
+      "retry": null,
+      "stopped": null,
+      "plan": null,
+      "context": {
+        "used": 21000,
+        "window": 400000
+      },
+      "model": {
+        "live": "qwen-4-coder",
+        "live_name": "Qwen 4 Coder",
+        "picked": null,
+        "picked_name": null,
+        "by": null,
+        "from": null
+      },
+      "effort": {
+        "live": "medium",
+        "live_name": "Medium",
+        "picked": null,
+        "picked_name": null,
+        "by": null,
+        "from": null
+      },
+      "mode": null,
+      "usage": {
+        "tokens": 52000,
+        "cost": null,
+        "turns": 1
+      },
+      "waiting_messages": 0,
+      "helpers": {
+        "running": 0,
+        "of": 0
+      },
+      "commands": {
+        "running": 0
+      },
+      "changes": null,
+      "goal": null,
+      "last": null,
+      "marks": {
+        "pinned": false,
+        "archived": false
+      },
+      "unread": {
+        "replies": 0,
+        "from": null
+      },
+      "started": "2026-12-27T18:24:00.000Z",
+      "ended": null,
+      "last_active": "2026-12-27T18:29:50.000Z",
+      "runs": [],
+      "reach": {
+        "by": [
+          "mod"
+        ],
+        "terminal": null
+      },
+      "readable": true,
+      "can": {
+        "session.send": true,
+        "session.slash_command": true,
+        "session.interrupt": true,
+        "session.set_model": true,
+        "session.set_effort": true,
+        "session.set_mode": true,
+        "session.cancel_pick": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.set_on_limit": true,
+        "session.set_goal": true,
+        "session.rename": true,
+        "session.pin": true,
+        "session.unpin": true,
+        "session.archive": true,
+        "session.unarchive": true,
+        "session.mark_read": true,
+        "session.fork": true,
+        "session.rewind": true,
+        "session.resume": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.compact": true,
+        "session.clear": true,
+        "session.end": true,
+        "session.delete": true,
+        "session.delegate": true
+      },
+      "unknown": [],
+      "delegate": {
+        "isolated": false,
+        "tools": [
+          "read",
+          "run"
+        ],
+        "until": null,
+        "result": null,
+        "partial": false,
+        "collected": false
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "agents",
+    "n": 4,
+    "kind": "session",
+    "id": "s_helper_slowtests",
+    "rev": 2,
+    "is": {
+      "id": "s_helper_slowtests",
+      "rev": 2,
+      "as_of": null,
+      "harness": "claude",
+      "harness_id": "c9d0e1f2-a3b4-4c5d-6e7f-8a9b0c1d2e3f",
+      "role": "delegate",
+      "parent": "s_price_tests",
+      "parent_call": null,
+      "went_on": null,
+      "by": null,
+      "cause": null,
+      "came_from": null,
+      "attended": false,
+      "title": "Look for slow tests",
+      "named_by": "harness",
+      "project": "prj_price_log",
+      "folder": "/home/dev/code/price-log",
+      "branch": "main",
+      "profile": {
+        "id": "prof_deepseek",
+        "name": "deepseek",
+        "why": "chosen",
+        "chain": null,
+        "next": null
+      },
+      "state": {
+        "is": "stopped",
+        "since": "2026-12-27T18:21:00.000Z"
+      },
+      "now": null,
+      "retry": null,
+      "stopped": {
+        "why": "connection",
+        "say": "The download was refused.",
+        "until": null,
+        "usage_id": null
+      },
+      "plan": null,
+      "context": {
+        "used": 18000,
+        "window": 1000000
+      },
+      "model": {
+        "live": "deepseek-v4-pro",
+        "live_name": "DeepSeek V4 Pro",
+        "picked": null,
+        "picked_name": null,
+        "by": null,
+        "from": null
+      },
+      "effort": {
+        "live": "high",
+        "live_name": "High",
+        "picked": null,
+        "picked_name": null,
+        "by": null,
+        "from": null
+      },
+      "mode": null,
+      "usage": {
+        "tokens": 31000,
+        "cost": null,
+        "turns": 1
+      },
+      "waiting_messages": 0,
+      "helpers": {
+        "running": 0,
+        "of": 0
+      },
+      "commands": {
+        "running": 0
+      },
+      "changes": null,
+      "goal": null,
+      "last": {
+        "who": "agent",
+        "text": "The download was refused.",
+        "at": "2026-12-27T18:21:00.000Z",
+        "item": null
+      },
+      "marks": {
+        "pinned": false,
+        "archived": false
+      },
+      "unread": {
+        "replies": 0,
+        "from": null
+      },
+      "started": "2026-12-27T18:18:00.000Z",
+      "ended": null,
+      "last_active": "2026-12-27T18:21:00.000Z",
+      "runs": [
+        "run_h_slow_1"
+      ],
+      "reach": {
+        "by": [
+          "mod"
+        ],
+        "terminal": null
+      },
+      "readable": true,
+      "can": {
+        "session.send": {
+          "why": "wrong_state",
+          "fix": "session.resume"
+        },
+        "session.slash_command": {
+          "why": "wrong_state",
+          "fix": "session.resume"
+        },
+        "session.interrupt": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.set_model": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.set_effort": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.set_mode": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.cancel_pick": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.set_on_limit": true,
+        "session.set_goal": true,
+        "session.rename": true,
+        "session.pin": true,
+        "session.unpin": true,
+        "session.archive": true,
+        "session.unarchive": true,
+        "session.mark_read": true,
+        "session.fork": true,
+        "session.rewind": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.resume": true,
+        "session.compact": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.clear": true,
+        "session.end": true,
+        "session.delete": true,
+        "session.delegate": true
+      },
+      "unknown": [],
+      "delegate": {
+        "isolated": false,
+        "tools": [
+          "read",
+          "run"
+        ],
+        "until": null,
+        "result": null,
+        "partial": true,
+        "collected": false
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "agents",
+    "n": 5,
+    "kind": "session",
+    "id": "s_helper_links",
+    "rev": 2,
+    "is": {
+      "id": "s_helper_links",
+      "rev": 2,
+      "as_of": null,
+      "harness": "claude",
+      "harness_id": "d0e1f2a3-b4c5-4d6e-7f8a-9b0c1d2e3f4a",
+      "role": "delegate",
+      "parent": "s_new_docs",
+      "parent_call": null,
+      "went_on": null,
+      "by": null,
+      "cause": null,
+      "came_from": null,
+      "attended": false,
+      "title": "Check the docs links",
+      "named_by": "harness",
+      "project": "prj_docs_site",
+      "folder": "/home/dev/code/docs-site",
+      "branch": "main",
+      "profile": {
+        "id": "prof_router",
+        "name": "router",
+        "why": "chosen",
+        "chain": null,
+        "next": null
+      },
+      "state": {
+        "is": "idle",
+        "since": "2026-12-27T18:25:00.000Z"
+      },
+      "now": null,
+      "retry": null,
+      "stopped": null,
+      "plan": null,
+      "context": {
+        "used": 14000,
+        "window": 400000
+      },
+      "model": {
+        "live": "qwen-4-coder",
+        "live_name": "Qwen 4 Coder",
+        "picked": null,
+        "picked_name": null,
+        "by": null,
+        "from": null
+      },
+      "effort": {
+        "live": "medium",
+        "live_name": "Medium",
+        "picked": null,
+        "picked_name": null,
+        "by": null,
+        "from": null
+      },
+      "mode": null,
+      "usage": {
+        "tokens": 37000,
+        "cost": null,
+        "turns": 1
+      },
+      "waiting_messages": 0,
+      "helpers": {
+        "running": 0,
+        "of": 0
+      },
+      "commands": {
+        "running": 0
+      },
+      "changes": null,
+      "goal": null,
+      "last": {
+        "who": "agent",
+        "text": "All 84 internal links resolve.",
+        "at": "2026-12-27T18:25:00.000Z",
+        "item": null
+      },
+      "marks": {
+        "pinned": false,
+        "archived": false
+      },
+      "unread": {
+        "replies": 0,
+        "from": null
+      },
+      "started": "2026-12-27T18:21:00.000Z",
+      "ended": null,
+      "last_active": "2026-12-27T18:25:00.000Z",
+      "runs": [
+        "run_h_links_1"
+      ],
+      "reach": {
+        "by": [
+          "mod"
+        ],
+        "terminal": null
+      },
+      "readable": true,
+      "can": {
+        "session.send": true,
+        "session.slash_command": true,
+        "session.interrupt": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.set_model": true,
+        "session.set_effort": true,
+        "session.set_mode": true,
+        "session.cancel_pick": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.set_on_limit": true,
+        "session.set_goal": true,
+        "session.rename": true,
+        "session.pin": true,
+        "session.unpin": true,
+        "session.archive": true,
+        "session.unarchive": true,
+        "session.mark_read": true,
+        "session.fork": true,
+        "session.rewind": true,
+        "session.resume": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "session.compact": true,
+        "session.clear": true,
+        "session.end": true,
+        "session.delete": true,
+        "session.delegate": true
+      },
+      "unknown": [],
+      "delegate": {
+        "isolated": false,
+        "tools": [
+          "read"
+        ],
+        "until": null,
+        "result": {
+          "ref": "blb_helper_links_result",
+          "bytes": 320,
+          "media": "text/plain",
+          "preview": "All 84 internal links resolve."
+        },
+        "partial": false,
+        "collected": true
+      }
+    }
+  },
+  {
+    "op": "ready",
+    "topic": "agents",
+    "n": 5
+  }
+]

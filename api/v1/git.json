@@ -13,9 +13,15 @@
   "actions": [
     {
       "action": "git.commit",
-      "gives": [
-        "commit"
+      "expect": [
+        "git.branch",
+        "git.head"
       ],
+      "gives": {
+        "commit": {
+          "type": "string"
+        }
+      },
       "needs": [
         "message"
       ],
@@ -46,9 +52,15 @@
     },
     {
       "action": "git.create_pull_request",
-      "gives": [
-        "pull_request"
+      "expect": [
+        "git.branch",
+        "git.head"
       ],
+      "gives": {
+        "pull_request": {
+          "$ref": "project.json#/$defs/PullRequest"
+        }
+      },
       "needs": [
         "title",
         "body"
@@ -83,6 +95,9 @@
       "asks": [
         "discard_for_good"
       ],
+      "expect": [
+        "git.branch"
+      ],
       "needs": [
         "paths"
       ],
@@ -104,6 +119,10 @@
       "action": "git.merge_pull_request",
       "asks": [
         "checks_not_green"
+      ],
+      "expect": [
+        "pull_request.number",
+        "git.head"
       ],
       "needs": [
         "how"
@@ -128,6 +147,9 @@
       "asks": [
         "would_merge"
       ],
+      "expect": [
+        "git.branch"
+      ],
       "on": "project",
       "refuses": [
         "no_repo",
@@ -141,6 +163,10 @@
       "asks": [
         "no_upstream",
         "rewrites_remote"
+      ],
+      "expect": [
+        "git.branch",
+        "git.head"
       ],
       "needs": [],
       "on": "project",
@@ -158,6 +184,9 @@
     },
     {
       "action": "git.stage",
+      "expect": [
+        "git.branch"
+      ],
       "needs": [
         "paths",
         "staged"
@@ -184,6 +213,9 @@
       "asks": [
         "unsaved_changes",
         "still_used"
+      ],
+      "expect": [
+        "git.branch"
       ],
       "needs": [
         "branch"

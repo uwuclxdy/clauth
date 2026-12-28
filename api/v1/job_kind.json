@@ -153,9 +153,21 @@
     },
     {
       "action": "job_kind.save",
-      "gives": [
-        "job_kind"
+      "expect": [
+        "name",
+        "says",
+        "needs",
+        "picks",
+        "when_full",
+        "at_once",
+        "caps"
       ],
+      "gives": {
+        "job_kind": {
+          "kind": "job_kind",
+          "type": "string"
+        }
+      },
       "needs": [
         "id",
         "name",
@@ -164,6 +176,7 @@
       ],
       "on": "-",
       "refuses": [
+        "too_many",
         "name_taken",
         "profile_missing",
         "model_not_offered"
@@ -212,9 +225,11 @@
     },
     {
       "action": "job_kind.try",
-      "gives": [
-        "taken"
-      ],
+      "gives": {
+        "taken": {
+          "$ref": "common.json#/$defs/Taken"
+        }
+      },
       "kept": false,
       "on": "job_kind",
       "right": "read",

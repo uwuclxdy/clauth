@@ -27,7 +27,7 @@ shapes! {
         defaults?: Option<ProjectDefaults>,
         last_active?: Option<Time>,
         can: Can,
-        unknown?: Unknown,
+        unknown: Unknown,
     }
 
     enum ProjectType { Repo = "repo", Worktree = "worktree", Folder = "folder" }
@@ -106,6 +106,11 @@ shapes! {
         Passed = "passed", Failed = "failed", Running = "running", Skipped = "skipped",
     }
 
+    ProjectPage {
+        projects: Vec<Project>,
+        next: Option<String>,
+    }
+
     FolderPage {
         path: String,
         entries: Vec<FolderEntry>,
@@ -145,7 +150,7 @@ shapes! {
 
 impl SaysUnknown for Project {
     fn unknown_mut(&mut self) -> &mut Unknown {
-        self.unknown.get_or_insert_with(Unknown::none)
+        &mut self.unknown
     }
 }
 
@@ -156,8 +161,8 @@ actions! {
         name?: Option<String>,
         pinned?: bool,
     }
-    gives [project]
-    refuses ProjectAddRefusal { FolderMissing = "folder_missing" }
+    gives ProjectAddResult { project: ProjectId }
+    refuses ProjectAddRefusal { TooMany = "too_many", FolderMissing = "folder_missing" }
 
     action ProjectEdit = "project.edit" (on Project, right Control) {}
     with ProjectEditInput {
@@ -166,6 +171,7 @@ actions! {
         #[schemars(with = "Json")]
         defaults?: ProjectDefaults,
     }
+    expect ["name", "pinned", "defaults"]
 
     action ProjectRemove = "project.remove" (on Project, right Control) {}
 
@@ -181,8 +187,10 @@ actions! {
         from?: Option<String>,
         folder?: Option<String>,
     }
-    gives [project]
-    refuses ProjectAddWorktreeRefusal { BranchExists = "branch_exists", NoRepo = "no_repo" }
+    gives ProjectAddWorktreeResult { project: ProjectId }
+    refuses ProjectAddWorktreeRefusal {
+        TooMany = "too_many", BranchExists = "branch_exists", NoRepo = "no_repo",
+    }
 
     action ProjectRemoveWorktree = "project.remove_worktree" (on Project, right Git) {}
     asks ProjectRemoveWorktreeAsk { UnsavedChanges = "unsaved_changes", StillUsed = "still_used" }
@@ -197,6 +205,8 @@ events! {
 }
 
 reads! {
+    /// Every project, the last used first, those too that the topic leaves out.
+    "GET /projects" (Read) query { before: "string", limit: "integer" } gives ProjectPage
     "GET /projects/{id}/changes" (Files)
     query { of: "worktree (default), staged, branch, commit:<id>" }
     gives ChangesPage

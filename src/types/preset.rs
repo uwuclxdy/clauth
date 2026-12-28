@@ -31,7 +31,9 @@ actions! {
         models?: BTreeMap<String, Option<String>>,
         from_profile?: Option<ProfileId>,
     }
-    gives [preset]
+    gives PresetSaveResult { preset: PresetId }
+    refuses PresetSaveRefusal { TooMany = "too_many" }
+    expect ["name", "endpoint", "models"]
 
     action PresetDelete = "preset.delete" (on Preset, right Profiles) {}
 }

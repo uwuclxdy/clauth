@@ -96,6 +96,7 @@ words! {
         WrongState = "wrong_state",
         NotSupported = "not_supported",
         ServiceDown = "service_down",
+        NotSaved = "not_saved",
         Moved = "moved",
         TooLate = "too_late",
         IdReused = "id_reused",
@@ -122,12 +123,17 @@ shape! {
     input NoInput {}
 }
 
+/// What an action gives that gives nothing: its `Action.result` stays null.
+pub type NoResult = ();
+
 /// An action as its domain declares it with `actions!`.
 pub trait ActionDef: fmt::Debug + 'static {
     /// The whole id, `chain.save`.
     const ID: &'static str;
     /// What stands in `with`.
     type Input: Serialize + DeserializeOwned + JsonSchema;
+    /// What stands in `Action.result` once it is done.
+    type Gives: Serialize + DeserializeOwned + JsonSchema;
     /// The refusals of this action alone.
     type Refusal: Words + fmt::Debug;
     /// The reasons why it may ask a person first.
@@ -136,6 +142,40 @@ pub trait ActionDef: fmt::Debug + 'static {
     /// Its row in the table.
     fn row() -> ActionRow;
 }
+
+/// What action `A` gives when it is done. Its handler returns `Result<Done<A>, Refused<A>>`.
+///
+/// ```
+/// use clauth::types::{chain::{ChainId, ChainSave, ChainSaveResult}, common::{Done, Extra, Refused}};
+///
+/// fn own_result(chain: ChainId) -> Result<Done<ChainSave>, Refused<ChainSave>> {
+///     Ok(ChainSaveResult { chain, extra: Extra::default() })
+/// }
+///
+/// let given = own_result(ChainId::new("c_1").unwrap()).unwrap();
+/// assert_eq!(serde_json::to_string(&given).unwrap(), r#"{"chain":"c_1"}"#);
+/// ```
+///
+/// The result of another action is none of this one, even with the same fields:
+///
+/// ```compile_fail,E0308
+/// use clauth::types::{chain::ChainSave, common::{Done, Extra, Refused}, preset::{PresetId, PresetSaveResult}};
+///
+/// fn foreign_result(preset: PresetId) -> Result<Done<ChainSave>, Refused<ChainSave>> {
+///     Ok(PresetSaveResult { preset, extra: Extra::default() })
+/// }
+/// ```
+///
+/// Neither is the id of another kind:
+///
+/// ```compile_fail,E0308
+/// use clauth::types::{chain::{ChainSave, ChainSaveResult}, common::{Done, Extra, Refused}, preset::PresetId};
+///
+/// fn foreign_id(chain: PresetId) -> Result<Done<ChainSave>, Refused<ChainSave>> {
+///     Ok(ChainSaveResult { chain, extra: Extra::default() })
+/// }
+/// ```
+pub type Done<A> = <A as ActionDef>::Gives;
 
 /// Why action `A` did not happen: a word that every action has, or one of its own.
 ///
@@ -185,6 +225,20 @@ impl<A: ActionDef> Refused<A> {
             Self::Own(refusal) => refusal.word(),
         }
     }
+
+    /// Whether nothing of the action is kept, because nothing began: `Error.ran` is `no`, and the
+    /// same id is free and runs when it is sent again. Any other refusal is kept with its id. An
+    /// action may list one of these words as its own, so the word decides, not where it stands.
+    pub fn leaves_nothing(&self) -> bool {
+        let word = self.word().word;
+        [
+            CommonRefusal::ServiceDown,
+            CommonRefusal::NotSaved,
+            CommonRefusal::NotRun,
+        ]
+        .into_iter()
+        .any(|refusal| refusal.word().word == word)
+    }
 }
 
 impl<A: ActionDef> From<CommonRefusal> for Refused<A> {
@@ -233,7 +287,7 @@ pub struct ActionRow {
     pub right: &'static Right,
     /// False for one that nobody needs a record of.
     pub kept: bool,
-    /// Worth nothing later: it carries `until` or a turn.
+    /// Worth nothing later: it carries `until`, or a `turn` in `with`.
     pub now: bool,
     /// Open to a model in a session, for its own children and messages.
     pub agents: bool,
@@ -246,12 +300,16 @@ pub struct ActionRow {
     /// Not on the wire: whether it needs an engine that stays. Unset until the action is built.
     pub stays: Option<bool>,
     pub says: Option<&'static str>,
-    /// The fields of `Action.result`.
-    pub gives: &'static [&'static str],
     pub asks: &'static [Word],
     pub refuses: &'static [Word],
+    /// The paths that a client sends in `expect`, those of what the action changes. They lead into
+    /// the object that `on` names; for an action on none, into the one with the given `id`, for
+    /// `host.*` into the host.
+    pub expect: &'static [&'static str],
     /// The schema of its input.
     pub input: fn(&mut SchemaGenerator) -> Schema,
+    /// The schema of `Action.result`.
+    pub gives: fn(&mut SchemaGenerator) -> Schema,
     /// Whether it can take this input.
     pub check: fn(Value) -> Result<(), BadInput>,
 }
@@ -271,10 +329,11 @@ impl ActionRow {
             form: None,
             stays: None,
             says: None,
-            gives: &[],
             asks: A::Ask::LIST,
             refuses: A::Refusal::LIST,
+            expect: &[],
             input: A::Input::json_schema,
+            gives: A::Gives::json_schema,
             check: |with| read_input::<A>(with).map(drop),
         }
     }
@@ -289,14 +348,16 @@ impl ActionRow {
 ///         agents: true,                          // flags that differ from ActionRow::of
 ///     }
 ///     with ChainSetMembersInput { members: Vec<ProfileId>, }
-///     gives [chain]
+///     gives ChainSetMembersResult { chain: ChainId, next: Option<ProfileId> }
 ///     asks ChainSetMembersAsk { StillUsed = "still_used" }
 ///     refuses ChainSetMembersRefusal { ProfileMissing = "profile_missing" }
+///     expect ["members[].id"]
 /// }
 /// ```
 ///
 /// All parts after the braces may be left out, but stand in this order. `on -` is for an action
-/// that acts on no object. The doc comment is the contract's sentence for it.
+/// that acts on no object. The doc comment is the contract's sentence for it. Every field of
+/// `gives` is there once the action is done, so none can be written `name?: T`.
 macro_rules! actions {
     (@on -) => { None };
     (@on $kind:ident) => { Some(&$crate::types::common::Kind::$kind) };
@@ -306,9 +367,10 @@ macro_rules! actions {
         $(#[doc = $says:literal])?
         action $name:ident = $id:literal (on $on:tt, right $right:ident) { $($flag:ident: $value:expr),* $(,)? }
         $(with $input:ident { $($fields:tt)* })?
-        $(gives [$($gives:ident),+ $(,)?])?
+        $(gives $result:ident { $($(#[$meta:meta])* $gives:ident: $type:ty),+ $(,)? })?
         $(asks $ask:ident { $($asks:tt)* })?
         $(refuses $refusal:ident { $($refuses:tt)* })?
+        $(expect [$($expect:literal),+ $(,)?])?
     )+) => {
         $(
             $(#[doc = $says])?
@@ -316,6 +378,7 @@ macro_rules! actions {
             pub enum $name {}
 
             $($crate::types::common::shape! { input $input { $($fields)* } })?
+            $($crate::types::common::shape! { $result { $($(#[$meta])* $gives: $type,)+ } })?
             $($crate::types::common::words! { $ask { $($asks)* } })?
             $(
                 $crate::types::common::words! { $refusal { $($refuses)* } }
@@ -330,6 +393,7 @@ macro_rules! actions {
             impl $crate::types::common::ActionDef for $name {
                 const ID: &'static str = $id;
                 type Input = $crate::types::common::actions!(@or $($input)? NoInput);
+                type Gives = $crate::types::common::actions!(@or $($result)? NoResult);
                 type Refusal = $crate::types::common::actions!(@or $($refusal)? NoWords);
                 type Ask = $crate::types::common::actions!(@or $($ask)? NoWords);
 
@@ -337,7 +401,7 @@ macro_rules! actions {
                     $crate::types::common::ActionRow {
                         $($flag: $value,)*
                         $(says: Some($says.trim_ascii()),)?
-                        $(gives: &[$(stringify!($gives)),+],)?
+                        $(expect: &[$($expect),+],)?
                         ..$crate::types::common::ActionRow::of::<Self>(
                             $crate::types::common::actions!(@on $on),
                             &$crate::types::common::Right::$right,

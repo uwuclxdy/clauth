@@ -1,0 +1,92 @@
+{
+  "projects": [
+    {
+      "id": "prj_docs_site",
+      "rev": 3,
+      "name": "docs-site",
+      "folder": "/home/dev/code/docs-site",
+      "type": "repo",
+      "parent": null,
+      "pinned": false,
+      "from": [
+        "sessions"
+      ],
+      "git": {
+        "branch": "main",
+        "head": "77b1e50",
+        "upstream": "origin/main",
+        "ahead": 1,
+        "behind": 0,
+        "files": 1,
+        "added": 3,
+        "removed": 3,
+        "doing": null,
+        "read_at": "2026-12-27T18:28:00.000Z"
+      },
+      "pull_request": null,
+      "counts": {
+        "working": 0,
+        "waiting": 1,
+        "stopped": 0,
+        "idle": 1,
+        "unread": 0,
+        "terminals": 0
+      },
+      "defaults": {
+        "harness": "claude",
+        "profile": "prof_team",
+        "chain": "chn_claude",
+        "model": "sonnet-5",
+        "effort": "medium",
+        "mode": "ask"
+      },
+      "last_active": "2026-12-27T18:28:00.000Z",
+      "can": {
+        "project.edit": true,
+        "project.remove": true,
+        "project.open": true,
+        "project.add_worktree": true,
+        "project.remove_worktree": true,
+        "project.refresh": true,
+        "git.stage": true,
+        "git.discard": true,
+        "git.commit": true,
+        "git.push": true,
+        "git.pull": true,
+        "git.switch_branch": true,
+        "git.create_pull_request": true,
+        "git.merge_pull_request": true
+      },
+      "unknown": []
+    },
+    {
+      "id": "prj_downloads",
+      "rev": 2,
+      "name": "Downloads",
+      "folder": "/home/dev/Downloads",
+      "type": "folder",
+      "parent": null,
+      "pinned": false,
+      "from": [
+        "sessions"
+      ],
+      "git": null,
+      "pull_request": null,
+      "counts": {
+        "working": 0,
+        "waiting": 0,
+        "stopped": 0,
+        "idle": 0,
+        "terminals": 0
+      },
+      "defaults": null,
+      "last_active": null,
+      "can": {
+        "project.edit": true,
+        "project.remove": true
+      },
+      "unknown": []
+    }
+  ],
+  "next": null
+}

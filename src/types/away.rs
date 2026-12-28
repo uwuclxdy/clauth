@@ -79,7 +79,7 @@ actions! {
     refuses AwayStartRefusal { UntilPassed = "until_passed" }
 
     action AwayEnd = "away.end" (on -, right Control) {}
-    gives [digest]
+    gives AwayEndResult { digest: AwayDigest }
     refuses AwayEndRefusal { NotAway = "not_away" }
 
     /// What asking first would read and cost.
@@ -87,7 +87,12 @@ actions! {
     with AwayTryInput {
         ask_first: AwayAskFirst,
     }
-    gives [sessions, cold_tokens, cost, left_out]
+    gives AwayTryResult {
+        sessions: Vec<SessionId>,
+        cold_tokens: u64,
+        cost: Option<Money>,
+        left_out: Vec<SessionId>,
+    }
 }
 
 settings! {

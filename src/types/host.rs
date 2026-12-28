@@ -98,6 +98,8 @@ shapes! {
     SchemaPage {
         rights: Vec<SchemaRight>,
         actions: Vec<SchemaAction>,
+        /// Those this build has.
+        routes: Vec<SchemaRoute>,
         settings: Vec<SchemaSetting>,
         events: Vec<SchemaEvent>,
     }
@@ -120,7 +122,15 @@ shapes! {
         now?: bool,
         says?: Option<String>,
         with?: Json,
+        gives?: Json,
+        expect?: Vec<String>,
         asks?: Vec<String>,
+    }
+
+    SchemaRoute {
+        /// As in routes.yaml: `GET /sessions/{id}`.
+        route: String,
+        right: String,
     }
 
     SchemaSetting {
@@ -147,13 +157,14 @@ actions! {
     with HostRenameInput {
         name: String,
     }
+    expect ["name"]
 
     /// A short way to the ready-made rule.
     action HostKeepAwake = "host.keep_awake" (on -, right Control) {}
     with HostKeepAwakeInput {
         hours: Option<Number>,
     }
-    gives [rule]
+    gives HostKeepAwakeResult { rule: RuleId }
 
     action HostRestart = "host.restart" (on -, right Services) {}
     asks HostRestartAsk { StillWorking = "still_working" }

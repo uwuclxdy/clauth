@@ -188,10 +188,10 @@ actions! {
         #[schemars(with = "Json")]
         policy?: JobPolicyChange,
     }
-    gives [job]
+    gives JobImportResult { job: JobId }
     refuses JobImportRefusal {
-        FileMissing = "file_missing", NotText = "not_text", AlreadyAJob = "already_a_job",
-        NameTaken = "name_taken", NoCap = "no_cap",
+        TooMany = "too_many", FileMissing = "file_missing", NotText = "not_text",
+        AlreadyAJob = "already_a_job", NameTaken = "name_taken", NoCap = "no_cap",
     }
 
     /// Writes a new brief at `brief`, else under clauth's own `jobs/`.
@@ -205,10 +205,10 @@ actions! {
         #[schemars(with = "Json")]
         policy?: JobPolicyChange,
     }
-    gives [job]
+    gives JobAddResult { job: JobId }
     refuses JobAddRefusal {
-        FileExists = "file_exists", FolderMissing = "folder_missing", NameTaken = "name_taken",
-        NoCap = "no_cap",
+        TooMany = "too_many", FileExists = "file_exists", FolderMissing = "folder_missing",
+        NameTaken = "name_taken", NoCap = "no_cap",
     }
 
     /// A `check` in `policy` needs the right `programs`.
@@ -222,6 +222,7 @@ actions! {
     refuses JobEditRefusal {
         NameTaken = "name_taken", NoCap = "no_cap", RightNotHeld = "right_not_held",
     }
+    expect ["name", "launch", "policy"]
 
     /// Keeps a person's words; with `goal` they are the job's goal. null as `text` takes back what `replaces` names.
     action JobAddDecision = "job.add_decision" (on Job, right Control) {}
@@ -230,14 +231,14 @@ actions! {
         goal?: bool,
         replaces?: Option<Id>,
     }
-    gives [words]
+    gives JobAddDecisionResult { words: Option<Words> }
 
     action JobStart = "job.start" (on Job, right Sessions) {}
     with JobStartInput {
         text?: Option<String>,
         r#where?: LaunchWhere,
     }
-    gives [session]
+    gives JobStartResult { session: SessionId }
     asks JobStartAsk {
         HolderUnknown = "holder_unknown", BriefWaits = "brief_waits", NoCapacity = "no_capacity",
         ModeSkipsAllQuestions = "mode_skips_all_questions",

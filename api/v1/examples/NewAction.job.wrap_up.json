@@ -4,5 +4,6 @@
   "on": "job_image_bucket",
   "with": {
     "say": "The deploy comes at eight."
-  }
+  },
+  "until": "2026-12-27T18:30:30.000Z"
 }

@@ -660,7 +660,8 @@
           "type": "boolean"
         },
         "named_by": {
-          "$ref": "#/$defs/SessionNamedBy"
+          "$ref": "#/$defs/SessionNamedBy",
+          "description": "first_words: `title` holds the person's own words. A client that keeps cards outside a protected store leaves it out."
         },
         "now": {
           "oneOf": [
@@ -1588,6 +1589,11 @@
     },
     {
       "action": "session.cancel_pick",
+      "expect": [
+        "model.picked",
+        "effort.picked",
+        "mode.picked"
+      ],
       "needs": [
         "of"
       ],
@@ -1629,9 +1635,12 @@
     },
     {
       "action": "session.clear",
-      "gives": [
-        "session"
-      ],
+      "gives": {
+        "session": {
+          "kind": "session",
+          "type": "string"
+        }
+      },
       "on": "session",
       "refuses": [
         "busy"
@@ -1661,9 +1670,12 @@
       "asks": [
         "mode_skips_all_questions"
       ],
-      "gives": [
-        "session"
-      ],
+      "gives": {
+        "session": {
+          "kind": "session",
+          "type": "string"
+        }
+      },
       "needs": [
         "spec",
         "text"
@@ -1728,9 +1740,12 @@
       "asks": [
         "mode_skips_all_questions"
       ],
-      "gives": [
-        "session"
-      ],
+      "gives": {
+        "session": {
+          "kind": "session",
+          "type": "string"
+        }
+      },
       "needs": [],
       "on": "session",
       "refuses": [
@@ -1822,6 +1837,9 @@
     },
     {
       "action": "session.rename",
+      "expect": [
+        "title"
+      ],
       "needs": [
         "title"
       ],
@@ -1843,9 +1861,12 @@
       "asks": [
         "mode_skips_all_questions"
       ],
-      "gives": [
-        "session"
-      ],
+      "gives": {
+        "session": {
+          "kind": "session",
+          "type": "string"
+        }
+      },
       "needs": [],
       "on": "session",
       "refuses": [
@@ -1893,9 +1914,12 @@
     },
     {
       "action": "session.rewind",
-      "gives": [
-        "session"
-      ],
+      "gives": {
+        "session": {
+          "kind": "session",
+          "type": "string"
+        }
+      },
       "needs": [
         "item"
       ],
@@ -1915,9 +1939,12 @@
     {
       "action": "session.send",
       "agents": true,
-      "gives": [
-        "message"
-      ],
+      "gives": {
+        "message": {
+          "kind": "message",
+          "type": "string"
+        }
+      },
       "needs": [
         "text"
       ],
@@ -1964,6 +1991,10 @@
     },
     {
       "action": "session.set_effort",
+      "expect": [
+        "effort.live",
+        "effort.picked"
+      ],
       "needs": [
         "effort"
       ],
@@ -1981,6 +2012,10 @@
     },
     {
       "action": "session.set_goal",
+      "expect": [
+        "goal.text",
+        "goal.limit"
+      ],
       "needs": [
         "text"
       ],
@@ -2011,6 +2046,10 @@
       "asks": [
         "mode_skips_all_questions"
       ],
+      "expect": [
+        "mode.live",
+        "mode.picked"
+      ],
       "needs": [
         "mode"
       ],
@@ -2027,6 +2066,12 @@
     },
     {
       "action": "session.set_model",
+      "expect": [
+        "model.live",
+        "model.picked",
+        "effort.live",
+        "effort.picked"
+      ],
       "needs": [
         "model"
       ],
@@ -2050,6 +2095,9 @@
     },
     {
       "action": "session.set_on_limit",
+      "expect": [
+        "on_limit.is"
+      ],
       "needs": [
         "on_limit"
       ],
@@ -2093,9 +2141,12 @@
     },
     {
       "action": "session.slash_command",
-      "gives": [
-        "message"
-      ],
+      "gives": {
+        "message": {
+          "kind": "message",
+          "type": "string"
+        }
+      },
       "needs": [
         "name"
       ],
@@ -2130,11 +2181,26 @@
         "mode_skips_all_questions",
         "no_capacity"
       ],
-      "gives": [
-        "session",
-        "message",
-        "project"
-      ],
+      "gives": {
+        "message": {
+          "kind": "message",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "kind": "project",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "kind": "session",
+          "type": "string"
+        }
+      },
       "needs": [
         "spec"
       ],
@@ -2171,9 +2237,47 @@
     },
     {
       "action": "session.try",
-      "gives": [
-        "taken"
-      ],
+      "gives": {
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modes": {
+          "items": {
+            "$ref": "#/$defs/Mode"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "taken": {
+          "$ref": "common.json#/$defs/Taken"
+        },
+        "would_ask": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
       "kept": false,
       "needs": [
         "spec"
@@ -2188,7 +2292,7 @@
         "nothing_fits"
       ],
       "right": "read",
-      "says": "Which profile a start with this `spec` would take now, and why. Starts and reserves nothing.",
+      "says": "Which profile a start with this `spec` would take now, and why. Starts and reserves nothing. The other fields say what the start would take and, in `would_ask`, which of its `asks` it would open now; null: nobody can know before. It promises nothing: the start looks again.",
       "with": {
         "spec": {
           "$ref": "common.json#/$defs/Launch"

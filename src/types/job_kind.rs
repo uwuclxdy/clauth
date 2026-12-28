@@ -63,18 +63,19 @@ actions! {
         at_once?: Option<u64>,
         caps?: Option<Caps>,
     }
-    gives [job_kind]
+    gives JobKindSaveResult { job_kind: JobKindId }
     refuses JobKindSaveRefusal {
-        NameTaken = "name_taken", ProfileMissing = "profile_missing",
+        TooMany = "too_many", NameTaken = "name_taken", ProfileMissing = "profile_missing",
         ModelNotOffered = "model_not_offered",
     }
+    expect ["name", "says", "needs", "picks", "when_full", "at_once", "caps"]
 
     action JobKindDelete = "job_kind.delete" (on JobKind, right Control) {}
     asks JobKindDeleteAsk { StillUsed = "still_used" }
 
     /// Who would it be now. Reserves nothing.
     action JobKindTry = "job_kind.try" (on JobKind, right Read) { kept: false }
-    gives [taken]
+    gives JobKindTryResult { taken: Taken }
 }
 
 tables!(actions);

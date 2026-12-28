@@ -41,9 +41,18 @@ actions! {
         minutes?: u64,
         local?: bool,
     }
-    gives [link, code, until, device, token]
+    gives DeviceInviteResult {
+        #[schemars(extend("x-lives" = "live"))]
+        link: Option<String>,
+        #[schemars(extend("x-lives" = "live"))]
+        code: Option<String>,
+        until: Option<Time>,
+        device: Option<DeviceId>,
+        #[schemars(extend("x-lives" = "live"))]
+        token: Option<String>,
+    }
     refuses DeviceInviteRefusal {
-        RightNotHeld = "right_not_held", NoListener = "no_listener",
+        TooMany = "too_many", RightNotHeld = "right_not_held", NoListener = "no_listener",
         AtTheDeskOnly = "at_the_desk_only",
     }
 
@@ -52,6 +61,7 @@ actions! {
         name: String,
     }
     refuses DeviceRenameRefusal { NameTaken = "name_taken" }
+    expect ["name"]
 
     /// A device never gives a right it does not have.
     action DeviceSetRights = "device.set_rights" (on Device, right Devices) {}
@@ -59,6 +69,7 @@ actions! {
         rights: Vec<Right>,
     }
     refuses DeviceSetRightsRefusal { RightNotHeld = "right_not_held" }
+    expect ["rights"]
 
     /// On itself alone, unless it has `devices`. null as `subscription` ends the pushes.
     action DeviceSetNotifications = "device.set_notifications" (on Device, right Read) {}
@@ -66,8 +77,9 @@ actions! {
         events: Vec<NotificationType>,
         subscription?: Option<Subscription>,
     }
+    expect ["notifications.events"]
 
-    /// Itself always.
+    /// Itself always, with `read` alone: its own `can` is open.
     action DeviceRemove = "device.remove" (on Device, right Devices) {}
 }
 

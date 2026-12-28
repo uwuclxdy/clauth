@@ -39,59 +39,6 @@
   },
   {
     "op": "put",
-    "topic": "sessions",
-    "n": 48214,
-    "kind": "question",
-    "id": "qst_pt_perm",
-    "rev": 1,
-    "is": {
-      "id": "qst_pt_perm",
-      "rev": 1,
-      "basis": 1,
-      "as_of": null,
-      "right": "control",
-      "by": "harness",
-      "action": null,
-      "session": "s_price_tests",
-      "about": null,
-      "title": "Write tests for the price parser",
-      "type": "permission",
-      "at": "2026-12-27T18:29:55.000Z",
-      "until": null,
-      "step": "it_pt_12",
-      "from": null,
-      "answerable": true,
-      "wants": {
-        "verb": "run",
-        "tool": "Bash",
-        "why": "Run the new parser tests against the fixture files.",
-        "because": "mode",
-        "command": "npm test -- test/price-parser.test.ts",
-        "change": null,
-        "more_changes": [],
-        "input": {
-          "command": "npm test -- test/price-parser.test.ts"
-        },
-        "facts": [],
-        "rules": [
-          {
-            "id": "rule_npm_test",
-            "rule": "Bash(npm test:*)",
-            "holds": "folder"
-          }
-        ]
-      },
-      "ref": null,
-      "short": {
-        "text": "npm test -- test/price-parser.test.ts",
-        "whole": true
-      },
-      "risk": null,
-      "closed": null
-    }
-  },
-  {
-    "op": "put",
     "topic": "chat:s_price_tests",
     "n": 231,
     "kind": "item",

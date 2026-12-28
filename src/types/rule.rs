@@ -163,10 +163,15 @@ actions! {
         missed?: RuleMissed,
         params?: Option<BTreeMap<String, String>>,
     }
-    gives [rule]
+    gives RuleSaveResult { rule: RuleId }
     refuses RuleSaveRefusal {
-        EventUnknown = "event_unknown", ActionNotAllowed = "action_not_allowed", NoCap = "no_cap",
+        TooMany = "too_many", EventUnknown = "event_unknown",
+        ActionNotAllowed = "action_not_allowed", NoCap = "no_cap",
     }
+    expect [
+        "name", "on", "when", "if", "do", "while", "keep", "until", "limits", "cooldown_s",
+        "missed", "params",
+    ]
 
     action RuleEnable = "rule.enable" (on Rule, right Sessions) {}
 
@@ -178,9 +183,9 @@ actions! {
     }
     refuses RuleRunRefusal { NeedsEvent = "needs_event" }
 
-    /// Says what it would do now and does nothing.
+    /// Says what it would do now and does nothing. `would` is empty when it would do nothing, and `why` says why.
     action RuleTry = "rule.try" (on Rule, right Read) { kept: false }
-    gives [would, why]
+    gives RuleTryResult { would: Vec<RuleAction>, why: Option<String> }
 
     action RuleDelete = "rule.delete" (on Rule, right Sessions) {}
 }

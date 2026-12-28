@@ -54,7 +54,7 @@
           "type": "string"
         },
         "needs": {
-          "description": "Key of a setting that has to be on first.",
+          "description": "Key of a setting that has to be on first. On is any value but false, null and `off`.",
           "type": [
             "string",
             "null"
@@ -228,6 +228,10 @@
   "actions": [
     {
       "action": "setting.reset",
+      "expect": [
+        "value",
+        "stored"
+      ],
       "on": "setting",
       "refuses": [
         "from_environment"
@@ -238,6 +242,10 @@
       "action": "setting.set",
       "asks": [
         "risk"
+      ],
+      "expect": [
+        "value",
+        "stored"
       ],
       "needs": [
         "value"

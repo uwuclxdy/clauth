@@ -1,0 +1,12 @@
+{
+  "id": "action_fx_set_model",
+  "action": "session.set_model",
+  "on": "s_login_loop",
+  "with": {
+    "model": "haiku"
+  },
+  "expect": {
+    "model.live": "opus",
+    "model.picked": null
+  }
+}

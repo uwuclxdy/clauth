@@ -326,6 +326,15 @@
         "desk": {
           "type": "boolean"
         },
+        "expect": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "gives": {
+          "type": "object"
+        },
         "kept": {
           "type": "boolean"
         },
@@ -442,6 +451,13 @@
           },
           "type": "array"
         },
+        "routes": {
+          "description": "Those this build has.",
+          "items": {
+            "$ref": "#/$defs/SchemaRoute"
+          },
+          "type": "array"
+        },
         "settings": {
           "items": {
             "$ref": "#/$defs/SchemaSetting"
@@ -452,6 +468,7 @@
       "required": [
         "rights",
         "actions",
+        "routes",
         "settings",
         "events"
       ],
@@ -478,6 +495,22 @@
       ],
       "type": "object"
     },
+    "SchemaRoute": {
+      "properties": {
+        "right": {
+          "type": "string"
+        },
+        "route": {
+          "description": "As in routes.yaml: `GET /sessions/{id}`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "route",
+        "right"
+      ],
+      "type": "object"
+    },
     "SchemaSetting": {
       "properties": {
         "key": {
@@ -500,9 +533,12 @@
     },
     {
       "action": "host.keep_awake",
-      "gives": [
-        "rule"
-      ],
+      "gives": {
+        "rule": {
+          "kind": "rule",
+          "type": "string"
+        }
+      },
       "needs": [
         "hours"
       ],
@@ -520,6 +556,9 @@
     },
     {
       "action": "host.rename",
+      "expect": [
+        "name"
+      ],
       "needs": [
         "name"
       ],

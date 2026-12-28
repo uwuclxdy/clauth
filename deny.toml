@@ -26,8 +26,6 @@ version = 2
 # so any upstream edit to that file voids the clarification.
 # Licenses actually present in the dependency tree (derived from `cargo metadata`).
 allow = [
-    # clauth itself, and no crate under it.
-    "GPL-3.0-only",
     "MIT",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
@@ -44,6 +42,8 @@ allow = [
     # FSF-approved; notify is the only CC0 crate in the tree.
     "CC0-1.0",
 ]
+# clauth itself, and no crate under it.
+exceptions = [{ allow = ["AGPL-3.0-only"], crate = "clauth" }]
 # Confidence threshold for SPDX expression matching.
 confidence-threshold = 0.8
 

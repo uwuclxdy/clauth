@@ -36,7 +36,7 @@ shapes! {
         /// own_memory: it met its own bound. host_memory: this computer had none left.
         died_of?: Option<RunDiedOf>,
         can: Can,
-        unknown?: Unknown,
+        unknown: Unknown,
     }
 
     enum RunState {
@@ -68,7 +68,7 @@ shapes! {
 
 impl SaysUnknown for Run {
     fn unknown_mut(&mut self) -> &mut Unknown {
-        self.unknown.get_or_insert_with(Unknown::none)
+        &mut self.unknown
     }
 }
 
@@ -98,17 +98,20 @@ actions! {
         CannotMove = "cannot_move", ProfileUnusable = "profile_unusable",
         ModelNotOffered = "model_not_offered",
     }
+    expect ["profile"]
 
     action RunSetChain = "run.set_chain" (on Run, right Control) {}
     with RunSetChainInput {
         chain: Option<ChainId>,
     }
     refuses RunSetChainRefusal { CannotMove = "cannot_move" }
+    expect ["follows"]
 
     action RunSetLimits = "run.set_limits" (on Run, right Control) {}
     with RunSetLimitsInput {
         limits: Option<GoalLimit>,
     }
+    expect ["limits"]
 
     action RunSendKeys = "run.send_keys" (on Run, right Terminal) { now: true }
     with RunSendKeysInput {

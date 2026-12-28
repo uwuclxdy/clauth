@@ -49,8 +49,10 @@ actions! {
         project?: Option<ProjectId>,
         wait?: bool,
     }
-    gives [claim]
-    refuses ClaimTakeRefusal { Taken = "taken", NoSlotOfThatName = "no_slot_of_that_name" }
+    gives ClaimTakeResult { claim: ClaimId }
+    refuses ClaimTakeRefusal {
+        TooMany = "too_many", Taken = "taken", NoSlotOfThatName = "no_slot_of_that_name",
+    }
 
     action ClaimRelease = "claim.release" (on Claim, right Control) { agents: true, own: true }
     refuses ClaimReleaseRefusal { NotTheHolder = "not_the_holder" }

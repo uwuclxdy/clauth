@@ -9,7 +9,7 @@ use super::{
     },
     item::ItemId,
     job::JobId,
-    message::When,
+    message::{MessageId, When},
     profile::ProfileId,
     project::ProjectId,
     question::QuestionId,
@@ -44,6 +44,7 @@ shapes! {
         /// False for a run nobody sits at (a script, a schedule).
         attended?: bool,
         title: String,
+        /// first_words: `title` holds the person's own words. A client that keeps cards outside a protected store leaves it out.
         named_by?: SessionNamedBy,
         project: Option<ProjectId>,
         /// The line of work it carries or helps with.
@@ -443,7 +444,11 @@ actions! {
         spec: Launch,
         message?: Option<FirstMessage>,
     }
-    gives [session, message, project]
+    gives SessionStartResult {
+        session: SessionId,
+        message: Option<MessageId>,
+        project: Option<ProjectId>,
+    }
     asks SessionStartAsk {
         FolderNotTrusted = "folder_not_trusted", ProfileSpent = "profile_spent",
         ModeSkipsAllQuestions = "mode_skips_all_questions", NoCapacity = "no_capacity",
@@ -456,12 +461,19 @@ actions! {
         NothingFits = "nothing_fits", Held = "held",
     }
 
-    /// Which profile a start with this `spec` would take now, and why. Starts and reserves nothing.
+    /// Which profile a start with this `spec` would take now, and why. Starts and reserves nothing. The other fields say what the start would take and, in `would_ask`, which of its `asks` it would open now; null: nobody can know before. It promises nothing: the start looks again.
     action SessionTry = "session.try" (on -, right Read) { kept: false }
     with SessionTryInput {
         spec: Launch,
     }
-    gives [taken]
+    gives SessionTryResult {
+        taken: Taken,
+        modes: Option<Vec<Mode>>,
+        model: Option<String>,
+        effort: Option<String>,
+        mode: Option<String>,
+        would_ask: Option<Vec<String>>,
+    }
     refuses SessionTryRefusal {
         ProfileUnusable = "profile_unusable", LoginDead = "login_dead",
         ModelNotOffered = "model_not_offered", CannotFollowChain = "cannot_follow_chain",
@@ -479,7 +491,7 @@ actions! {
         when?: When,
         quotes?: Option<SessionSendQuotes>,
     }
-    gives [message]
+    gives SessionSendResult { message: MessageId }
     refuses SessionSendRefusal {
         Ended = "ended", WentOn = "went_on", FilesUnsupported = "files_unsupported",
         TooLarge = "too_large", NotSaid = "not_said",
@@ -491,7 +503,7 @@ actions! {
         args?: Option<String>,
         when?: When,
     }
-    gives [message]
+    gives SessionSlashCommandResult { message: MessageId }
     refuses SessionSlashCommandRefusal {
         Ended = "ended", WentOn = "went_on", NoCommand = "no_command", OpensDialog = "opens_dialog",
     }
@@ -511,6 +523,7 @@ actions! {
     refuses SessionSetModelRefusal {
         ModelNotOffered = "model_not_offered", NotLiveHere = "not_live_here",
     }
+    expect ["model.live", "model.picked", "effort.live", "effort.picked"]
 
     action SessionSetEffort = "session.set_effort" (on Session, right Control) {}
     with SessionSetEffortInput {
@@ -519,6 +532,7 @@ actions! {
     refuses SessionSetEffortRefusal {
         LevelUnknown = "level_unknown", NotLiveHere = "not_live_here",
     }
+    expect ["effort.live", "effort.picked"]
 
     action SessionSetMode = "session.set_mode" (on Session, right Control) {}
     with SessionSetModeInput {
@@ -526,6 +540,7 @@ actions! {
     }
     asks SessionSetModeAsk { ModeSkipsAllQuestions = "mode_skips_all_questions" }
     refuses SessionSetModeRefusal { ModeUnknown = "mode_unknown" }
+    expect ["mode.live", "mode.picked"]
 
     /// Takes back a pick that is not live yet.
     action SessionCancelPick = "session.cancel_pick" (on Session, right Control) {}
@@ -533,12 +548,14 @@ actions! {
         of: SessionCancelPickOf,
     }
     refuses SessionCancelPickRefusal { NoPick = "no_pick" }
+    expect ["model.picked", "effort.picked", "mode.picked"]
 
     /// Runs as a ready-made rule.
     action SessionSetOnLimit = "session.set_on_limit" (on Session, right Control) {}
     with SessionSetOnLimitInput {
         on_limit: SessionOnLimitIs,
     }
+    expect ["on_limit.is"]
 
     /// null ends the goal.
     action SessionSetGoal = "session.set_goal" (on Session, right Control) {}
@@ -546,6 +563,7 @@ actions! {
         text: Option<String>,
         limit?: Option<GoalLimit>,
     }
+    expect ["goal.text", "goal.limit"]
 
     /// null gives the name back to the harness.
     action SessionRename = "session.rename" (on Session, right Control) {}
@@ -553,6 +571,7 @@ actions! {
         #[schemars(length(max = 200))]
         title: Option<String>,
     }
+    expect ["title"]
 
     action SessionPin = "session.pin" (on Session, right Control) {}
 
@@ -575,7 +594,7 @@ actions! {
         title?: Option<String>,
         message?: Option<FirstMessage>,
     }
-    gives [session]
+    gives SessionForkResult { session: SessionId }
     asks SessionForkAsk { ModeSkipsAllQuestions = "mode_skips_all_questions" }
     refuses SessionForkRefusal { NoTranscript = "no_transcript", ItemMissing = "item_missing" }
 
@@ -585,7 +604,7 @@ actions! {
         #[schemars(with = "String")]
         item: ItemId,
     }
-    gives [session]
+    gives SessionRewindResult { session: SessionId }
     refuses SessionRewindRefusal { Busy = "busy", ItemMissing = "item_missing" }
 
     action SessionResume = "session.resume" (on Session, right Sessions) {}
@@ -596,7 +615,7 @@ actions! {
         r#where?: LaunchWhere,
         message?: Option<FirstMessage>,
     }
-    gives [session]
+    gives SessionResumeResult { session: SessionId }
     asks SessionResumeAsk { ModeSkipsAllQuestions = "mode_skips_all_questions" }
     refuses SessionResumeRefusal {
         Live = "live", NoTranscript = "no_transcript", FolderMissing = "folder_missing",
@@ -611,7 +630,7 @@ actions! {
     refuses SessionCompactRefusal { Busy = "busy" }
 
     action SessionClear = "session.clear" (on Session, right Control) {}
-    gives [session]
+    gives SessionClearResult { session: SessionId }
     refuses SessionClearRefusal { Busy = "busy" }
 
     /// Ends its live run. The same as run.end when there is one.
@@ -632,7 +651,7 @@ actions! {
         #[schemars(extend("default" = "batch"))]
         wake?: Wake,
     }
-    gives [session]
+    gives SessionDelegateResult { session: SessionId }
     asks SessionDelegateAsk { ModeSkipsAllQuestions = "mode_skips_all_questions" }
     refuses SessionDelegateRefusal {
         TooDeep = "too_deep", ProfileUnusable = "profile_unusable", LoginDead = "login_dead",

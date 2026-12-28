@@ -531,14 +531,18 @@
   "actions": [
     {
       "action": "job.add",
-      "gives": [
-        "job"
-      ],
+      "gives": {
+        "job": {
+          "kind": "job",
+          "type": "string"
+        }
+      },
       "needs": [
         "name"
       ],
       "on": "-",
       "refuses": [
+        "too_many",
         "file_exists",
         "folder_missing",
         "name_taken",
@@ -578,9 +582,18 @@
     },
     {
       "action": "job.add_decision",
-      "gives": [
-        "words"
-      ],
+      "gives": {
+        "words": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Words"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
       "needs": [
         "text"
       ],
@@ -607,6 +620,11 @@
     },
     {
       "action": "job.edit",
+      "expect": [
+        "name",
+        "launch",
+        "policy"
+      ],
       "needs": [],
       "on": "job",
       "refuses": [
@@ -638,14 +656,18 @@
     },
     {
       "action": "job.import",
-      "gives": [
-        "job"
-      ],
+      "gives": {
+        "job": {
+          "kind": "job",
+          "type": "string"
+        }
+      },
       "needs": [
         "brief"
       ],
       "on": "-",
       "refuses": [
+        "too_many",
         "file_missing",
         "not_text",
         "already_a_job",
@@ -738,9 +760,12 @@
         "no_capacity",
         "mode_skips_all_questions"
       ],
-      "gives": [
-        "session"
-      ],
+      "gives": {
+        "session": {
+          "kind": "session",
+          "type": "string"
+        }
+      },
       "needs": [],
       "on": "job",
       "refuses": [

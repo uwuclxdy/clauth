@@ -117,12 +117,16 @@
     },
     {
       "action": "terminal.open",
-      "gives": [
-        "terminal"
-      ],
+      "gives": {
+        "terminal": {
+          "kind": "terminal",
+          "type": "string"
+        }
+      },
       "needs": [],
       "on": "-",
       "refuses": [
+        "too_many",
         "no_terminal",
         "folder_missing"
       ],

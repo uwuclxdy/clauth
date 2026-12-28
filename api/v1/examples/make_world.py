@@ -2554,6 +2554,12 @@ sessions_items += [("project", PROJECTS[k]) for k in
 sessions_items += [("message", MSG_FOLLOWUP_OBJ)]
 WORLD_FILES["sessions.json"] = topic_frames("sessions", sessions_items)
 
+agents_items = [("session", card(x)) for x in sorted(
+    (SESSIONS[k] for k in SESSION_ORDER if SESSIONS[k]["role"] != "main"),
+    key=lambda x: {"waiting": 0, "working": 1}.get(x["state"]["is"], 2))]
+WORLD_FILES["agents.json"] = topic_frames("agents", agents_items)
+WORLD_FILES["terminals.json"] = topic_frames("terminals", [("terminal", t) for t in TERMINALS])
+
 WORLD_FILES["speed.json"] = topic_frames("speed", [("speed", r) for r in SPEEDS])
 
 automations_items = [("chain", CHAIN_CLAUDE), ("chain", CHAIN_CODEX)]
@@ -2669,7 +2675,6 @@ FR["frames.session_waits.json"] = [
                 "now": None, "last_active": ago(seconds=5)}),
     patch("sessions", 48213, "host", HOST_ID, 4, 5,
           set_={"counts": {"working": 5, "waiting": 4, "stopped": 2, "unread": 1}}),
-    put("sessions", 48214, "question", QUESTION_PT_PERM),
     put("chat:" + S_PTESTS, 231, "item",
         question_item("it_pt_12", 12, "t2", ago(seconds=5), "qst_pt_perm", session=S_PTESTS)),
     put("chat:" + S_PTESTS, 232, "question", QUESTION_PT_PERM),
@@ -2684,7 +2689,10 @@ FR["frames.question_answered.json"] = [
     patch("chat:" + S_DOCS, 88, "question", QUESTION_DOCS, 1, 2,
           set_={"closed": {"how": "allowed", "by": S_DESK, "at": ago(seconds=4),
                            "answer": {"decision": "allow", "rule": None}}}),
-    drop("inbox", 90003, "question", QUESTION_DOCS),
+    patch("inbox", 90003, "question", QUESTION_DOCS, 1, 2,
+          set_={"closed": {"how": "allowed", "by": S_DESK, "at": ago(seconds=4),
+                           "answer": {"decision": "allow", "rule": None}}}),
+    drop("inbox", 90004, "question", QUESTION_DOCS),
     patch("sessions", 48215, "session", S_DOCS, 8, 9,
           set_={"state": {"is": "working", "since": ago(seconds=4), "questions": [],
                           "only_desk": None},
@@ -2708,6 +2716,21 @@ MSG_FRAME_CAN_CLOSED = {
     "message.edit": {"why": "wrong_state", "fix": None},
     "message.cancel": {"why": "wrong_state", "fix": None},
     "message.send_now": {"why": "wrong_state", "fix": None}}
+
+# Words as they are written: no number, offsets of each part for itself, then the item with all of it.
+FR["frames.text.json"] = [
+    {"op": "text", "topic": "text:" + S_BUCKET, "item": "it_bm_32", "from": 0, "add": "The dates ", "part": "thinking"},
+    {"op": "text", "topic": "text:" + S_BUCKET, "item": "it_bm_32", "from": 10, "add": "are in the names.", "part": "thinking"},
+    {"op": "text", "topic": "text:" + S_BUCKET, "item": "it_bm_32", "from": 0, "add": "Sorted by "},
+    {"op": "text", "topic": "text:" + S_BUCKET, "item": "it_bm_32", "from": 10, "add": "date \U0001f4c5, ", "part": "text"},
+    {"op": "text", "topic": "text:" + S_BUCKET, "item": "it_bm_32", "from": 19, "add": "all 212 files."},
+    put("chat:" + S_BUCKET, 78, "item", answer(
+        "it_bm_32", 32, "t4", ago(seconds=1), "Sorted by date \U0001f4c5, all 212 files.",
+        thinking={"text": "The dates are in the names.", "seconds": 1.2}, session=S_BUCKET)),
+]
+FR["frames.beat.json"] = [
+    {"op": "beat", "last": {"inbox": 90004, "sessions": 48219}},
+]
 
 FR["frames.message_to_item.json"] = [
     put("sessions", 48217, "message", {
@@ -3399,6 +3422,33 @@ FIX["Action.refused_too_late.json"] = {
     "error": {"error": "too_late",
               "say": "This action arrived after the turn it was meant for.",
               "retry": "no", "ran": "no", "fix": None, "field": None}}
+FIX["NewAction.session.set_model.json"] = {
+    "id": "action_fx_set_model", "action": "session.set_model", "on": S_LOGIN,
+    "with": {"model": "haiku"}, "expect": {"model.live": "opus", "model.picked": None}}
+FIX["NewAction.chain.set_members.json"] = {
+    "id": "action_fx_members", "action": "chain.set_members", "on": CHAIN_CLAUDE["id"],
+    "with": {"members": [m["id"] for m in reversed(CHAIN_CLAUDE["members"])]},
+    "expect": {"members[].id": [m["id"] for m in CHAIN_CLAUDE["members"]]}}
+FIX["NewAction.chain.edit_member.json"] = {
+    "id": "action_fx_member", "action": "chain.edit_member", "on": CHAIN_CLAUDE["id"],
+    "with": {"profile": CHAIN_CLAUDE["members"][0]["id"], "stop_here": True},
+    "expect": {f"members[{CHAIN_CLAUDE['members'][0]['id']}].stop_here":
+               CHAIN_CLAUDE["members"][0].get("stop_here")}}
+FIX["Action.session.try.json"] = {
+    "id": "action_fx_try", "rev": 1, "action": "session.try", "on": None, "by": S_DEVICE,
+    "outcome": "done", "cause": None, "waiting_for": None, "question": None, "made_at": ago(seconds=3),
+    "result": {
+        "taken": taken(PROFILES["work"]["id"], "opus", "order", "First in the chain Claude."),
+        "modes": [{"id": "ask", "name": "Ask", "says": "Asks before it edits or runs.",
+                   "looser_than": [], "needs_yes": False}],
+        "model": "opus", "effort": "high", "mode": "ask", "would_ask": ["folder_not_trusted"]},
+    "error": None}
+FIX["Action.session.try.unknown.json"] = dict(FIX["Action.session.try.json"], id="action_fx_try_unknown", result={
+    "taken": taken(PROFILES["work"]["id"], None, "slot", "The profile codex signs in with."),
+    "modes": None, "model": None, "effort": None, "mode": None, "would_ask": None})
+FIX["ProjectPage.list.json"] = {"projects": [PROJECTS[SP_DOCS_SITE], PROJECTS[SP_DOWNLOADS]], "next": None}
+FIX["Error.unavailable.json"] = {"error": "unavailable", "say": "This version of clauth does not have this yet.",
+                                 "retry": "no", "ran": "no", "fix": None, "field": None}
 FIX["NewAction.with_until.json"] = {
     "id": "action_fx_interrupt_late", "action": "session.interrupt", "on": S_LOGIN,
     "with": {"turn": "t3"}, "expect": None, "until": ago(seconds=5)}
@@ -3629,22 +3679,26 @@ for i in range(7):
     hist_rows.append(row)
 
 
-def epoch(y, mo, d, h, mi=0):
-    return int(datetime(y, mo, d, h, mi, tzinfo=UTC).timestamp())
+def point(d, h, used):
+    return {"at": at_dt(2026, 12, d, h, 0), "used": used}
 
 
 FIX["HistoryPage.week.json"] = {
     "by": "day", "rows": hist_rows,
     "usage": [
         {"profile": ACC["work"], "usage_id": "7d:opus",
-         "points": [[epoch(2026, 12, 24, 18), 41.0], [epoch(2026, 12, 26, 9), 68.0],
-                    [epoch(2026, 12, 27, 16), 100.0]]},
+         "points": [point(24, 18, 41.0), point(26, 9, 68.0),
+                    point(27, 16, 100.0)]},
         {"profile": ACC["ultra"], "usage_id": "7d",
-         "points": [[epoch(2026, 12, 25, 12), 52.0], [epoch(2026, 12, 26, 20), 71.0],
-                    [epoch(2026, 12, 27, 18), 88.0]]},
+         "points": [point(25, 12, 52.0), point(26, 20, 71.0),
+                    point(27, 18, 88.0)]},
     ]}
 
 FIX["SchemaPage.build.json"] = {
+    "routes": [
+        {"route": "GET /hello", "right": "read"}, {"route": "GET /schema", "right": "read"},
+        {"route": "GET /stream", "right": "read"}, {"route": "POST /actions", "right": "by action"},
+        {"route": "GET /sessions/{id}/items", "right": "read"}, {"route": "GET /file", "right": "files"}],
     "rights": [
         {"right": "read", "says": "Read everything this device may see.",
          "risk": None},
@@ -3902,7 +3956,7 @@ FIX["ClientFrame.actions.json"] = {
     "actions": [
         {"id": "action_cf_pin", "action": "session.pin", "on": S_LOGIN},
         {"id": "action_cf_seen", "action": "session.mark_read", "on": S_LOGIN,
-         "with": {"item": "it_login_40"}, "until": at(seconds=30)}],
+         "with": {"item": "it_login_40"}}],
     "stop_on_refusal": True}
 
 FIX["Subscription.browser.json"] = {
@@ -4168,6 +4222,8 @@ NEW_ACTIONS = [
 ]
 for name, on, given in NEW_ACTIONS:
     FIX["NewAction.%s.json" % name] = {"id": "action_fx_" + name.replace(".", "_"), "action": name, "on": on, "with": given}
+    if name in ("question.snooze", "job.wrap_up"):
+        FIX["NewAction.%s.json" % name]["until"] = at(seconds=30)
 
 # One rule on each event of 1.1, and one that goes on with another model after a refusal.
 def rule_on(event, title, do, filter_=None, spend=None, params=None):

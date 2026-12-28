@@ -226,7 +226,8 @@
         "type",
         "from",
         "counts",
-        "can"
+        "can",
+        "unknown"
       ],
       "type": "object"
     },
@@ -397,6 +398,27 @@
       ],
       "type": "string"
     },
+    "ProjectPage": {
+      "properties": {
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/Project"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "projects",
+        "next"
+      ],
+      "type": "object"
+    },
     "ProjectType": {
       "enum": [
         "repo",
@@ -550,14 +572,18 @@
   "actions": [
     {
       "action": "project.add",
-      "gives": [
-        "project"
-      ],
+      "gives": {
+        "project": {
+          "kind": "project",
+          "type": "string"
+        }
+      },
       "needs": [
         "folder"
       ],
       "on": "-",
       "refuses": [
+        "too_many",
         "folder_missing"
       ],
       "right": "control",
@@ -578,14 +604,18 @@
     },
     {
       "action": "project.add_worktree",
-      "gives": [
-        "project"
-      ],
+      "gives": {
+        "project": {
+          "kind": "project",
+          "type": "string"
+        }
+      },
       "needs": [
         "branch"
       ],
       "on": "project",
       "refuses": [
+        "too_many",
         "branch_exists",
         "no_repo"
       ],
@@ -610,6 +640,11 @@
     },
     {
       "action": "project.edit",
+      "expect": [
+        "name",
+        "pinned",
+        "defaults"
+      ],
       "needs": [],
       "on": "project",
       "right": "control",
@@ -694,6 +729,16 @@
       },
       "right": "files",
       "route": "GET /folder"
+    },
+    {
+      "gives": "ProjectPage",
+      "query": {
+        "before": "string",
+        "limit": "integer"
+      },
+      "right": "read",
+      "route": "GET /projects",
+      "says": "Every project, the last used first, those too that the topic leaves out."
     },
     {
       "gives": "ChangesPage",

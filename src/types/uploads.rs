@@ -37,11 +37,11 @@ settings! {
 }
 
 reads! {
-    /// A FileRef's id is a ref too.
+    /// Ranges as in HTTP, here and on /file: one `Range: bytes=a-b`, 206 with Content-Range, 416 past the end; several in one request get the whole with 200. A FileRef's id is a ref too.
     "GET /blobs/{ref}" (Read) gives "the bytes, with ranges"
     "POST /uploads" (Control)
     query { name: "string" }
-    takes "raw bytes, Content-Length needed"
+    takes "raw bytes; Content-Length and Content-Type needed, the latter is the file's media type"
     gives Stored
 }
 

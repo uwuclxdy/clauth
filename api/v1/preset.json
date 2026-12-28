@@ -62,14 +62,25 @@
     },
     {
       "action": "preset.save",
-      "gives": [
-        "preset"
+      "expect": [
+        "name",
+        "endpoint",
+        "models"
       ],
+      "gives": {
+        "preset": {
+          "kind": "preset",
+          "type": "string"
+        }
+      },
       "needs": [
         "id",
         "name"
       ],
       "on": "-",
+      "refuses": [
+        "too_many"
+      ],
       "right": "profiles",
       "with": {
         "endpoint": {

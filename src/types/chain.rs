@@ -100,7 +100,9 @@ actions! {
         name: String,
         harness?: Option<String>,
     }
-    gives [chain]
+    gives ChainSaveResult { chain: ChainId }
+    refuses ChainSaveRefusal { TooMany = "too_many" }
+    expect ["name", "harness"]
 
     action ChainDelete = "chain.delete" (on Chain, right Control) {}
     asks ChainDeleteAsk { StillUsed = "still_used" }
@@ -114,6 +116,7 @@ actions! {
     refuses ChainSetMembersRefusal {
         ProfileMissing = "profile_missing", WrongHarness = "wrong_harness",
     }
+    expect ["members[].id"]
 
     action ChainEditMember = "chain.edit_member" (on Chain, right Control) {}
     with ChainEditMemberInput {
@@ -128,6 +131,10 @@ actions! {
         early_margin?: Option<Number>,
     }
     refuses ChainEditMemberRefusal { NotAMember = "not_a_member" }
+    expect [
+        "members[$profile].thresholds", "members[$profile].may_spend",
+        "members[$profile].stop_here", "members[$profile].early_margin",
+    ]
 
     action ChainEdit = "chain.edit" (on Chain, right Control) {}
     with ChainEditInput {
@@ -138,6 +145,7 @@ actions! {
         early?: ChainEarly,
         rest_s?: Option<u64>,
     }
+    expect ["name", "order", "when_out", "early", "rest_s"]
 }
 
 settings! {

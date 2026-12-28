@@ -1,0 +1,33 @@
+{
+  "id": "action_fx_try_unknown",
+  "rev": 1,
+  "action": "session.try",
+  "on": null,
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "outcome": "done",
+  "cause": null,
+  "waiting_for": null,
+  "question": null,
+  "made_at": "2026-12-27T18:29:57.000Z",
+  "result": {
+    "taken": {
+      "profile": "prof_work",
+      "model": null,
+      "why": "slot",
+      "say": "The profile codex signs in with.",
+      "left_out": [],
+      "capacity": "known"
+    },
+    "modes": null,
+    "model": null,
+    "effort": null,
+    "mode": null,
+    "would_ask": null
+  },
+  "error": null
+}

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub struct Unknown(Vec<String>);
 
 impl Unknown {
-    pub(in crate::types) fn none() -> Self {
+    fn none() -> Self {
         Self(Vec::new())
     }
 

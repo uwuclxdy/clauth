@@ -75,6 +75,15 @@ shapes! {
 
     enum ServiceUnitManager { Systemd = "systemd", Launchd = "launchd", Windows = "windows" }
 
+    /// One line of service.check.
+    CheckLine {
+        name: String,
+        is: CheckLineIs,
+        say?: Option<String>,
+    }
+
+    enum CheckLineIs { Passed = "passed", Failed = "failed", LeftOut = "left_out" }
+
     LogPage {
         lines: Vec<LogLine>,
         next: Option<String>,
@@ -128,7 +137,7 @@ actions! {
     with ServiceCheckInput {
         destructive?: bool,
     }
-    gives [report]
+    gives ServiceCheckResult { report: Vec<CheckLine> }
     asks ServiceCheckAsk { WritesToTheService = "writes_to_the_service" }
 
     /// An action the service names in `actions`; that entry says which right it takes.

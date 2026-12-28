@@ -1,0 +1,43 @@
+{
+  "id": "action_fx_try",
+  "rev": 1,
+  "action": "session.try",
+  "on": null,
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "outcome": "done",
+  "cause": null,
+  "waiting_for": null,
+  "question": null,
+  "made_at": "2026-12-27T18:29:57.000Z",
+  "result": {
+    "taken": {
+      "profile": "prof_work",
+      "model": "opus",
+      "why": "order",
+      "say": "First in the chain Claude.",
+      "left_out": [],
+      "capacity": "known"
+    },
+    "modes": [
+      {
+        "id": "ask",
+        "name": "Ask",
+        "says": "Asks before it edits or runs.",
+        "looser_than": [],
+        "needs_yes": false
+      }
+    ],
+    "model": "opus",
+    "effort": "high",
+    "mode": "ask",
+    "would_ask": [
+      "folder_not_trusted"
+    ]
+  },
+  "error": null
+}

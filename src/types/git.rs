@@ -1,4 +1,7 @@
-use super::common::{actions, shapes, tables};
+use super::{
+    common::{actions, shapes, tables},
+    project::PullRequest,
+};
 
 shapes! {
     enum GitMergePullRequestHow { Merge = "merge", Squash = "squash", Rebase = "rebase" }
@@ -11,6 +14,7 @@ actions! {
         staged: bool,
     }
     refuses GitStageRefusal { NoRepo = "no_repo" }
+    expect ["git.branch"]
 
     action GitDiscard = "git.discard" (on Project, right Git) {}
     with GitDiscardInput {
@@ -18,6 +22,7 @@ actions! {
     }
     asks GitDiscardAsk { DiscardForGood = "discard_for_good" }
     refuses GitDiscardRefusal { NoRepo = "no_repo" }
+    expect ["git.branch"]
 
     action GitCommit = "git.commit" (on Project, right Git) {}
     with GitCommitInput {
@@ -25,10 +30,11 @@ actions! {
         paths?: Option<Vec<String>>,
         amend?: bool,
     }
-    gives [commit]
+    gives GitCommitResult { commit: String }
     refuses GitCommitRefusal {
         NoRepo = "no_repo", NothingToCommit = "nothing_to_commit", HookRefused = "hook_refused",
     }
+    expect ["git.branch", "git.head"]
 
     action GitPush = "git.push" (on Project, right Git) {}
     with GitPushInput {
@@ -36,10 +42,12 @@ actions! {
     }
     asks GitPushAsk { NoUpstream = "no_upstream", RewritesRemote = "rewrites_remote" }
     refuses GitPushRefusal { NoRepo = "no_repo", Rejected = "rejected", NoRemote = "no_remote" }
+    expect ["git.branch", "git.head"]
 
     action GitPull = "git.pull" (on Project, right Git) {}
     asks GitPullAsk { WouldMerge = "would_merge" }
     refuses GitPullRefusal { NoRepo = "no_repo", Conflict = "conflict", NoRemote = "no_remote" }
+    expect ["git.branch"]
 
     action GitSwitchBranch = "git.switch_branch" (on Project, right Git) {}
     with GitSwitchBranchInput {
@@ -48,6 +56,7 @@ actions! {
     }
     asks GitSwitchBranchAsk { UnsavedChanges = "unsaved_changes", StillUsed = "still_used" }
     refuses GitSwitchBranchRefusal { NoRepo = "no_repo", BranchMissing = "branch_missing" }
+    expect ["git.branch"]
 
     action GitCreatePullRequest = "git.create_pull_request" (on Project, right Git) {}
     with GitCreatePullRequestInput {
@@ -56,10 +65,11 @@ actions! {
         into?: Option<String>,
         draft?: bool,
     }
-    gives [pull_request]
+    gives GitCreatePullRequestResult { pull_request: PullRequest }
     refuses GitCreatePullRequestRefusal {
         NoRepo = "no_repo", NoForge = "no_forge", PullRequestExists = "pull_request_exists",
     }
+    expect ["git.branch", "git.head"]
 
     action GitMergePullRequest = "git.merge_pull_request" (on Project, right Git) {}
     with GitMergePullRequestInput {
@@ -68,6 +78,7 @@ actions! {
     }
     asks GitMergePullRequestAsk { ChecksNotGreen = "checks_not_green" }
     refuses GitMergePullRequestRefusal { NotMergeable = "not_mergeable", NoForge = "no_forge" }
+    expect ["pull_request.number", "git.head"]
 }
 
 tables!(actions);

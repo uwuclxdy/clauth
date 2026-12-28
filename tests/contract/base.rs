@@ -7,10 +7,12 @@ use clauth::{
     types::{
         self, away, chain,
         common::{
-            Allowed, Can, Id, Lives, Number, OpenEnum, Right, Time, document, grants, read_input,
+            Allowed, Can, CommonRefusal, Id, Lives, Number, OpenEnum, Refused, Right, Time,
+            document, grants, read_input,
         },
         item::Item,
         message::MessageEdit,
+        project::{ProjectOpen, ProjectOpenRefusal},
         session::{SessionId, SessionStart},
         setting::SettingId,
         stream::Topic,
@@ -46,7 +48,8 @@ fn a_number_is_compared_and_written_by_value() {
     assert_eq!(Number::new(f64::INFINITY), None);
 }
 
-/// Protects lists of ids and names of topics, which a stray sign would split elsewhere.
+/// Protects lists of ids, names of topics and paths of `expect`, which a stray sign would split
+/// elsewhere.
 #[test]
 fn an_id_holds_no_sign_that_ends_it() {
     assert_eq!(SessionId::new("s_1").unwrap().as_str(), "s_1");
@@ -55,10 +58,11 @@ fn an_id_holds_no_sign_that_ends_it() {
         "look.theme@host"
     );
     Id::new("look.theme@host").unwrap();
-    for refused in ["", "a,b", "a@b", &"a".repeat(129)] {
+    for refused in ["", "a,b", "a@b", "a[b", "a]b", &"a".repeat(129)] {
         SessionId::new(refused).unwrap_err();
     }
     SettingId::new("a@host,b@host").unwrap_err();
+    SettingId::new("a[b]@host").unwrap_err();
 }
 
 /// Protects the computer from a device with a right that only a newer clauth can judge.
@@ -114,6 +118,21 @@ fn an_action_refuses_a_word_it_does_not_know() {
 
     let refused = read_input::<away::AwayStart>(json!({ "in_s": 5 })).unwrap_err();
     assert_eq!(refused.field, None);
+}
+
+/// Protects a person whose action met a full disk: sent again with the same id it has to run. One
+/// that was refused for a reason of its own keeps its answer.
+#[test]
+fn a_refusal_that_began_nothing_leaves_its_id_free() {
+    let project_open = |refusal: Refused<ProjectOpen>| refusal.leaves_nothing();
+    assert!(project_open(CommonRefusal::NotSaved.into()));
+    assert!(project_open(CommonRefusal::NotRun.into()));
+    assert!(project_open(CommonRefusal::ServiceDown.into()));
+    assert!(project_open(ProjectOpenRefusal::ServiceDown.into()));
+    assert!(!project_open(CommonRefusal::WrongState.into()));
+    let edit_member: Refused<chain::ChainEditMember> =
+        chain::ChainEditMemberRefusal::NotAMember.into();
+    assert!(!edit_member.leaves_nothing());
 }
 
 /// Protects a change that only names some fields: a null orders something, silence nothing.
@@ -209,4 +228,19 @@ fn a_field_says_how_it_lives() {
     assert_eq!(document.lives("Usage", "pace"), Lives::Sampled);
     assert_eq!(document.lives("ItemMark", "say"), Lives::Rebuilt);
     assert_eq!(document.lives("Money", "amount"), Lives::Recorded);
+}
+
+/// Protects a person's computer from whoever reads the database or a backup of it: with one of
+/// these a device pairs.
+#[test]
+fn an_invitation_is_stored_without_its_secrets() {
+    let document = document();
+    for secret in ["link", "code", "token"] {
+        assert_eq!(
+            document.lives("device.invite", secret),
+            Lives::Live,
+            "{secret}"
+        );
+    }
+    assert_eq!(document.lives("device.invite", "device"), Lives::Recorded);
 }

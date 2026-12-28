@@ -1,0 +1,12 @@
+{
+  "id": "action_fx_member",
+  "action": "chain.edit_member",
+  "on": "chn_claude",
+  "with": {
+    "profile": "prof_work",
+    "stop_here": true
+  },
+  "expect": {
+    "members[prof_work].stop_here": false
+  }
+}

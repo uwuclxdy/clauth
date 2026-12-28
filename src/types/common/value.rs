@@ -29,11 +29,12 @@ impl Error for NotA {}
 pub struct Id(String);
 
 impl Id {
-    /// Takes 1 to 128 characters without `,`, which stands between the ids of a list. A setting's
-    /// id holds an `@`, so an id of any kind may.
+    /// Takes 1 to 128 characters without `,`, which stands between the ids of a list, and without
+    /// `[` and `]`, between which an id stands in a path of `expect`. A setting's id holds an `@`,
+    /// so an id of any kind may.
     pub fn new(text: impl Into<String>) -> Result<Self, NotA> {
         let text = text.into();
-        if (1..=128).contains(&text.chars().count()) && !text.contains(',') {
+        if (1..=128).contains(&text.chars().count()) && !text.contains([',', '[', ']']) {
             Ok(Self(text))
         } else {
             Err(NotA("an id"))
@@ -86,8 +87,9 @@ impl JsonSchema for Id {
     }
 }
 
-/// Declares the id of one kind: `id!(ChainId)`. On the wire and in the schema it is an [`Id`]. The
-/// second argument reads one that may hold other signs.
+/// Declares the id of one kind: `id!(ChainId)`, named after the kind's shape. On the wire and in
+/// the schema it is an [`Id`], with the mark `x-id-of` for what an action gives. The second
+/// argument reads one that may hold other signs.
 macro_rules! id {
     ($name:ident) => {
         $crate::types::common::id!($name, $crate::types::common::Id::without_at);
@@ -139,7 +141,9 @@ macro_rules! id {
             }
 
             fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-                generator.subschema_for::<$crate::types::common::Id>()
+                let mut schema = generator.subschema_for::<$crate::types::common::Id>();
+                schema.insert(String::from("x-id-of"), stringify!($name).into());
+                schema
             }
         }
     };

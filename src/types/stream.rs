@@ -93,6 +93,8 @@ shapes! {
         from: u64,
         #[schemars(extend("x-lives" = "live"))]
         add: String,
+        /// Which text of the answer it belongs to; each has offsets of its own.
+        #[schemars(extend("default" = "text"))]
         part?: FrameTextPart,
     }
 
@@ -151,6 +153,8 @@ shapes! {
 pub enum Topic {
     Inbox,
     Sessions,
+    Agents,
+    Terminals,
     Profiles,
     Speed,
     Automations,
@@ -168,9 +172,11 @@ pub enum Topic {
 }
 
 /// The topics that are one word.
-const PLAIN_TOPICS: [(&str, Topic); 10] = [
+const PLAIN_TOPICS: [(&str, Topic); 12] = [
     ("inbox", Topic::Inbox),
     ("sessions", Topic::Sessions),
+    ("agents", Topic::Agents),
+    ("terminals", Topic::Terminals),
     ("profiles", Topic::Profiles),
     ("speed", Topic::Speed),
     ("automations", Topic::Automations),
@@ -239,9 +245,10 @@ impl JsonSchema for Topic {
     }
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let plain = PLAIN_TOPICS.map(|(word, _)| word).join("|");
         json_schema!({
             "type": "string",
-            "pattern": "^(inbox|sessions|profiles|speed|automations|services|jobs|devices|settings|actions|chat:[^@,]+|text:[^@,]+|project:[^@,]+)$",
+            "pattern": format!("^({plain}|chat:[^@,]+|text:[^@,]+|project:[^@,]+)$"),
             "x-domain": module_path!(),
         })
     }
@@ -258,7 +265,7 @@ reads! {
     "GET /stream" (Read)
     query {
         topics: "list, each `<topic>` or `<topic>@<n>`", epoch: "string",
-        beat: "seconds, 15 to 1500", pace: "ms between two speeds",
+        beat: "seconds, 15 to 1500; 25 when left out", pace: "ms between two speeds",
     }
     gives "Frame, as an event stream; with `Upgrade: websocket` the same frames as text messages"
     also [Frame, ClientFrame]

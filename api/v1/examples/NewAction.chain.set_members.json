@@ -1,0 +1,21 @@
+{
+  "id": "action_fx_members",
+  "action": "chain.set_members",
+  "on": "chn_claude",
+  "with": {
+    "members": [
+      "prof_deepseek",
+      "prof_ultra",
+      "prof_team",
+      "prof_work"
+    ]
+  },
+  "expect": {
+    "members[].id": [
+      "prof_work",
+      "prof_team",
+      "prof_ultra",
+      "prof_deepseek"
+    ]
+  }
+}

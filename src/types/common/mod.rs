@@ -20,8 +20,8 @@ pub use document::{Document, Lives, document, pretty};
 pub use kind::{Kind, KindAndObject, Object};
 pub use open::{OpenEnum, UnlistedVariant, UnlistedWord};
 pub use table::{
-    ActionDef, ActionRow, BadInput, Body, CommonRefusal, EventRow, FieldType, Form, NoInput,
-    NoWords, ReadError, ReadRight, ReadRow, Refused, Tables, Word, Words, read_input,
+    ActionDef, ActionRow, BadInput, Body, CommonRefusal, Done, EventRow, FieldType, Form, NoInput,
+    NoResult, NoWords, ReadError, ReadRight, ReadRow, Refused, Tables, Word, Words, read_input,
 };
 pub use unread::{Builder, Field, MayBeUnread, SaysUnknown, Unknown};
 pub use value::{ClockTime, Date, Extra, Given, Id, Json, NotA, Number, Time};

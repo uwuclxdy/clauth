@@ -6,7 +6,7 @@ use schemars::{SchemaGenerator, generate::SchemaSettings};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{ActionRow, Body, CommonRefusal, EventRow, Object, OpenEnum, Right, Word, Words};
+use super::{ActionRow, Body, CommonRefusal, EventRow, Kind, Object, OpenEnum, Right, Word, Words};
 use crate::types;
 
 const DEFS: &str = "#/$defs/";
@@ -93,12 +93,15 @@ pub fn document() -> Document {
         .into_generator();
     let mut parts = BTreeMap::new();
     let mut open = Vec::new();
+    let mut lives = BTreeMap::new();
     Object::define(&mut generator);
     for (domain, tables) in types::tables() {
         let mut part = Part::new();
         for row in &tables.actions {
             open.extend(open_in_action(domain, row));
-            part.actions.push(action_json(row, &mut generator));
+            let action = action_json(row, &mut generator);
+            lives.extend(lives_of(row.id, &json!({ "properties": action["gives"] })));
+            part.actions.push(action);
         }
         for row in &tables.settings {
             let mut row = json!(row);
@@ -142,7 +145,6 @@ pub fn document() -> Document {
         parts.insert(domain, part);
     }
 
-    let mut lives = BTreeMap::new();
     for (name, mut shape) in generator.take_definitions(false) {
         lives.extend(lives_of(&name, &shape));
         let domain = domain_of(&name, &shape);
@@ -154,8 +156,10 @@ pub fn document() -> Document {
     }
     for part in parts.values_mut() {
         for action in &mut part.actions {
-            if let Some(Value::Object(fields)) = action.get_mut("with") {
-                fields.values_mut().for_each(tidy);
+            for column in ["with", "gives"] {
+                if let Some(Value::Object(fields)) = action.get_mut(column) {
+                    fields.values_mut().for_each(tidy);
+                }
             }
         }
     }
@@ -197,7 +201,8 @@ impl Document {
             .collect()
     }
 
-    /// How a field lives. A field nobody marked is [`Lives::Recorded`].
+    /// How a field lives: of a shape by its name, of what an action gives by the action's id. A
+    /// field nobody marked is [`Lives::Recorded`].
     pub fn lives(&self, shape: &str, field: &str) -> Lives {
         self.lives
             .get(&(shape.to_owned(), field.to_owned()))
@@ -205,7 +210,7 @@ impl Document {
             .unwrap_or(Lives::Recorded)
     }
 
-    /// Every field that is not recorded, with its shape.
+    /// Every field that is not recorded, with its shape or the action that gives it.
     pub fn marks(&self) -> impl Iterator<Item = (&str, &str, Lives)> {
         self.lives
             .iter()
@@ -235,6 +240,10 @@ fn action_json(row: &ActionRow, generator: &mut SchemaGenerator) -> Value {
         json["with"] = fields;
         json["needs"] = input.remove("required").unwrap_or_else(|| json!([]));
     }
+    if let Some(mut fields) = (row.gives)(generator).remove("properties") {
+        name_kinds(&mut fields);
+        json["gives"] = fields;
+    }
     if !row.kept {
         json["kept"] = json!(false);
     }
@@ -252,15 +261,47 @@ fn action_json(row: &ActionRow, generator: &mut SchemaGenerator) -> Value {
         json["says"] = json!(says);
     }
     for (column, list) in [
-        ("gives", row.gives.to_vec()),
         ("asks", words(row.asks)),
         ("refuses", words(row.refuses)),
+        ("expect", row.expect.to_vec()),
     ] {
         if !list.is_empty() {
             json[column] = json!(list);
         }
     }
     json
+}
+
+/// Writes the id of a kind as the contract does in `gives`: a string that says of what `kind` it is.
+fn name_kinds(schema: &mut Value) {
+    match schema {
+        Value::Object(fields) => {
+            if let Some(id) = fields.remove("x-id-of") {
+                fields.remove("$ref");
+                fields.insert("type".to_owned(), json!("string"));
+                fields.insert("kind".to_owned(), json!(kind_of(&id)));
+            }
+            fields.values_mut().for_each(name_kinds);
+            if let Some(choice) = fields.get("anyOf")
+                && let Some(kind) = choice[0].get("kind").cloned()
+            {
+                fields.remove("anyOf");
+                fields.insert("type".to_owned(), json!(["string", "null"]));
+                fields.insert("kind".to_owned(), kind);
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(name_kinds),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
+/// The kind whose id a type holds: `ChainId` is the id of a `Chain`.
+fn kind_of(id: &Value) -> &'static str {
+    let shape = id.as_str().and_then(|name| name.strip_suffix("Id"));
+    let mut kinds = Kind::WORDS.iter().copied();
+    kinds
+        .find(|word| Kind::read(word).shape().as_deref() == shape)
+        .unwrap_or_else(|| panic!("{id} is the id of no kind"))
 }
 
 fn event_json(row: &EventRow) -> Value {

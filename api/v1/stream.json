@@ -430,7 +430,9 @@
           "const": "text"
         },
         "part": {
-          "$ref": "#/$defs/FrameTextPart"
+          "$ref": "#/$defs/FrameTextPart",
+          "default": "text",
+          "description": "Which text of the answer it belongs to; each has offsets of its own."
         },
         "topic": {
           "$ref": "#/$defs/Topic"
@@ -453,7 +455,7 @@
       "type": "string"
     },
     "Topic": {
-      "pattern": "^(inbox|sessions|profiles|speed|automations|services|jobs|devices|settings|actions|chat:[^@,]+|text:[^@,]+|project:[^@,]+)$",
+      "pattern": "^(inbox|sessions|agents|terminals|profiles|speed|automations|services|jobs|devices|settings|actions|chat:[^@,]+|text:[^@,]+|project:[^@,]+)$",
       "type": "string"
     },
     "TopicFrom": {
@@ -481,7 +483,7 @@
     {
       "gives": "Frame, as an event stream; with `Upgrade: websocket` the same frames as text messages",
       "query": {
-        "beat": "seconds, 15 to 1500",
+        "beat": "seconds, 15 to 1500; 25 when left out",
         "epoch": "string",
         "pace": "ms between two speeds",
         "topics": "list, each `<topic>` or `<topic>@<n>`"

@@ -97,19 +97,47 @@
   "actions": [
     {
       "action": "device.invite",
-      "gives": [
-        "link",
-        "code",
-        "until",
-        "device",
-        "token"
-      ],
+      "gives": {
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "device": {
+          "kind": "device",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "link": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "until": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "needs": [
         "name",
         "rights"
       ],
       "on": "-",
       "refuses": [
+        "too_many",
         "right_not_held",
         "no_listener",
         "at_the_desk_only"
@@ -139,10 +167,13 @@
       "action": "device.remove",
       "on": "device",
       "right": "devices",
-      "says": "Itself always."
+      "says": "Itself always, with `read` alone: its own `can` is open."
     },
     {
       "action": "device.rename",
+      "expect": [
+        "name"
+      ],
       "needs": [
         "name"
       ],
@@ -159,6 +190,9 @@
     },
     {
       "action": "device.set_notifications",
+      "expect": [
+        "notifications.events"
+      ],
       "needs": [
         "events"
       ],
@@ -186,6 +220,9 @@
     },
     {
       "action": "device.set_rights",
+      "expect": [
+        "rights"
+      ],
       "needs": [
         "rights"
       ],

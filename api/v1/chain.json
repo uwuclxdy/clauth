@@ -292,6 +292,13 @@
     },
     {
       "action": "chain.edit",
+      "expect": [
+        "name",
+        "order",
+        "when_out",
+        "early",
+        "rest_s"
+      ],
       "needs": [],
       "on": "chain",
       "right": "control",
@@ -319,6 +326,12 @@
     },
     {
       "action": "chain.edit_member",
+      "expect": [
+        "members[$profile].thresholds",
+        "members[$profile].may_spend",
+        "members[$profile].stop_here",
+        "members[$profile].early_margin"
+      ],
       "needs": [
         "profile"
       ],
@@ -349,14 +362,24 @@
     },
     {
       "action": "chain.save",
-      "gives": [
-        "chain"
+      "expect": [
+        "name",
+        "harness"
       ],
+      "gives": {
+        "chain": {
+          "kind": "chain",
+          "type": "string"
+        }
+      },
       "needs": [
         "id",
         "name"
       ],
       "on": "-",
+      "refuses": [
+        "too_many"
+      ],
       "right": "control",
       "with": {
         "harness": {
@@ -375,6 +398,9 @@
     },
     {
       "action": "chain.set_members",
+      "expect": [
+        "members[].id"
+      ],
       "needs": [
         "members"
       ],

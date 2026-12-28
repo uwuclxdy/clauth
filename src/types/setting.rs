@@ -31,7 +31,7 @@ shapes! {
         /// One sentence, shown where it is switched on.
         risk?: Option<String>,
         applies: Applies,
-        /// Key of a setting that has to be on first.
+        /// Key of a setting that has to be on first. On is any value but false, null and `off`.
         needs?: Option<String>,
         /// Why the stored value is not used.
         invalid?: Option<String>,
@@ -100,7 +100,7 @@ pub struct SettingRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub risk: Option<String>,
     pub applies: Applies,
-    /// Key of a setting that has to be on first.
+    /// Key of a setting that has to be on first. On is any value but false, null and `off`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needs: Option<String>,
     /// Its key before 1.0.
@@ -260,9 +260,11 @@ actions! {
     refuses SettingSetRefusal {
         Invalid = "invalid", NeedsAnother = "needs_another", FromEnvironment = "from_environment",
     }
+    expect ["value", "stored"]
 
     action SettingReset = "setting.reset" (on Setting, right Settings) {}
     refuses SettingResetRefusal { FromEnvironment = "from_environment" }
+    expect ["value", "stored"]
 }
 
 tables!(actions);

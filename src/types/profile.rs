@@ -78,6 +78,7 @@ shapes! {
     }
 
     ProfileAccount {
+        /// Null: nobody knows the account, and this profile shares its usage with no other.
         id: Option<String>,
         /// The email or the name the vendor gives it.
         name: Option<String>,
@@ -207,13 +208,13 @@ actions! {
         secret?: Option<String>,
         model?: Option<String>,
     }
-    gives [profile]
+    gives ProfileAddResult { profile: ProfileId }
     asks ProfileAddAsk {
         NameTaken = "name_taken", LoginBelongsToAnother = "login_belongs_to_another",
     }
     refuses ProfileAddRefusal {
-        NameTaken = "name_taken", NameInvalid = "name_invalid", KeyRefused = "key_refused",
-        HarnessMissing = "harness_missing",
+        TooMany = "too_many", NameTaken = "name_taken", NameInvalid = "name_invalid",
+        KeyRefused = "key_refused", HarnessMissing = "harness_missing",
     }
 
     /// console: Alibaba's console login. proxy: signs in again through the proxy that owns it.
@@ -238,7 +239,11 @@ actions! {
         #[schemars(extend("default" = "browser"))]
         how?: ProfileLoginAllHow,
     }
-    gives [done, skipped, left]
+    gives ProfileLoginAllResult {
+        done: Vec<ProfileId>,
+        skipped: Vec<ProfileId>,
+        left: Vec<ProfileId>,
+    }
     asks ProfileLoginAllAsk { LoginBelongsToAnother = "login_belongs_to_another" }
     refuses ProfileLoginAllRefusal {
         NothingBroken = "nothing_broken", HarnessMissing = "harness_missing",
@@ -250,6 +255,7 @@ actions! {
         same_as: Option<ProfileId>,
     }
     refuses ProfileSetAccountRefusal { VendorSaysOtherwise = "vendor_says_otherwise" }
+    expect ["account.id"]
 
     action ProfileLogout = "profile.logout" (on Profile, right Profiles) {}
     asks ProfileLogoutAsk { StillUsed = "still_used" }
@@ -259,18 +265,22 @@ actions! {
         name: String,
     }
     refuses ProfileRenameRefusal { NameTaken = "name_taken", NameInvalid = "name_invalid" }
+    expect ["name"]
 
     action ProfileCopy = "profile.copy" (on Profile, right Profiles) {}
     with ProfileCopyInput {
         name: String,
     }
-    gives [profile]
-    refuses ProfileCopyRefusal { NameTaken = "name_taken", NameInvalid = "name_invalid" }
+    gives ProfileCopyResult { profile: ProfileId }
+    refuses ProfileCopyRefusal {
+        TooMany = "too_many", NameTaken = "name_taken", NameInvalid = "name_invalid",
+    }
 
     action ProfileSetNote = "profile.set_note" (on Profile, right Control) {}
     with ProfileSetNoteInput {
         note: Option<String>,
     }
+    expect ["note"]
 
     /// The profile a chain returns to, always or on these days.
     action ProfileSetPreferred = "profile.set_preferred" (on Profile, right Control) {}
@@ -280,6 +290,7 @@ actions! {
     }
     asks ProfileSetPreferredAsk { DayTaken = "day_taken" }
     refuses ProfileSetPreferredRefusal { DayTaken = "day_taken" }
+    expect ["preferred", "preferred_days"]
 
     action ProfileEnable = "profile.enable" (on Profile, right Control) {}
 

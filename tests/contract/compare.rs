@@ -161,6 +161,9 @@ impl Both<'_> {
         for column in keys(a, b) {
             match (column.as_str(), a.get(&column), b.get(&column)) {
                 ("with", Some(x), Some(y)) => self.shapes(at, &shape(x), &shape(y), found),
+                ("gives", Some(x), Some(y)) => {
+                    self.shapes(&format!("{at} gives"), &shape(x), &shape(y), found);
+                }
                 (column, x, y) => values(&format!("{at}: {column}"), x, y, found),
             }
         }

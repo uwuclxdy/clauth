@@ -133,9 +133,12 @@
     {
       "action": "claim.take",
       "agents": true,
-      "gives": [
-        "claim"
-      ],
+      "gives": {
+        "claim": {
+          "kind": "claim",
+          "type": "string"
+        }
+      },
       "needs": [
         "type",
         "name"
@@ -143,6 +146,7 @@
       "on": "-",
       "own": true,
       "refuses": [
+        "too_many",
         "taken",
         "no_slot_of_that_name"
       ],

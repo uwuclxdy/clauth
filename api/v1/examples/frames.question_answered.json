@@ -25,9 +25,34 @@
     }
   },
   {
-    "op": "drop",
+    "op": "patch",
     "topic": "inbox",
     "n": 90003,
+    "kind": "question",
+    "id": "qst_docs_rsync",
+    "base": 1,
+    "rev": 2,
+    "set": {
+      "closed": {
+        "how": "allowed",
+        "by": {
+          "type": "desk",
+          "id": null,
+          "name": null,
+          "this": false
+        },
+        "at": "2026-12-27T18:29:56.000Z",
+        "answer": {
+          "decision": "allow",
+          "rule": null
+        }
+      }
+    }
+  },
+  {
+    "op": "drop",
+    "topic": "inbox",
+    "n": 90004,
     "kind": "question",
     "id": "qst_docs_rsync"
   },

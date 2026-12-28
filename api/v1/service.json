@@ -1,5 +1,35 @@
 {
   "$defs": {
+    "CheckLine": {
+      "description": "One line of service.check.",
+      "properties": {
+        "is": {
+          "$ref": "#/$defs/CheckLineIs"
+        },
+        "name": {
+          "type": "string"
+        },
+        "say": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "is"
+      ],
+      "type": "object"
+    },
+    "CheckLineIs": {
+      "enum": [
+        "passed",
+        "failed",
+        "left_out"
+      ],
+      "type": "string"
+    },
     "LogLine": {
       "properties": {
         "at": {
@@ -303,9 +333,14 @@
       "asks": [
         "writes_to_the_service"
       ],
-      "gives": [
-        "report"
-      ],
+      "gives": {
+        "report": {
+          "items": {
+            "$ref": "#/$defs/CheckLine"
+          },
+          "type": "array"
+        }
+      },
       "needs": [],
       "on": "service",
       "right": "services",

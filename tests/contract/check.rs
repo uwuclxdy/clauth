@@ -1,6 +1,7 @@
 //! Checks the examples against the document: every body fits its shape and has no field the shape
-//! lacks, every action, event and setting that a body names exists and is used as declared, and
-//! inside the made-up computer every id that something points at is there.
+//! lacks, every action, event, route and setting that a body names exists and is used as declared,
+//! and inside the made-up computer every id that something points at is there. Of the document
+//! itself: every path in `expect` leads to a field.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -121,13 +122,14 @@ pub(crate) fn examples(folder: &Path) -> Vec<Example> {
     found
 }
 
-/// Everything wrong with these examples by themselves, or with the tables they name.
+/// Everything wrong with these examples by themselves or with the tables they name, and every path
+/// in `expect` of the document that leads nowhere.
 pub(crate) fn findings<'a>(
     document: &Value,
     examples: impl IntoIterator<Item = &'a Example>,
 ) -> Vec<String> {
     let mut contract = Contract::new(document);
-    let mut found = Vec::new();
+    let mut found = contract.paths_to_nothing();
     for example in examples {
         contract.example(example, &mut found);
     }
@@ -139,6 +141,7 @@ struct Contract<'a> {
     actions: BTreeMap<&'a str, &'a Value>,
     settings: BTreeMap<&'a str, &'a Value>,
     events: BTreeMap<&'a str, &'a Value>,
+    routes: BTreeMap<&'a str, &'a Value>,
     checks: BTreeMap<String, types::common::ActionRow>,
     validators: BTreeMap<String, Validator>,
 }
@@ -158,8 +161,72 @@ impl<'a> Contract<'a> {
             actions: rows("actions", "action"),
             settings: rows("settings", "key"),
             events: rows("events", "event"),
+            routes: rows("routes", "route"),
             checks: actions.map(|row| (row.id.to_owned(), row)).collect(),
             validators: BTreeMap::new(),
+        }
+    }
+
+    /// The paths in `expect` of an action's row that lead nowhere.
+    fn paths_to_nothing(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        for (id, row) in &self.actions {
+            let paths = list(&row["expect"]).iter().filter_map(Value::as_str);
+            self.expects(id, row, paths, &mut found);
+        }
+        found
+    }
+
+    /// Whether each path leads to a field of the object that the action acts on: the one `on`
+    /// names, or for an action on none the one its id starts with.
+    fn expects<'p>(
+        &self,
+        id: &str,
+        row: &Value,
+        paths: impl Iterator<Item = &'p str>,
+        found: &mut Vec<String>,
+    ) {
+        let kind = match row["on"].as_str() {
+            Some("-") | None => id.split('.').next().unwrap_or_default(),
+            Some(kind) => kind,
+        };
+        let object = Kind::read(kind).shape().unwrap_or_default();
+        for path in paths {
+            if !self.reaches(&self.document["$defs"][&object], path, &row["with"]) {
+                found.push(format!("{id}: expect: {object} has no {path}"));
+            }
+        }
+    }
+
+    /// Whether a path leads to a field of this shape: `a.b`, `a[].b`, `a[<id>].b`, or `a[$c].b`
+    /// where `c` is one of the action's inputs.
+    fn reaches(&self, node: &Value, path: &str, takes: &Value) -> bool {
+        if let Some(name) = node["$ref"].as_str() {
+            let name = name.trim_start_matches("#/$defs/");
+            return self.reaches(&self.document["$defs"][name], path, takes);
+        }
+        if node["properties"].is_null() {
+            let mut choices = list(&node["oneOf"]).iter();
+            return choices.any(|choice| self.reaches(choice, path, takes));
+        }
+        // An id in brackets may hold a dot.
+        let (field, mut rest) = path.split_at(path.find(['.', '[']).unwrap_or(path.len()));
+        let mut node = &node["properties"][field];
+        if let Some(entry) = rest.strip_prefix('[') {
+            let Some((key, after)) = entry.split_once(']') else {
+                return false;
+            };
+            if key
+                .strip_prefix('$')
+                .is_some_and(|input| takes[input].is_null())
+            {
+                return false;
+            }
+            (node, rest) = (&node["items"], after);
+        }
+        match rest.strip_prefix('.') {
+            Some(rest) => self.reaches(node, rest, takes),
+            None => rest.is_empty() && !node.is_null(),
         }
     }
 
@@ -234,6 +301,7 @@ impl<'a> Contract<'a> {
             "SchemaPage" => {
                 for (table, id, rows) in [
                     ("actions", "action", &self.actions),
+                    ("routes", "route", &self.routes),
                     ("events", "event", &self.events),
                     ("settings", "key", &self.settings),
                 ] {
@@ -252,11 +320,30 @@ impl<'a> Contract<'a> {
         }
     }
 
-    fn done(&self, at: &str, action: &Value, found: &mut Vec<String>) {
+    /// What became of an action: its result against `gives` of its row. A finished one has every
+    /// field.
+    fn done(&mut self, at: &str, action: &Value, found: &mut Vec<String>) {
         let id = action["action"].as_str().unwrap_or_default();
-        if !self.actions.contains_key(id) {
+        let Some(row) = self.actions.get(id).copied() else {
             found.push(format!("{at}: no action {id}"));
+            return;
+        };
+        let nothing = Map::new();
+        let gives = row["gives"].as_object().unwrap_or(&nothing);
+        let is_done = action["outcome"] == "done";
+        let result = match &action["result"] {
+            Value::Null => json!({}),
+            result => result.clone(),
+        };
+        let required: Vec<_> = gives.keys().filter(|_| is_done).collect();
+        let schema = json!({ "type": "object", "properties": gives, "required": required });
+        let name = format!("result of {id}, done: {is_done}");
+        let mut wrong = self.errors(&name, &schema, &result);
+        if wrong.is_empty() {
+            self.fields_without_a_place(&schema, &result, "", &mut wrong);
         }
+        let wrong = wrong.into_iter();
+        found.extend(wrong.map(|error| format!("{at}: result of {id}: {error}")));
     }
 
     /// One call of an action against its row.
@@ -280,6 +367,17 @@ impl<'a> Contract<'a> {
         if row["on"] != "-" && call["on"].is_null() {
             found.push(format!("{at}: {id} has no `on`"));
         }
+        // A rule's call and one behind a label get their id and their end when they are made.
+        let is_sent = call.get("id").is_some();
+        if row["now"] == true && is_sent && call["until"].is_null() && with["turn"].is_null() {
+            found.push(format!(
+                "{at}: {id} means now and has neither `until` nor a turn"
+            ));
+        }
+        let expect = call["expect"].as_object().into_iter().flatten();
+        let mut lost = Vec::new();
+        self.expects(id, row, expect.map(|(path, _)| path.as_str()), &mut lost);
+        found.extend(lost.into_iter().map(|path| format!("{at}: {path}")));
         let schema =
             json!({ "type": "object", "properties": takes, "required": list(&row["needs"]) });
         let mut wrong = self.errors(&format!("with of {id}"), &schema, &with);

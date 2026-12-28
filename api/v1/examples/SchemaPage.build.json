@@ -1,4 +1,30 @@
 {
+  "routes": [
+    {
+      "route": "GET /hello",
+      "right": "read"
+    },
+    {
+      "route": "GET /schema",
+      "right": "read"
+    },
+    {
+      "route": "GET /stream",
+      "right": "read"
+    },
+    {
+      "route": "POST /actions",
+      "right": "by action"
+    },
+    {
+      "route": "GET /sessions/{id}/items",
+      "right": "read"
+    },
+    {
+      "route": "GET /file",
+      "right": "files"
+    }
+  ],
   "rights": [
     {
       "right": "read",

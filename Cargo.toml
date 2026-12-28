@@ -4,12 +4,12 @@ version = "1.0.0-dev"
 edition = "2024"
 rust-version = "1.101"
 description = "Manage multiple Claude Code accounts, monitor 5h/7d usage with configurable auto-switch and delegation with an MCP plugin. CLI + TUI."
-license = "GPL-3.0-only"
+license = "AGPL-3.0-only OR LicenseRef-PolyForm-Internal-Use-1.0.0"
 repository = "https://github.com/uwuclxdy/clauth"
 readme = false
 keywords = ["claude-code", "account-switcher", "usage-monitor", "mcp", "anthropic"]
 categories = ["command-line-utilities", "development-tools"]
-include = ["/src/**/*.rs", "/tests/**/*.rs", "/api/v1/**", "/LICENSE", "/LICENSE-MIT", "/rust-toolchain.toml", "/clippy.toml"]
+include = ["/src/**/*.rs", "/tests/**/*.rs", "/api/v1/**", "/LICENSE", "/LICENSE-POLYFORM", "/LICENSE-MIT", "/rust-toolchain.toml", "/clippy.toml"]
 publish = false
 
 [dependencies]

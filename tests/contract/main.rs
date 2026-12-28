@@ -53,7 +53,7 @@ fn type_of(shape: &str) -> RoundTrip {
         model::{Model, OfferPage}
         notification::{Notification, Push}
         profile::{PlanValue, Profile}
-        project::{ChangesPage, FolderPage}
+        project::{ChangesPage, FolderPage, ProjectPage}
         question::{Question}
         rule::{Rule}
         run::{Run}
@@ -191,6 +191,10 @@ fn a_planted_fault_is_found() {
             .find(|example| example.body["op"] == "put" && example.body["kind"] == kind);
         &mut found.unwrap_or_else(|| panic!("no {kind}")).body["is"]
     }
+    fn expect(document: &mut Value, id: &str, path: &str) {
+        let mut rows = document["actions"].as_array_mut().unwrap().iter_mut();
+        rows.find(|row| row["action"] == id).unwrap()["expect"] = json!([path]);
+    }
     fn drop_row(document: &mut Value, table: &str, column: &str, id: &str) {
         let rows = document[table].as_array_mut().unwrap();
         rows.retain(|row| row[column] != id);
@@ -254,6 +258,35 @@ fn a_planted_fault_is_found() {
         ),
         ("events lists figure.reset", |_, all| {
             example(all, "SchemaPage.build.json")["events"][0]["event"] = json!("figure.reset");
+        }),
+        ("routes lists GET /nothing", |_, all| {
+            example(all, "SchemaPage.build.json")["routes"][0]["route"] = json!("GET /nothing");
+        }),
+        ("Session has no titel", |document, _| {
+            expect(document, "session.rename", "titel")
+        }),
+        ("Session has no title[].id", |document, _| {
+            expect(document, "session.rename", "title[].id")
+        }),
+        ("Chain has no members[$who].stop_here", |document, _| {
+            expect(document, "chain.edit_member", "members[$who].stop_here")
+        }),
+        ("Session has no model.life", |_, all| {
+            example(all, "NewAction.session.set_model.json")["expect"] = json!({"model.life": 1});
+        }),
+        ("session.interrupt means now", |_, all| {
+            let call = example(all, "NewAction.with_until.json");
+            call["until"] = Value::Null;
+            call["with"] = json!({});
+        }),
+        ("result of session.send: /session: not in", |_, all| {
+            example(all, "Action.with_cause.json")["result"]["session"] = json!("s_1");
+        }),
+        ("session.send: : \"message\" is a required", |_, all| {
+            example(all, "Action.with_cause.json")["result"] = Value::Null;
+        }),
+        ("session.send: /message: 7 is not of", |_, all| {
+            example(all, "Action.with_cause.json")["result"]["message"] = json!(7);
         }),
     ];
     let (document, examples) = (document().whole(), examples(&folder("examples")));
@@ -406,6 +439,13 @@ fn the_comparison_finds_each_sort_of_change() {
         }),
         ("action run.end: agents", |right| {
             row(right, "actions", "action", "run.end")["agents"] = json!(false);
+        }),
+        ("action session.send gives.message: kind", |right| {
+            let action = row(right, "actions", "action", "session.send");
+            action["gives"]["message"]["kind"] = json!("run");
+        }),
+        ("action session.rename: expect", |right| {
+            row(right, "actions", "action", "session.rename")["expect"] = json!(["name"]);
         }),
         ("shape Slot.off: null", |right| {
             let off = shape(right, "Slot")["properties"]["off"]

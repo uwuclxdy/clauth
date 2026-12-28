@@ -216,9 +216,11 @@
   "actions": [
     {
       "action": "away.end",
-      "gives": [
-        "digest"
-      ],
+      "gives": {
+        "digest": {
+          "$ref": "#/$defs/AwayDigest"
+        }
+      },
       "on": "-",
       "refuses": [
         "not_away"
@@ -273,12 +275,36 @@
     },
     {
       "action": "away.try",
-      "gives": [
-        "sessions",
-        "cold_tokens",
-        "cost",
-        "left_out"
-      ],
+      "gives": {
+        "cold_tokens": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cost": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "left_out": {
+          "items": {
+            "kind": "session",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sessions": {
+          "items": {
+            "kind": "session",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
       "kept": false,
       "needs": [
         "ask_first"

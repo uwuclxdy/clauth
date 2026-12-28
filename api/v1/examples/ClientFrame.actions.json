@@ -13,8 +13,7 @@
       "on": "s_login_loop",
       "with": {
         "item": "it_login_40"
-      },
-      "until": "2026-12-27T18:30:30.000Z"
+      }
     }
   ],
   "stop_on_refusal": true

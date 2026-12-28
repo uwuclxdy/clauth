@@ -157,7 +157,8 @@
         "profile",
         "reach",
         "started",
-        "can"
+        "can",
+        "unknown"
       ],
       "type": "object"
     },
@@ -256,6 +257,9 @@
         "model_not_offered",
         "needs_restart"
       ],
+      "expect": [
+        "profile"
+      ],
       "needs": [
         "profile"
       ],
@@ -304,6 +308,9 @@
     },
     {
       "action": "run.set_chain",
+      "expect": [
+        "follows"
+      ],
       "needs": [
         "chain"
       ],
@@ -323,6 +330,9 @@
     },
     {
       "action": "run.set_limits",
+      "expect": [
+        "limits"
+      ],
       "needs": [
         "limits"
       ],

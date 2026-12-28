@@ -469,15 +469,33 @@
     },
     {
       "action": "rule.save",
-      "gives": [
-        "rule"
+      "expect": [
+        "name",
+        "on",
+        "when",
+        "if",
+        "do",
+        "while",
+        "keep",
+        "until",
+        "limits",
+        "cooldown_s",
+        "missed",
+        "params"
       ],
+      "gives": {
+        "rule": {
+          "kind": "rule",
+          "type": "string"
+        }
+      },
       "needs": [
         "id",
         "name"
       ],
       "on": "-",
       "refuses": [
+        "too_many",
         "event_unknown",
         "action_not_allowed",
         "no_cap"
@@ -547,14 +565,24 @@
     },
     {
       "action": "rule.try",
-      "gives": [
-        "would",
-        "why"
-      ],
+      "gives": {
+        "why": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "would": {
+          "items": {
+            "$ref": "#/$defs/RuleAction"
+          },
+          "type": "array"
+        }
+      },
       "kept": false,
       "on": "rule",
       "right": "read",
-      "says": "Says what it would do now and does nothing."
+      "says": "Says what it would do now and does nothing. `would` is empty when it would do nothing, and `why` says why."
     }
   ]
 }

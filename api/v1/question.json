@@ -451,7 +451,7 @@
           "description": "What a device needs to answer it."
         },
         "risk": {
-          "description": "May arrive later.",
+          "description": "Written by a model, only with the setting `question.explain`. May arrive later or never; answers nothing.",
           "oneOf": [
             {
               "$ref": "#/$defs/QuestionRisk"
@@ -937,10 +937,15 @@
     {
       "action": "question.add",
       "agents": true,
-      "gives": [
-        "question",
-        "answer"
-      ],
+      "gives": {
+        "answer": {
+          "$ref": "#/$defs/AnswerBody"
+        },
+        "question": {
+          "kind": "question",
+          "type": "string"
+        }
+      },
       "needs": [
         "questions"
       ],
@@ -1000,9 +1005,15 @@
     },
     {
       "action": "question.snooze",
-      "gives": [
-        "sessions"
-      ],
+      "gives": {
+        "sessions": {
+          "items": {
+            "kind": "session",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
       "needs": [
         "back_at"
       ],
@@ -1027,6 +1038,57 @@
     }
   ],
   "settings": [
+    {
+      "applies": "now",
+      "choices": [
+        {
+          "name": "Off",
+          "value": "off"
+        },
+        {
+          "name": "Session's profile",
+          "says": "Uses the smallest model that profile offers.",
+          "value": "session"
+        },
+        {
+          "name": "Chosen profile",
+          "value": "profile"
+        }
+      ],
+      "default": "off",
+      "group": "question",
+      "key": "question.explain",
+      "name": "Explain commands",
+      "of": "host",
+      "right": "settings",
+      "risk": "The command's text goes to a model on that profile.",
+      "says": "Adds one sentence on what a waiting command does, and how risky it is.",
+      "type": "choice"
+    },
+    {
+      "applies": "now",
+      "default": null,
+      "group": "question",
+      "key": "question.explain_model",
+      "name": "Model for explaining",
+      "needs": "question.explain",
+      "of": "host",
+      "right": "settings",
+      "says": "Counts only with a chosen profile; empty takes that profile's default.",
+      "type": "text"
+    },
+    {
+      "applies": "now",
+      "default": null,
+      "group": "question",
+      "key": "question.explain_profile",
+      "name": "Profile for explaining",
+      "needs": "question.explain",
+      "of": "host",
+      "right": "settings",
+      "says": "Counts only with a chosen profile. If it is deleted or disabled, nothing is explained.",
+      "type": "text"
+    },
     {
       "applies": "now",
       "default": false,

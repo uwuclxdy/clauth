@@ -1,0 +1,123 @@
+[
+  {
+    "op": "reset",
+    "topic": "terminals"
+  },
+  {
+    "op": "put",
+    "topic": "terminals",
+    "n": 1,
+    "kind": "terminal",
+    "id": "trm_shop_login",
+    "rev": 2,
+    "is": {
+      "id": "trm_shop_login",
+      "rev": 2,
+      "title": "web-shop login tests",
+      "program": "npm",
+      "project": "prj_web_shop",
+      "session": "s_login_loop",
+      "from": "herdr",
+      "state": "waiting",
+      "size": {
+        "columns": 120,
+        "rows": 32
+      },
+      "held_by": null,
+      "can": {
+        "terminal.send_keys": true,
+        "terminal.send_text": true,
+        "terminal.close": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "terminals",
+    "n": 2,
+    "kind": "terminal",
+    "id": "trm_shop_bucket",
+    "rev": 3,
+    "is": {
+      "id": "trm_shop_bucket",
+      "rev": 3,
+      "title": "bucket upload check",
+      "program": "node",
+      "project": "prj_web_shop",
+      "session": "s_bucket_move",
+      "from": "herdr",
+      "state": "working",
+      "size": {
+        "columns": 120,
+        "rows": 32
+      },
+      "held_by": null,
+      "can": {
+        "terminal.send_keys": true,
+        "terminal.send_text": true,
+        "terminal.close": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "terminals",
+    "n": 3,
+    "kind": "terminal",
+    "id": "trm_price_log",
+    "rev": 1,
+    "is": {
+      "id": "trm_price_log",
+      "rev": 1,
+      "title": "price-log dev server",
+      "program": "npm",
+      "project": "prj_price_log",
+      "session": "s_price_plan",
+      "from": "herdr",
+      "state": "idle",
+      "size": {
+        "columns": 120,
+        "rows": 32
+      },
+      "held_by": null,
+      "can": {
+        "terminal.send_keys": true,
+        "terminal.send_text": true,
+        "terminal.close": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "terminals",
+    "n": 4,
+    "kind": "terminal",
+    "id": "trm_home_backup",
+    "rev": 1,
+    "is": {
+      "id": "trm_home_backup",
+      "rev": 1,
+      "title": "home-server backup log",
+      "program": "tail",
+      "project": "prj_home_server",
+      "session": "s_photo_backup",
+      "from": "herdr",
+      "state": "working",
+      "size": {
+        "columns": 120,
+        "rows": 32
+      },
+      "held_by": null,
+      "can": {
+        "terminal.send_keys": true,
+        "terminal.send_text": true,
+        "terminal.close": true
+      }
+    }
+  },
+  {
+    "op": "ready",
+    "topic": "terminals",
+    "n": 4
+  }
+]

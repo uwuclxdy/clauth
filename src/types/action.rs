@@ -22,7 +22,7 @@ shapes! {
         /// The open question it waits for.
         question?: Option<QuestionId>,
         made_at: Time,
-        /// By action: ids of what it made, a secret shown once.
+        /// The fields that `gives` in actions.yaml names for this action, a secret shown once.
         result?: Option<Json>,
         error?: Option<Error>,
     }
