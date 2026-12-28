@@ -1,0 +1,55 @@
+{
+  "id": "qst_permission_timed_out",
+  "rev": 2,
+  "basis": 1,
+  "as_of": null,
+  "right": "control",
+  "by": "harness",
+  "action": null,
+  "session": "s_example",
+  "about": null,
+  "title": "Example session",
+  "type": "permission",
+  "at": "2026-12-27T18:28:00.000Z",
+  "until": null,
+  "step": "it_fx_question",
+  "from": null,
+  "answerable": true,
+  "wants": {
+    "verb": "run",
+    "tool": "Bash",
+    "why": "Build the site and copy the output to the web server.",
+    "because": "mode",
+    "command": "npm run build",
+    "change": null,
+    "more_changes": [],
+    "input": {
+      "command": "npm run build"
+    },
+    "facts": [
+      {
+        "name": "timeout",
+        "value": "120000"
+      }
+    ],
+    "rules": [
+      {
+        "id": "rule_build",
+        "rule": "Bash(npm run build:*)",
+        "holds": "folder"
+      }
+    ]
+  },
+  "ref": null,
+  "short": {
+    "text": "npm run build",
+    "whole": true
+  },
+  "risk": null,
+  "closed": {
+    "how": "timed_out",
+    "by": null,
+    "at": "2026-12-27T18:29:00.000Z",
+    "answer": null
+  }
+}

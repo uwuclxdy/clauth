@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "settings": [
+    {
+      "applies": "now",
+      "default": null,
+      "group": "gateway",
+      "key": "gateway.binary",
+      "name": "Gateway program",
+      "of": "service",
+      "right": "programs",
+      "risk": "This program runs on the computer with your rights.",
+      "says": "Program clauth runs for the shunt gateway; unset finds it on PATH.",
+      "type": "path",
+      "was": "binary"
+    },
+    {
+      "applies": "now",
+      "default": null,
+      "group": "gateway",
+      "key": "gateway.config",
+      "name": "Gateway config",
+      "of": "service",
+      "right": "programs",
+      "risk": "The gateway sends every request where this file says.",
+      "says": "Path of the shunt config file clauth manages.",
+      "type": "path",
+      "was": "config"
+    },
+    {
+      "applies": "now",
+      "default": null,
+      "group": "gateway",
+      "key": "gateway.env_file",
+      "name": "Gateway environment file",
+      "of": "service",
+      "right": "programs",
+      "risk": "The gateway starts with everything this file sets.",
+      "says": "File of environment variables for the gateway's process.",
+      "type": "path",
+      "was": "env_file"
+    }
+  ]
+}

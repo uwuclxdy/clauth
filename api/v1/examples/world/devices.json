@@ -1,0 +1,147 @@
+[
+  {
+    "op": "reset",
+    "topic": "devices"
+  },
+  {
+    "op": "put",
+    "topic": "devices",
+    "n": 1,
+    "kind": "device",
+    "id": "dev_s23",
+    "rev": 3,
+    "is": {
+      "id": "dev_s23",
+      "rev": 3,
+      "name": "S23+",
+      "rights": [
+        "read",
+        "control",
+        "sessions",
+        "files",
+        "git",
+        "terminal",
+        "profiles",
+        "settings",
+        "services",
+        "devices"
+      ],
+      "this": true,
+      "paired": "2026-12-20T09:12:00.000Z",
+      "last_seen": "2026-12-27T18:29:58.000Z",
+      "here": true,
+      "notifications": {
+        "events": [
+          "questions",
+          "stopped",
+          "done",
+          "limit_near",
+          "limit_spent",
+          "moved_profile",
+          "login_failing",
+          "plan_ending",
+          "service_failing",
+          "update_ready",
+          "incident",
+          "capacity_low",
+          "away_ended",
+          "access_changed"
+        ]
+      },
+      "can": {
+        "device.rename": true,
+        "device.set_rights": true,
+        "device.set_notifications": true,
+        "device.remove": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "devices",
+    "n": 2,
+    "kind": "device",
+    "id": "dev_tablet",
+    "rev": 1,
+    "is": {
+      "id": "dev_tablet",
+      "rev": 1,
+      "name": "tablet",
+      "rights": [
+        "read"
+      ],
+      "this": false,
+      "paired": "2026-12-22T20:04:00.000Z",
+      "last_seen": "2026-12-26T21:15:00.000Z",
+      "here": false,
+      "notifications": {
+        "events": [
+          "questions",
+          "done"
+        ]
+      },
+      "can": {
+        "device.rename": {
+          "why": "needs_right",
+          "fix": "device.set_rights"
+        },
+        "device.set_rights": {
+          "why": "needs_right",
+          "fix": "device.set_rights"
+        },
+        "device.set_notifications": true,
+        "device.remove": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "devices",
+    "n": 3,
+    "kind": "device",
+    "id": "dev_laptop",
+    "rev": 2,
+    "is": {
+      "id": "dev_laptop",
+      "rev": 2,
+      "name": "laptop",
+      "rights": [
+        "read",
+        "control",
+        "sessions",
+        "files",
+        "git",
+        "terminal",
+        "profiles",
+        "settings",
+        "services",
+        "devices"
+      ],
+      "this": false,
+      "paired": "2026-12-18T15:30:00.000Z",
+      "last_seen": "2026-12-27T15:30:00.000Z",
+      "here": false,
+      "notifications": {
+        "events": [
+          "questions",
+          "stopped",
+          "done",
+          "limit_spent",
+          "update_ready",
+          "incident"
+        ]
+      },
+      "can": {
+        "device.rename": true,
+        "device.set_rights": true,
+        "device.set_notifications": true,
+        "device.remove": true
+      }
+    }
+  },
+  {
+    "op": "ready",
+    "topic": "devices",
+    "n": 3
+  }
+]

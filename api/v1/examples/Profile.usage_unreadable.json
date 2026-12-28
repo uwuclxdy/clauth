@@ -1,0 +1,94 @@
+{
+  "id": "prof_fx_unreadable",
+  "rev": 2,
+  "name": "deepseek",
+  "harness": "claude",
+  "provider": {
+    "id": "prov_deepseek",
+    "name": "DeepSeek"
+  },
+  "service": null,
+  "service_id": null,
+  "type": "api_key",
+  "endpoint": null,
+  "login": {
+    "state": "good",
+    "say": null,
+    "since": null,
+    "expires_at": null,
+    "fix": null
+  },
+  "account": null,
+  "preset": null,
+  "in_slots": [],
+  "in_chains": [],
+  "usage": [
+    {
+      "id": "balance",
+      "type": "balance",
+      "name": "balance",
+      "unit": "USD",
+      "used": null,
+      "left": null,
+      "of": null,
+      "length_s": null,
+      "resets_at": null,
+      "expires_at": null,
+      "model": null,
+      "read_at": "2026-12-27T18:29:30.000Z",
+      "from": "provider",
+      "state": "stale",
+      "guessed": false,
+      "pace": null,
+      "text": null
+    }
+  ],
+  "headline": {
+    "short": null,
+    "long": null,
+    "stock": null
+  },
+  "available": {
+    "is": "unknown",
+    "why": [
+      "not_polled"
+    ],
+    "say": "The last usage read failed.",
+    "until": null
+  },
+  "reading": {
+    "state": "failed",
+    "read_at": "2026-12-27T18:25:00.000Z",
+    "next_read_at": "2026-12-27T18:30:35.000Z",
+    "say": "The provider returned 500 while reading the balance."
+  },
+  "sessions": 0,
+  "note": null,
+  "disabled": false,
+  "can": {
+    "profile.login": true,
+    "profile.logout": true,
+    "profile.rename": true,
+    "profile.copy": true,
+    "profile.set_note": true,
+    "profile.set_preferred": true,
+    "profile.enable": true,
+    "profile.disable": true,
+    "profile.refresh_usage": true,
+    "profile.renew_login": true,
+    "profile.delete_token": true,
+    "profile.delete": true,
+    "profile.apply_preset": true,
+    "model.set_favorite": true,
+    "model.refresh": true,
+    "profile.set_account": true,
+    "profile.use_reset": {
+      "why": "not_yet",
+      "fix": null
+    }
+  },
+  "unknown": [
+    "usage",
+    "headline"
+  ]
+}

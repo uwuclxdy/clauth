@@ -1,0 +1,10 @@
+{
+  "id": "it_fx_question_open",
+  "rev": 1,
+  "session": "s_example",
+  "place": 40,
+  "turn": "t3",
+  "at": "2026-12-27T18:29:00.000Z",
+  "type": "question",
+  "question": "qst_login_cookie"
+}

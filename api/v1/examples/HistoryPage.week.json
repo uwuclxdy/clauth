@@ -1,0 +1,218 @@
+{
+  "by": "day",
+  "rows": [
+    {
+      "at": "2026-12-21",
+      "tokens": {
+        "input": 8700000,
+        "output": 2900000,
+        "cache_read": 14500000,
+        "cache_write": 2900000
+      },
+      "cost": {
+        "amount": 18.1,
+        "currency": "USD",
+        "estimate": true
+      },
+      "peak_tokens_per_s": 208.0,
+      "mean_tokens_per_s": 69.0,
+      "sessions": 8,
+      "messages": 40,
+      "steps": 180
+    },
+    {
+      "at": "2026-12-22",
+      "tokens": {
+        "input": 10500000,
+        "output": 3500000,
+        "cache_read": 17500000,
+        "cache_write": 3500000
+      },
+      "cost": {
+        "amount": 22.4,
+        "currency": "USD",
+        "estimate": true
+      },
+      "peak_tokens_per_s": 241.0,
+      "mean_tokens_per_s": 80.0,
+      "sessions": 9,
+      "messages": 46,
+      "steps": 205
+    },
+    {
+      "at": "2026-12-23",
+      "tokens": {
+        "input": 4200000,
+        "output": 1400000,
+        "cache_read": 7000000,
+        "cache_write": 1400000
+      },
+      "cost": {
+        "amount": 9.7,
+        "currency": "USD",
+        "estimate": true
+      },
+      "peak_tokens_per_s": 187.0,
+      "mean_tokens_per_s": 62.0,
+      "sessions": 10,
+      "messages": 52,
+      "steps": 230
+    },
+    {
+      "at": "2026-12-24",
+      "tokens": {
+        "input": 15600000,
+        "output": 5200000,
+        "cache_read": 26000000,
+        "cache_write": 5200000
+      },
+      "cost": {
+        "amount": 31.0,
+        "currency": "USD",
+        "estimate": true
+      },
+      "peak_tokens_per_s": 320.0,
+      "mean_tokens_per_s": 106.0,
+      "sessions": 11,
+      "messages": 58,
+      "steps": 255
+    },
+    {
+      "at": "2026-12-25",
+      "tokens": {
+        "input": 13200000,
+        "output": 4400000,
+        "cache_read": 22000000,
+        "cache_write": 4400000
+      },
+      "cost": {
+        "amount": 27.5,
+        "currency": "USD",
+        "estimate": true
+      },
+      "peak_tokens_per_s": 284.0,
+      "mean_tokens_per_s": 94.0,
+      "sessions": 12,
+      "messages": 64,
+      "steps": 280
+    },
+    {
+      "at": "2026-12-26",
+      "tokens": {
+        "input": 5700000,
+        "output": 1900000,
+        "cache_read": 9500000,
+        "cache_write": 1900000
+      },
+      "cost": {
+        "amount": 12.2,
+        "currency": "USD",
+        "estimate": true
+      },
+      "peak_tokens_per_s": 221.0,
+      "mean_tokens_per_s": 73.0,
+      "sessions": 13,
+      "messages": 70,
+      "steps": 305
+    },
+    {
+      "at": "2026-12-27",
+      "tokens": {
+        "input": 11460000,
+        "output": 3820000,
+        "cache_read": 19100000,
+        "cache_write": 3820000
+      },
+      "cost": {
+        "amount": 24.6,
+        "currency": "USD",
+        "estimate": true
+      },
+      "peak_tokens_per_s": 388.0,
+      "mean_tokens_per_s": 129.0,
+      "sessions": 14,
+      "messages": 76,
+      "steps": 330,
+      "split": [
+        {
+          "of": "claude",
+          "name": "Claude Code",
+          "tokens": 23302000,
+          "cost": {
+            "amount": 14.4,
+            "currency": "USD",
+            "estimate": true
+          }
+        },
+        {
+          "of": "codex",
+          "name": "Codex",
+          "tokens": 5348000,
+          "cost": {
+            "amount": 3.6,
+            "currency": "USD",
+            "estimate": true
+          }
+        },
+        {
+          "of": "agy",
+          "name": "Antigravity",
+          "tokens": 1910000,
+          "cost": {
+            "amount": 1.1,
+            "currency": "USD",
+            "estimate": true
+          }
+        },
+        {
+          "of": "shunt",
+          "name": "shunt",
+          "tokens": 7640000,
+          "cost": {
+            "amount": 5.5,
+            "currency": "USD",
+            "estimate": true
+          }
+        }
+      ]
+    }
+  ],
+  "usage": [
+    {
+      "profile": "prof_work",
+      "usage_id": "7d:opus",
+      "points": [
+        [
+          1798135200,
+          41.0
+        ],
+        [
+          1798275600,
+          68.0
+        ],
+        [
+          1798387200,
+          100.0
+        ]
+      ]
+    },
+    {
+      "profile": "prof_ultra",
+      "usage_id": "7d",
+      "points": [
+        [
+          1798200000,
+          52.0
+        ],
+        [
+          1798315200,
+          71.0
+        ],
+        [
+          1798394400,
+          88.0
+        ]
+      ]
+    }
+  ]
+}

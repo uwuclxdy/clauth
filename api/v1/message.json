@@ -1,0 +1,376 @@
+{
+  "$defs": {
+    "Message": {
+      "description": "One prompt on its way: from a device, the desk, a session, an automation or an extension.",
+      "properties": {
+        "by": {
+          "$ref": "common.json#/$defs/Sender"
+        },
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "cause": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Cause"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "due": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files": {
+          "items": {
+            "$ref": "common.json#/$defs/FileRef"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id",
+          "description": "The id the sender made up, so the sender knows it before the answer comes."
+        },
+        "made_at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "observed": {
+          "description": "clauth only saw it pass between two sessions: nobody can edit it or take it back.",
+          "type": "boolean"
+        },
+        "outcome": {
+          "$ref": "common.json#/$defs/Outcome",
+          "description": "Of all of `to` together: `running` until each has its own."
+        },
+        "quotes": {
+          "description": "Words of the person that a session passes on. The engine finds them in that item of the sender's chat, or refuses.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/MessageQuotes"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rest": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "maxLength": 65536,
+          "type": "string"
+        },
+        "to": {
+          "description": "More than one for a word to several sessions.",
+          "items": {
+            "$ref": "#/$defs/MessageTo"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "waiting_for": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/WaitingFor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "when": {
+          "$ref": "#/$defs/When"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "by",
+        "to",
+        "observed",
+        "text",
+        "when",
+        "outcome",
+        "made_at"
+      ],
+      "type": "object"
+    },
+    "MessageQuotes": {
+      "properties": {
+        "item": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "text"
+      ],
+      "type": "object"
+    },
+    "MessageTo": {
+      "description": "A session, or the start of one.",
+      "properties": {
+        "error": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "item": {
+          "description": "The chat item it became there. From then on the item is shown and the message is not.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Outcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Launch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "waiting_for": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/WaitingFor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "When": {
+      "discriminator": {
+        "propertyName": "is"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/WhenNow"
+        },
+        {
+          "$ref": "#/$defs/WhenTurnEnd"
+        },
+        {
+          "$ref": "#/$defs/WhenAt"
+        },
+        {
+          "$ref": "#/$defs/WhenReset"
+        }
+      ]
+    },
+    "WhenAt": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "is": {
+          "const": "at"
+        }
+      },
+      "required": [
+        "at",
+        "is"
+      ],
+      "type": "object"
+    },
+    "WhenNow": {
+      "description": "Joins the running turn at its next step.",
+      "properties": {
+        "is": {
+          "const": "now"
+        }
+      },
+      "required": [
+        "is"
+      ],
+      "type": "object"
+    },
+    "WhenReset": {
+      "properties": {
+        "is": {
+          "const": "reset"
+        },
+        "profile": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "usage_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "profile",
+        "is"
+      ],
+      "type": "object"
+    },
+    "WhenTurnEnd": {
+      "properties": {
+        "is": {
+          "const": "turn_end"
+        }
+      },
+      "required": [
+        "is"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "message.cancel",
+      "agents": true,
+      "on": "message",
+      "refuses": [
+        "handed_over",
+        "observed"
+      ],
+      "right": "control"
+    },
+    {
+      "action": "message.edit",
+      "agents": true,
+      "needs": [],
+      "on": "message",
+      "refuses": [
+        "handed_over",
+        "observed"
+      ],
+      "right": "control",
+      "with": {
+        "files": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "text": {
+          "type": "string"
+        },
+        "when": {
+          "$ref": "#/$defs/When"
+        }
+      }
+    },
+    {
+      "action": "message.send_now",
+      "now": true,
+      "on": "message",
+      "refuses": [
+        "handed_over",
+        "observed",
+        "ended"
+      ],
+      "right": "control"
+    }
+  ],
+  "events": [
+    {
+      "about": "message",
+      "event": "message.failed",
+      "fields": {
+        "why": "text"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 2000000,
+        "min": 50000
+      },
+      "default": null,
+      "group": "message",
+      "key": "message.context_nudge",
+      "name": "Context nudge",
+      "of": "host",
+      "right": "settings",
+      "says": "Tell a running conversation once when its context passes this many tokens.",
+      "type": "number",
+      "unit": "tokens",
+      "was": "context_nudge_threshold_tokens"
+    },
+    {
+      "applies": "now",
+      "choices": [
+        {
+          "name": "Now",
+          "says": "Join the running turn at its next step.",
+          "value": "now"
+        },
+        {
+          "name": "Turn end",
+          "value": "turn_end"
+        }
+      ],
+      "default": "now",
+      "group": "message",
+      "key": "message.when",
+      "name": "New message waits",
+      "of": "host",
+      "right": "settings",
+      "says": "What a message without a when does: join the running turn now, or wait for its end.",
+      "type": "choice"
+    }
+  ]
+}

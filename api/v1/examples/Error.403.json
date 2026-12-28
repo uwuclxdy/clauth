@@ -1,0 +1,8 @@
+{
+  "error": "needs_right",
+  "say": "This device may look only; it cannot send prompts.",
+  "retry": "when_changed",
+  "ran": "no",
+  "fix": "device.set_rights",
+  "field": null
+}

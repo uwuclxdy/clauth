@@ -1,0 +1,58 @@
+{
+  "id": "qst_form_cancelled",
+  "rev": 2,
+  "basis": 1,
+  "as_of": null,
+  "right": "control",
+  "by": "harness",
+  "action": null,
+  "session": "s_example",
+  "about": null,
+  "title": "Example session",
+  "type": "form",
+  "at": "2026-12-27T18:28:00.000Z",
+  "until": null,
+  "step": "it_fx_question",
+  "from": null,
+  "answerable": true,
+  "wants": {
+    "title": "Name the new profile",
+    "from": "profile.add",
+    "fields": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "Name"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "title": "Note"
+        }
+      }
+    }
+  },
+  "ref": null,
+  "short": {
+    "text": "Name the new profile",
+    "whole": false
+  },
+  "risk": null,
+  "closed": {
+    "how": "cancelled",
+    "by": {
+      "type": "desk",
+      "id": null,
+      "name": null,
+      "this": false
+    },
+    "at": "2026-12-27T18:29:00.000Z",
+    "answer": null
+  }
+}

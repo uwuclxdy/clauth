@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "settings": [
+    {
+      "applies": "now",
+      "default": true,
+      "group": "update",
+      "key": "update.auto",
+      "name": "Update in the background",
+      "needs": "update.check",
+      "of": "host",
+      "right": "settings",
+      "risk": "A new release replaces the running binary and restarts the daemon.",
+      "says": "Check for and install a newer release in the background.",
+      "type": "switch",
+      "was": "update.auto_update"
+    },
+    {
+      "applies": "now",
+      "default": true,
+      "group": "update",
+      "key": "update.check",
+      "name": "Look for updates",
+      "of": "host",
+      "right": "settings",
+      "says": "Look once an hour whether a newer release is out.",
+      "type": "switch"
+    }
+  ]
+}

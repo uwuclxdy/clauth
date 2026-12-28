@@ -1,0 +1,22 @@
+{
+  "id": "svc_fx_missing",
+  "rev": 2,
+  "type": "rex",
+  "name": "rex",
+  "state": "missing",
+  "say": "The rex plugin is not installed.",
+  "since": "2026-12-27T18:27:00.000Z",
+  "version": null,
+  "update": null,
+  "address": null,
+  "stats": [],
+  "errors": [],
+  "views": [],
+  "actions": [],
+  "can": {
+    "service.start": true,
+    "service.stop": true,
+    "service.restart": true,
+    "service.check": true
+  }
+}

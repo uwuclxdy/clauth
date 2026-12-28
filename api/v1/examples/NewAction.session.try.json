@@ -1,0 +1,24 @@
+{
+  "id": "action_fx_session_try",
+  "action": "session.try",
+  "on": null,
+  "with": {
+    "spec": {
+      "folder": "/home/dev/code/web-shop",
+      "project": null,
+      "worktree": null,
+      "harness": "claude",
+      "profile": null,
+      "chain": "chn_claude",
+      "model": "opus-5.6",
+      "effort": null,
+      "mode": null,
+      "args": [],
+      "env": null,
+      "isolated": false,
+      "where": "background",
+      "title": null,
+      "auto": true
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "id": "it_fx_te_interrupted",
+  "rev": 1,
+  "session": "s_example",
+  "place": 18,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "turn_end",
+  "how": "interrupted",
+  "tokens": 4200,
+  "cost": null,
+  "duration_ms": 38000,
+  "changes": null
+}

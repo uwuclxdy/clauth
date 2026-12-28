@@ -1,0 +1,26 @@
+{
+  "id": "action_fx_answer_closed",
+  "rev": 1,
+  "action": "question.answer",
+  "on": "qst_docs_rsync",
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "outcome": "refused",
+  "cause": null,
+  "waiting_for": null,
+  "question": null,
+  "made_at": "2026-12-27T18:29:48.000Z",
+  "result": null,
+  "error": {
+    "error": "closed",
+    "say": "That question was already answered from the desk.",
+    "retry": "no",
+    "ran": "no",
+    "fix": null,
+    "field": null
+  }
+}

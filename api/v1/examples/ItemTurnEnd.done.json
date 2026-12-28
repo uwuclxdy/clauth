@@ -1,0 +1,23 @@
+{
+  "id": "it_fx_te_done",
+  "rev": 1,
+  "session": "s_example",
+  "place": 18,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "turn_end",
+  "how": "done",
+  "tokens": 31250,
+  "cost": {
+    "amount": 0.71,
+    "currency": "USD",
+    "estimate": true
+  },
+  "duration_ms": 300000,
+  "changes": {
+    "files": 3,
+    "added": 46,
+    "removed": 6,
+    "ref": "blb_fx_t1_diff"
+  }
+}

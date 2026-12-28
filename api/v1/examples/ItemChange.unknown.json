@@ -1,0 +1,25 @@
+{
+  "id": "it_fx_chg_unknown",
+  "rev": 1,
+  "session": "s_example",
+  "place": 14,
+  "turn": "t1",
+  "at": "2026-12-27T18:28:00.000Z",
+  "type": "change",
+  "state": "unknown",
+  "files": [
+    {
+      "path": "dist/index.html",
+      "was": null,
+      "how": "changed",
+      "added": null,
+      "removed": null,
+      "binary": false,
+      "hunks": [],
+      "full": null,
+      "exact": false
+    }
+  ],
+  "why": "The process ended while the build wrote its output",
+  "question": null
+}

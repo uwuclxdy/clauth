@@ -1,0 +1,28 @@
+{
+  "id": "action_fx_login_all",
+  "rev": 4,
+  "action": "profile.login_all",
+  "on": null,
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "outcome": "running",
+  "cause": null,
+  "waiting_for": "question",
+  "question": "qst_sign_in_series",
+  "made_at": "2026-12-27T18:28:00.000Z",
+  "error": null,
+  "result": {
+    "done": [
+      "prof_gpt_three"
+    ],
+    "skipped": [],
+    "left": [
+      "prof_lab",
+      "prof_codex_spare"
+    ]
+  }
+}

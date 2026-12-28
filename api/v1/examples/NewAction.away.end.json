@@ -1,0 +1,6 @@
+{
+  "id": "action_fx_away_end",
+  "action": "away.end",
+  "on": null,
+  "with": {}
+}

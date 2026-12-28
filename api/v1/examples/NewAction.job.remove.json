@@ -1,0 +1,6 @@
+{
+  "id": "action_fx_job_remove",
+  "action": "job.remove",
+  "on": "job_docs_search",
+  "with": {}
+}

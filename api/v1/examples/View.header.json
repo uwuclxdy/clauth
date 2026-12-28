@@ -1,0 +1,39 @@
+{
+  "id": "view_weather_header",
+  "rev": 3,
+  "of": "svc_weather_of_models",
+  "place": "header",
+  "target": null,
+  "title": "Model forecast",
+  "short": "Fair",
+  "state": "good",
+  "body": [
+    {
+      "type": "text",
+      "text": "Clear skies over the Opus window; a 15% chance of rate limits this evening."
+    },
+    {
+      "type": "buttons",
+      "presses": [
+        {
+          "label": "Refresh",
+          "action": {
+            "action": "service.run_action",
+            "on": "svc_weather_of_models",
+            "with": {
+              "action": "refresh",
+              "row": null,
+              "with": {}
+            }
+          },
+          "danger": false,
+          "confirm": null
+        }
+      ]
+    }
+  ],
+  "as_of": null,
+  "can": {
+    "view.delete": true
+  }
+}

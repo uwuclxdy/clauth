@@ -1,0 +1,22 @@
+{
+  "id": "svc_fx_off",
+  "rev": 2,
+  "type": "extension",
+  "name": "summaries",
+  "state": "off",
+  "say": "Switched off in settings.",
+  "since": "2026-12-27T18:27:00.000Z",
+  "version": "0.1.4",
+  "update": null,
+  "address": null,
+  "stats": [],
+  "errors": [],
+  "views": [],
+  "actions": [],
+  "can": {
+    "service.start": true,
+    "service.stop": true,
+    "service.restart": true,
+    "service.check": true
+  }
+}

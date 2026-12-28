@@ -1,0 +1,44 @@
+{
+  "id": "msg_fx_reset",
+  "rev": 1,
+  "by": {
+    "type": "automation",
+    "id": "rul_go_on_upgrade",
+    "name": "Go on with the upgrade",
+    "this": false
+  },
+  "to": [
+    {
+      "session": "s_flutter_upgrade",
+      "start": null,
+      "item": null,
+      "outcome": "accepted",
+      "waiting_for": "reset",
+      "error": null
+    }
+  ],
+  "cause": {
+    "type": "rule",
+    "id": "rul_go_on_upgrade",
+    "name": "Go on with the upgrade"
+  },
+  "observed": false,
+  "text": "Go on with the upgrade.",
+  "rest": null,
+  "files": [],
+  "when": {
+    "is": "reset",
+    "profile": "prof_work",
+    "usage_id": "7d:opus"
+  },
+  "outcome": "accepted",
+  "waiting_for": "reset",
+  "due": "2026-12-28T03:30:00.000Z",
+  "error": null,
+  "made_at": "2026-12-27T18:04:00.000Z",
+  "can": {
+    "message.edit": true,
+    "message.cancel": true,
+    "message.send_now": true
+  }
+}

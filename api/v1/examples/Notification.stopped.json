@@ -1,0 +1,18 @@
+{
+  "id": "nt_fx_stopped",
+  "rev": 1,
+  "type": "stopped",
+  "at": "2026-12-27T18:20:00.000Z",
+  "say": "A session stopped with an error.",
+  "title": "Upgrade to Flutter 3.50",
+  "session": "s_flutter_upgrade",
+  "profile": null,
+  "project": null,
+  "service": null,
+  "url": null,
+  "incident": null,
+  "weight": "soon",
+  "can": {
+    "notification.dismiss": true
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "id": "run_fx_unknown",
+  "rev": 2,
+  "session": "s_example",
+  "harness": "claude",
+  "version": "2.1.0",
+  "state": "unknown",
+  "outcome": null,
+  "profile": "prof_work",
+  "follows": "chn_claude",
+  "launch": {
+    "folder": "/home/dev/code/web-shop",
+    "project": "prj_web_shop",
+    "worktree": null,
+    "harness": "claude",
+    "profile": null,
+    "chain": "chn_claude",
+    "model": "opus-5.6",
+    "effort": "high",
+    "mode": "ask",
+    "args": [],
+    "env": null,
+    "isolated": false,
+    "where": "terminal",
+    "title": "Example session"
+  },
+  "limits": {
+    "tokens": null,
+    "cost": null,
+    "seconds": null
+  },
+  "reach": {
+    "by": [
+      "mod"
+    ],
+    "terminal": null
+  },
+  "moves": [
+    {
+      "profile": "prof_team",
+      "how": "in_place",
+      "why": null
+    },
+    {
+      "profile": "prof_ultra",
+      "how": "in_place",
+      "why": null
+    },
+    {
+      "profile": "prof_deepseek",
+      "how": "restart",
+      "why": "A different provider needs a new run after this turn."
+    },
+    {
+      "profile": "prof_lab",
+      "how": "no",
+      "why": "Signed out."
+    }
+  ],
+  "started": "2026-12-27T18:00:00.000Z",
+  "ended": null,
+  "can": {
+    "run.interrupt": {
+      "why": "wrong_state",
+      "fix": null
+    },
+    "run.end": {
+      "why": "wrong_state",
+      "fix": null
+    },
+    "run.move": true,
+    "run.set_chain": true,
+    "run.set_limits": {
+      "why": "wrong_state",
+      "fix": null
+    },
+    "run.send_keys": true
+  },
+  "unknown": []
+}

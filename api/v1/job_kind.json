@@ -1,0 +1,224 @@
+{
+  "$defs": {
+    "JobKind": {
+      "description": "Marked `preview`. A kind of work and who does it. A model sees `name` and `says` of at most 12, and no profile.",
+      "properties": {
+        "at_once": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "caps": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Caps"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "name": {
+          "maxLength": 40,
+          "type": "string"
+        },
+        "needs": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/JobKindNeeds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "now": {
+          "description": "Who it would be now.",
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Taken"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "picks": {
+          "description": "In order. Each has one of `profile` and `chain`.",
+          "items": {
+            "$ref": "#/$defs/JobKindPick"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "says": {
+          "maxLength": 160,
+          "type": "string"
+        },
+        "when_full": {
+          "$ref": "#/$defs/JobKindWhenFull",
+          "default": "next"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "name",
+        "says",
+        "picks",
+        "can"
+      ],
+      "type": "object"
+    },
+    "JobKindNeeds": {
+      "properties": {
+        "sees_pictures": {
+          "type": "boolean"
+        },
+        "window": {
+          "description": "Tokens.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "JobKindPick": {
+      "properties": {
+        "chain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "As this profile or chain spells it. Null: its default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "JobKindWhenFull": {
+      "enum": [
+        "next",
+        "wait"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "job_kind.delete",
+      "asks": [
+        "still_used"
+      ],
+      "on": "job_kind",
+      "right": "control"
+    },
+    {
+      "action": "job_kind.save",
+      "gives": [
+        "job_kind"
+      ],
+      "needs": [
+        "id",
+        "name",
+        "says",
+        "picks"
+      ],
+      "on": "-",
+      "refuses": [
+        "name_taken",
+        "profile_missing",
+        "model_not_offered"
+      ],
+      "right": "control",
+      "with": {
+        "at_once": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "caps": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Caps"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "needs": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "picks": {
+          "type": "array"
+        },
+        "says": {
+          "type": "string"
+        },
+        "when_full": {
+          "$ref": "#/$defs/JobKindWhenFull"
+        }
+      }
+    },
+    {
+      "action": "job_kind.try",
+      "gives": [
+        "taken"
+      ],
+      "kept": false,
+      "on": "job_kind",
+      "right": "read",
+      "says": "Who would it be now. Reserves nothing."
+    }
+  ]
+}

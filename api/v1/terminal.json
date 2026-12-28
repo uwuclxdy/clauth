@@ -1,0 +1,214 @@
+{
+  "$defs": {
+    "Terminal": {
+      "properties": {
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "from": {
+          "$ref": "#/$defs/TerminalFrom"
+        },
+        "held_by": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Sender"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "program": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/TerminalSize"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/TerminalState"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "title",
+        "project",
+        "session",
+        "state"
+      ],
+      "type": "object"
+    },
+    "TerminalFrom": {
+      "enum": [
+        "herdr",
+        "rex"
+      ],
+      "type": "string"
+    },
+    "TerminalSize": {
+      "properties": {
+        "columns": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "columns",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "TerminalState": {
+      "enum": [
+        "working",
+        "waiting",
+        "idle",
+        "done",
+        "unknown"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "terminal.close",
+      "asks": [
+        "still_working"
+      ],
+      "on": "terminal",
+      "right": "terminal"
+    },
+    {
+      "action": "terminal.open",
+      "gives": [
+        "terminal"
+      ],
+      "needs": [],
+      "on": "-",
+      "refuses": [
+        "no_terminal",
+        "folder_missing"
+      ],
+      "right": "terminal",
+      "with": {
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "terminal.send_keys",
+      "needs": [
+        "keys"
+      ],
+      "now": true,
+      "on": "terminal",
+      "refuses": [
+        "key_unknown",
+        "held_by_another"
+      ],
+      "right": "terminal",
+      "with": {
+        "keys": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        }
+      }
+    },
+    {
+      "action": "terminal.send_text",
+      "needs": [
+        "text"
+      ],
+      "now": true,
+      "on": "terminal",
+      "refuses": [
+        "held_by_another"
+      ],
+      "right": "terminal",
+      "with": {
+        "text": {
+          "type": "string"
+        }
+      }
+    }
+  ],
+  "routes": [
+    {
+      "gives": "WebSocket: herdr's frames, verbatim",
+      "right": "terminal",
+      "route": "GET /terminals/{id}/stream"
+    },
+    {
+      "gives": {
+        "expires_in": "integer",
+        "ticket": "string"
+      },
+      "right": "terminal",
+      "route": "POST /terminals/{id}/ticket",
+      "says": "For a browser, whose WebSocket cannot carry a token: it opens the socket with the subprotocols `clauth.v1` and `clauth.ticket.<ticket>`. One use."
+    }
+  ]
+}

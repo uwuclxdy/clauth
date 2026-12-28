@@ -1,0 +1,10 @@
+{
+  "error": "too_many_requests",
+  "say": "Too many requests. Try again in 30 seconds.",
+  "retry": {
+    "after_s": 30
+  },
+  "ran": "no",
+  "fix": null,
+  "field": null
+}

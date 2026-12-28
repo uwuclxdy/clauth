@@ -1,0 +1,1071 @@
+{
+  "$defs": {
+    "Can": {
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "const": true
+          },
+          {
+            "$ref": "#/$defs/Closed"
+          }
+        ]
+      },
+      "description": "Which actions this object takes now, keyed by the whole action id (`session.send`). An action on an object with `can` that is not named there is closed. An action is open when `can` and the device's rights both allow it. `Question`, `Setting` and `Action` have no `can`: `answerable`, `right` and `outcome` say it.",
+      "type": "object"
+    },
+    "Caps": {
+      "description": "Bounds for what starts without a person. Null: none.",
+      "properties": {
+        "least_left": {
+          "description": "Percent of a window that must stay left on the profile.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "per_day": {
+          "description": "Starts a day.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "spend": {
+          "description": "Money a day.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Cause": {
+      "description": "What made it happen, when a person did not ask for it directly.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/CauseType"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "type": "object"
+    },
+    "CauseType": {
+      "enum": [
+        "action",
+        "event",
+        "rule",
+        "chain"
+      ],
+      "type": "string"
+    },
+    "Closed": {
+      "properties": {
+        "fix": {
+          "description": "An action or a setting key that would open it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "why": {
+          "description": "Reason id: not_supported, wrong_state, service_down, switched_off, needs_right, not_yet.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "why"
+      ],
+      "type": "object"
+    },
+    "Day": {
+      "enum": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri",
+        "sat",
+        "sun"
+      ],
+      "type": "string"
+    },
+    "Error": {
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "field": {
+          "description": "JSON pointer into the request.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fix": {
+          "description": "An action, or `setting:<key>`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ran": {
+          "$ref": "#/$defs/YesNoUnknown"
+        },
+        "retry": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/RetryWord"
+            },
+            {
+              "$ref": "#/$defs/RetryAfter"
+            }
+          ]
+        },
+        "say": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "error",
+        "say",
+        "retry",
+        "ran"
+      ],
+      "type": "object"
+    },
+    "FileChange": {
+      "properties": {
+        "added": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "binary": {
+          "type": "boolean"
+        },
+        "exact": {
+          "description": "True when `hunks`, or `full` where it is set, show every difference, line ends and hidden signs included.",
+          "type": "boolean"
+        },
+        "full": {
+          "description": "A `FileChange` with every hunk, as JSON.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "how": {
+          "$ref": "#/$defs/FileChangeHow"
+        },
+        "hunks": {
+          "description": "Up to 400 lines or 16 KB together; more stand behind `full`.",
+          "items": {
+            "$ref": "#/$defs/Hunk"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "Relative to the session's folder where it lies in it, else absolute.",
+          "type": "string"
+        },
+        "removed": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "was": {
+          "description": "The old path of a moved file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "how",
+        "added",
+        "removed"
+      ],
+      "type": "object"
+    },
+    "FileChangeHow": {
+      "enum": [
+        "created",
+        "changed",
+        "deleted",
+        "moved"
+      ],
+      "type": "string"
+    },
+    "FileRef": {
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "media": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "picture": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FileRefPicture"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/FileRefState"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "bytes",
+        "media"
+      ],
+      "type": "object"
+    },
+    "FileRefPicture": {
+      "properties": {
+        "height": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "thumb": {
+          "description": "Ref of a small version.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "width": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "FileRefState": {
+      "enum": [
+        "here",
+        "expired"
+      ],
+      "type": "string"
+    },
+    "GoalLimit": {
+      "properties": {
+        "cost": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seconds": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tokens": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Harness": {
+      "description": "Open list. An unknown one is shown by `name` of its slot.",
+      "examples": [
+        "claude",
+        "codex",
+        "agy"
+      ],
+      "type": "string"
+    },
+    "Hunk": {
+      "properties": {
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/HunkLine"
+          },
+          "type": "array"
+        },
+        "new": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "old": {
+          "description": "First line number before, null when unknown.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "old",
+        "new",
+        "lines"
+      ],
+      "type": "object"
+    },
+    "HunkLine": {
+      "properties": {
+        "is": {
+          "$ref": "#/$defs/HunkLineIs"
+        },
+        "no_end": {
+          "description": "The file ends here without a line end.",
+          "type": "boolean"
+        },
+        "text": {
+          "description": "Hidden and bidirectional signs written as <U+XXXX>, a literal `<U+` as <U+003C>U+.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "is",
+        "text"
+      ],
+      "type": "object"
+    },
+    "HunkLineIs": {
+      "enum": [
+        "same",
+        "added",
+        "removed"
+      ],
+      "type": "string"
+    },
+    "Id": {
+      "description": "Permanent. A name is a field beside it, never the id.",
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+    },
+    "Kind": {
+      "enum": [
+        "host",
+        "session",
+        "run",
+        "item",
+        "question",
+        "message",
+        "command",
+        "terminal",
+        "project",
+        "profile",
+        "slot",
+        "chain",
+        "preset",
+        "rule",
+        "view",
+        "service",
+        "device",
+        "setting",
+        "notification",
+        "speed",
+        "action",
+        "job",
+        "job_kind",
+        "claim",
+        "capacity",
+        "away"
+      ],
+      "type": "string"
+    },
+    "Launch": {
+      "description": "Everything a session is started with. One of `profile`, `chain`, `auto` and `job_kind`; none of them: the project's default, else the slot of the harness.",
+      "properties": {
+        "args": {
+          "description": "Passed to the harness as they are. One that names a program or a settings file needs the right `programs`.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "auto": {
+          "description": "Takes the first of the chain that can still serve its models, then stays there unless `chain` is set.",
+          "type": "boolean"
+        },
+        "chain": {
+          "description": "Follows this chain.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "folder": {
+          "description": "Absolute.",
+          "type": "string"
+        },
+        "harness": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Harness"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "harness_options": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "What only this harness knows, by its own names; for a codex thread `approval_policy`, `sandbox_mode`, `collaboration_mode`. Null: the harness's own config. A name it does not know is refused.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "isolated": {
+          "type": "boolean"
+        },
+        "job": {
+          "description": "The line of work it carries or helps with. A delegate gets its goal, its decisions and the path of its brief.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "job_kind": {
+          "description": "Id of a kind of work, which picks the profile and the model. A `model` beside it is refused.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limits": {
+          "description": "Goes with the run.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/GoalLimit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile": {
+          "description": "Stays on this one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/LaunchRole",
+          "default": "main",
+          "description": "delegate: runs in the background until it is done, and its result stays on the session."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "where": {
+          "$ref": "#/$defs/LaunchWhere"
+        },
+        "worktree": {
+          "description": "Make one for this session.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/LaunchWorktree"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "folder"
+      ],
+      "type": "object"
+    },
+    "LaunchRole": {
+      "enum": [
+        "main",
+        "delegate"
+      ],
+      "type": "string"
+    },
+    "LaunchWhere": {
+      "enum": [
+        "background",
+        "terminal"
+      ],
+      "type": "string"
+    },
+    "LaunchWorktree": {
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "branch"
+      ],
+      "type": "object"
+    },
+    "LeftOut": {
+      "properties": {
+        "profile": {
+          "$ref": "#/$defs/Id"
+        },
+        "why": {
+          "$ref": "#/$defs/LeftOutWhy"
+        }
+      },
+      "required": [
+        "profile",
+        "why"
+      ],
+      "type": "object"
+    },
+    "LeftOutWhy": {
+      "enum": [
+        "spent",
+        "full",
+        "cooling_down",
+        "no_pictures",
+        "window_too_small",
+        "not_offered",
+        "disabled",
+        "signed_out"
+      ],
+      "type": "string"
+    },
+    "Money": {
+      "properties": {
+        "amount": {
+          "type": "number"
+        },
+        "currency": {
+          "description": "ISO 4217 code.",
+          "type": "string"
+        },
+        "estimate": {
+          "description": "True for an amount worked out from prices, false for one the provider gave.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "amount",
+        "currency",
+        "estimate"
+      ],
+      "type": "object"
+    },
+    "Named": {
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "Next": {
+      "description": "Who takes over now, for the models at work here. Null when nothing is claimed.",
+      "properties": {
+        "profile": {
+          "$ref": "#/$defs/Id"
+        },
+        "why": {
+          "$ref": "#/$defs/NextWhy"
+        }
+      },
+      "required": [
+        "profile",
+        "why"
+      ],
+      "type": "object"
+    },
+    "NextWhy": {
+      "enum": [
+        "order",
+        "preferred_day",
+        "preferred",
+        "soonest_reset",
+        "most_left",
+        "last_one"
+      ],
+      "type": "string"
+    },
+    "Outcome": {
+      "enum": [
+        "accepted",
+        "running",
+        "done",
+        "refused",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "PlanItem": {
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "is": {
+          "$ref": "#/$defs/PlanItemIs"
+        },
+        "saying": {
+          "description": "The words while it runs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "waits_for": {
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "is"
+      ],
+      "type": "object"
+    },
+    "PlanItemIs": {
+      "enum": [
+        "open",
+        "doing",
+        "done",
+        "dropped"
+      ],
+      "type": "string"
+    },
+    "Reach": {
+      "properties": {
+        "by": {
+          "items": {
+            "$ref": "#/$defs/WayIn"
+          },
+          "type": "array"
+        },
+        "terminal": {
+          "description": "Id of its terminal, where one can be watched.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "by"
+      ],
+      "type": "object"
+    },
+    "Ref": {
+      "description": "Something too large for the stream. GET /blobs/{ref}.",
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "media": {
+          "description": "Media type where known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview": {
+          "description": "First lines, at most 400 characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ref": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "ref",
+        "bytes"
+      ],
+      "type": "object"
+    },
+    "RetryAfter": {
+      "properties": {
+        "after_s": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "after_s"
+      ],
+      "type": "object"
+    },
+    "RetryWord": {
+      "enum": [
+        "no",
+        "now",
+        "when_changed"
+      ],
+      "type": "string"
+    },
+    "Right": {
+      "enum": [
+        "read",
+        "control",
+        "sessions",
+        "files",
+        "git",
+        "terminal",
+        "profiles",
+        "settings",
+        "services",
+        "devices",
+        "programs"
+      ],
+      "type": "string"
+    },
+    "Sender": {
+      "description": "Who did it. A model that calls an action is its session, never the desk.",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "this": {
+          "description": "True for the device that reads this.",
+          "type": "boolean"
+        },
+        "type": {
+          "$ref": "#/$defs/SenderType"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "SenderType": {
+      "enum": [
+        "desk",
+        "device",
+        "session",
+        "automation",
+        "extension"
+      ],
+      "type": "string"
+    },
+    "Taken": {
+      "description": "Which profile a start took, or would take (`session.try`, `job_kind.try`), and why. Marked `preview`.",
+      "properties": {
+        "capacity": {
+          "$ref": "#/$defs/TakenCapacity"
+        },
+        "left_out": {
+          "items": {
+            "$ref": "#/$defs/LeftOut"
+          },
+          "type": "array"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile": {
+          "$ref": "#/$defs/Id"
+        },
+        "say": {
+          "type": "string"
+        },
+        "why": {
+          "$ref": "#/$defs/TakenWhy"
+        }
+      },
+      "required": [
+        "profile",
+        "model",
+        "say"
+      ],
+      "type": "object"
+    },
+    "TakenCapacity": {
+      "enum": [
+        "known",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "TakenWhy": {
+      "enum": [
+        "order",
+        "free_until",
+        "only_one",
+        "chosen",
+        "project",
+        "slot",
+        "preferred_day",
+        "preferred",
+        "soonest_reset",
+        "most_left",
+        "last_one"
+      ],
+      "type": "string"
+    },
+    "Time": {
+      "description": "UTC with milliseconds, ending in Z.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "Unknown": {
+      "description": "Names of fields whose value nobody could read.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "UpdateState": {
+      "enum": [
+        "ready",
+        "installing",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "Verb": {
+      "enum": [
+        "think",
+        "write",
+        "read",
+        "edit",
+        "create",
+        "run",
+        "search",
+        "find",
+        "fetch",
+        "ask",
+        "delegate",
+        "wait",
+        "compact",
+        "use",
+        "other"
+      ],
+      "type": "string"
+    },
+    "WaitingFor": {
+      "description": "Of an action and of a message. batch: a delegate's result, held until `due` so that several wake the session once.",
+      "enum": [
+        "question",
+        "action",
+        "turn_end",
+        "time",
+        "reset",
+        "start",
+        "files",
+        "session",
+        "service",
+        "network",
+        "capacity",
+        "claim",
+        "batch"
+      ],
+      "type": "string"
+    },
+    "WayIn": {
+      "enum": [
+        "mod",
+        "app_server",
+        "acp",
+        "herdr",
+        "file"
+      ],
+      "type": "string"
+    },
+    "YesNoUnknown": {
+      "enum": [
+        "yes",
+        "no",
+        "unknown"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "rights": [
+    {
+      "right": "read",
+      "risk": null,
+      "says": "Read everything this device may see."
+    },
+    {
+      "right": "control",
+      "risk": null,
+      "says": "Act on what runs."
+    },
+    {
+      "right": "sessions",
+      "risk": "A session can run anything on the computer.",
+      "says": "Start, resume, fork and delete sessions; write rules."
+    },
+    {
+      "right": "files",
+      "risk": null,
+      "says": ""
+    },
+    {
+      "right": "git",
+      "risk": null,
+      "says": ""
+    },
+    {
+      "right": "terminal",
+      "risk": "A terminal can run anything on the computer.",
+      "says": "Terminals and raw keys."
+    },
+    {
+      "right": "profiles",
+      "risk": "The device can add or remove logins.",
+      "says": "Log in, add, spend resets, delete."
+    },
+    {
+      "right": "settings",
+      "risk": null,
+      "says": ""
+    },
+    {
+      "right": "services",
+      "risk": null,
+      "says": ""
+    },
+    {
+      "right": "devices",
+      "risk": null,
+      "says": ""
+    },
+    {
+      "right": "programs",
+      "risk": null,
+      "says": ""
+    }
+  ]
+}

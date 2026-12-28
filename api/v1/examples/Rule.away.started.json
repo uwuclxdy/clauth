@@ -1,0 +1,44 @@
+{
+  "id": "rul_fx_away_started",
+  "rev": 1,
+  "name": "Keep awake while I am away",
+  "built_in": null,
+  "on": true,
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "when": {
+    "is": "event",
+    "event": "away.started",
+    "filter": {
+      "level": "quiet"
+    },
+    "for_s": null
+  },
+  "if": [],
+  "do": [
+    {
+      "action": "host.keep_awake",
+      "on": null,
+      "with": {
+        "hours": 10
+      }
+    }
+  ],
+  "params": null,
+  "limits": null,
+  "cooldown_s": null,
+  "missed": "leave_out",
+  "next_at": null,
+  "log": [],
+  "can": {
+    "rule.enable": true,
+    "rule.disable": true,
+    "rule.run": true,
+    "rule.try": true,
+    "rule.delete": true
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "id": "it_fx_ans_done",
+  "rev": 1,
+  "session": "s_example",
+  "place": 10,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "answer",
+  "text": "All 16 login tests pass.",
+  "rest": null,
+  "thinking": null,
+  "writing": false,
+  "cut": false,
+  "last_of_turn": true
+}

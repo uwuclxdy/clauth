@@ -1,0 +1,41 @@
+{
+  "id": "rul_fx_capacity_low",
+  "rev": 1,
+  "name": "Stop the scratch server when it gets tight",
+  "built_in": null,
+  "on": true,
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "when": {
+    "is": "event",
+    "event": "capacity.low",
+    "filter": {
+      "measure": "memory_pressure"
+    },
+    "for_s": null
+  },
+  "if": [],
+  "do": [
+    {
+      "action": "command.stop",
+      "on": "cmd_npm_dev"
+    }
+  ],
+  "params": null,
+  "limits": null,
+  "cooldown_s": null,
+  "missed": "leave_out",
+  "next_at": null,
+  "log": [],
+  "can": {
+    "rule.enable": true,
+    "rule.disable": true,
+    "rule.run": true,
+    "rule.try": true,
+    "rule.delete": true
+  }
+}

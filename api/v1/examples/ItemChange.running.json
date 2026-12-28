@@ -1,0 +1,44 @@
+{
+  "id": "it_fx_chg_running",
+  "rev": 1,
+  "session": "s_example",
+  "place": 14,
+  "turn": "t1",
+  "at": "2026-12-27T18:28:00.000Z",
+  "type": "change",
+  "state": "running",
+  "files": [
+    {
+      "path": "src/checkout/guest.ts",
+      "was": null,
+      "how": "changed",
+      "added": 8,
+      "removed": 0,
+      "binary": false,
+      "hunks": [
+        {
+          "old": 10,
+          "new": 10,
+          "lines": [
+            {
+              "is": "same",
+              "text": "const p = \"/checkout\";<U+000D>"
+            },
+            {
+              "is": "added",
+              "text": "// clear the old cookie"
+            },
+            {
+              "is": "same",
+              "text": "export function login(res, user) {"
+            }
+          ]
+        }
+      ],
+      "full": null,
+      "exact": true
+    }
+  ],
+  "why": "Stop the checkout from setting its own cookie",
+  "question": null
+}

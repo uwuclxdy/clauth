@@ -1,0 +1,60 @@
+{
+  "id": "it_fx_chg_done",
+  "rev": 1,
+  "session": "s_example",
+  "place": 14,
+  "turn": "t1",
+  "at": "2026-12-27T18:28:00.000Z",
+  "type": "change",
+  "state": "done",
+  "files": [
+    {
+      "path": "src/middleware/clearLegacyCookie.ts",
+      "was": null,
+      "how": "created",
+      "added": 14,
+      "removed": 0,
+      "binary": false,
+      "hunks": [
+        {
+          "old": 36,
+          "new": 36,
+          "lines": [
+            {
+              "is": "same",
+              "text": "export function login(res, user) {"
+            },
+            {
+              "is": "added",
+              "text": "  res.clearCookie('sid', { path: '/checkout' });"
+            },
+            {
+              "is": "same",
+              "text": "  res.cookie('sid', sign(user), cookieOptions);"
+            },
+            {
+              "is": "same",
+              "text": "}",
+              "no_end": true
+            }
+          ]
+        }
+      ],
+      "full": null,
+      "exact": true
+    },
+    {
+      "path": "src/server.ts",
+      "was": "src/http/server.ts",
+      "how": "moved",
+      "added": 0,
+      "removed": 0,
+      "binary": false,
+      "hunks": [],
+      "full": null,
+      "exact": true
+    }
+  ],
+  "why": "Clear the old checkout cookie on the next request",
+  "question": null
+}

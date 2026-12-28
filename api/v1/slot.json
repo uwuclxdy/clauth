@@ -1,0 +1,259 @@
+{
+  "$defs": {
+    "Slot": {
+      "properties": {
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "chain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harness": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Harness"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "name": {
+          "description": "Claude Code, Codex, Antigravity, or the provider of a pool.",
+          "type": "string"
+        },
+        "next": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Next"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "off": {
+          "description": "Signed out on purpose.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SlotOff"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pending": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SlotPending"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "profiles": {
+          "description": "In use now. A home has one or none, a pool any number.",
+          "items": {
+            "$ref": "common.json#/$defs/Id"
+          },
+          "type": "array"
+        },
+        "provider": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Named"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resting": {
+          "description": "Members of a pool that serve nothing now; each profile says why.",
+          "items": {
+            "$ref": "common.json#/$defs/Id"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "service": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessions": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "$ref": "#/$defs/SlotType"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "type",
+        "name",
+        "profiles",
+        "chain",
+        "can"
+      ],
+      "type": "object"
+    },
+    "SlotOff": {
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/SlotOffBy"
+        },
+        "since": {
+          "$ref": "common.json#/$defs/Time"
+        }
+      },
+      "required": [
+        "by",
+        "since"
+      ],
+      "type": "object"
+    },
+    "SlotOffBy": {
+      "enum": [
+        "person",
+        "chain"
+      ],
+      "type": "string"
+    },
+    "SlotPending": {
+      "properties": {
+        "held": {
+          "description": "Why the change waits, in words. Null: it goes as soon as it can.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "to",
+        "why"
+      ],
+      "type": "object"
+    },
+    "SlotType": {
+      "enum": [
+        "home",
+        "pool"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "slot.save_as_profile",
+      "asks": [
+        "login_belongs_to_another"
+      ],
+      "gives": [
+        "profile"
+      ],
+      "needs": [],
+      "on": "slot",
+      "refuses": [
+        "nothing_to_save"
+      ],
+      "right": "profiles",
+      "says": "Keeps the login a home holds now.",
+      "with": {
+        "into": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "slot.set",
+      "asks": [
+        "unsaved_login",
+        "live_sessions_follow"
+      ],
+      "needs": [
+        "profile"
+      ],
+      "on": "slot",
+      "refuses": [
+        "is_a_pool",
+        "profile_unusable",
+        "wrong_harness"
+      ],
+      "right": "control",
+      "says": "null signs a home out. A pool takes pool actions instead.",
+      "with": {
+        "profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "slot.set_chain",
+      "needs": [
+        "chain"
+      ],
+      "on": "slot",
+      "refuses": [
+        "wrong_harness"
+      ],
+      "right": "control",
+      "with": {
+        "chain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  ],
+  "events": [
+    {
+      "about": "slot",
+      "event": "slot.changed",
+      "fields": {
+        "from": "profile",
+        "to": "profile",
+        "why": "text"
+      }
+    }
+  ]
+}

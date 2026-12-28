@@ -1,0 +1,25 @@
+{
+  "estimate": true,
+  "from": "2026-11-27T18:30:00.000Z",
+  "to": "2026-12-27T18:30:00.000Z",
+  "windows": [
+    {
+      "usage_id": "5h",
+      "tokens": 41000000
+    },
+    {
+      "usage_id": "7d",
+      "tokens": 390000000
+    }
+  ],
+  "plan_price": {
+    "amount": 200,
+    "currency": "USD",
+    "estimate": false
+  },
+  "price_per_million": {
+    "amount": 0.12,
+    "currency": "USD",
+    "estimate": true
+  }
+}

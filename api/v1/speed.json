@@ -1,0 +1,77 @@
+{
+  "$defs": {
+    "Speed": {
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "mean_1h": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mean_5m": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "of": {
+          "$ref": "#/$defs/SpeedOf"
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "spend_per_h": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tokens_per_s": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "of",
+        "tokens_per_s"
+      ],
+      "type": "object"
+    },
+    "SpeedOf": {
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SpeedOfKind"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SpeedOfKind": {
+      "enum": [
+        "host",
+        "profile",
+        "session",
+        "service"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

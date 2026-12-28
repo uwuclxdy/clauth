@@ -1,0 +1,39 @@
+{
+  "id": "rul_fx_session_left_something",
+  "rev": 1,
+  "name": "Read git after a session",
+  "built_in": null,
+  "on": true,
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "when": {
+    "is": "event",
+    "event": "session.left_something",
+    "filter": null,
+    "for_s": null
+  },
+  "if": [],
+  "do": [
+    {
+      "action": "project.refresh",
+      "on": "prj_web_shop"
+    }
+  ],
+  "params": null,
+  "limits": null,
+  "cooldown_s": null,
+  "missed": "leave_out",
+  "next_at": null,
+  "log": [],
+  "can": {
+    "rule.enable": true,
+    "rule.disable": true,
+    "rule.run": true,
+    "rule.try": true,
+    "rule.delete": true
+  }
+}

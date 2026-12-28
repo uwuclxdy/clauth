@@ -1,0 +1,33 @@
+{
+  "id": "action_fx_pictures",
+  "rev": 3,
+  "action": "question.add",
+  "on": null,
+  "by": {
+    "type": "session",
+    "id": "s_login_loop",
+    "name": "Fix the login loop",
+    "this": false
+  },
+  "outcome": "done",
+  "cause": null,
+  "waiting_for": null,
+  "question": null,
+  "made_at": "2026-12-27T18:27:00.000Z",
+  "error": null,
+  "result": {
+    "question": "qst_choice_pictures",
+    "answer": {
+      "answers": [
+        {
+          "of": "header",
+          "options": [
+            "calm"
+          ],
+          "words": null,
+          "note": "A little smaller."
+        }
+      ]
+    }
+  }
+}

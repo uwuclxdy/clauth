@@ -1,0 +1,722 @@
+{
+  "$defs": {
+    "ChangesPage": {
+      "properties": {
+        "commits": {
+          "items": {
+            "$ref": "#/$defs/Commit"
+          },
+          "type": "array"
+        },
+        "files": {
+          "items": {
+            "$ref": "common.json#/$defs/FileChange"
+          },
+          "type": "array"
+        },
+        "read_at": {
+          "$ref": "common.json#/$defs/Time"
+        }
+      },
+      "required": [
+        "files",
+        "read_at"
+      ],
+      "type": "object"
+    },
+    "Commit": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "pushed": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "at"
+      ],
+      "type": "object"
+    },
+    "FolderEntry": {
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "changed": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "git": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FolderEntryGit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "boolean"
+        },
+        "type": {
+          "$ref": "#/$defs/FolderEntryType"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "type": "object"
+    },
+    "FolderEntryGit": {
+      "enum": [
+        "created",
+        "changed",
+        "deleted",
+        "moved",
+        "ignored"
+      ],
+      "type": "string"
+    },
+    "FolderEntryType": {
+      "enum": [
+        "folder",
+        "file",
+        "link"
+      ],
+      "type": "string"
+    },
+    "FolderPage": {
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/FolderEntry"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "entries",
+        "next"
+      ],
+      "type": "object"
+    },
+    "Project": {
+      "properties": {
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "counts": {
+          "$ref": "#/$defs/ProjectCounts"
+        },
+        "defaults": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ProjectDefaults"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "folder": {
+          "type": "string"
+        },
+        "from": {
+          "items": {
+            "$ref": "#/$defs/ProjectFrom"
+          },
+          "type": "array"
+        },
+        "git": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ProjectGit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "last_active": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "parent": {
+          "description": "The repository a worktree belongs to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "pull_request": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PullRequest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "$ref": "#/$defs/ProjectType"
+        },
+        "unknown": {
+          "$ref": "common.json#/$defs/Unknown"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "name",
+        "folder",
+        "type",
+        "from",
+        "counts",
+        "can"
+      ],
+      "type": "object"
+    },
+    "ProjectCounts": {
+      "properties": {
+        "idle": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stopped": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "terminals": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unread": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "working": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "working",
+        "waiting",
+        "stopped",
+        "idle"
+      ],
+      "type": "object"
+    },
+    "ProjectDefaults": {
+      "properties": {
+        "chain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harness": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ProjectFrom": {
+      "enum": [
+        "sessions",
+        "herdr",
+        "rex",
+        "pinned"
+      ],
+      "type": "string"
+    },
+    "ProjectGit": {
+      "properties": {
+        "added": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ahead": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "behind": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "branch": {
+          "description": "Null on a detached head.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "doing": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ProjectGitDoing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "head": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "read_at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "removed": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "upstream": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "branch",
+        "files"
+      ],
+      "type": "object"
+    },
+    "ProjectGitDoing": {
+      "enum": [
+        "merge",
+        "rebase",
+        "cherry_pick",
+        "bisect"
+      ],
+      "type": "string"
+    },
+    "ProjectType": {
+      "enum": [
+        "repo",
+        "worktree",
+        "folder"
+      ],
+      "type": "string"
+    },
+    "PullRequest": {
+      "properties": {
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "checks": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PullRequestChecks"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "into": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mergeable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "number": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "read_at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "review": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PullRequestReview"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestState"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "title",
+        "url",
+        "state"
+      ],
+      "type": "object"
+    },
+    "PullRequestCheck": {
+      "properties": {
+        "is": {
+          "$ref": "#/$defs/PullRequestCheckIs"
+        },
+        "name": {
+          "type": "string"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "is"
+      ],
+      "type": "object"
+    },
+    "PullRequestCheckIs": {
+      "enum": [
+        "passed",
+        "failed",
+        "running",
+        "skipped"
+      ],
+      "type": "string"
+    },
+    "PullRequestChecks": {
+      "properties": {
+        "failed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "passed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/PullRequestCheck"
+          },
+          "type": "array"
+        },
+        "running": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "passed",
+        "failed",
+        "running"
+      ],
+      "type": "object"
+    },
+    "PullRequestReview": {
+      "enum": [
+        "needed",
+        "approved",
+        "changes_wanted"
+      ],
+      "type": "string"
+    },
+    "PullRequestState": {
+      "enum": [
+        "draft",
+        "open",
+        "merged",
+        "closed"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "project.add",
+      "gives": [
+        "project"
+      ],
+      "needs": [
+        "folder"
+      ],
+      "on": "-",
+      "refuses": [
+        "folder_missing"
+      ],
+      "right": "control",
+      "with": {
+        "folder": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinned": {
+          "type": "boolean"
+        }
+      }
+    },
+    {
+      "action": "project.add_worktree",
+      "gives": [
+        "project"
+      ],
+      "needs": [
+        "branch"
+      ],
+      "on": "project",
+      "refuses": [
+        "branch_exists",
+        "no_repo"
+      ],
+      "right": "git",
+      "with": {
+        "branch": {
+          "type": "string"
+        },
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "project.edit",
+      "needs": [],
+      "on": "project",
+      "right": "control",
+      "with": {
+        "defaults": {
+          "type": "object"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinned": {
+          "type": "boolean"
+        }
+      }
+    },
+    {
+      "action": "project.open",
+      "needs": [],
+      "on": "project",
+      "refuses": [
+        "service_down"
+      ],
+      "right": "control",
+      "with": {
+        "in": {
+          "$ref": "terminal.json#/$defs/TerminalFrom"
+        }
+      }
+    },
+    {
+      "action": "project.refresh",
+      "kept": false,
+      "on": "project",
+      "right": "read",
+      "says": "Reads git and the pull request again."
+    },
+    {
+      "action": "project.remove",
+      "on": "project",
+      "right": "control"
+    },
+    {
+      "action": "project.remove_worktree",
+      "asks": [
+        "unsaved_changes",
+        "still_used"
+      ],
+      "on": "project",
+      "refuses": [
+        "not_a_worktree"
+      ],
+      "right": "git"
+    }
+  ],
+  "events": [
+    {
+      "about": "project",
+      "event": "project.pull_request_changed",
+      "fields": {
+        "checks": "text",
+        "review": "text"
+      }
+    }
+  ],
+  "routes": [
+    {
+      "gives": "the file, with ranges",
+      "query": {
+        "path": "string"
+      },
+      "right": "files",
+      "route": "GET /file"
+    },
+    {
+      "gives": "FolderPage",
+      "query": {
+        "after": "string",
+        "path": "string"
+      },
+      "right": "files",
+      "route": "GET /folder"
+    },
+    {
+      "gives": "ChangesPage",
+      "query": {
+        "of": "worktree (default), staged, branch, commit:<id>"
+      },
+      "right": "files",
+      "route": "GET /projects/{id}/changes"
+    },
+    {
+      "gives": "FileChange",
+      "query": {
+        "of": "as above",
+        "path": "string"
+      },
+      "right": "files",
+      "route": "GET /projects/{id}/diff"
+    },
+    {
+      "gives": "ChangesPage",
+      "right": "read",
+      "route": "GET /sessions/{id}/turns/{turn}/diff",
+      "says": "Only what the session itself changed."
+    }
+  ]
+}

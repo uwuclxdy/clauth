@@ -1,0 +1,12 @@
+{
+  "id": "action_fx_device_invite",
+  "action": "device.invite",
+  "on": null,
+  "with": {
+    "name": "home automation",
+    "rights": [
+      "read"
+    ],
+    "local": true
+  }
+}

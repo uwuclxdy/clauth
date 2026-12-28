@@ -1,0 +1,296 @@
+{
+  "$defs": {
+    "BuildSlots": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "of": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "used": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "of",
+        "used"
+      ],
+      "type": "object"
+    },
+    "Capacity": {
+      "description": "Marked `preview`. One object: how much this computer can still take.",
+      "properties": {
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "measures": {
+          "items": {
+            "$ref": "#/$defs/Measure"
+          },
+          "type": "array"
+        },
+        "reserved": {
+          "description": "Set: a person keeps this computer for themselves, and every new start and slot waits.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/CapacityReserved"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "slots": {
+          "items": {
+            "$ref": "#/$defs/BuildSlots"
+          },
+          "type": "array"
+        },
+        "unknown": {
+          "$ref": "common.json#/$defs/Unknown"
+        },
+        "waiting": {
+          "description": "In the order they start.",
+          "items": {
+            "$ref": "#/$defs/CapacityWaiting"
+          },
+          "maxItems": 100,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "measures",
+        "slots",
+        "reserved",
+        "waiting",
+        "can",
+        "unknown"
+      ],
+      "type": "object"
+    },
+    "CapacityReserved": {
+      "properties": {
+        "by": {
+          "$ref": "common.json#/$defs/Sender"
+        },
+        "since": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "until": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "by",
+        "since"
+      ],
+      "type": "object"
+    },
+    "CapacityWaiting": {
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "name": {
+          "type": "string"
+        },
+        "since": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "type": {
+          "$ref": "#/$defs/CapacityWaitingType"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "why",
+        "since"
+      ],
+      "type": "object"
+    },
+    "CapacityWaitingType": {
+      "enum": [
+        "session",
+        "delegate",
+        "job",
+        "slot"
+      ],
+      "type": "string"
+    },
+    "Measure": {
+      "properties": {
+        "crossed": {
+          "type": "boolean"
+        },
+        "id": {
+          "examples": [
+            "memory_pressure",
+            "memory",
+            "processor",
+            "disk"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "description": "Where new starts begin to wait. Null: none.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "of": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "unit": {
+          "type": "string"
+        },
+        "used": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "used",
+        "unit",
+        "crossed"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "capacity.admit",
+      "needs": [
+        "id"
+      ],
+      "on": "-",
+      "refuses": [
+        "not_waiting"
+      ],
+      "right": "control",
+      "says": "Starts now what waits for capacity.",
+      "with": {
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "action": "capacity.reserve",
+      "needs": [
+        "on"
+      ],
+      "on": "-",
+      "right": "control",
+      "says": "Keeps this computer for the person: what is new waits. false gives it back.",
+      "with": {
+        "on": {
+          "type": "boolean"
+        },
+        "until": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  ],
+  "events": [
+    {
+      "about": "capacity",
+      "event": "capacity.low",
+      "fields": {
+        "measure": "text"
+      }
+    },
+    {
+      "about": "capacity",
+      "event": "capacity.restored",
+      "fields": {
+        "measure": "text"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 64,
+        "min": 1
+      },
+      "default": null,
+      "group": "capacity",
+      "key": "capacity.build_slots",
+      "name": "Build slots",
+      "of": "host",
+      "right": "settings",
+      "says": "How many builds may run at once; unset works it out from the memory.",
+      "type": "number"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 1000,
+        "min": 0
+      },
+      "default": 10,
+      "group": "capacity",
+      "key": "capacity.disk_left_gb",
+      "name": "Disk to keep free",
+      "of": "host",
+      "right": "settings",
+      "says": "New starts wait while less than this is free.",
+      "type": "number",
+      "unit": "GB"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 95,
+        "min": 5
+      },
+      "default": 40,
+      "group": "capacity",
+      "key": "capacity.memory_at",
+      "name": "Memory pressure",
+      "of": "host",
+      "right": "settings",
+      "says": "New starts wait while memory pressure stays over this for a minute; unset never waits.",
+      "type": "number",
+      "unit": "percent"
+    }
+  ]
+}

@@ -1,0 +1,115 @@
+{
+  "$defs": {
+    "Incident": {
+      "properties": {
+        "impact": {
+          "$ref": "#/$defs/IncidentImpact"
+        },
+        "parts": {
+          "items": {
+            "$ref": "#/$defs/IncidentPart"
+          },
+          "type": "array"
+        },
+        "phase": {
+          "$ref": "#/$defs/IncidentPhase"
+        },
+        "started_at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "updates": {
+          "items": {
+            "$ref": "#/$defs/IncidentUpdate"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "vendor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "vendor",
+        "impact",
+        "phase",
+        "started_at"
+      ],
+      "type": "object"
+    },
+    "IncidentImpact": {
+      "enum": [
+        "none",
+        "minor",
+        "major",
+        "critical",
+        "maintenance"
+      ],
+      "type": "string"
+    },
+    "IncidentPart": {
+      "properties": {
+        "is": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "is"
+      ],
+      "type": "object"
+    },
+    "IncidentPhase": {
+      "enum": [
+        "investigating",
+        "identified",
+        "monitoring",
+        "resolved",
+        "scheduled"
+      ],
+      "type": "string"
+    },
+    "IncidentUpdate": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "phase": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "say": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "say"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "events": [
+    {
+      "about": "notification",
+      "event": "incident.opened",
+      "fields": {
+        "title": "text",
+        "vendor": "text"
+      }
+    },
+    {
+      "about": "notification",
+      "event": "incident.resolved",
+      "fields": {
+        "title": "text",
+        "vendor": "text"
+      }
+    }
+  ]
+}

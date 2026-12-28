@@ -1,0 +1,15 @@
+{
+  "id": "it_fx_mark_effort",
+  "rev": 1,
+  "session": "s_example",
+  "place": 5,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "mark",
+  "what": "effort",
+  "say": "Effort changed to High.",
+  "from": "medium",
+  "to": "high",
+  "before": null,
+  "after": null
+}

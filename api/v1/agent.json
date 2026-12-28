@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "settings": [
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 3600,
+        "min": 0
+      },
+      "default": 180,
+      "group": "agent",
+      "key": "agent.batch_wait",
+      "name": "Hold finished results",
+      "of": "host",
+      "right": "settings",
+      "says": "How long a finished delegate's result waits for others, so that they wake an idle session together; 0 sends each at once.",
+      "type": "number",
+      "unit": "seconds"
+    },
+    {
+      "applies": "next_session",
+      "default": false,
+      "group": "agent",
+      "key": "agent.sandbox",
+      "name": "Delegates write only in their folder",
+      "of": "host",
+      "right": "settings",
+      "says": "Refuse writes of a delegate outside its folder and the listed ones.",
+      "type": "switch"
+    },
+    {
+      "applies": "next_session",
+      "default": [],
+      "group": "agent",
+      "key": "agent.sandbox_paths",
+      "name": "More folders",
+      "needs": "agent.sandbox",
+      "of": "host",
+      "right": "settings",
+      "says": "Folders a delegate may write to besides its own.",
+      "type": "list"
+    }
+  ]
+}

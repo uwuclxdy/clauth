@@ -1,0 +1,21 @@
+{
+  "folder": "/home/dev/code/price-log",
+  "project": "prj_price_log",
+  "worktree": null,
+  "harness": "codex",
+  "profile": null,
+  "chain": null,
+  "model": "gpt-6.3",
+  "effort": "medium",
+  "mode": null,
+  "args": [],
+  "env": null,
+  "isolated": false,
+  "where": "terminal",
+  "title": null,
+  "harness_options": {
+    "approval_policy": "on-request",
+    "sandbox_mode": "workspace-write",
+    "collaboration_mode": null
+  }
+}

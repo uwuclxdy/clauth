@@ -1,0 +1,6 @@
+{
+  "id": "action_fx_service_uninstall",
+  "action": "service.uninstall",
+  "on": "svc_clauth",
+  "with": {}
+}

@@ -1,0 +1,538 @@
+[
+  {
+    "op": "reset",
+    "topic": "automations"
+  },
+  {
+    "op": "put",
+    "topic": "automations",
+    "n": 1,
+    "kind": "chain",
+    "id": "chn_claude",
+    "rev": 6,
+    "is": {
+      "id": "chn_claude",
+      "rev": 6,
+      "name": "claude",
+      "harness": "claude",
+      "members": [
+        {
+          "id": "prof_work",
+          "state": "in_use",
+          "why_out": null,
+          "back_at": null,
+          "cannot_serve": [
+            "opus-5.6"
+          ],
+          "thresholds": [
+            {
+              "id": "thr_work_5h",
+              "usage_id": "5h",
+              "type": "window",
+              "length_s": 18000,
+              "at": 95.0,
+              "own": true,
+              "on": true,
+              "crossed": false
+            },
+            {
+              "id": "thr_work_opus",
+              "usage_id": "7d:opus",
+              "type": "window",
+              "length_s": 604800,
+              "at": 98.0,
+              "own": true,
+              "on": true,
+              "crossed": true
+            }
+          ],
+          "may_spend": null,
+          "stop_here": false
+        },
+        {
+          "id": "prof_team",
+          "state": "ready",
+          "why_out": null,
+          "back_at": null,
+          "cannot_serve": [],
+          "thresholds": [
+            {
+              "id": "thr_team_5h",
+              "usage_id": null,
+              "type": "window",
+              "length_s": 18000,
+              "at": 95.0,
+              "own": true,
+              "on": true,
+              "crossed": false
+            }
+          ],
+          "may_spend": null,
+          "stop_here": false
+        },
+        {
+          "id": "prof_ultra",
+          "state": "ready",
+          "why_out": null,
+          "back_at": null,
+          "cannot_serve": [],
+          "thresholds": [
+            {
+              "id": "thr_ultra_7d",
+              "usage_id": "7d",
+              "type": "window",
+              "length_s": 604800,
+              "at": 90.0,
+              "own": true,
+              "on": true,
+              "crossed": false
+            }
+          ],
+          "may_spend": null,
+          "stop_here": false
+        },
+        {
+          "id": "prof_deepseek",
+          "state": "ready",
+          "why_out": null,
+          "back_at": null,
+          "cannot_serve": [],
+          "thresholds": [
+            {
+              "id": "thr_deepseek_balance",
+              "usage_id": "balance",
+              "type": "balance",
+              "length_s": null,
+              "at": 2.0,
+              "own": true,
+              "on": true,
+              "crossed": false
+            }
+          ],
+          "may_spend": null,
+          "stop_here": false
+        }
+      ],
+      "order": "as_listed",
+      "next": {
+        "profile": "prof_team",
+        "why": "order"
+      },
+      "when_out": "stay_on_last",
+      "early": {
+        "on": true,
+        "above": 90,
+        "look_ahead_s": 1800
+      },
+      "say": null,
+      "used_by": {
+        "slots": [
+          "home:claude"
+        ],
+        "sessions": 6
+      },
+      "can": {
+        "chain.edit": true,
+        "chain.set_members": true,
+        "chain.edit_member": true,
+        "chain.delete": {
+          "why": "wrong_state",
+          "fix": "slot.set_chain"
+        }
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "automations",
+    "n": 2,
+    "kind": "chain",
+    "id": "chn_codex",
+    "rev": 3,
+    "is": {
+      "id": "chn_codex",
+      "rev": 3,
+      "name": "codex",
+      "harness": "codex",
+      "members": [
+        {
+          "id": "prof_codex_main",
+          "state": "in_use",
+          "why_out": null,
+          "back_at": null,
+          "cannot_serve": [],
+          "thresholds": [
+            {
+              "id": "thr_codex_main_5h",
+              "usage_id": "5h",
+              "type": "window",
+              "length_s": 18000,
+              "at": 90.0,
+              "own": true,
+              "on": true,
+              "crossed": false
+            }
+          ],
+          "may_spend": null,
+          "stop_here": false
+        },
+        {
+          "id": "prof_codex_spare",
+          "state": "ready",
+          "why_out": null,
+          "back_at": null,
+          "cannot_serve": [],
+          "thresholds": [
+            {
+              "id": "thr_codex_spare_5h",
+              "usage_id": "5h",
+              "type": "window",
+              "length_s": 18000,
+              "at": 98.0,
+              "own": true,
+              "on": true,
+              "crossed": false
+            }
+          ],
+          "may_spend": null,
+          "stop_here": false
+        }
+      ],
+      "order": "as_listed",
+      "next": {
+        "profile": "prof_codex_spare",
+        "why": "order"
+      },
+      "when_out": "stay_on_last",
+      "early": {
+        "on": false,
+        "above": null,
+        "look_ahead_s": null
+      },
+      "say": null,
+      "used_by": {
+        "slots": [
+          "home:codex"
+        ],
+        "sessions": 1
+      },
+      "can": {
+        "chain.edit": true,
+        "chain.set_members": true,
+        "chain.edit_member": true,
+        "chain.delete": {
+          "why": "wrong_state",
+          "fix": "slot.set_chain"
+        }
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "automations",
+    "n": 3,
+    "kind": "rule",
+    "id": "rul_go_on_upgrade",
+    "rev": 1,
+    "is": {
+      "id": "rul_go_on_upgrade",
+      "rev": 1,
+      "name": "Go on with the upgrade",
+      "built_in": "on_limit",
+      "on": true,
+      "by": {
+        "type": "desk",
+        "id": null,
+        "name": null,
+        "this": false
+      },
+      "when": {
+        "is": "event",
+        "event": "usage.reset",
+        "filter": {
+          "usage_id": "7d:opus"
+        },
+        "for_s": null
+      },
+      "if": [
+        {
+          "of": {
+            "kind": "session",
+            "id": "s_flutter_upgrade"
+          },
+          "field": "state.is",
+          "is": "equal",
+          "value": "stopped"
+        }
+      ],
+      "do": [
+        {
+          "action": "session.resume",
+          "on": "s_flutter_upgrade",
+          "with": {
+            "profile": "prof_work",
+            "chain": "chn_claude",
+            "model": null,
+            "where": "background",
+            "message": {
+              "text": "Go on with the upgrade."
+            }
+          }
+        }
+      ],
+      "limits": {
+        "runs_per_day": null,
+        "spend": {
+          "amount": 5,
+          "currency": "USD",
+          "estimate": false
+        },
+        "least_left": null,
+        "quiet": null
+      },
+      "cooldown_s": null,
+      "missed": "leave_out",
+      "next_at": null,
+      "log": [],
+      "can": {
+        "rule.enable": true,
+        "rule.disable": true,
+        "rule.run": true,
+        "rule.try": true,
+        "rule.delete": {
+          "why": "not_supported",
+          "fix": null
+        }
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "automations",
+    "n": 4,
+    "kind": "rule",
+    "id": "rul_overnight_logs",
+    "rev": 2,
+    "is": {
+      "id": "rul_overnight_logs",
+      "rev": 2,
+      "name": "Read the overnight logs",
+      "built_in": null,
+      "on": true,
+      "by": {
+        "type": "device",
+        "id": "dev_s23",
+        "name": "S23+",
+        "this": true
+      },
+      "when": {
+        "is": "repeat",
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri"
+        ],
+        "at": "07:30",
+        "zone": "Europe/Amsterdam"
+      },
+      "if": [],
+      "do": [
+        {
+          "action": "session.start",
+          "on": null,
+          "with": {
+            "spec": {
+              "folder": "/home/dev/infra/home-server",
+              "project": "prj_home_server",
+              "worktree": null,
+              "harness": "claude",
+              "profile": null,
+              "chain": null,
+              "model": null,
+              "effort": null,
+              "mode": null,
+              "args": [],
+              "env": null,
+              "isolated": false,
+              "where": "background",
+              "title": "Read the overnight logs"
+            },
+            "message": {
+              "text": "Read the overnight logs and tell me what broke."
+            }
+          }
+        }
+      ],
+      "limits": {
+        "runs_per_day": null,
+        "spend": {
+          "amount": 1,
+          "currency": "USD",
+          "estimate": false
+        },
+        "least_left": null,
+        "quiet": null
+      },
+      "cooldown_s": null,
+      "missed": "run_once",
+      "next_at": "2026-12-28T06:30:00.000Z",
+      "log": [
+        {
+          "at": "2026-12-27T08:00:12.000Z",
+          "outcome": "done",
+          "why": null,
+          "gave": "s_over_logs"
+        },
+        {
+          "at": "2026-12-25T06:30:10.000Z",
+          "outcome": "done",
+          "why": null,
+          "gave": null
+        }
+      ],
+      "can": {
+        "rule.enable": true,
+        "rule.disable": true,
+        "rule.run": true,
+        "rule.try": true,
+        "rule.delete": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "automations",
+    "n": 5,
+    "kind": "rule",
+    "id": "rul_merge_docs",
+    "rev": 1,
+    "is": {
+      "id": "rul_merge_docs",
+      "rev": 1,
+      "name": "Merge the docs branch if the checks pass",
+      "built_in": null,
+      "on": true,
+      "by": {
+        "type": "device",
+        "id": "dev_s23",
+        "name": "S23+",
+        "this": true
+      },
+      "when": {
+        "is": "at",
+        "at": "2026-12-27T18:00:00.000Z"
+      },
+      "if": [],
+      "do": [
+        {
+          "action": "session.start",
+          "on": null,
+          "with": {
+            "spec": {
+              "folder": "/home/dev/code/docs-site",
+              "project": "prj_docs_site",
+              "worktree": null,
+              "harness": "claude",
+              "profile": null,
+              "chain": null,
+              "model": null,
+              "effort": null,
+              "mode": null,
+              "args": [],
+              "env": null,
+              "isolated": false,
+              "where": "background",
+              "title": "Merge the docs branch"
+            },
+            "message": {
+              "text": "Merge the docs branch if the checks pass."
+            }
+          }
+        }
+      ],
+      "limits": {
+        "runs_per_day": null,
+        "spend": {
+          "amount": 5,
+          "currency": "USD",
+          "estimate": false
+        },
+        "least_left": null,
+        "quiet": null
+      },
+      "cooldown_s": null,
+      "missed": "leave_out",
+      "next_at": null,
+      "log": [
+        {
+          "at": "2026-12-27T18:00:04.000Z",
+          "outcome": "done",
+          "why": null,
+          "gave": "s_merge_docs"
+        }
+      ],
+      "can": {
+        "rule.enable": true,
+        "rule.disable": true,
+        "rule.run": true,
+        "rule.try": true,
+        "rule.delete": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "automations",
+    "n": 6,
+    "kind": "rule",
+    "id": "rul_awake",
+    "rev": 1,
+    "is": {
+      "id": "rul_awake",
+      "rev": 1,
+      "name": "Keep awake while sessions work",
+      "built_in": "awake",
+      "on": true,
+      "by": {
+        "type": "desk",
+        "id": null,
+        "name": null,
+        "this": false
+      },
+      "while": [
+        {
+          "of": {
+            "kind": "session",
+            "id": null
+          },
+          "field": "state.is",
+          "is": "one_of",
+          "value": [
+            "working",
+            "waiting"
+          ]
+        }
+      ],
+      "keep": {
+        "what": "awake",
+        "of": null
+      },
+      "until": null,
+      "active": true,
+      "next_at": null,
+      "log": [],
+      "can": {
+        "rule.enable": true,
+        "rule.disable": true,
+        "rule.delete": true
+      }
+    }
+  },
+  {
+    "op": "ready",
+    "topic": "automations",
+    "n": 6
+  }
+]

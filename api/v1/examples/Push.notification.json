@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "host": "host_desktop",
+  "type": "notification",
+  "at": "2026-12-27T18:29:55.000Z",
+  "question": null,
+  "basis": null,
+  "session": "s_flutter_upgrade",
+  "title": "Upgrade to Flutter 3.50",
+  "text": "work reached its 7 d Opus limit.",
+  "whole": false,
+  "notification": "nt_flutter_limit",
+  "notification_type": "limit_spent"
+}

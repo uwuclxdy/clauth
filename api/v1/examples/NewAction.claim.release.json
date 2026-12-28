@@ -1,0 +1,6 @@
+{
+  "id": "action_fx_claim_release",
+  "action": "claim.release",
+  "on": "clm_docs_deploy",
+  "with": {}
+}

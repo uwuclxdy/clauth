@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "settings": [
+    {
+      "applies": "now",
+      "default": false,
+      "group": "herdr",
+      "key": "herdr.border_label",
+      "name": "Border label",
+      "of": "host",
+      "right": "services",
+      "says": "Name the profile in herdr split-pane borders.",
+      "type": "switch",
+      "was": "herdr.border_label"
+    },
+    {
+      "applies": "now",
+      "default": true,
+      "group": "herdr",
+      "key": "herdr.delegate_dot",
+      "name": "Delegate dot",
+      "of": "host",
+      "right": "services",
+      "says": "Mark herdr panes that run a delegate.",
+      "type": "switch",
+      "was": "herdr.delegate_dot"
+    },
+    {
+      "applies": "now",
+      "default": false,
+      "group": "herdr",
+      "key": "herdr.delegate_row_text",
+      "name": "Delegate row text",
+      "of": "host",
+      "right": "services",
+      "says": "Show delegate state as text in herdr's sidebar rows.",
+      "type": "switch",
+      "was": "herdr.delegate_row_text"
+    },
+    {
+      "applies": "now",
+      "default": false,
+      "group": "herdr",
+      "key": "herdr.held_question_dot",
+      "name": "Held question dot",
+      "of": "host",
+      "right": "services",
+      "says": "Show a herdr pane as blocked while its question waits for an answer.",
+      "type": "switch",
+      "was": "herdr.held_question_dot"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "pattern": "^[^\"\\\\]{1,64}$"
+      },
+      "default": "prefix+a",
+      "group": "herdr",
+      "key": "herdr.key",
+      "name": "Dashboard key",
+      "of": "host",
+      "right": "programs",
+      "risk": "Changes the herdr config on the computer.",
+      "says": "Key that opens the clauth dashboard in herdr.",
+      "type": "text",
+      "was": "keys.command[key].key"
+    },
+    {
+      "applies": "now",
+      "default": true,
+      "group": "herdr",
+      "key": "herdr.pane_tag",
+      "name": "Pane tag",
+      "of": "host",
+      "right": "services",
+      "says": "Publish each herdr pane's profile as a tag.",
+      "type": "switch",
+      "was": "herdr.pane_tag"
+    },
+    {
+      "applies": "now",
+      "choices": [
+        {
+          "name": "Fit",
+          "value": "fit"
+        },
+        {
+          "name": "Half",
+          "value": "half"
+        },
+        {
+          "name": "Split right",
+          "value": "split-right"
+        },
+        {
+          "name": "Split top",
+          "value": "split-top"
+        }
+      ],
+      "default": "fit",
+      "group": "herdr",
+      "key": "herdr.popup_width",
+      "name": "Popup width",
+      "of": "host",
+      "right": "services",
+      "says": "How the clauth dashboard opens in herdr: a popup or a split pane.",
+      "type": "choice",
+      "was": "herdr.popup_width"
+    },
+    {
+      "applies": "now",
+      "default": true,
+      "group": "herdr",
+      "key": "herdr.restore_notice",
+      "name": "Restore notice",
+      "of": "host",
+      "right": "services",
+      "says": "Tell a restored conversation when its launch options were dropped.",
+      "type": "switch",
+      "was": "herdr.restore_notice"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "min": 1
+      },
+      "default": 5,
+      "group": "herdr",
+      "key": "herdr.tag_refresh",
+      "name": "Tag refresh",
+      "needs": "herdr.pane_tag",
+      "of": "host",
+      "right": "services",
+      "says": "How often herdr pane tags refresh, in seconds.",
+      "type": "number",
+      "unit": "seconds",
+      "was": "herdr.tag_watch_secs"
+    }
+  ]
+}

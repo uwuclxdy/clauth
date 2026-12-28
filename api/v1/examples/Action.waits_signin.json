@@ -1,0 +1,19 @@
+{
+  "id": "action_fx_login",
+  "rev": 1,
+  "action": "profile.login",
+  "on": "prof_lab",
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "outcome": "running",
+  "cause": null,
+  "waiting_for": "question",
+  "question": "qst_sign_in_open",
+  "made_at": "2026-12-27T18:29:50.000Z",
+  "result": null,
+  "error": null
+}

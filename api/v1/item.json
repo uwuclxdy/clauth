@@ -1,0 +1,844 @@
+{
+  "$defs": {
+    "Item": {
+      "discriminator": {
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ItemMessage"
+        },
+        {
+          "$ref": "#/$defs/ItemAnswer"
+        },
+        {
+          "$ref": "#/$defs/ItemStep"
+        },
+        {
+          "$ref": "#/$defs/ItemChange"
+        },
+        {
+          "$ref": "#/$defs/ItemQuestion"
+        },
+        {
+          "$ref": "#/$defs/ItemTurnEnd"
+        },
+        {
+          "$ref": "#/$defs/ItemMark"
+        },
+        {
+          "$ref": "#/$defs/ItemNote"
+        }
+      ]
+    },
+    "ItemAnswer": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "cut": {
+          "description": "It broke off.",
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "last_of_turn": {
+          "type": "boolean"
+        },
+        "place": {
+          "description": "Order in the chat. Two items never share one; it never changes.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rest": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "text": {
+          "description": "Markdown.",
+          "maxLength": 65536,
+          "type": "string"
+        },
+        "thinking": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ItemAnswerThinking"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "turn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "answer"
+        },
+        "writing": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "session",
+        "place",
+        "turn",
+        "at",
+        "text",
+        "writing",
+        "type"
+      ],
+      "type": "object"
+    },
+    "ItemAnswerThinking": {
+      "properties": {
+        "seconds": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "ItemBase": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "place": {
+          "description": "Order in the chat. Two items never share one; it never changes.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "turn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "session",
+        "place",
+        "turn",
+        "at",
+        "type"
+      ],
+      "type": "object"
+    },
+    "ItemChange": {
+      "description": "A step that changes files.",
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "files": {
+          "items": {
+            "$ref": "common.json#/$defs/FileChange"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "place": {
+          "description": "Order in the chat. Two items never share one; it never changes.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "question": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "state": {
+          "$ref": "#/$defs/StepState"
+        },
+        "turn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "change"
+        },
+        "why": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "session",
+        "place",
+        "turn",
+        "at",
+        "state",
+        "files",
+        "type"
+      ],
+      "type": "object"
+    },
+    "ItemMark": {
+      "properties": {
+        "after": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "before": {
+          "description": "Context in tokens before a compaction.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "place": {
+          "description": "Order in the chat. Two items never share one; it never changes.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "say": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "turn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "mark"
+        },
+        "what": {
+          "$ref": "#/$defs/ItemMarkWhat"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "session",
+        "place",
+        "turn",
+        "at",
+        "what",
+        "type"
+      ],
+      "type": "object"
+    },
+    "ItemMarkWhat": {
+      "enum": [
+        "started",
+        "resumed",
+        "cleared",
+        "compacted",
+        "stopped",
+        "retried",
+        "moved_profile",
+        "model",
+        "effort",
+        "mode",
+        "rewound",
+        "goal",
+        "ended"
+      ],
+      "type": "string"
+    },
+    "ItemMessage": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "by": {
+          "$ref": "common.json#/$defs/Sender"
+        },
+        "files": {
+          "items": {
+            "$ref": "common.json#/$defs/FileRef"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "message": {
+          "description": "Id of the message object it was, when it came through clauth.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "place": {
+          "description": "Order in the chat. Two items never share one; it never changes.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rest": {
+          "description": "The whole text, when `text` was cut.",
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "slash_command": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ItemMessageSlashCommand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "maxLength": 65536,
+          "type": "string"
+        },
+        "turn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "message"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "session",
+        "place",
+        "turn",
+        "at",
+        "text",
+        "by",
+        "type"
+      ],
+      "type": "object"
+    },
+    "ItemMessageSlashCommand": {
+      "properties": {
+        "args": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ItemNote": {
+      "description": "What the daemon does not know, or what the harness said about itself.",
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "place": {
+          "description": "Order in the chat. Two items never share one; it never changes.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "raw": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "say": {
+          "type": "string"
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "turn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "note"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "session",
+        "place",
+        "turn",
+        "at",
+        "say",
+        "type"
+      ],
+      "type": "object"
+    },
+    "ItemPage": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "type": "array"
+        },
+        "newer": {
+          "description": "For `from=`; null at its last.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "older": {
+          "description": "For `before=`; null at the chat's first item.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "questions": {
+          "description": "Those the items name.",
+          "items": {
+            "$ref": "question.json#/$defs/Question"
+          },
+          "type": "array"
+        },
+        "reset": {
+          "description": "`after` or its epoch is void: drop what you hold and read the newest page.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items",
+        "questions"
+      ],
+      "type": "object"
+    },
+    "ItemQuestion": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "place": {
+          "description": "Order in the chat. Two items never share one; it never changes.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "question": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "turn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "question"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "session",
+        "place",
+        "turn",
+        "at",
+        "question",
+        "type"
+      ],
+      "type": "object"
+    },
+    "ItemStep": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "child": {
+          "description": "Session it started (a subagent, a delegate).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "duration_ms": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "input": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pictures": {
+          "items": {
+            "$ref": "common.json#/$defs/FileRef"
+          },
+          "type": "array"
+        },
+        "place": {
+          "description": "Order in the chat. Two items never share one; it never changes.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "preview": {
+          "maxLength": 400,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "description": "The question that held it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "state": {
+          "$ref": "#/$defs/StepState"
+        },
+        "subject": {
+          "description": "What it acts on, one line, whole up to 400 characters.",
+          "type": "string"
+        },
+        "tool": {
+          "description": "The harness's own name of the tool.",
+          "type": "string"
+        },
+        "turn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "step"
+        },
+        "verb": {
+          "$ref": "common.json#/$defs/Verb"
+        },
+        "why": {
+          "description": "The agent's own words for it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "session",
+        "place",
+        "turn",
+        "at",
+        "verb",
+        "subject",
+        "state",
+        "type"
+      ],
+      "type": "object"
+    },
+    "ItemTurnEnd": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "changes": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ItemTurnEndChanges"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cost": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "duration_ms": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "how": {
+          "$ref": "#/$defs/ItemTurnEndHow"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "place": {
+          "description": "Order in the chat. Two items never share one; it never changes.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "tokens": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "turn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "turn_end"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "session",
+        "place",
+        "turn",
+        "at",
+        "how",
+        "type"
+      ],
+      "type": "object"
+    },
+    "ItemTurnEndChanges": {
+      "properties": {
+        "added": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "removed": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "files",
+        "added",
+        "removed"
+      ],
+      "type": "object"
+    },
+    "ItemTurnEndHow": {
+      "enum": [
+        "done",
+        "interrupted",
+        "stopped"
+      ],
+      "type": "string"
+    },
+    "StepState": {
+      "enum": [
+        "running",
+        "done",
+        "failed",
+        "denied",
+        "stopped",
+        "unknown"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "routes": [
+    {
+      "gives": "ItemPage",
+      "query": {
+        "after": "a number of the stream",
+        "around": "Id",
+        "before": "`older` of a page",
+        "epoch": "the stream's, with `after`",
+        "from": "`newer` of a page",
+        "limit": "integer"
+      },
+      "right": "read",
+      "route": "GET /sessions/{id}/items"
+    }
+  ]
+}

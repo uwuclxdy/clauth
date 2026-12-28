@@ -1,0 +1,487 @@
+[
+  {
+    "op": "reset",
+    "topic": "inbox"
+  },
+  {
+    "op": "put",
+    "topic": "inbox",
+    "n": 1,
+    "kind": "question",
+    "id": "qst_login_cookie",
+    "rev": 1,
+    "is": {
+      "id": "qst_login_cookie",
+      "rev": 1,
+      "basis": 1,
+      "as_of": null,
+      "right": "control",
+      "by": "harness",
+      "action": null,
+      "session": "s_login_loop",
+      "about": null,
+      "title": "Fix the login loop",
+      "type": "choice",
+      "at": "2026-12-27T18:29:00.000Z",
+      "until": null,
+      "step": "it_login_40",
+      "from": null,
+      "answerable": true,
+      "wants": {
+        "questions": [
+          {
+            "id": "q_cookie",
+            "head": "Cookie",
+            "text": "Which cookie should win when both are set?",
+            "multiple": false,
+            "free_text": true,
+            "can_note": false,
+            "options": [
+              {
+                "id": "opt_newest",
+                "label": "The newest one: nobody gets logged out",
+                "says": "Keep the cookie with the newest date and drop the older checkout cookie.",
+                "preview": null,
+                "preview_format": null
+              },
+              {
+                "id": "opt_site",
+                "label": "The one for the whole site: some people log in once more",
+                "says": "Keep the cookie for path / and drop the checkout cookie.",
+                "preview": null,
+                "preview_format": null
+              },
+              {
+                "id": "opt_neither",
+                "label": "Neither, ask for a login: safest, everybody logs in once more",
+                "says": "Drop both cookies and send the person to the login page.",
+                "preview": null,
+                "preview_format": null
+              }
+            ]
+          }
+        ]
+      },
+      "ref": null,
+      "short": {
+        "text": "Which cookie should win when both are set?",
+        "whole": true
+      },
+      "risk": null,
+      "closed": null
+    }
+  },
+  {
+    "op": "put",
+    "topic": "inbox",
+    "n": 2,
+    "kind": "question",
+    "id": "qst_docs_rsync",
+    "rev": 1,
+    "is": {
+      "id": "qst_docs_rsync",
+      "rev": 1,
+      "basis": 1,
+      "as_of": null,
+      "right": "control",
+      "by": "harness",
+      "action": null,
+      "session": "s_new_docs",
+      "about": null,
+      "title": "Publish the new docs",
+      "type": "permission",
+      "at": "2026-12-27T18:28:00.000Z",
+      "until": null,
+      "step": null,
+      "from": null,
+      "answerable": true,
+      "wants": {
+        "verb": "run",
+        "tool": "Bash",
+        "why": "Build the docs site and copy it to the web server.",
+        "because": "mode",
+        "command": "npm run build && rsync -a --delete dist/ docs@web:/srv/docs",
+        "change": null,
+        "more_changes": [],
+        "input": {
+          "command": "npm run build && rsync -a --delete dist/ docs@web:/srv/docs"
+        },
+        "facts": [
+          {
+            "name": "timeout",
+            "value": "120000"
+          }
+        ],
+        "rules": [
+          {
+            "id": "rule_npm_build",
+            "rule": "Bash(npm run build:*)",
+            "holds": "folder"
+          }
+        ]
+      },
+      "ref": null,
+      "short": {
+        "text": "npm run build && rsync -a --delete dist/ docs@web:/srv/docs",
+        "whole": true
+      },
+      "risk": {
+        "level": "care",
+        "say": "rsync --delete removes files in /srv/docs that the new build does not contain."
+      },
+      "closed": null
+    }
+  },
+  {
+    "op": "put",
+    "topic": "inbox",
+    "n": 3,
+    "kind": "question",
+    "id": "qst_price_plan",
+    "rev": 1,
+    "is": {
+      "id": "qst_price_plan",
+      "rev": 1,
+      "basis": 1,
+      "as_of": null,
+      "right": "control",
+      "by": "harness",
+      "action": null,
+      "session": "s_price_plan",
+      "about": null,
+      "title": "Plan the price history",
+      "type": "plan",
+      "at": "2026-12-27T18:24:00.000Z",
+      "until": null,
+      "step": "it_price_08",
+      "from": null,
+      "answerable": true,
+      "wants": {
+        "text": "# Plan: price history\n\n1. Add a `price_history` table, one row per shop, item and day, with the lowest and highest price seen.\n2. Record the day's prices in `src/jobs/recordPrices.ts` every evening.\n3. Backfill the table from the old import files with `scripts/backfill_history.ts`.\n4. Replace the single price on the item page with a chart of `price_history` in `src/pages/item.ts`.\n5. Move `src/db/schema.ts` to the new table with a migration.\n\nFiles: src/db/schema.ts, src/jobs/recordPrices.ts, scripts/backfill_history.ts, src/pages/item.ts.",
+        "modes": [
+          "ask",
+          "accept_edits"
+        ]
+      },
+      "ref": null,
+      "short": {
+        "text": "Store one row per shop and day, build the chart from that, backfill from the old files. 5 steps, 4 files.",
+        "whole": false
+      },
+      "risk": null,
+      "closed": null
+    }
+  },
+  {
+    "op": "put",
+    "topic": "inbox",
+    "n": 4,
+    "kind": "question",
+    "id": "qst_spend_budget",
+    "rev": 1,
+    "is": {
+      "id": "qst_spend_budget",
+      "rev": 1,
+      "basis": 1,
+      "as_of": null,
+      "right": "settings",
+      "by": "action",
+      "action": "action_spend_budget",
+      "session": null,
+      "about": {
+        "kind": "setting",
+        "id": "chain.spend_budget@chain:chn_claude"
+      },
+      "title": "Turn on the spend budget?",
+      "type": "confirm",
+      "at": "2026-12-27T18:29:40.000Z",
+      "until": null,
+      "step": null,
+      "from": null,
+      "answerable": true,
+      "wants": {
+        "body": "Auto-switch may spend real money up to each member's own limit.",
+        "why": "risk",
+        "options": [
+          {
+            "id": "turn_on",
+            "name": "Turn it on",
+            "says": "Auto-switch may spend real money up to each member's own limit.",
+            "danger": true,
+            "with": null
+          },
+          {
+            "id": "cancel",
+            "name": "Cancel",
+            "says": null,
+            "danger": false,
+            "with": null
+          }
+        ]
+      },
+      "ref": null,
+      "short": null,
+      "risk": null,
+      "closed": null
+    }
+  },
+  {
+    "op": "put",
+    "topic": "inbox",
+    "n": 5,
+    "kind": "notification",
+    "id": "nt_login_question",
+    "rev": 1,
+    "is": {
+      "id": "nt_login_question",
+      "rev": 1,
+      "type": "questions",
+      "at": "2026-12-27T18:29:00.000Z",
+      "say": "Fix the login loop asks which cookie should win when both are set.",
+      "title": "Fix the login loop",
+      "session": "s_login_loop",
+      "profile": null,
+      "project": null,
+      "service": null,
+      "url": null,
+      "incident": null,
+      "weight": "now",
+      "can": {
+        "notification.dismiss": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "inbox",
+    "n": 6,
+    "kind": "notification",
+    "id": "nt_docs_question",
+    "rev": 1,
+    "is": {
+      "id": "nt_docs_question",
+      "rev": 1,
+      "type": "questions",
+      "at": "2026-12-27T18:28:00.000Z",
+      "say": "Publish the new docs asks to run npm run build && rsync -a --delete dist/ docs@web:/srv/docs.",
+      "title": "Publish the new docs",
+      "session": "s_new_docs",
+      "profile": null,
+      "project": null,
+      "service": null,
+      "url": null,
+      "incident": null,
+      "weight": "now",
+      "can": {
+        "notification.dismiss": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "inbox",
+    "n": 7,
+    "kind": "notification",
+    "id": "nt_plan_question",
+    "rev": 1,
+    "is": {
+      "id": "nt_plan_question",
+      "rev": 1,
+      "type": "questions",
+      "at": "2026-12-27T18:24:00.000Z",
+      "say": "Plan the price history has a plan to approve: 5 steps, 4 files.",
+      "title": "Plan the price history",
+      "session": "s_price_plan",
+      "profile": null,
+      "project": null,
+      "service": null,
+      "url": null,
+      "incident": null,
+      "weight": "now",
+      "can": {
+        "notification.dismiss": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "inbox",
+    "n": 8,
+    "kind": "notification",
+    "id": "nt_flutter_limit",
+    "rev": 1,
+    "is": {
+      "id": "nt_flutter_limit",
+      "rev": 1,
+      "type": "limit_spent",
+      "at": "2026-12-27T18:04:00.000Z",
+      "say": "work reached its 7 d Opus limit. The session goes on at the reset, in 9 h.",
+      "title": "Upgrade to Flutter 3.50",
+      "session": "s_flutter_upgrade",
+      "profile": "prof_work",
+      "project": null,
+      "service": null,
+      "url": null,
+      "incident": null,
+      "weight": "soon",
+      "can": {
+        "notification.dismiss": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "inbox",
+    "n": 9,
+    "kind": "notification",
+    "id": "nt_settings_done",
+    "rev": 1,
+    "is": {
+      "id": "nt_settings_done",
+      "rev": 1,
+      "type": "done",
+      "at": "2026-12-27T17:30:00.000Z",
+      "say": "Done. 3 files changed.",
+      "title": "Rename the settings page",
+      "session": "s_settings_page",
+      "profile": null,
+      "project": null,
+      "service": null,
+      "url": null,
+      "incident": null,
+      "weight": "fyi",
+      "can": {
+        "notification.dismiss": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "inbox",
+    "n": 10,
+    "kind": "notification",
+    "id": "nt_backup_done",
+    "rev": 1,
+    "is": {
+      "id": "nt_backup_done",
+      "rev": 1,
+      "type": "done",
+      "at": "2026-12-27T15:30:00.000Z",
+      "say": "The disk waits on a second copy job. I changed nothing yet.",
+      "title": "Find why the backup is slow",
+      "session": "s_backup_slow",
+      "profile": null,
+      "project": null,
+      "service": null,
+      "url": null,
+      "incident": null,
+      "weight": "fyi",
+      "can": {
+        "notification.dismiss": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "inbox",
+    "n": 11,
+    "kind": "notification",
+    "id": "nt_zcode_update",
+    "rev": 1,
+    "is": {
+      "id": "nt_zcode_update",
+      "rev": 1,
+      "type": "update_ready",
+      "at": "2026-12-27T18:00:00.000Z",
+      "say": "zcode proxy 1.2.0 can update to 1.2.1.",
+      "title": "zcode proxy 1.2.1 is ready",
+      "session": null,
+      "profile": null,
+      "project": null,
+      "service": "svc_zcode",
+      "url": null,
+      "incident": null,
+      "weight": "fyi",
+      "can": {
+        "notification.dismiss": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "inbox",
+    "n": 12,
+    "kind": "notification",
+    "id": "nt_openrouter_down",
+    "rev": 1,
+    "is": {
+      "id": "nt_openrouter_down",
+      "rev": 1,
+      "type": "service_failing",
+      "at": "2026-12-27T17:45:00.000Z",
+      "say": "The config names a port in use.",
+      "title": "openrouter proxy stopped",
+      "session": null,
+      "profile": null,
+      "project": null,
+      "service": "svc_openrouter",
+      "url": null,
+      "incident": null,
+      "weight": "soon",
+      "can": {
+        "notification.dismiss": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "inbox",
+    "n": 13,
+    "kind": "away",
+    "id": "away",
+    "rev": 4,
+    "is": {
+      "id": "away",
+      "rev": 4,
+      "state": "off",
+      "level": null,
+      "by": null,
+      "from": null,
+      "until": null,
+      "asked": [],
+      "caps": null,
+      "digest": {
+        "from": "2026-12-26T22:00:00.000Z",
+        "to": "2026-12-27T08:10:00.000Z",
+        "finished": [
+          {
+            "id": "s_over_logs",
+            "name": "Read the overnight logs"
+          }
+        ],
+        "died": [],
+        "waits": [],
+        "snoozed": 1,
+        "started": 1,
+        "spent": {
+          "amount": 0.38,
+          "currency": "USD",
+          "estimate": true
+        }
+      },
+      "can": {
+        "away.start": true,
+        "away.try": true,
+        "away.end": {
+          "why": "wrong_state",
+          "fix": null
+        }
+      }
+    }
+  },
+  {
+    "op": "ready",
+    "topic": "inbox",
+    "n": 13
+  }
+]

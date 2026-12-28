@@ -1,0 +1,14 @@
+{
+  "id": "action_fx_session_delegate",
+  "action": "session.delegate",
+  "on": "s_new_docs",
+  "with": {
+    "spec": {
+      "folder": "/home/dev/code/docs-site",
+      "job_kind": "kind_review"
+    },
+    "text": "Check the links.",
+    "background": true,
+    "wake": "batch"
+  }
+}

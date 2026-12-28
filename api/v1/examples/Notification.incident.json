@@ -1,0 +1,45 @@
+{
+  "id": "nt_fx_incident",
+  "rev": 1,
+  "type": "incident",
+  "at": "2026-12-27T18:20:00.000Z",
+  "say": "The provider reports an incident with model requests.",
+  "title": "Provider incident",
+  "session": null,
+  "profile": null,
+  "project": null,
+  "service": null,
+  "url": "https://status.example.net/incidents/4210",
+  "incident": {
+    "vendor": "Anthropic",
+    "impact": "minor",
+    "phase": "monitoring",
+    "started_at": "2026-12-27T18:12:00.000Z",
+    "parts": [
+      {
+        "name": "claude.ai",
+        "is": "degraded"
+      },
+      {
+        "name": "API",
+        "is": "operational"
+      }
+    ],
+    "updates": [
+      {
+        "at": "2026-12-27T18:12:00.000Z",
+        "phase": "investigating",
+        "say": "We are looking into elevated error rates."
+      },
+      {
+        "at": "2026-12-27T18:24:00.000Z",
+        "phase": "monitoring",
+        "say": "A fix is out and error rates are falling."
+      }
+    ]
+  },
+  "weight": "fyi",
+  "can": {
+    "notification.dismiss": true
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "id": "it_fx_ans_thinking",
+  "rev": 1,
+  "session": "s_example",
+  "place": 10,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "answer",
+  "text": "Keeping the newest cookie fixes everyone without a new login.",
+  "rest": null,
+  "thinking": {
+    "text": "Weighing two options: clear the cookie on login or on the next page view.",
+    "seconds": 7
+  },
+  "writing": false,
+  "cut": false,
+  "last_of_turn": false
+}

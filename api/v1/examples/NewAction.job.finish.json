@@ -1,0 +1,6 @@
+{
+  "id": "action_fx_job_finish",
+  "action": "job.finish",
+  "on": "job_docs_search",
+  "with": {}
+}

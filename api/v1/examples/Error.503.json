@@ -1,0 +1,10 @@
+{
+  "error": "unavailable",
+  "say": "The daemon is restarting and did not take the action.",
+  "retry": {
+    "after_s": 120
+  },
+  "ran": "no",
+  "fix": null,
+  "field": null
+}

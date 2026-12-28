@@ -1,0 +1,460 @@
+{
+  "$defs": {
+    "LogLine": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "level": {
+          "$ref": "#/$defs/LogLineLevel"
+        },
+        "part": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "say": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "say"
+      ],
+      "type": "object"
+    },
+    "LogLineLevel": {
+      "enum": [
+        "error",
+        "warn",
+        "info"
+      ],
+      "type": "string"
+    },
+    "LogPage": {
+      "properties": {
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/LogLine"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "lines",
+        "next"
+      ],
+      "type": "object"
+    },
+    "Service": {
+      "properties": {
+        "actions": {
+          "description": "Its own actions, called through service.run_action.",
+          "items": {
+            "$ref": "#/$defs/ServiceAction"
+          },
+          "type": "array"
+        },
+        "address": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "errors": {
+          "items": {
+            "$ref": "#/$defs/ServiceError"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "name": {
+          "type": "string"
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "say": {
+          "description": "Why it is not running, or what to know.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ServiceState"
+        },
+        "stats": {
+          "items": {
+            "$ref": "#/$defs/ServiceStat"
+          },
+          "type": "array"
+        },
+        "type": {
+          "$ref": "#/$defs/ServiceType",
+          "description": "acp: an agent that speaks the Agent Client Protocol. remote_control: one entry for `claude remote-control`, or the row that makes them."
+        },
+        "unit": {
+          "description": "What starts clauth's own service by itself. Null: nothing does.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ServiceUnit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "update": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ServiceUpdateInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "views": {
+          "description": "What it shows: a gateway's routes and models, a proxy's numbers, an extension's pages.",
+          "items": {
+            "$ref": "common.json#/$defs/Id"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "type",
+        "name",
+        "state",
+        "can"
+      ],
+      "type": "object"
+    },
+    "ServiceAction": {
+      "properties": {
+        "asks_first": {
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "name": {
+          "type": "string"
+        },
+        "right": {
+          "$ref": "common.json#/$defs/Right"
+        },
+        "says": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "with": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ServiceError": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "say": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "say"
+      ],
+      "type": "object"
+    },
+    "ServiceStat": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "ServiceState": {
+      "enum": [
+        "running",
+        "starting",
+        "stopping",
+        "stopped",
+        "failing",
+        "blocked",
+        "missing",
+        "off"
+      ],
+      "type": "string"
+    },
+    "ServiceType": {
+      "enum": [
+        "daemon",
+        "gateway",
+        "proxy",
+        "extension",
+        "herdr",
+        "rex",
+        "plugin",
+        "speech",
+        "acp",
+        "remote_control"
+      ],
+      "type": "string"
+    },
+    "ServiceUnit": {
+      "properties": {
+        "by_clauth": {
+          "description": "False for one a person wrote: service.install asks before it replaces it.",
+          "type": "boolean"
+        },
+        "manager": {
+          "$ref": "#/$defs/ServiceUnitManager"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "manager",
+        "by_clauth"
+      ],
+      "type": "object"
+    },
+    "ServiceUnitManager": {
+      "enum": [
+        "systemd",
+        "launchd",
+        "windows"
+      ],
+      "type": "string"
+    },
+    "ServiceUpdateInfo": {
+      "properties": {
+        "state": {
+          "$ref": "common.json#/$defs/UpdateState"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "service.check",
+      "asks": [
+        "writes_to_the_service"
+      ],
+      "gives": [
+        "report"
+      ],
+      "needs": [],
+      "on": "service",
+      "right": "services",
+      "with": {
+        "destructive": {
+          "type": "boolean"
+        }
+      }
+    },
+    {
+      "action": "service.disable",
+      "on": "service",
+      "right": "services"
+    },
+    {
+      "action": "service.enable",
+      "on": "service",
+      "refuses": [
+        "program_missing"
+      ],
+      "right": "services"
+    },
+    {
+      "action": "service.install",
+      "asks": [
+        "changes_other_config",
+        "replaces_a_service"
+      ],
+      "on": "service",
+      "refuses": [
+        "program_missing",
+        "no_service_manager"
+      ],
+      "right": "programs",
+      "says": "clauth's own service (type `daemon`) becomes a systemd user service on Linux, a launch agent on macOS, its like on Windows, and starts."
+    },
+    {
+      "action": "service.rescan",
+      "on": "-",
+      "right": "services"
+    },
+    {
+      "action": "service.restart",
+      "asks": [
+        "still_used"
+      ],
+      "on": "service",
+      "right": "services"
+    },
+    {
+      "action": "service.run_action",
+      "needs": [
+        "action"
+      ],
+      "on": "service",
+      "refuses": [
+        "action_unknown"
+      ],
+      "right": "services",
+      "says": "An action the service names in `actions`; that entry says which right it takes.",
+      "with": {
+        "action": {
+          "type": "string"
+        },
+        "row": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "with": {
+          "type": "object"
+        }
+      }
+    },
+    {
+      "action": "service.start",
+      "on": "service",
+      "refuses": [
+        "program_missing",
+        "port_in_use"
+      ],
+      "right": "services"
+    },
+    {
+      "action": "service.stop",
+      "asks": [
+        "still_used"
+      ],
+      "on": "service",
+      "right": "services"
+    },
+    {
+      "action": "service.uninstall",
+      "asks": [
+        "changes_other_config",
+        "still_working"
+      ],
+      "on": "service",
+      "refuses": [
+        "not_by_clauth"
+      ],
+      "right": "programs",
+      "says": "clauth's own service: only one that clauth made, whose `unit.by_clauth` is true."
+    },
+    {
+      "action": "service.update",
+      "on": "service",
+      "refuses": [
+        "no_update"
+      ],
+      "right": "services"
+    }
+  ],
+  "events": [
+    {
+      "about": "service",
+      "event": "service.down",
+      "fields": {
+        "why": "text"
+      }
+    },
+    {
+      "about": "service",
+      "event": "service.up",
+      "fields": {
+        "why": "text"
+      }
+    }
+  ],
+  "routes": [
+    {
+      "gives": "LogPage",
+      "query": {
+        "before": "string",
+        "level": "error, warn, info",
+        "limit": "integer",
+        "service": "Id; clauth itself when left out"
+      },
+      "right": "services",
+      "route": "GET /log"
+    },
+    {
+      "gives": {
+        "text": "string"
+      },
+      "right": "control",
+      "route": "POST /speech",
+      "takes": "a recording"
+    }
+  ]
+}

@@ -1,168 +1,70 @@
 [package]
 name = "clauth"
-version = "0.20.0"
+version = "1.0.0-dev"
 edition = "2024"
+rust-version = "1.101"
 description = "Manage multiple Claude Code accounts, monitor 5h/7d usage with configurable auto-switch and delegation with an MCP plugin. CLI + TUI."
-license = "MIT"
+license = "GPL-3.0-only"
 repository = "https://github.com/uwuclxdy/clauth"
-homepage = "https://github.com/uwuclxdy/clauth"
-readme = "README.md"
+readme = false
 keywords = ["claude-code", "account-switcher", "usage-monitor", "mcp", "anthropic"]
 categories = ["command-line-utilities", "development-tools"]
-publish = true
+include = ["/src/**/*.rs", "/tests/**/*.rs", "/api/v1/**", "/LICENSE", "/LICENSE-MIT", "/rust-toolchain.toml", "/clippy.toml"]
+publish = false
 
 [dependencies]
-ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache", "underline-color"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
-utoipa = { version = "6.0", features = ["preserve_order"] } # serde_json already carries preserve_order here, so the schema lists properties in the order the body serializes them
-toml = "1.2.1"
-# Format-preserving edits of the user's own `shunt.toml` (the gateway's admin
-# key entry): `toml` re-renders a document and drops its comments and layout.
-# Its deps (toml_parser, toml_writer, toml_datetime, winnow, indexmap) are
-# already in the tree via `toml`.
-toml_edit = "0.25.19"
-anyhow = "1.0.104"
-dirs = "7.0.0"
-# Windows `std::fs::canonicalize` returns a `\\?\` verbatim path; `dunce`
-# strips that prefix wherever a plain form exists, so the adopted shunt config
-# is stored and shown as its plain drive path (a no-op elsewhere).
-dunce = "1.0.5"
-# `platform-verifier` trusts the OS root store instead of ureq's bundled
-# Mozilla roots, and `SSL_CERT_FILE` (curl/OpenSSL semantics) replaces it:
-# `src/tls_roots.rs` holds the one decision every agent build site takes.
-ureq = { version = "3.5.1", features = ["platform-verifier"] }
-self-replace = "1.5.1"
-signal-hook = "0.4.6"
-shlex = "2.0.1"
-tempfile = "3.27.0"
-libc = "0.2.191"
-sha2 = "0.11.1"
-minisign-verify = "0.3.0"
-# CSPRNG bytes for the OAuth PKCE code_verifier + state (already in the tree
-# transitively; pinned here as a direct dep). No unsafe in our crate.
-getrandom = "0.4.3"
-# The OS half of the codex UA (`codex_cli_rs/<version> (<os> <os version>;
-# <arch>) <terminal>`): codex's own client builds it from this crate, so
-# clauth's parity UA reads the same OS fields the same way.
-os_info = "3.15"
-# Echo-off prompt for the API key in `clauth login --base-url/--api-key`, so the
-# key never routes through argv / shell history / process listings. Cross-
-# platform; no transitive deps beyond libc (already in the tree).
-rpassword = "7.5.4"
-# Local wall-clock stamps on the TUI's reset countdowns (`resets in 40m
-# (21:20)`, issue #39) — std has no timezone. chrono already compiles in the
-# tree via rmcp → schemars; only the `clock` feature is new, which adds
-# `iana-time-zone` for the zone lookup. Its `unsafe` stays inside chrono.
-chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
-rmcp = { version = "3.9.0", features = ["server", "macros", "transport-io"] }
-# Filesystem event watcher — drives credential/config reconcile off inotify /
-# FSEvents instead of wall-clock polling. Non-recursive watches only.
-notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
-# Multi-producer multi-consumer channels with select!; the watchdog loop
-# multiplexes events, fallback timer, and shutdown through
-# crossbeam_channel::select!.
-crossbeam-channel = "0.5.17"
-# `time` is what `enable_all()` needs to arm the timer rmcp's service loop
-# starts — without it the MCP server panics right after its first reply. It
-# reaches the graph transitively via rmcp's own tokio dependency today; pinned
-# here so a dependency dropping it fails the build instead of the stdio session.
-tokio = { version = "1.54.1", features = ["rt", "io-std", "time"] }
-# `CancellationToken` — the type rmcp puts on `RequestContext.ct` and fires when
-# a client sends `notifications/cancelled`. rmcp awaits the tool handler bare
-# rather than racing it against that token, so `monitor`'s wait loops have to
-# read it themselves or an abandoned call runs out its full hour. Already in the
-# tree via rmcp → tokio-util; named here because the type is now in clauth's own
-# signatures. No default features: `sync` is unconditional.
-tokio-util = { version = "0.7.20", default-features = false }
-regex = "1.13.1"
-# CLI grammar + generated help. `wrap_help` is what keeps the command table and
-# the per-subcommand prose wrapping to the real terminal width instead of the
-# hand-padded block it replaced; it adds only `terminal_size` (rustix is already
-# in the tree via crossterm).
-clap = { version = "4.6.7", features = ["derive", "wrap_help"] }
-# agentgear `PluginHost` derive + lifecycle: the Plugin tab's one-key install and
-# the SessionStart self-heal hook drive `claude plugin` through it instead of a
-# copy-paste hint. Default features (derive + claude + embed) are exactly the
-# claude-only host clauth is; the embedded tree is the committed `plugins/` dir.
-agentgear = "0.1.5"
+# Shapes: `types` declares them, every layer reads them.
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+schemars = "1.2.3"
+jiff = "1.1.1"
+# Shapes on disk: `store` edits a person's files and keeps their comments.
+toml_edit = "0.25.22"
 
-# `clauth daemon --listen` (the TLS REST API). Every crate below already sits
-# in the lock graph via ureq, and all but `hex` are already compiled in the
-# tree; these lines only promote them to direct deps, so the listener costs no
-# new download and nothing new for cargo-deny to vet.
-#
-# `default-features = false` is load-bearing: rustls' defaults select the
-# aws-lc-rs provider, which would add a second crypto backend, a C toolchain to
-# every build, and a license that is not on deny.toml's allowlist. `ring` is the
-# provider ureq already builds, so pinning it keeps exactly one in the tree.
-rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12", "logging"] }
-# PEM decoding for the lego certificate and key. Its `pem` module is
-# unconditional, so this covers what rustls-pemfile would otherwise be needed
-# for; `std` is what adds the read-from-file half of it.
-rustls-pki-types = { version = "1.15.1", features = ["std"] }
-# The leaf's own DNS names: a `--cert` file whose name its certificate does not
-# cover still publishes the first non-wildcard name the certificate carries.
-# Already in the lock graph via rustls, so this floor adds no download.
-rustls-webpki = "0.103"
-# Request-head parsing for that server. Hand-rolling this is where the bugs are;
-# httparse is in the tree via ureq-proto.
-httparse = "1"
-# Constant-time bearer-token comparison. Nothing in the crate compares secrets
-# today — `update.rs`'s hex compare is explicitly marked as unsafe to reuse here.
-subtle = "2.6"
-# Hex for the token. Three ad-hoc `{b:02x}` loops already exist; don't add a fourth.
-hex = "0.4"
-# The WebSocket accept hash, the one thing the terminal bridge needs that no
-# other surface does: SHA-1 over `Sec-WebSocket-Key` + the RFC 6455 GUID, then
-# base64. base64 0.23 is already in the lock graph; sha1 is a new (pure-Rust)
-# entry, pinned to the sha2-compatible RustCrypto line already compiled here.
-sha1 = "0.11"
-base64 = "0.23"
-# Web Push: the VAPID signing key (ECDSA P-256) and, for the sender, the RFC
-# 8291 ECDH + HKDF + AES-128-GCM steps. The same `ring` rustls already builds
-# as its provider, promoted to a direct dep: no new lock entry, still one
-# crypto backend.
+# Running: `engine` owns the runtime (two workers), `client` and `runner` join it.
+tokio = { version = "1.55.1", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+# The server: `api` alone.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "http2", "json", "query", "tokio"] }
+# Requests: `wire` asks vendors, `client` asks the engine over the local socket.
+hyper = { version = "1.13.1", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "http2", "tokio"] }
+http-body-util = "0.1.5"
+# TLS: `wire` and `api`. The defaults of rustls and hyper-rustls bring aws-lc-rs,
+# a second crypto library written in C.
+hyper-rustls = { version = "0.27.11", default-features = false, features = ["http1", "http2", "ring", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+
+# Commands: `cli`.
+clap = { version = "4.6.10", features = ["derive"] }
+
+# Store: `store` alone. tantivy's defaults add zstd, which is written in C.
+redb = "5.0.1"
+tantivy = { version = "0.27.0", default-features = false, features = ["mmap", "stopwords", "stemmer"] }
+
+# System: `platform` alone.
+notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
+
+# Keys: `login`, `wire` and `api` sign, digest and compare with them.
 ring = "0.17.14"
-# The terminal QR code `clauth devices pair` prints beside its link. No default
-# features: they add the `image` crate and the svg/pic renderers, and the
-# unicode half-block renderer used here is unconditional. No dependencies of
-# its own with those off.
-qrcode = { version = "0.14.1", default-features = false }
-# What is free on the disk under the upload store, which std cannot say. Already
-# in the lock graph via agentgear; its default features are file locks.
-fs4 = { version = "1.1.0", default-features = false }
-# An uploaded file's name is composed (NFC) before it is bounded and stored, so
-# one name typed on two systems is one name. Nothing else in the tree composes;
-# its one dependency, `tinyvec`, is new too.
-unicode-normalization = "0.1.25"
+sha2 = "0.11.3"
+base64 = "0.23.1"
+hex = "0.4.3"
+subtle = "2.6.1"
+getrandom = "0.4.4"
 
-[build-dependencies]
-# The version guard `build.rs` runs: fails the build when `plugins/.claude-plugin/
-# plugin.json` and CARGO_PKG_VERSION disagree (CC caches on that version).
-agentgear = "0.1.5"
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.7", features = ["fs", "net", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [dev-dependencies]
-# `test-util` alone, for `Builder::start_paused`. The blocking `delegate`'s
-# progress ticker sleeps on the real 2 s heartbeat throttle, so pinning its
-# schedule against a wall clock would cost tens of seconds per run AND race the
-# scheduler for an exact tick count; a paused clock makes the same assertion
-# exact and instant. No new crate — tokio is already a dependency above — and
-# resolver 3 keeps a dev-dependency's features out of the normal build.
-tokio = { version = "1.54.1", features = ["test-util"] }
-
-# npm installs `claude` as a `.cmd` shim that Rust's bare `Command::new` can't
-# resolve (no PATHEXT search); `which` finds it. Unix uses a bare lookup.
-[target.'cfg(windows)'.dependencies]
-which = "8.0.6"
-# The store move's hard-link guard reads a file's link count on Windows; the
-# crate is already in the tree via same-file, so this floor adds no download.
-winapi-util = "0.1.11"
-# The recorded child's start time and liveness read off the process handle
-# itself (OpenProcess + WaitForSingleObject + GetProcessTimes), and the host
-# token off the registry's machine guid — both in-process, never a PowerShell
-# subprocess under the state flock.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Registry"] }
+# The import test reads `src/` with syn; proc-macro2 is there for the line numbers.
+syn = { version = "3.0.11", features = ["full", "visit"] }
+proc-macro2 = { version = "1.0.113", features = ["span-locations"] }
+# The defaults of jsonschema fetch schemas over HTTP and bring aws-lc-rs.
+jsonschema = { version = "0.68.0", default-features = false }
 
 [profile.release]
 opt-level = 3
@@ -171,33 +73,170 @@ codegen-units = 1
 strip = true
 
 [lints.rust]
-# `deny` rather than the fleet default `forbid`, because the sites below are
-# deliberately allowed and `forbid` admits no override at all: signal delivery in
-# `start.rs`; `pid_alive`'s `kill(pid, 0)` and `signal_and_wait`'s SIGTERM
-# delivery, both in `runtime.rs`; `proc_bsdinfo`'s `proc_pidinfo` read,
-# `macos_proc_args2`'s `sysctl` `KERN_PROCARGS2` read, and the zombie
-# fallback's `sysctl` `KERN_PROC_PID` read, all in `runtime.rs` (the macOS
-# supervisor start-time, argv/env and liveness checks; the `proc_pidinfo` read
-# is shared with the bridge's `parent_pid`); `windows_child_proc`'s
-# `OpenProcess`/`WaitForSingleObject`/`GetProcessTimes`/`CloseHandle` child
-# read, `host_token`'s macOS `gethostuuid` read and its
-# Windows `RegGetValueW` machine-guid read, all in
-# `runtime.rs`; `stderr_file_mode`'s
-# `fcntl`/`fstat` in `daemon/log_rotate.rs`; `fd1_is_read_write`'s
-# `fcntl` `F_GETFL` read of stdout's access mode in `out.rs`;
-# the inherited signal disposition read and `reap_inherited_zombie`'s
-# inherited-child `waitpid` reap in `daemon/gateway.rs`, and
-# `pid_exists`'s `kill(pid, 0)` gone read there (macOS only); the exec
-# handover's descriptor validation, adoption and close-on-exec flipping,
-# and its start-of-serve env removal, in `daemon/mod.rs`; the test
-# sandbox's env mutation, which Rust 2024 made unsafe, and the tests' other
-# raw calls (a held flock, a pty's setup, an euid read, raw sockets, a raw
-# pointer write); and the mod bridge's socket and process reads in
-# `daemon/bridge.rs` (`SO_PEERCRED` on linux; `LOCAL_PEERPID` and
-# `proc_pidpath` on macOS).
-unsafe_code = "deny"
+unsafe_code = "deny" # `platform` alone may allow it
 unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+elided_lifetimes_in_paths = "warn"
+let_underscore_drop = "warn"
+
+[lints.rustdoc]
+invalid_html_tags = "allow" # the sentences are the contract's, `<key>@<of.kind>` among them
+
+[lints.cargo]
+# The set of dependencies is fixed before the layers that use them exist. The release task drops this line.
+unused_dependencies = "allow"
 
 [lints.clippy]
-unwrap_used = "warn"
-expect_used = "warn"
+disallowed_methods = "deny" # the list stands in `clippy.toml`
+# deny: undefined behavior
+as_ptr_cast_mut = "deny" # `v.as_ptr() as *mut T`, then a write
+cast_ptr_alignment = "deny" # `*const u8` cast to `*const u16`, then `*p`
+default_union_representation = "deny" # `union` without `#[repr(C)]`
+transmute_undefined_repr = "deny" # `transmute` between `repr(Rust)` types
+# bugs
+read_zero_byte_vec = "warn" # `read(&mut Vec::with_capacity(n))` reads 0 bytes
+path_buf_push_overwrite = "warn" # `p.push("/abs")` replaces the whole path
+suspicious_xor_used_as_pow = "warn" # `2 ^ 8` meant as a power
+precedence_bits = "warn" # `x & 0xF000 >> 12` without parentheses
+float_cmp = "warn" # `x == y` on floats
+lossy_float_literal = "warn" # `16_777_217.0_f32` rounds silently
+invalid_upcast_comparisons = "warn" # `(x as u32) > 300` for `x: u8`
+manual_midpoint = "warn" # `(a + b) / 2` overflows
+unchecked_time_subtraction = "warn" # `instant - duration` can underflow
+manual_instant_elapsed = "warn" # `Instant::now() - start`
+case_sensitive_file_extension_comparisons = "warn" # `name.ends_with(".rs")`
+filetype_is_file = "warn" # `file_type().is_file()` as "can read it"
+create_dir = "warn" # `fs::create_dir`: fails on a missing parent
+debug_assert_with_mut_call = "warn" # `debug_assert!` around a mutating call
+significant_drop_in_scrutinee = "warn" # `match m.lock().unwrap().foo() { .. }`
+fallible_impl_from = "warn" # `impl From` that unwraps or panics
+match_wild_err_arm = "warn" # `Err(_) => panic!(..)`
+unwrap_used = "warn" # `.unwrap()`, `.unwrap_err()`
+match_wildcard_for_single_variants = "warn" # `_ =>` for one missing variant
+match_same_arms = "warn" # two arms with identical bodies
+mismatching_type_param_order = "warn" # `impl<B, A> Foo<B, A>` for `struct Foo<A, B>`
+same_length_and_capacity = "warn" # `Vec::from_raw_parts(ptr, len, len)`
+missing_fields_in_debug = "warn" # manual `Debug` that skips a field
+unsafe_derive_deserialize = "warn" # `derive(Deserialize)` on a type with `unsafe fn`
+no_mangle_with_rust_abi = "warn" # `no_mangle` fn without `extern "C"`
+volatile_composites = "warn" # `write_volatile` on a struct
+unused_result_ok = "warn" # `fallible().ok();` to drop a `Result`
+assertions_on_result_states = "warn" # `assert!(r.is_ok())` hides the error
+assert_is_empty = "warn" # `assert!(v.is_empty())`
+# unsafe
+undocumented_unsafe_blocks = "warn" # `unsafe { .. }` without `// SAFETY:`
+multiple_unsafe_ops_per_block = "warn" # several unsafe operations in one block
+borrow_as_ptr = "warn" # `&x as *const T`, not `&raw const x`
+ptr_as_ptr = "warn" # `p as *const i32`, not `p.cast()`
+transmute_ptr_to_ptr = "warn" # `transmute` between pointer types
+# stale forms
+non_std_lazy_statics = "warn" # `lazy_static!`, `once_cell::sync::Lazy`
+uninlined_format_args = "warn" # `format!("{}", x)`
+manual_let_else = "warn" # `let v = if let Some(v) = o { v } else { return };`
+macro_use_imports = "warn" # `#[macro_use] extern crate`
+ref_patterns = "warn" # `Some(ref x)`
+ref_binding_to_reference = "warn" # `if let Some(ref x) = x`
+manual_bit_width = "warn" # `u32::BITS - x.leading_zeros()`
+manual_ilog2 = "warn" # `31 - x.leading_zeros()`
+manual_is_power_of_two = "warn" # `x.count_ones() == 1`
+manual_is_variant_and = "warn" # `o.map(f).unwrap_or_default()`
+manual_string_new = "warn" # `"".to_string()`
+inefficient_to_string = "warn" # `.to_string()` through a `&&str`
+manual_assert = "warn" # `if !ok { panic!(..) }`
+manual_assert_eq = "warn" # `assert!(a == b)`
+checked_conversions = "warn" # `x <= i32::MAX as u32` before a cast
+cast_lossless = "warn" # `x as u64` where `u64::from(x)` compiles
+bool_to_int_with_if = "warn" # `if c { 1 } else { 0 }`
+if_then_some_else_none = "warn" # `if c { Some(x) } else { None }`
+map_unwrap_or = "warn" # `o.map(f).unwrap_or(a)`
+get_unwrap = "warn" # `v.get(i).unwrap()`
+option_as_ref_cloned = "warn" # `o.as_ref().cloned()`
+return_and_then = "warn" # trailing `o.and_then(|x| ..)` where `?` fits
+allow_attributes = "warn" # `#[allow(..)]`, not `#[expect(..)]` (1.81+)
+allow_attributes_without_reason = "warn" # `#[allow(lint)]` or `#[expect(lint)]` with no `reason` (1.81+)
+dbg_macro = "warn" # `dbg!(x)` left in
+exit = "warn" # `process::exit` outside `main`
+# iterators and loops
+explicit_iter_loop = "warn" # `for x in v.iter()`
+explicit_into_iter_loop = "warn" # `for x in v.into_iter()`
+needless_for_each = "warn" # `v.iter().for_each(|x| ..)`
+cloned_instead_of_copied = "warn" # `.cloned()` on `Copy` items
+needless_collect = "warn" # `.collect::<Vec<_>>().len()`
+search_is_some = "warn" # `.find(..).is_some()`
+filter_map_next = "warn" # `.filter_map(f).next()`
+flat_map_option = "warn" # `.flat_map(|x| x.parse().ok())`
+iter_filter_is_ok = "warn" # `.filter(Result::is_ok)`
+iter_filter_is_some = "warn" # `.filter(Option::is_some)`
+iter_with_drain = "warn" # `v.drain(..)` on a `v` not used again
+clear_with_drain = "warn" # `v.drain(..);` to empty `v`
+unnecessary_join = "warn" # `.collect::<Vec<String>>().join("")`
+redundant_closure_for_method_calls = "warn" # `.map(|c| c.to_uppercase())`
+stable_sort_primitive = "warn" # `v.sort()` on primitives
+range_minus_one = "warn" # `a..=(b - 1)`
+index_refutable_slice = "warn" # `if let Some(s) = o { s[0] }`
+# allocation and cost
+redundant_clone = "warn" # `x.clone()` when `x` is dropped next
+or_fun_call = "warn" # `o.unwrap_or(String::from("x"))`
+assigning_clones = "warn" # `*a = b.clone()`
+implicit_clone = "warn" # `v.to_vec()` on a `Vec`
+format_push_string = "warn" # `s.push_str(&format!(..))`
+with_capacity_zero = "warn" # `Vec::with_capacity(0)`
+large_futures = "warn" # large future awaited unboxed
+large_stack_arrays = "warn" # `[0u32; 1_000_000]` on the stack
+large_types_passed_by_value = "warn" # large `Copy` type by value
+trivially_copy_pass_by_ref = "warn" # `fn f(v: &u32)`
+needless_pass_by_value = "warn" # `fn f(v: Vec<i32>)` that only reads `v`
+unnecessary_box_returns = "warn" # `fn f() -> Box<String>`
+linkedlist = "warn" # `LinkedList`
+zero_sized_map_values = "warn" # `HashMap<K, ()>`
+rc_buffer = "warn" # `Rc<String>`
+rc_mutex = "warn" # `Rc<Mutex<T>>`
+clone_on_ref_ptr = "warn" # `arc.clone()`, not `Arc::clone(&arc)`
+inline_always = "warn" # `#[inline(always)]`
+unused_async = "warn" # `async fn` with no `.await`
+suboptimal_flops = "warn" # `a.log(2.0)`, `a.powf(1.0 / 2.0)`
+needless_type_cast = "warn" # `const N: u16` cast `as usize` at every use
+# types and signatures
+derive_partial_eq_without_eq = "warn" # `derive(PartialEq)` without `Eq`
+expl_impl_clone_on_copy = "warn" # manual `Clone` beside `derive(Copy)`
+option_option = "warn" # `Option<Option<T>>`
+ref_option = "warn" # `&Option<T>`, not `Option<&T>`
+unnecessary_wraps = "warn" # fn that always returns `Some` or `Ok`
+unnecessary_literal_bound = "warn" # `fn f(&self) -> &str { "lit" }`
+fn_params_excessive_bools = "warn" # four or more `bool` parameters
+struct_excessive_bools = "warn" # struct tracking state in `bool` fields
+elidable_lifetime_names = "warn" # named lifetime where `'_` fits
+trait_duplication_in_bounds = "warn" # `T: Clone` in both `<>` and `where`
+type_repetition_in_bounds = "warn" # `where T: Copy, T: Clone`
+use_self = "warn" # `Foo` inside `impl Foo`, not `Self`
+renamed_function_params = "warn" # trait method params renamed in an impl
+default_trait_access = "warn" # `let s: String = Default::default();`
+explicit_deref_methods = "warn" # `a.deref()`
+mut_mut = "warn" # `&mut &mut T`
+enum_glob_use = "warn" # `use Ordering::*;`
+wildcard_imports = "warn" # `use some_crate::*;`
+# matches, literals, statements
+collapsible_else_if = "warn" # `else { if c { .. } }`
+equatable_if_let = "warn" # `if let Some(2) = x`
+ignored_unit_patterns = "warn" # `Ok(_)` for `Ok(())`
+unnested_or_patterns = "warn" # `Some(0) | Some(2)`
+needless_bitwise_bool = "warn" # `a & !b` between `bool`s
+useless_let_if_seq = "warn" # `let x; if c { x = 1 } else { x = 2 }`
+items_after_statements = "warn" # `fn` declared mid-block, after its caller
+used_underscore_binding = "warn" # `let _x = 0;` then `_x + 1`
+unreadable_literal = "warn" # `61864918973511`
+decimal_bitwise_operands = "warn" # `flags & 14`
+duration_suboptimal_units = "warn" # `Duration::from_millis(50_000)`
+single_char_pattern = "warn" # `s.split("x")`
+str_split_at_newline = "warn" # `s.trim().split('\n')`
+unnecessary_debug_formatting = "warn" # `{:?}` on a `Path`
+use_debug = "warn" # `{:?}` in `println!` or `write!` output
+pathbuf_init_then_push = "warn" # `PathBuf::new()` then `push`
+# tests
+ignore_without_reason = "warn" # bare `#[ignore]`
+should_panic_without_expect = "warn" # bare `#[should_panic]`
+redundant_test_prefix = "warn" # `#[test] fn test_parse()`
+# Cargo.toml
+wildcard_dependencies = "warn" # `regex = "*"`
+negative_feature_names = "warn" # `no-abc = []` in `[features]`

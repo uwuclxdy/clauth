@@ -1,0 +1,6 @@
+{
+  "id": "action_fx_service_install",
+  "action": "service.install",
+  "on": "svc_clauth",
+  "with": {}
+}

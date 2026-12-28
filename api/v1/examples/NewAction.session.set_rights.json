@@ -1,0 +1,12 @@
+{
+  "id": "action_fx_session_set_rights",
+  "action": "session.set_rights",
+  "on": "s_login_loop",
+  "with": {
+    "rights": [
+      "read",
+      "control"
+    ],
+    "until": "2026-12-27T22:30:00.000Z"
+  }
+}

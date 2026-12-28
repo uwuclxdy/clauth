@@ -1,0 +1,9 @@
+{
+  "id": "action_fx_job_start",
+  "action": "job.start",
+  "on": "job_docs_search",
+  "with": {
+    "text": null,
+    "where": "background"
+  }
+}

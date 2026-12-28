@@ -1,0 +1,46 @@
+{
+  "id": "opus-5.6",
+  "name": "Opus 5.6",
+  "by": "Anthropic",
+  "window": {
+    "value": 200000,
+    "from": {
+      "source": "provider",
+      "at": "2026-11-02"
+    }
+  },
+  "max_output": {
+    "value": 64000,
+    "from": {
+      "source": "provider",
+      "at": "2026-11-02"
+    }
+  },
+  "sees_pictures": true,
+  "effort": {
+    "levels": [
+      "low",
+      "medium",
+      "high",
+      "max"
+    ],
+    "default": "high",
+    "from": {
+      "source": "provider",
+      "at": "2026-11-02"
+    }
+  },
+  "price": {
+    "currency": "USD",
+    "per": 1000000,
+    "input": 15.0,
+    "output": 75.0,
+    "cached": 1.5,
+    "cache_write": 18.75,
+    "peak": null,
+    "from": {
+      "source": "price list",
+      "at": "2026-11-20"
+    }
+  }
+}

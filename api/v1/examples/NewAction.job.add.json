@@ -1,0 +1,10 @@
+{
+  "id": "action_fx_job_add",
+  "action": "job.add",
+  "on": null,
+  "with": {
+    "name": "docs search",
+    "project": "prj_docs_site",
+    "goal": "People find a page by a word in it."
+  }
+}

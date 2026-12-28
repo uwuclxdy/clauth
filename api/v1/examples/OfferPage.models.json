@@ -1,0 +1,407 @@
+{
+  "offers": [
+    {
+      "model": {
+        "id": "opus-5.6",
+        "name": "Opus 5.6",
+        "by": "Anthropic",
+        "window": {
+          "value": 200000,
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "max_output": {
+          "value": 64000,
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "sees_pictures": true,
+        "effort": {
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "max"
+          ],
+          "default": "high",
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "price": {
+          "currency": "USD",
+          "per": 1000000,
+          "input": 15.0,
+          "output": 75.0,
+          "cached": 1.5,
+          "cache_write": 18.75,
+          "peak": null,
+          "from": {
+            "source": "price list",
+            "at": "2026-11-20"
+          }
+        }
+      },
+      "profile": "prof_router",
+      "harness": "claude",
+      "model_id": "opus-5.6",
+      "aliases": [
+        "opus"
+      ],
+      "switch_to": {
+        "live": "yes",
+        "cache": "lost"
+      },
+      "change_effort": {
+        "live": "yes",
+        "cache": "kept"
+      },
+      "costs_now": null,
+      "seen": {
+        "tokens_per_s": 214.0,
+        "refused": 0
+      },
+      "marks": {
+        "favorite": true,
+        "last_used": "2026-12-27T17:30:00.000Z"
+      }
+    },
+    {
+      "model": {
+        "id": "fable-5",
+        "name": "Fable 5",
+        "by": "Anthropic",
+        "window": {
+          "value": 200000,
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "max_output": {
+          "value": 64000,
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "sees_pictures": true,
+        "effort": {
+          "levels": [
+            "medium",
+            "high"
+          ],
+          "default": "high",
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "price": {
+          "currency": "USD",
+          "per": 1000000,
+          "input": 4.0,
+          "output": 20.0,
+          "cached": 0.4,
+          "cache_write": 5.0,
+          "peak": null,
+          "from": {
+            "source": "price list",
+            "at": "2026-11-20"
+          }
+        }
+      },
+      "profile": "prof_router",
+      "harness": "claude",
+      "model_id": "fable-5",
+      "aliases": [
+        "fable"
+      ],
+      "switch_to": {
+        "live": "yes",
+        "cache": "lost"
+      },
+      "change_effort": {
+        "live": "yes",
+        "cache": "kept"
+      },
+      "costs_now": {
+        "amount": 0.9,
+        "currency": "USD",
+        "estimate": true
+      },
+      "seen": {
+        "tokens_per_s": 188.0,
+        "refused": 1
+      },
+      "marks": {
+        "favorite": true,
+        "last_used": "2026-12-25T18:30:00.000Z"
+      }
+    },
+    {
+      "model": {
+        "id": "deepseek-v4-pro",
+        "name": "DeepSeek V4 Pro",
+        "by": "DeepSeek",
+        "window": {
+          "value": 1000000,
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "max_output": {
+          "value": 64000,
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "sees_pictures": false,
+        "effort": {
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "high",
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "price": {
+          "currency": "USD",
+          "per": 1000000,
+          "input": 0.55,
+          "output": 2.19,
+          "cached": 0.14,
+          "cache_write": null,
+          "peak": null,
+          "from": {
+            "source": "price list",
+            "at": "2026-11-20"
+          }
+        }
+      },
+      "profile": "prof_router",
+      "harness": "claude",
+      "model_id": "deepseek-v4-pro",
+      "aliases": [],
+      "switch_to": {
+        "live": "yes",
+        "cache": "lost"
+      },
+      "change_effort": {
+        "live": "yes",
+        "cache": "kept"
+      },
+      "costs_now": null,
+      "seen": {
+        "tokens_per_s": 61.0,
+        "refused": 0
+      },
+      "marks": {
+        "favorite": true,
+        "last_used": "2026-12-22T18:30:00.000Z"
+      }
+    },
+    {
+      "model": {
+        "id": "sonnet-5",
+        "name": "Sonnet 5",
+        "by": "Anthropic",
+        "window": {
+          "value": 200000,
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "max_output": {
+          "value": 64000,
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "sees_pictures": true,
+        "effort": {
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "medium",
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "price": {
+          "currency": "USD",
+          "per": 1000000,
+          "input": 3.0,
+          "output": 15.0,
+          "cached": 0.3,
+          "cache_write": 3.75,
+          "peak": null,
+          "from": {
+            "source": "price list",
+            "at": "2026-11-20"
+          }
+        }
+      },
+      "profile": "prof_router",
+      "harness": "claude",
+      "model_id": "sonnet-5",
+      "aliases": [
+        "sonnet"
+      ],
+      "switch_to": {
+        "live": "yes",
+        "cache": "lost"
+      },
+      "change_effort": {
+        "live": "yes",
+        "cache": "kept"
+      },
+      "costs_now": null,
+      "seen": null,
+      "marks": {
+        "favorite": false,
+        "last_used": "2026-12-27T17:40:00.000Z"
+      }
+    },
+    {
+      "model": {
+        "id": "qwen-4-coder",
+        "name": "Qwen 4 Coder",
+        "by": "Alibaba",
+        "window": {
+          "value": 262144,
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "max_output": {
+          "value": 32768,
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "sees_pictures": false,
+        "effort": null,
+        "price": {
+          "currency": "USD",
+          "per": 1000000,
+          "input": 0.4,
+          "output": 1.2,
+          "cached": null,
+          "cache_write": null,
+          "peak": null,
+          "from": {
+            "source": "price list",
+            "at": "2026-11-20"
+          }
+        }
+      },
+      "profile": "prof_router",
+      "harness": "claude",
+      "model_id": "qwen-4-coder",
+      "aliases": [],
+      "switch_to": {
+        "live": "yes",
+        "cache": "lost"
+      },
+      "change_effort": {
+        "live": "yes",
+        "cache": "kept"
+      },
+      "costs_now": null,
+      "seen": null,
+      "marks": {
+        "favorite": false,
+        "last_used": "2026-12-27T18:05:00.000Z"
+      }
+    },
+    {
+      "model": {
+        "id": "haiku-5",
+        "name": "Haiku 5",
+        "by": "Anthropic",
+        "window": {
+          "value": 200000,
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "max_output": {
+          "value": 32000,
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "sees_pictures": true,
+        "effort": {
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "medium",
+          "from": {
+            "source": "provider",
+            "at": "2026-11-02"
+          }
+        },
+        "price": {
+          "currency": "USD",
+          "per": 1000000,
+          "input": 0.8,
+          "output": 4.0,
+          "cached": 0.08,
+          "cache_write": 1.0,
+          "peak": null,
+          "from": {
+            "source": "price list",
+            "at": "2026-11-20"
+          }
+        }
+      },
+      "profile": "prof_router",
+      "harness": "claude",
+      "model_id": "haiku-5",
+      "aliases": [
+        "haiku"
+      ],
+      "switch_to": {
+        "live": "yes",
+        "cache": "lost"
+      },
+      "change_effort": {
+        "live": "yes",
+        "cache": "kept"
+      },
+      "costs_now": null,
+      "seen": null,
+      "marks": {
+        "favorite": false,
+        "last_used": "2026-12-27T18:20:00.000Z"
+      }
+    }
+  ],
+  "next": null,
+  "whole": true,
+  "read_at": "2026-12-27T18:29:00.000Z"
+}

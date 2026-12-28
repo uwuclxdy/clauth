@@ -1,0 +1,419 @@
+{
+  "$defs": {
+    "FactFrom": {
+      "properties": {
+        "at": {
+          "format": "date",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "type": "object"
+    },
+    "FactInt": {
+      "properties": {
+        "from": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FactFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "type": "object"
+    },
+    "Live": {
+      "properties": {
+        "cache": {
+          "$ref": "#/$defs/LiveCache"
+        },
+        "live": {
+          "$ref": "common.json#/$defs/YesNoUnknown"
+        }
+      },
+      "required": [
+        "live",
+        "cache"
+      ],
+      "type": "object"
+    },
+    "LiveCache": {
+      "enum": [
+        "kept",
+        "lost",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "Model": {
+      "properties": {
+        "by": {
+          "description": "Its maker.",
+          "type": "string"
+        },
+        "effort": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ModelEffort"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "max_output": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FactInt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "price": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ModelPrice"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sees_pictures": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "window": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FactInt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "by"
+      ],
+      "type": "object"
+    },
+    "ModelEffort": {
+      "properties": {
+        "default": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FactFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "levels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "levels"
+      ],
+      "type": "object"
+    },
+    "ModelPrice": {
+      "properties": {
+        "cache_write": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "cached": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "currency": {
+          "type": "string"
+        },
+        "from": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FactFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "input": {
+          "type": "number"
+        },
+        "output": {
+          "type": "number"
+        },
+        "peak": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ModelPricePeak"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "per": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "currency",
+        "per",
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
+    "ModelPricePeak": {
+      "properties": {
+        "factor": {
+          "type": "number"
+        },
+        "until": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Offer": {
+      "description": "One model on one profile.",
+      "properties": {
+        "aliases": {
+          "description": "Short names that lead to it here (opus, sonnet).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "change_effort": {
+          "$ref": "#/$defs/Live"
+        },
+        "costs_now": {
+          "description": "Extra cost of the next message when this session changes to it; only with `for=<session>`.",
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "harness": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Harness"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "marks": {
+          "$ref": "#/$defs/OfferMarks"
+        },
+        "model": {
+          "$ref": "#/$defs/Model"
+        },
+        "model_id": {
+          "description": "What an action passes as `model`.",
+          "type": "string"
+        },
+        "profile": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "seen": {
+          "description": "What clauth measured itself.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/OfferSeen"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "switch_to": {
+          "$ref": "#/$defs/Live"
+        }
+      },
+      "required": [
+        "model",
+        "profile",
+        "model_id",
+        "marks"
+      ],
+      "type": "object"
+    },
+    "OfferMarks": {
+      "properties": {
+        "favorite": {
+          "type": "boolean"
+        },
+        "last_used": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "favorite"
+      ],
+      "type": "object"
+    },
+    "OfferPage": {
+      "properties": {
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "offers": {
+          "items": {
+            "$ref": "#/$defs/Offer"
+          },
+          "type": "array"
+        },
+        "read_at": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "whole": {
+          "description": "False when the provider's own list could not be read.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "offers",
+        "next",
+        "whole"
+      ],
+      "type": "object"
+    },
+    "OfferSeen": {
+      "properties": {
+        "refused": {
+          "description": "Rate limits met in the last day.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tokens_per_s": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "model.refresh",
+      "kept": false,
+      "on": "profile",
+      "right": "read",
+      "says": "Reads the provider's own list again."
+    },
+    {
+      "action": "model.set_favorite",
+      "needs": [
+        "model",
+        "favorite"
+      ],
+      "on": "profile",
+      "right": "control",
+      "with": {
+        "favorite": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string"
+        }
+      }
+    }
+  ],
+  "routes": [
+    {
+      "gives": "Model",
+      "right": "read",
+      "route": "GET /models/{id}"
+    },
+    {
+      "gives": "OfferPage",
+      "query": {
+        "after": "string",
+        "for": "session id",
+        "marks": "favorite, recent",
+        "q": "string"
+      },
+      "right": "read",
+      "route": "GET /profiles/{id}/offers"
+    }
+  ]
+}

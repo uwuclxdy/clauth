@@ -1,0 +1,6 @@
+{
+  "id": "action_fx_claim_break",
+  "action": "claim.break",
+  "on": "clm_docs_deploy",
+  "with": {}
+}

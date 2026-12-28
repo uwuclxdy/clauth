@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "host": "host_desktop",
+  "type": "question_closed",
+  "at": "2026-12-27T18:29:56.000Z",
+  "question": "qst_docs_rsync",
+  "basis": 1,
+  "session": "s_new_docs",
+  "title": "Publish the new docs",
+  "text": null,
+  "whole": false,
+  "notification": null,
+  "notification_type": null
+}

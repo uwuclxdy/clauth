@@ -1,0 +1,386 @@
+[
+  {
+    "op": "reset",
+    "topic": "services"
+  },
+  {
+    "op": "put",
+    "topic": "services",
+    "n": 1,
+    "kind": "service",
+    "id": "svc_clauth",
+    "rev": 3,
+    "is": {
+      "id": "svc_clauth",
+      "rev": 3,
+      "type": "daemon",
+      "name": "clauth",
+      "state": "running",
+      "say": null,
+      "since": "2026-12-21T18:30:00.000Z",
+      "version": "1.0.0",
+      "update": null,
+      "address": "desktop.home-net.example.net:8443",
+      "stats": [
+        {
+          "name": "uptime",
+          "value": "6 d"
+        }
+      ],
+      "errors": [],
+      "views": [],
+      "actions": [],
+      "can": {
+        "service.restart": true,
+        "service.stop": true,
+        "service.check": true,
+        "service.update": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unit": {
+        "manager": "systemd",
+        "by_clauth": true,
+        "path": "/home/dev/.config/systemd/user/clauth.service"
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "services",
+    "n": 2,
+    "kind": "service",
+    "id": "svc_shunt",
+    "rev": 4,
+    "is": {
+      "id": "svc_shunt",
+      "rev": 4,
+      "type": "gateway",
+      "name": "shunt",
+      "state": "running",
+      "say": null,
+      "since": "2026-12-24T18:30:00.000Z",
+      "version": "2.4.1",
+      "update": null,
+      "address": "http://localhost:3067",
+      "stats": [
+        {
+          "name": "profiles",
+          "value": "5 of 7 working"
+        }
+      ],
+      "errors": [],
+      "views": [
+        "view_shunt_pools"
+      ],
+      "actions": [],
+      "can": {
+        "service.restart": true,
+        "service.stop": true,
+        "service.check": true,
+        "service.update": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "services",
+    "n": 3,
+    "kind": "service",
+    "id": "svc_zcode",
+    "rev": 2,
+    "is": {
+      "id": "svc_zcode",
+      "rev": 2,
+      "type": "proxy",
+      "name": "zcode proxy",
+      "state": "running",
+      "say": null,
+      "since": "2026-12-26T18:30:00.000Z",
+      "version": "1.2.0",
+      "update": {
+        "version": "1.2.1",
+        "state": "ready"
+      },
+      "address": "http://localhost:9101",
+      "stats": [
+        {
+          "name": "profiles",
+          "value": "1 of 1 working"
+        }
+      ],
+      "errors": [],
+      "views": [],
+      "actions": [],
+      "can": {
+        "service.restart": true,
+        "service.stop": true,
+        "service.check": true,
+        "service.update": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "services",
+    "n": 4,
+    "kind": "service",
+    "id": "svc_openrouter",
+    "rev": 1,
+    "is": {
+      "id": "svc_openrouter",
+      "rev": 1,
+      "type": "proxy",
+      "name": "openrouter proxy",
+      "state": "stopped",
+      "say": "The config names a port in use.",
+      "since": "2026-12-27T17:45:00.000Z",
+      "version": null,
+      "update": null,
+      "address": null,
+      "stats": [],
+      "errors": [
+        {
+          "at": "2026-12-27T17:45:00.000Z",
+          "say": "listen tcp :8444: bind: address already in use"
+        }
+      ],
+      "views": [],
+      "actions": [],
+      "can": {
+        "service.start": true,
+        "service.check": true,
+        "service.uninstall": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "services",
+    "n": 5,
+    "kind": "service",
+    "id": "svc_herdr",
+    "rev": 2,
+    "is": {
+      "id": "svc_herdr",
+      "rev": 2,
+      "type": "herdr",
+      "name": "herdr",
+      "state": "running",
+      "say": null,
+      "since": "2026-12-25T18:30:00.000Z",
+      "version": "0.9.3",
+      "update": null,
+      "address": null,
+      "stats": [
+        {
+          "name": "workspaces",
+          "value": "4"
+        },
+        {
+          "name": "terminals",
+          "value": "9"
+        }
+      ],
+      "errors": [],
+      "views": [],
+      "actions": [],
+      "can": {
+        "service.restart": true,
+        "service.stop": true,
+        "service.check": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "services",
+    "n": 6,
+    "kind": "service",
+    "id": "svc_remote_control",
+    "rev": 1,
+    "is": {
+      "id": "svc_remote_control",
+      "rev": 1,
+      "type": "remote_control",
+      "name": "Remote control",
+      "state": "running",
+      "say": "Makes entries for claude remote-control.",
+      "since": "2026-12-21T18:30:00.000Z",
+      "version": null,
+      "update": null,
+      "address": null,
+      "stats": [
+        {
+          "name": "entries",
+          "value": "1"
+        }
+      ],
+      "errors": [],
+      "views": [],
+      "actions": [
+        {
+          "id": "add",
+          "name": "Add an entry",
+          "says": "Keeps one more claude remote-control server running.",
+          "with": {
+            "type": "object",
+            "required": [
+              "name",
+              "profile",
+              "folder"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "profile": {
+                "type": "string"
+              },
+              "folder": {
+                "type": "string"
+              },
+              "mode": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "right": "sessions",
+          "asks_first": false
+        }
+      ],
+      "can": {
+        "service.run_action": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "services",
+    "n": 7,
+    "kind": "service",
+    "id": "svc_remote_docs",
+    "rev": 2,
+    "is": {
+      "id": "svc_remote_docs",
+      "rev": 2,
+      "type": "remote_control",
+      "name": "docs-site",
+      "state": "running",
+      "say": null,
+      "since": "2026-12-26T18:30:00.000Z",
+      "version": null,
+      "update": null,
+      "address": null,
+      "stats": [],
+      "errors": [],
+      "views": [],
+      "actions": [
+        {
+          "id": "remove",
+          "name": "Remove the entry",
+          "says": null,
+          "with": null,
+          "right": "sessions",
+          "asks_first": true
+        }
+      ],
+      "can": {
+        "service.restart": true,
+        "service.stop": true,
+        "service.enable": true,
+        "service.disable": true,
+        "service.run_action": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "services",
+    "n": 8,
+    "kind": "service",
+    "id": "svc_acp_helper",
+    "rev": 1,
+    "is": {
+      "id": "svc_acp_helper",
+      "rev": 1,
+      "type": "acp",
+      "name": "helper agent",
+      "state": "running",
+      "say": null,
+      "since": "2026-12-26T18:30:00.000Z",
+      "version": "0.7.0",
+      "update": null,
+      "address": null,
+      "stats": [],
+      "errors": [],
+      "views": [],
+      "actions": [],
+      "can": {
+        "service.restart": true,
+        "service.stop": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "services",
+    "n": 9,
+    "kind": "view",
+    "id": "view_shunt_pools",
+    "rev": 1,
+    "is": {
+      "id": "view_shunt_pools",
+      "rev": 1,
+      "of": "svc_shunt",
+      "place": "page",
+      "target": null,
+      "title": "Pools",
+      "short": null,
+      "state": null,
+      "body": [
+        {
+          "type": "list",
+          "name": "Pools",
+          "rows": [
+            {
+              "id": "pool:shunt:anthropic",
+              "label": "Anthropic",
+              "detail": "3 of 4 profiles in use",
+              "value": "3/4",
+              "state": "good",
+              "open": null,
+              "presses": []
+            },
+            {
+              "id": "pool:shunt:openai",
+              "label": "OpenAI",
+              "detail": "2 of 3 profiles in use",
+              "value": "2/3",
+              "state": "warn",
+              "open": null,
+              "presses": []
+            }
+          ],
+          "more": null
+        }
+      ],
+      "as_of": null,
+      "can": {
+        "view.delete": {
+          "why": "not_supported",
+          "fix": null
+        }
+      }
+    }
+  },
+  {
+    "op": "ready",
+    "topic": "services",
+    "n": 9
+  }
+]

@@ -1,0 +1,6 @@
+{
+  "id": "action_fx_job_unassign",
+  "action": "job.unassign",
+  "on": "job_image_bucket",
+  "with": {}
+}

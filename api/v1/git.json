@@ -1,0 +1,207 @@
+{
+  "$defs": {
+    "GitMergePullRequestHow": {
+      "enum": [
+        "merge",
+        "squash",
+        "rebase"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "git.commit",
+      "gives": [
+        "commit"
+      ],
+      "needs": [
+        "message"
+      ],
+      "on": "project",
+      "refuses": [
+        "no_repo",
+        "nothing_to_commit",
+        "hook_refused"
+      ],
+      "right": "git",
+      "with": {
+        "amend": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "git.create_pull_request",
+      "gives": [
+        "pull_request"
+      ],
+      "needs": [
+        "title",
+        "body"
+      ],
+      "on": "project",
+      "refuses": [
+        "no_repo",
+        "no_forge",
+        "pull_request_exists"
+      ],
+      "right": "git",
+      "with": {
+        "body": {
+          "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
+        },
+        "into": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "action": "git.discard",
+      "asks": [
+        "discard_for_good"
+      ],
+      "needs": [
+        "paths"
+      ],
+      "on": "project",
+      "refuses": [
+        "no_repo"
+      ],
+      "right": "git",
+      "with": {
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      }
+    },
+    {
+      "action": "git.merge_pull_request",
+      "asks": [
+        "checks_not_green"
+      ],
+      "needs": [
+        "how"
+      ],
+      "on": "project",
+      "refuses": [
+        "not_mergeable",
+        "no_forge"
+      ],
+      "right": "git",
+      "with": {
+        "delete_branch": {
+          "type": "boolean"
+        },
+        "how": {
+          "$ref": "#/$defs/GitMergePullRequestHow"
+        }
+      }
+    },
+    {
+      "action": "git.pull",
+      "asks": [
+        "would_merge"
+      ],
+      "on": "project",
+      "refuses": [
+        "no_repo",
+        "conflict",
+        "no_remote"
+      ],
+      "right": "git"
+    },
+    {
+      "action": "git.push",
+      "asks": [
+        "no_upstream",
+        "rewrites_remote"
+      ],
+      "needs": [],
+      "on": "project",
+      "refuses": [
+        "no_repo",
+        "rejected",
+        "no_remote"
+      ],
+      "right": "git",
+      "with": {
+        "force_with_lease": {
+          "type": "boolean"
+        }
+      }
+    },
+    {
+      "action": "git.stage",
+      "needs": [
+        "paths",
+        "staged"
+      ],
+      "on": "project",
+      "refuses": [
+        "no_repo"
+      ],
+      "right": "git",
+      "with": {
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "staged": {
+          "type": "boolean"
+        }
+      }
+    },
+    {
+      "action": "git.switch_branch",
+      "asks": [
+        "unsaved_changes",
+        "still_used"
+      ],
+      "needs": [
+        "branch"
+      ],
+      "on": "project",
+      "refuses": [
+        "no_repo",
+        "branch_missing"
+      ],
+      "right": "git",
+      "with": {
+        "branch": {
+          "type": "string"
+        },
+        "create": {
+          "type": "boolean"
+        }
+      }
+    }
+  ]
+}

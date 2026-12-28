@@ -1,0 +1,29 @@
+{
+  "id": "clm_docs_deploy",
+  "rev": 2,
+  "type": "deploy",
+  "name": "docs-site",
+  "project": "prj_docs_site",
+  "how": "said",
+  "by": {
+    "type": "session",
+    "id": "s_merge_docs",
+    "name": "Merge the docs branch",
+    "this": false
+  },
+  "run": null,
+  "state": "left_behind",
+  "since": "2026-12-27T18:03:00.000Z",
+  "idle_since": "2026-12-27T18:04:10.000Z",
+  "waiting": [
+    {
+      "type": "session",
+      "id": "s_new_docs",
+      "name": "Publish the new docs",
+      "this": false
+    }
+  ],
+  "can": {
+    "claim.break": true
+  }
+}

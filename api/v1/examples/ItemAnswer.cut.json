@@ -1,0 +1,15 @@
+{
+  "id": "it_fx_ans_cut",
+  "rev": 1,
+  "session": "s_example",
+  "place": 10,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "answer",
+  "text": "I started to change the parser but the turn",
+  "rest": null,
+  "thinking": null,
+  "writing": false,
+  "cut": true,
+  "last_of_turn": false
+}

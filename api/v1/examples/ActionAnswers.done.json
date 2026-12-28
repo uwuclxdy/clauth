@@ -1,0 +1,75 @@
+{
+  "actions": [
+    {
+      "id": "action_done_1",
+      "rev": 1,
+      "action": "session.pin",
+      "on": "s_login_loop",
+      "by": {
+        "type": "device",
+        "id": "dev_s23",
+        "name": "S23+",
+        "this": true
+      },
+      "outcome": "done",
+      "cause": null,
+      "waiting_for": null,
+      "question": null,
+      "made_at": "2026-12-27T18:29:30.000Z",
+      "result": null,
+      "error": null
+    },
+    {
+      "id": "action_done_2",
+      "rev": 1,
+      "action": "session.send",
+      "on": "s_summer_release",
+      "by": {
+        "type": "device",
+        "id": "dev_s23",
+        "name": "S23+",
+        "this": true
+      },
+      "outcome": "refused",
+      "cause": null,
+      "waiting_for": null,
+      "question": null,
+      "made_at": "2026-12-27T18:29:30.000Z",
+      "result": null,
+      "error": {
+        "error": "wrong_state",
+        "say": "This session has ended. Resume it before you send a message.",
+        "retry": "when_changed",
+        "ran": "no",
+        "fix": "session.resume",
+        "field": null
+      }
+    },
+    {
+      "id": "action_done_3",
+      "rev": 1,
+      "action": "session.rename",
+      "on": "s_summer_release",
+      "by": {
+        "type": "device",
+        "id": "dev_s23",
+        "name": "S23+",
+        "this": true
+      },
+      "outcome": "refused",
+      "cause": null,
+      "waiting_for": null,
+      "question": null,
+      "made_at": "2026-12-27T18:29:30.000Z",
+      "result": null,
+      "error": {
+        "error": "not_run",
+        "say": "An earlier action in the list was refused, so this one did not run.",
+        "retry": "no",
+        "ran": "no",
+        "fix": null,
+        "field": null
+      }
+    }
+  ]
+}

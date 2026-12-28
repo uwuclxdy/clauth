@@ -1,0 +1,45 @@
+{
+  "id": "it_fx_step_done",
+  "rev": 1,
+  "session": "s_example",
+  "place": 10,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "step",
+  "verb": "read",
+  "tool": "Read",
+  "subject": "src/auth/session.ts",
+  "why": "Find where the login sets the cookie",
+  "state": "done",
+  "duration_ms": 14,
+  "preview": "export function login(res, user) {",
+  "input": {
+    "ref": "blb_fx_step_in",
+    "bytes": 58,
+    "media": "application/json",
+    "preview": "{\"command\":\"npm test -- login\"}"
+  },
+  "output": {
+    "ref": "blb_fx_step_out",
+    "bytes": 1420,
+    "media": "text/plain",
+    "preview": "1  export function login(res, user) {"
+  },
+  "exit_code": null,
+  "child": null,
+  "pictures": [
+    {
+      "id": "fil_fx_1",
+      "name": "screenshot.png",
+      "bytes": 48213,
+      "media": "image/png",
+      "picture": {
+        "width": 1280,
+        "height": 720,
+        "thumb": "blb_fx_thumb_1"
+      },
+      "state": "here"
+    }
+  ],
+  "question": null
+}

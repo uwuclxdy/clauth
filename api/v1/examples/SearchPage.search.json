@@ -1,0 +1,51 @@
+{
+  "hits": [
+    {
+      "session": "s_login_loop",
+      "title": "Fix the login loop",
+      "project": "prj_web_shop",
+      "item": "it_login_10",
+      "who": "agent",
+      "at": "2026-12-27T18:04:40.000Z",
+      "words": "The checkout cookie is never cleared. This removes it on every login:",
+      "spans": [
+        [
+          4,
+          12
+        ]
+      ]
+    },
+    {
+      "session": "s_login_loop",
+      "title": "Fix the login loop",
+      "project": "prj_web_shop",
+      "item": "it_login_40",
+      "who": "agent",
+      "at": "2026-12-27T18:29:00.000Z",
+      "words": "Which cookie should win when both are set?",
+      "spans": [
+        [
+          6,
+          12
+        ]
+      ]
+    },
+    {
+      "session": "s_login_loop",
+      "title": "Fix the login loop",
+      "project": "prj_web_shop",
+      "item": null,
+      "who": "title",
+      "at": "2026-12-27T18:02:00.000Z",
+      "words": "Fix the login loop",
+      "spans": [
+        [
+          0,
+          16
+        ]
+      ]
+    }
+  ],
+  "next": null,
+  "whole": true
+}

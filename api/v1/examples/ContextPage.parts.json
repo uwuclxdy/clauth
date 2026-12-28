@@ -1,0 +1,30 @@
+{
+  "whole": true,
+  "read_at": "2026-12-27T18:29:00.000Z",
+  "parts": [
+    {
+      "what": "Conversation",
+      "tokens": 118000,
+      "type": "chat",
+      "from": null,
+      "times": 1,
+      "price_per_turn": {
+        "amount": 0.06,
+        "currency": "USD",
+        "estimate": true
+      }
+    },
+    {
+      "what": "CLAUDE.md",
+      "tokens": 2100,
+      "type": "instructions",
+      "from": "/home/dev/code/web-shop/CLAUDE.md",
+      "times": 2,
+      "price_per_turn": {
+        "amount": 0.001,
+        "currency": "USD",
+        "estimate": true
+      }
+    }
+  ]
+}

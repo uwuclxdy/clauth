@@ -1,0 +1,78 @@
+{
+  "path": "/home/dev/code/web-shop",
+  "entries": [
+    {
+      "name": "src",
+      "type": "folder",
+      "bytes": null,
+      "changed": "2026-12-27T18:10:00.000Z",
+      "git": null,
+      "repo": false
+    },
+    {
+      "name": "test",
+      "type": "folder",
+      "bytes": null,
+      "changed": "2026-12-27T18:10:00.000Z",
+      "git": null,
+      "repo": false
+    },
+    {
+      "name": "public",
+      "type": "folder",
+      "bytes": null,
+      "changed": "2026-12-24T18:30:00.000Z",
+      "git": null,
+      "repo": false
+    },
+    {
+      "name": "docs",
+      "type": "link",
+      "bytes": null,
+      "changed": null,
+      "git": null,
+      "repo": false
+    },
+    {
+      "name": "package.json",
+      "type": "file",
+      "bytes": 1240,
+      "changed": "2026-12-23T18:30:00.000Z",
+      "git": null,
+      "repo": false
+    },
+    {
+      "name": "package-lock.json",
+      "type": "file",
+      "bytes": 184320,
+      "changed": "2026-12-23T18:30:00.000Z",
+      "git": "changed",
+      "repo": false
+    },
+    {
+      "name": "README.md",
+      "type": "file",
+      "bytes": 3180,
+      "changed": "2026-12-27T18:05:00.000Z",
+      "git": "changed",
+      "repo": false
+    },
+    {
+      "name": "tsconfig.json",
+      "type": "file",
+      "bytes": 640,
+      "changed": "2026-12-17T18:30:00.000Z",
+      "git": null,
+      "repo": false
+    },
+    {
+      "name": ".env.local",
+      "type": "file",
+      "bytes": 212,
+      "changed": "2026-12-26T18:30:00.000Z",
+      "git": "ignored",
+      "repo": false
+    }
+  ],
+  "next": null
+}

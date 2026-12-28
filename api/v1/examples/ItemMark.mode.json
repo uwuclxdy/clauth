@@ -1,0 +1,15 @@
+{
+  "id": "it_fx_mark_mode",
+  "rev": 1,
+  "session": "s_example",
+  "place": 5,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "mark",
+  "what": "mode",
+  "say": "Mode changed to Accept edits.",
+  "from": "ask",
+  "to": "accept_edits",
+  "before": null,
+  "after": null
+}

@@ -1,0 +1,58 @@
+{
+  "id": "qst_confirm_denied",
+  "rev": 2,
+  "basis": 1,
+  "as_of": null,
+  "right": "sessions",
+  "by": "action",
+  "action": "action_fx_delete",
+  "session": null,
+  "about": {
+    "kind": "session",
+    "id": "s_example"
+  },
+  "title": "Delete this session for good?",
+  "type": "confirm",
+  "at": "2026-12-27T18:28:00.000Z",
+  "until": null,
+  "step": "it_fx_question",
+  "from": null,
+  "answerable": true,
+  "wants": {
+    "body": "Delete this session for good? The transcript and its items are removed from this computer.",
+    "why": "delete_for_good",
+    "options": [
+      {
+        "id": "opt_delete",
+        "name": "Delete it",
+        "says": "The transcript and its items are removed.",
+        "danger": true,
+        "with": null
+      },
+      {
+        "id": "opt_keep",
+        "name": "Keep it",
+        "says": null,
+        "danger": false,
+        "with": null
+      }
+    ]
+  },
+  "ref": null,
+  "short": null,
+  "risk": null,
+  "closed": {
+    "how": "denied",
+    "by": {
+      "type": "device",
+      "id": "dev_s23",
+      "name": "S23+",
+      "this": true
+    },
+    "at": "2026-12-27T18:29:00.000Z",
+    "answer": {
+      "decision": "deny",
+      "say": "Not now."
+    }
+  }
+}

@@ -1,0 +1,89 @@
+{
+  "id": "prof_fx_signed_out",
+  "rev": 2,
+  "name": "lab",
+  "harness": "claude",
+  "provider": {
+    "id": "prov_anthropic",
+    "name": "Anthropic"
+  },
+  "service": null,
+  "service_id": null,
+  "type": "login",
+  "endpoint": null,
+  "login": {
+    "state": "missing",
+    "say": "Signed out. No login is stored for this profile.",
+    "since": "2026-12-27T15:30:00.000Z",
+    "expires_at": null,
+    "fix": "profile.login"
+  },
+  "account": {
+    "id": "acct_lab",
+    "name": "lab@example.net",
+    "plan": {
+      "name": "Max 5x",
+      "state": "active",
+      "ends_at": null,
+      "bills_at": null
+    }
+  },
+  "preset": null,
+  "in_slots": [],
+  "in_chains": [],
+  "usage": [],
+  "headline": {
+    "short": null,
+    "long": null,
+    "stock": null
+  },
+  "available": {
+    "is": "no",
+    "why": [
+      "signed_out"
+    ],
+    "say": "Signed out.",
+    "until": null
+  },
+  "reading": {
+    "state": "off",
+    "read_at": null,
+    "next_read_at": null,
+    "say": "Signed out."
+  },
+  "sessions": 0,
+  "note": null,
+  "disabled": false,
+  "can": {
+    "profile.login": true,
+    "profile.logout": {
+      "why": "wrong_state",
+      "fix": "profile.login"
+    },
+    "profile.rename": true,
+    "profile.copy": true,
+    "profile.set_note": true,
+    "profile.set_preferred": true,
+    "profile.enable": true,
+    "profile.disable": true,
+    "profile.refresh_usage": true,
+    "profile.renew_login": {
+      "why": "wrong_state",
+      "fix": "profile.login"
+    },
+    "profile.delete_token": {
+      "why": "wrong_state",
+      "fix": "profile.login"
+    },
+    "profile.delete": true,
+    "profile.apply_preset": true,
+    "model.set_favorite": true,
+    "model.refresh": true,
+    "profile.set_account": true,
+    "profile.use_reset": {
+      "why": "wrong_state",
+      "fix": "profile.login"
+    }
+  },
+  "unknown": []
+}

@@ -1,0 +1,25 @@
+{
+  "id": "cmd_npm_dev",
+  "rev": 2,
+  "session": "s_bucket_move",
+  "command": "npm run dev",
+  "why": "Serve the bucket upload page locally.",
+  "state": "running",
+  "exit_code": null,
+  "started": "2026-12-27T17:50:00.000Z",
+  "ended": null,
+  "last_line": "ready on http://localhost:5173",
+  "output": {
+    "ref": "blb_npm_dev_out",
+    "bytes": 1240,
+    "media": "text/plain",
+    "preview": "VITE v6.4.0  ready in 412 ms",
+    "checksum": {
+      "sha256": "00ff"
+    }
+  },
+  "can": {
+    "command.stop": true
+  },
+  "niceness": 10
+}

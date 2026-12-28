@@ -1,0 +1,25 @@
+{
+  "id": "svc_fx_not_installed",
+  "rev": 3,
+  "type": "daemon",
+  "name": "clauth",
+  "state": "missing",
+  "say": "clauth does not run in the background.",
+  "since": null,
+  "version": "1.0.0",
+  "update": null,
+  "address": null,
+  "stats": [
+    {
+      "name": "uptime",
+      "value": "6 d"
+    }
+  ],
+  "errors": [],
+  "views": [],
+  "actions": [],
+  "can": {
+    "service.install": true
+  },
+  "unit": null
+}

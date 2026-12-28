@@ -1,0 +1,16 @@
+{
+  "id": "it_fx_note_raw",
+  "rev": 1,
+  "session": "s_example",
+  "place": 31,
+  "turn": "t2",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "note",
+  "say": "The harness could not read its own log line.",
+  "raw": {
+    "ref": "blb_fx_note_raw",
+    "bytes": 512,
+    "media": "text/plain",
+    "preview": "WARN unknown tool output"
+  }
+}

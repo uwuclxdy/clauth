@@ -1,0 +1,21 @@
+{
+  "op": "actions",
+  "tag": "tag_pin_1",
+  "actions": [
+    {
+      "id": "action_cf_pin",
+      "action": "session.pin",
+      "on": "s_login_loop"
+    },
+    {
+      "id": "action_cf_seen",
+      "action": "session.mark_read",
+      "on": "s_login_loop",
+      "with": {
+        "item": "it_login_40"
+      },
+      "until": "2026-12-27T18:30:30.000Z"
+    }
+  ],
+  "stop_on_refusal": true
+}

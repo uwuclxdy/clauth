@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "events": [
+    {
+      "about": "-",
+      "event": "price.peak_ended",
+      "fields": {
+        "provider": "text"
+      }
+    },
+    {
+      "about": "-",
+      "event": "price.peak_started",
+      "fields": {
+        "provider": "text"
+      }
+    }
+  ]
+}

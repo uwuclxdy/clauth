@@ -1,0 +1,9 @@
+{
+  "id": "action_fx_profile_login_all",
+  "action": "profile.login_all",
+  "on": null,
+  "with": {
+    "profiles": null,
+    "how": "browser"
+  }
+}

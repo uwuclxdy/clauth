@@ -1,0 +1,22 @@
+{
+  "id": "svc_fx_starting",
+  "rev": 2,
+  "type": "plugin",
+  "name": "rex",
+  "state": "starting",
+  "say": "Starting the plugin host.",
+  "since": "2026-12-27T18:27:00.000Z",
+  "version": "0.2.0",
+  "update": null,
+  "address": null,
+  "stats": [],
+  "errors": [],
+  "views": [],
+  "actions": [],
+  "can": {
+    "service.start": true,
+    "service.stop": true,
+    "service.restart": true,
+    "service.check": true
+  }
+}

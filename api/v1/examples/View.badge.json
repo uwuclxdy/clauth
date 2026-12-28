@@ -1,0 +1,23 @@
+{
+  "id": "view_weather_badge",
+  "rev": 1,
+  "of": "svc_weather_of_models",
+  "place": "badge",
+  "target": {
+    "kind": "profile",
+    "id": null
+  },
+  "title": "Weather",
+  "short": "Fair",
+  "state": "good",
+  "body": [
+    {
+      "type": "text",
+      "text": "Weather for every profile."
+    }
+  ],
+  "as_of": null,
+  "can": {
+    "view.delete": true
+  }
+}

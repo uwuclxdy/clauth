@@ -1,0 +1,18 @@
+{
+  "id": "nt_fx_away_ended",
+  "rev": 1,
+  "type": "away_ended",
+  "at": "2026-12-27T18:20:00.000Z",
+  "say": "1 session finished while you were away; 3 questions wait.",
+  "title": "Welcome back",
+  "session": null,
+  "profile": null,
+  "project": null,
+  "service": null,
+  "url": null,
+  "incident": null,
+  "weight": "fyi",
+  "can": {
+    "notification.dismiss": true
+  }
+}

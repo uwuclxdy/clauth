@@ -1,0 +1,25 @@
+{
+  "id": "action_fx_chain",
+  "rev": 1,
+  "action": "session.send",
+  "on": "s_login_loop",
+  "by": {
+    "type": "automation",
+    "id": "rul_go_on_upgrade",
+    "name": "Go on with the upgrade",
+    "this": false
+  },
+  "outcome": "done",
+  "cause": {
+    "type": "chain",
+    "id": "chn_claude",
+    "name": "claude"
+  },
+  "waiting_for": null,
+  "question": null,
+  "made_at": "2026-12-27T18:27:00.000Z",
+  "result": {
+    "message": "msg_fx_1"
+  },
+  "error": null
+}

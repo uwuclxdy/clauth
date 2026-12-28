@@ -1,0 +1,52 @@
+{
+  "id": "view_weather_menu",
+  "rev": 1,
+  "of": "svc_weather_of_models",
+  "place": "menu",
+  "target": {
+    "kind": "session",
+    "id": null
+  },
+  "title": "Weather",
+  "short": null,
+  "state": null,
+  "body": [
+    {
+      "type": "buttons",
+      "presses": [
+        {
+          "label": "Weather for this session",
+          "action": {
+            "action": "service.run_action",
+            "on": "svc_weather_of_models",
+            "with": {
+              "action": "session_weather",
+              "row": null,
+              "with": {}
+            }
+          },
+          "danger": false,
+          "confirm": null
+        },
+        {
+          "label": "Reset forecast",
+          "action": {
+            "action": "service.run_action",
+            "on": "svc_weather_of_models",
+            "with": {
+              "action": "reset",
+              "row": null,
+              "with": {}
+            }
+          },
+          "danger": true,
+          "confirm": "Reset the forecast for every model?"
+        }
+      ]
+    }
+  ],
+  "as_of": null,
+  "can": {
+    "view.delete": true
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "id": "action_fx_session_clean_up",
+  "action": "session.clean_up",
+  "on": "s_fx_left",
+  "with": {
+    "left": [
+      "left_1"
+    ]
+  }
+}

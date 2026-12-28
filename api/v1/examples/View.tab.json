@@ -1,0 +1,78 @@
+{
+  "id": "view_weather_tab",
+  "rev": 2,
+  "of": "svc_weather_of_models",
+  "place": "tab",
+  "target": null,
+  "title": "Model weather",
+  "short": null,
+  "state": null,
+  "body": [
+    {
+      "type": "usage",
+      "usage": {
+        "id": "clarity",
+        "type": "window",
+        "name": "Clarity",
+        "unit": "percent",
+        "used": 82.0,
+        "left": null,
+        "of": 100.0,
+        "length_s": 18000,
+        "resets_at": "2026-12-28T00:30:00.000Z",
+        "expires_at": null,
+        "model": null,
+        "read_at": "2026-12-27T18:29:20.000Z",
+        "from": "provider",
+        "state": "live",
+        "guessed": false,
+        "pace": null,
+        "text": null
+      }
+    },
+    {
+      "type": "bar",
+      "label": "Wind headroom",
+      "share": 0.72,
+      "value": "72%",
+      "mark": 0.8,
+      "state": "good"
+    },
+    {
+      "type": "form",
+      "fields": {
+        "type": "object",
+        "required": [
+          "place"
+        ],
+        "properties": {
+          "place": {
+            "type": "string",
+            "title": "Place"
+          }
+        }
+      },
+      "values": {
+        "place": "desktop"
+      },
+      "press": {
+        "label": "Set place",
+        "action": {
+          "action": "service.run_action",
+          "on": "svc_weather_of_models",
+          "with": {
+            "action": "set_place",
+            "row": null,
+            "with": {}
+          }
+        },
+        "danger": false,
+        "confirm": null
+      }
+    }
+  ],
+  "as_of": null,
+  "can": {
+    "view.delete": true
+  }
+}

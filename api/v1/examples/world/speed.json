@@ -1,0 +1,175 @@
+[
+  {
+    "op": "reset",
+    "topic": "speed"
+  },
+  {
+    "op": "put",
+    "topic": "speed",
+    "n": 1,
+    "kind": "speed",
+    "id": "spd_host",
+    "rev": 1,
+    "is": {
+      "id": "spd_host",
+      "rev": 1,
+      "of": {
+        "kind": "host",
+        "id": "host_desktop"
+      },
+      "tokens_per_s": 214.0,
+      "mean_5m": 198.0,
+      "mean_1h": 205.0,
+      "spend_per_h": {
+        "amount": 3.45,
+        "currency": "USD",
+        "estimate": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "speed",
+    "n": 2,
+    "kind": "speed",
+    "id": "spd_pool_ada",
+    "rev": 1,
+    "is": {
+      "id": "spd_pool_ada",
+      "rev": 1,
+      "of": {
+        "kind": "profile",
+        "id": "prof_pool_ada"
+      },
+      "tokens_per_s": 62.0,
+      "mean_5m": null,
+      "mean_1h": null,
+      "spend_per_h": null
+    }
+  },
+  {
+    "op": "put",
+    "topic": "speed",
+    "n": 3,
+    "kind": "speed",
+    "id": "spd_pool_ben",
+    "rev": 1,
+    "is": {
+      "id": "spd_pool_ben",
+      "rev": 1,
+      "of": {
+        "kind": "profile",
+        "id": "prof_pool_ben"
+      },
+      "tokens_per_s": 48.0,
+      "mean_5m": null,
+      "mean_1h": null,
+      "spend_per_h": null
+    }
+  },
+  {
+    "op": "put",
+    "topic": "speed",
+    "n": 4,
+    "kind": "speed",
+    "id": "spd_gpt_one",
+    "rev": 1,
+    "is": {
+      "id": "spd_gpt_one",
+      "rev": 1,
+      "of": {
+        "kind": "profile",
+        "id": "prof_gpt_one"
+      },
+      "tokens_per_s": 39.0,
+      "mean_5m": null,
+      "mean_1h": null,
+      "spend_per_h": null
+    }
+  },
+  {
+    "op": "put",
+    "topic": "speed",
+    "n": 5,
+    "kind": "speed",
+    "id": "spd_glm_promo",
+    "rev": 1,
+    "is": {
+      "id": "spd_glm_promo",
+      "rev": 1,
+      "of": {
+        "kind": "profile",
+        "id": "prof_glm_promo"
+      },
+      "tokens_per_s": 37.0,
+      "mean_5m": null,
+      "mean_1h": null,
+      "spend_per_h": null
+    }
+  },
+  {
+    "op": "put",
+    "topic": "speed",
+    "n": 6,
+    "kind": "speed",
+    "id": "spd_session_bucket",
+    "rev": 1,
+    "is": {
+      "id": "spd_session_bucket",
+      "rev": 1,
+      "of": {
+        "kind": "session",
+        "id": "s_bucket_move"
+      },
+      "tokens_per_s": 60.0,
+      "mean_5m": null,
+      "mean_1h": null,
+      "spend_per_h": null
+    }
+  },
+  {
+    "op": "put",
+    "topic": "speed",
+    "n": 7,
+    "kind": "speed",
+    "id": "spd_session_ptests",
+    "rev": 1,
+    "is": {
+      "id": "spd_session_ptests",
+      "rev": 1,
+      "of": {
+        "kind": "session",
+        "id": "s_price_tests"
+      },
+      "tokens_per_s": 39.0,
+      "mean_5m": null,
+      "mean_1h": null,
+      "spend_per_h": null
+    }
+  },
+  {
+    "op": "put",
+    "topic": "speed",
+    "n": 8,
+    "kind": "speed",
+    "id": "spd_session_photo",
+    "rev": 1,
+    "is": {
+      "id": "spd_session_photo",
+      "rev": 1,
+      "of": {
+        "kind": "session",
+        "id": "s_photo_backup"
+      },
+      "tokens_per_s": 71.0,
+      "mean_5m": null,
+      "mean_1h": null,
+      "spend_per_h": null
+    }
+  },
+  {
+    "op": "ready",
+    "topic": "speed",
+    "n": 8
+  }
+]

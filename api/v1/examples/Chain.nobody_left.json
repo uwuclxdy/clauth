@@ -1,0 +1,74 @@
+{
+  "id": "chn_weekend",
+  "rev": 2,
+  "name": "Weekend",
+  "harness": "claude",
+  "members": [
+    {
+      "id": "prof_work",
+      "state": "spent",
+      "why_out": "5h window reached its 95% threshold",
+      "back_at": "2026-12-27T19:50:00.000Z",
+      "cannot_serve": [],
+      "thresholds": [
+        {
+          "id": "thr_weekend_work_5h",
+          "usage_id": "5h",
+          "type": "window",
+          "length_s": 18000,
+          "at": 95.0,
+          "own": true,
+          "on": true,
+          "crossed": true
+        }
+      ],
+      "may_spend": null,
+      "stop_here": false
+    },
+    {
+      "id": "prof_team",
+      "state": "disabled",
+      "why_out": "Switched off",
+      "back_at": null,
+      "cannot_serve": [],
+      "thresholds": [],
+      "may_spend": null,
+      "stop_here": false
+    },
+    {
+      "id": "prof_ultra",
+      "state": "skipped",
+      "why_out": "Signed out",
+      "back_at": null,
+      "cannot_serve": [],
+      "thresholds": [],
+      "may_spend": null,
+      "stop_here": false
+    },
+    {
+      "id": "prof_deepseek",
+      "state": "unknown",
+      "why_out": "The usage could not be read",
+      "back_at": null,
+      "cannot_serve": [],
+      "thresholds": [],
+      "may_spend": null,
+      "stop_here": false
+    }
+  ],
+  "order": "soonest_reset",
+  "next": null,
+  "when_out": "sign_out",
+  "early": null,
+  "say": "Every profile in this chain is spent, switched off, signed out or unread; nothing can take over.",
+  "used_by": {
+    "slots": [],
+    "sessions": 0
+  },
+  "can": {
+    "chain.edit": true,
+    "chain.set_members": true,
+    "chain.edit_member": true,
+    "chain.delete": true
+  }
+}

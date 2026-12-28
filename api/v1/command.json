@@ -1,0 +1,97 @@
+{
+  "$defs": {
+    "Command": {
+      "properties": {
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "command": {
+          "type": "string"
+        },
+        "ended": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "last_line": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "started": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "state": {
+          "$ref": "#/$defs/CommandState"
+        },
+        "why": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "session",
+        "command",
+        "state",
+        "started"
+      ],
+      "type": "object"
+    },
+    "CommandState": {
+      "enum": [
+        "running",
+        "done",
+        "failed",
+        "stopped",
+        "unknown"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "command.stop",
+      "agents": true,
+      "now": true,
+      "on": "command",
+      "refuses": [
+        "ended"
+      ],
+      "right": "control"
+    }
+  ]
+}

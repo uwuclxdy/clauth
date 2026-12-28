@@ -1,0 +1,162 @@
+{
+  "rights": [
+    {
+      "right": "read",
+      "says": "Read everything this device may see.",
+      "risk": null
+    },
+    {
+      "right": "control",
+      "says": "Act on what runs.",
+      "risk": null
+    },
+    {
+      "right": "sessions",
+      "says": "Start, resume, fork and delete sessions; write rules.",
+      "risk": "A session can run anything on the computer."
+    },
+    {
+      "right": "terminal",
+      "says": "Terminals and raw keys.",
+      "risk": "A terminal can run anything on the computer."
+    },
+    {
+      "right": "profiles",
+      "says": "Log in, add, spend resets, delete.",
+      "risk": "The device can add or remove logins."
+    }
+  ],
+  "actions": [
+    {
+      "action": "session.send",
+      "agents": true,
+      "on": "session",
+      "right": "control",
+      "kept": true,
+      "says": "The action's id is the message's id.",
+      "with": {
+        "to": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "text": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "when": {
+          "$ref": "#/$defs/When"
+        }
+      },
+      "asks": [],
+      "refuses": [
+        "ended",
+        "went_on",
+        "files_unsupported",
+        "too_large"
+      ]
+    },
+    {
+      "action": "rule.try",
+      "agents": false,
+      "on": "rule",
+      "right": "read",
+      "kept": false,
+      "says": "Says what it would do now and does nothing.",
+      "with": {},
+      "asks": [],
+      "refuses": []
+    },
+    {
+      "action": "setting.set",
+      "agents": false,
+      "on": "setting",
+      "right": "settings",
+      "kept": true,
+      "says": "A setting names its own right where another one is needed.",
+      "with": {
+        "value": {}
+      },
+      "asks": [
+        "risk"
+      ],
+      "refuses": [
+        "invalid",
+        "needs_another",
+        "from_environment"
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "key": "question.keep"
+    },
+    {
+      "key": "chain.spend_budget"
+    },
+    {
+      "key": "serve.listen"
+    }
+  ],
+  "events": [
+    {
+      "event": "session.waiting",
+      "says": "A session started to wait on a question.",
+      "fields": [
+        {
+          "name": "type",
+          "type": "text",
+          "kind": null
+        }
+      ]
+    },
+    {
+      "event": "usage.threshold_crossed",
+      "says": "A usage of a profile crossed its threshold.",
+      "fields": [
+        {
+          "name": "usage_id",
+          "type": "text",
+          "kind": null
+        },
+        {
+          "name": "used",
+          "type": "number",
+          "kind": null
+        },
+        {
+          "name": "left",
+          "type": "number",
+          "kind": null
+        },
+        {
+          "name": "direction",
+          "type": "text",
+          "kind": null
+        }
+      ]
+    },
+    {
+      "event": "chain.exhausted",
+      "says": "Every profile in a chain is out.",
+      "fields": [
+        {
+          "name": "next_reset_at",
+          "type": "time",
+          "kind": null
+        },
+        {
+          "name": "id",
+          "type": "id",
+          "kind": "chain"
+        }
+      ]
+    }
+  ]
+}

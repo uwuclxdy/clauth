@@ -1,0 +1,53 @@
+[
+  {
+    "op": "patch",
+    "topic": "sessions",
+    "n": 48230,
+    "kind": "session",
+    "id": "s_price_tests",
+    "base": 7,
+    "rev": 9,
+    "set": {
+      "now": {
+        "verb": "run",
+        "text": "Running 60 tests",
+        "since": "2026-12-27T18:29:40.000Z",
+        "step": null
+      },
+      "retry": null,
+      "last_active": "2026-12-27T18:29:40.000Z"
+    }
+  },
+  {
+    "op": "patch",
+    "topic": "profiles",
+    "n": 7716,
+    "kind": "profile",
+    "id": "prof_work",
+    "base": 11,
+    "rev": 13,
+    "upsert": {
+      "usage": [
+        {
+          "id": "5h",
+          "type": "window",
+          "name": "5h",
+          "unit": "percent",
+          "used": 64.0,
+          "left": null,
+          "of": null,
+          "length_s": 18000,
+          "resets_at": "2026-12-27T20:10:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:59.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        }
+      ]
+    }
+  }
+]

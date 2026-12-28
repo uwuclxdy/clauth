@@ -1,0 +1,63 @@
+{
+  "id": "qst_choice_cancelled",
+  "rev": 2,
+  "basis": 1,
+  "as_of": null,
+  "right": "control",
+  "by": "harness",
+  "action": null,
+  "session": "s_example",
+  "about": null,
+  "title": "Example session",
+  "type": "choice",
+  "at": "2026-12-27T18:28:00.000Z",
+  "until": null,
+  "step": "it_fx_question",
+  "from": null,
+  "answerable": true,
+  "wants": {
+    "questions": [
+      {
+        "id": "q_1",
+        "head": "Cookie",
+        "text": "Which cookie should win when both are set?",
+        "multiple": false,
+        "free_text": true,
+        "can_note": false,
+        "options": [
+          {
+            "id": "opt_1",
+            "label": "The newest one",
+            "says": null,
+            "preview": null,
+            "preview_format": null
+          },
+          {
+            "id": "opt_2",
+            "label": "The one for the whole site",
+            "says": null,
+            "preview": null,
+            "preview_format": null
+          }
+        ]
+      }
+    ]
+  },
+  "ref": null,
+  "short": {
+    "text": "Which cookie should win when both are set?",
+    "whole": true
+  },
+  "risk": null,
+  "closed": {
+    "how": "cancelled",
+    "by": {
+      "type": "desk",
+      "id": null,
+      "name": null,
+      "this": false
+    },
+    "at": "2026-12-27T18:29:00.000Z",
+    "answer": null
+  }
+}

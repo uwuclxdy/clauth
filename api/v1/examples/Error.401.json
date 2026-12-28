@@ -1,0 +1,8 @@
+{
+  "error": "no_device",
+  "say": "This device is not paired with the computer any more. Pair it again.",
+  "retry": "no",
+  "ran": "no",
+  "fix": null,
+  "field": null
+}

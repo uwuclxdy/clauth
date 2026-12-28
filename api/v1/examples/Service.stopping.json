@@ -1,0 +1,22 @@
+{
+  "id": "svc_fx_stopping",
+  "rev": 2,
+  "type": "daemon",
+  "name": "clauth",
+  "state": "stopping",
+  "say": "Stopping for a restart.",
+  "since": "2026-12-27T18:27:00.000Z",
+  "version": "1.0.0",
+  "update": null,
+  "address": null,
+  "stats": [],
+  "errors": [],
+  "views": [],
+  "actions": [],
+  "can": {
+    "service.start": true,
+    "service.stop": true,
+    "service.restart": true,
+    "service.check": true
+  }
+}

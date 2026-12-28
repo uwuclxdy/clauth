@@ -1,0 +1,51 @@
+{
+  "id": "host_desktop",
+  "name": "desktop",
+  "version": "1.0.0",
+  "contract": 1,
+  "engine_in": "daemon",
+  "stays": true,
+  "fingerprint": null,
+  "features": [
+    "files",
+    "terminal",
+    "herdr",
+    "rex",
+    "speech",
+    "push",
+    "worktree",
+    "services"
+  ],
+  "device": {
+    "id": "desk",
+    "name": "desktop",
+    "rights": [
+      "read",
+      "control",
+      "sessions",
+      "files",
+      "git",
+      "terminal",
+      "profiles",
+      "settings",
+      "services",
+      "devices",
+      "programs"
+    ]
+  },
+  "limits": {
+    "file_bytes": 10485760,
+    "files_per_message": 10,
+    "message_bytes": 65536,
+    "page": 40
+  },
+  "off": [],
+  "provisional": [
+    "job",
+    "job_kind",
+    "claim",
+    "capacity",
+    "away"
+  ],
+  "now": "2026-12-27T18:30:00.000Z"
+}

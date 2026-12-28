@@ -1,0 +1,1082 @@
+{
+  "$defs": {
+    "AnswerBody": {
+      "properties": {
+        "answers": {
+          "items": {
+            "$ref": "#/$defs/ChoiceAnswer"
+          },
+          "type": "array"
+        },
+        "code": {
+          "description": "What a sign-in page ended in: the code, or the whole address of its last page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decision": {
+          "$ref": "#/$defs/Decision"
+        },
+        "fields": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "option": {
+          "description": "Id out of `options`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rule": {
+          "description": "Id out of `rules`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "say": {
+          "description": "Words that go with a refusal, or what to change in a plan.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "with": {
+          "description": "What the option needs.",
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Choice": {
+      "properties": {
+        "can_note": {
+          "type": "boolean"
+        },
+        "default": {
+          "description": "The id of the option the session goes on with when nobody answers. Null: it named none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "free_text": {
+          "type": "boolean"
+        },
+        "head": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "multiple": {
+          "type": "boolean"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/ChoiceOption"
+          },
+          "type": "array"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "multiple",
+        "options"
+      ],
+      "type": "object"
+    },
+    "ChoiceAnswer": {
+      "properties": {
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "of": {
+          "$ref": "common.json#/$defs/Id",
+          "description": "Id out of `questions`."
+        },
+        "options": {
+          "items": {
+            "$ref": "common.json#/$defs/Id"
+          },
+          "type": "array"
+        },
+        "words": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "of"
+      ],
+      "type": "object"
+    },
+    "ChoiceOption": {
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "label": {
+          "type": "string"
+        },
+        "picture": {
+          "description": "GET /blobs/{id}. A client that cannot draw it shows `label` and `says`.",
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/FileRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview_format": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PreviewFormat"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "says": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "ConfirmOption": {
+      "properties": {
+        "danger": {
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "name": {
+          "type": "string"
+        },
+        "says": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "with": {
+          "description": "JSON Schema of what this option needs.",
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "Decision": {
+      "enum": [
+        "allow",
+        "deny",
+        "keep"
+      ],
+      "type": "string"
+    },
+    "NewChoice": {
+      "description": "One question of an agent's `question.add`. The ids are the agent's own; the answer names them.",
+      "properties": {
+        "can_note": {
+          "type": "boolean"
+        },
+        "default": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "free_text": {
+          "type": "boolean"
+        },
+        "head": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "multiple": {
+          "type": "boolean"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/NewChoiceOption"
+          },
+          "maxItems": 20,
+          "minItems": 2,
+          "type": "array"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "options"
+      ],
+      "type": "object"
+    },
+    "NewChoiceOption": {
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "label": {
+          "type": "string"
+        },
+        "picture": {
+          "description": "Path of a PNG, JPEG, WebP or GIF, or the id of an uploaded file. clauth keeps a copy of its own.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview_format": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PreviewFormat"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "says": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "PermissionFact": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "PermissionRule": {
+      "properties": {
+        "holds": {
+          "$ref": "#/$defs/PermissionRuleHolds"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "rule": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "rule",
+        "holds"
+      ],
+      "type": "object"
+    },
+    "PermissionRuleHolds": {
+      "enum": [
+        "session",
+        "folder",
+        "always"
+      ],
+      "type": "string"
+    },
+    "PreviewFormat": {
+      "enum": [
+        "text",
+        "markdown",
+        "html"
+      ],
+      "type": "string"
+    },
+    "Question": {
+      "description": "Every question anybody has for a person: a harness, an action of clauth's, the engine by itself.",
+      "properties": {
+        "about": {
+          "description": "What it is about, for one without a session.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/QuestionAbout"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "action": {
+          "description": "The action that waits for it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answerable": {
+          "description": "True while a device may answer; false: only the desk can.",
+          "type": "boolean"
+        },
+        "as_of": {
+          "description": "Set after a restart until its way in has reported it again; `answerable` is false so long.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "basis": {
+          "description": "Grows when `wants`, `ref` or `answerable` changes, and with nothing else. An answer gives it back. It goes on over a restart.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "by": {
+          "$ref": "#/$defs/QuestionBy"
+        },
+        "closed": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/QuestionClosed"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "from": {
+          "description": "The helper that asks.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/QuestionFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "ref": {
+          "description": "`wants`, as JSON.",
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "right": {
+          "$ref": "common.json#/$defs/Right",
+          "description": "What a device needs to answer it."
+        },
+        "risk": {
+          "description": "May arrive later.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/QuestionRisk"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session": {
+          "description": "Null for a question that belongs to no session.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "short": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/QuestionShort"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "step": {
+          "description": "The item it belongs to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "The session's title or what is asked, so that a notification needs no second object.",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/QuestionType"
+        },
+        "until": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wants": {
+          "description": "By `type`. Null when it lies behind `ref`. Every text in it has hidden and bidirectional signs written as <U+XXXX>.",
+          "oneOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/WantsPermission"
+                },
+                {
+                  "$ref": "#/$defs/WantsChoice"
+                },
+                {
+                  "$ref": "#/$defs/WantsPlan"
+                },
+                {
+                  "$ref": "#/$defs/WantsForm"
+                },
+                {
+                  "$ref": "#/$defs/WantsSignIn"
+                },
+                {
+                  "$ref": "#/$defs/WantsKeepMode"
+                },
+                {
+                  "$ref": "#/$defs/WantsConfirm"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "wants",
+        "id",
+        "rev",
+        "basis",
+        "right",
+        "by",
+        "session",
+        "at",
+        "answerable",
+        "closed"
+      ],
+      "type": "object"
+    },
+    "QuestionAbout": {
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "kind": {
+          "$ref": "common.json#/$defs/Kind"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "type": "object"
+    },
+    "QuestionBy": {
+      "enum": [
+        "harness",
+        "action",
+        "engine"
+      ],
+      "type": "string"
+    },
+    "QuestionClosed": {
+      "properties": {
+        "answer": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/AnswerBody"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "by": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Sender"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "how": {
+          "$ref": "#/$defs/QuestionClosedHow"
+        }
+      },
+      "required": [
+        "how",
+        "at"
+      ],
+      "type": "object"
+    },
+    "QuestionClosedHow": {
+      "enum": [
+        "allowed",
+        "denied",
+        "answered",
+        "withdrawn",
+        "cancelled",
+        "timed_out",
+        "snoozed"
+      ],
+      "type": "string"
+    },
+    "QuestionFrom": {
+      "properties": {
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "title"
+      ],
+      "type": "object"
+    },
+    "QuestionRisk": {
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/QuestionRiskLevel"
+        },
+        "say": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "level",
+        "say"
+      ],
+      "type": "object"
+    },
+    "QuestionRiskLevel": {
+      "enum": [
+        "safe",
+        "care",
+        "danger"
+      ],
+      "type": "string"
+    },
+    "QuestionShort": {
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "whole": {
+          "description": "True when `text` is everything the question would allow, so Allow may stand beside it in a row or a notification.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "QuestionType": {
+      "enum": [
+        "permission",
+        "choice",
+        "plan",
+        "form",
+        "sign_in",
+        "keep_mode",
+        "confirm"
+      ],
+      "type": "string"
+    },
+    "WantsChoice": {
+      "properties": {
+        "questions": {
+          "items": {
+            "$ref": "#/$defs/Choice"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "questions"
+      ],
+      "type": "object"
+    },
+    "WantsConfirm": {
+      "properties": {
+        "body": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/ConfirmOption"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "why": {
+          "description": "Reason id, as `asks` in actions.yaml: still_used, delete_for_good.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "options"
+      ],
+      "type": "object"
+    },
+    "WantsForm": {
+      "properties": {
+        "fields": {
+          "description": "JSON Schema of the answer.",
+          "type": "object"
+        },
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "WantsKeepMode": {
+      "properties": {
+        "call": {
+          "$ref": "#/$defs/WantsPermission"
+        },
+        "new": {
+          "type": "string"
+        },
+        "old": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "old",
+        "new",
+        "call"
+      ],
+      "type": "object"
+    },
+    "WantsPermission": {
+      "properties": {
+        "because": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/WantsPermissionBecause"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "change": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/FileChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "command": {
+          "description": "The exact text, hidden signs written out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "facts": {
+          "description": "Fields that change what it does: a timeout, the background, another folder.",
+          "items": {
+            "$ref": "#/$defs/PermissionFact"
+          },
+          "type": "array"
+        },
+        "input": {
+          "description": "Every field of the call as text, so that nothing it would do is left unsaid.",
+          "type": "object"
+        },
+        "more_changes": {
+          "items": {
+            "$ref": "common.json#/$defs/FileChange"
+          },
+          "type": "array"
+        },
+        "rules": {
+          "description": "What `always` would write, word for word.",
+          "items": {
+            "$ref": "#/$defs/PermissionRule"
+          },
+          "type": "array"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "verb": {
+          "$ref": "common.json#/$defs/Verb"
+        },
+        "why": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "verb",
+        "tool",
+        "input"
+      ],
+      "type": "object"
+    },
+    "WantsPermissionBecause": {
+      "enum": [
+        "rule",
+        "mode",
+        "picked_mode",
+        "hook"
+      ],
+      "type": "string"
+    },
+    "WantsPlan": {
+      "properties": {
+        "modes": {
+          "description": "Modes to go on with.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "text": {
+          "description": "Markdown.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "modes"
+      ],
+      "type": "object"
+    },
+    "WantsSignIn": {
+      "properties": {
+        "code_wanted": {
+          "description": "The page ends in a code that has to come back here.",
+          "type": "boolean"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "Who wants it: a profile's provider, an MCP server.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "series": {
+          "description": "Its place among the sign-ins of one `profile.login_all`.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/WantsSignInSeries"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "show_code": {
+          "description": "A code to type into the page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "code_wanted"
+      ],
+      "type": "object"
+    },
+    "WantsSignInSeries": {
+      "properties": {
+        "n": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "of": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "n",
+        "of"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "question.add",
+      "agents": true,
+      "gives": [
+        "question",
+        "answer"
+      ],
+      "needs": [
+        "questions"
+      ],
+      "on": "-",
+      "own": true,
+      "refuses": [
+        "not_a_session",
+        "file_missing",
+        "no_picture",
+        "too_large"
+      ],
+      "right": "control",
+      "says": "A session asks the person, with pictures where they help. The action stays `running` with `waiting_for: question`; then `answer` is the AnswerBody. Withdrawn when the session ends.",
+      "with": {
+        "questions": {
+          "items": {
+            "$ref": "#/$defs/NewChoice"
+          },
+          "maxItems": 4,
+          "minItems": 1,
+          "type": "array"
+        },
+        "title": {
+          "maxLength": 80,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "question.answer",
+      "needs": [
+        "answer",
+        "basis"
+      ],
+      "now": true,
+      "on": "question",
+      "refuses": [
+        "closed",
+        "moved",
+        "not_kept",
+        "wrong_answer"
+      ],
+      "right": "control",
+      "says": "For every question, whoever raised it. `basis` is the question's `basis` that was on the screen. The device needs the question's `right`.",
+      "with": {
+        "answer": {
+          "$ref": "#/$defs/AnswerBody"
+        },
+        "basis": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      }
+    },
+    {
+      "action": "question.snooze",
+      "gives": [
+        "sessions"
+      ],
+      "needs": [
+        "back_at"
+      ],
+      "now": true,
+      "on": "-",
+      "refuses": [
+        "nothing_open"
+      ],
+      "right": "control",
+      "says": "Closes every open question of type `choice` with that sentence, holds the others until `back_at`, and tells each of these sessions then to ask again. Pressed again it moves the time.",
+      "with": {
+        "back_at": {
+          "type": "string"
+        },
+        "say": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  ],
+  "settings": [
+    {
+      "applies": "now",
+      "default": false,
+      "group": "question",
+      "key": "question.keep",
+      "name": "Keep questions for my devices",
+      "of": "host",
+      "right": "settings",
+      "risk": "A question stays open for whichever device connects next, even after the phone that was asked has gone.",
+      "says": "Keep questions for a device even when no device is connected.",
+      "type": "switch"
+    },
+    {
+      "applies": "now",
+      "choices": [
+        {
+          "name": "Ask",
+          "value": "ask"
+        },
+        {
+          "name": "Overwrite",
+          "says": "Keep the live login as the active profile's.",
+          "value": "overwrite"
+        },
+        {
+          "name": "Discard",
+          "says": "Put the active profile's login back.",
+          "value": "discard"
+        },
+        {
+          "name": "New profile",
+          "says": "Save the live login as a new profile.",
+          "value": "new"
+        },
+        {
+          "name": "Follow",
+          "says": "Switch to the profile that owns the live login.",
+          "value": "follow"
+        }
+      ],
+      "default": "ask",
+      "group": "question",
+      "key": "question.new_login",
+      "name": "Diverged login",
+      "of": "host",
+      "right": "settings",
+      "risk": "A saved answer resolves a later divergence with no question; overwrite or discard can drop the login Claude Code signed in with.",
+      "says": "What to do when Claude Code's live login differs from the active profile's stored login.",
+      "type": "choice",
+      "was": "default_divergence"
+    }
+  ]
+}

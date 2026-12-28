@@ -1,0 +1,102 @@
+{
+  "path": "src/auth/session.ts",
+  "was": null,
+  "how": "changed",
+  "added": 10,
+  "removed": 2,
+  "binary": false,
+  "hunks": [
+    {
+      "old": 36,
+      "new": 36,
+      "lines": [
+        {
+          "is": "same",
+          "text": "export function login(res, user) {"
+        },
+        {
+          "is": "removed",
+          "text": "  res.cookie('sid', sign(user), { ...cookieOptions, path: '/' });"
+        },
+        {
+          "is": "added",
+          "text": "  res.clearCookie('sid', { path: '/checkout' });"
+        },
+        {
+          "is": "added",
+          "text": "  res.cookie('sid', sign(user), cookieOptions);"
+        },
+        {
+          "is": "same",
+          "text": "}"
+        }
+      ]
+    },
+    {
+      "old": 12,
+      "new": 12,
+      "lines": [
+        {
+          "is": "removed",
+          "text": "export const cookieOptions = { httpOnly: true, sameSite: 'lax' };"
+        },
+        {
+          "is": "added",
+          "text": "export const cookieOptions = {"
+        },
+        {
+          "is": "added",
+          "text": "  httpOnly: true,"
+        },
+        {
+          "is": "added",
+          "text": "  sameSite: 'lax' as const,"
+        },
+        {
+          "is": "added",
+          "text": "  secure: process.env.NODE_ENV === 'production',"
+        },
+        {
+          "is": "added",
+          "text": "  path: '/',"
+        },
+        {
+          "is": "added",
+          "text": "  maxAge: 30 * 24 * 60 * 60 * 1000,"
+        },
+        {
+          "is": "added",
+          "text": "};"
+        }
+      ]
+    },
+    {
+      "old": 58,
+      "new": 58,
+      "lines": [
+        {
+          "is": "same",
+          "text": "export function logout(req, res) {"
+        },
+        {
+          "is": "added",
+          "text": "  res.clearCookie('sid', { path: '/checkout' });"
+        },
+        {
+          "is": "added",
+          "text": "  res.clearCookie('sid_guest', { path: '/checkout' });"
+        },
+        {
+          "is": "same",
+          "text": "  res.clearCookie('sid', { path: '/' });"
+        },
+        {
+          "is": "same",
+          "text": "}"
+        }
+      ]
+    }
+  ],
+  "full": null,
+  "exact": true
+}

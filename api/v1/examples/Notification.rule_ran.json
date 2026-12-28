@@ -1,0 +1,18 @@
+{
+  "id": "nt_fx_rule_ran",
+  "rev": 1,
+  "type": "rule_ran",
+  "at": "2026-12-27T18:20:00.000Z",
+  "say": "Merge the docs branch ran at 18:00 and merged into main.",
+  "title": "Merge the docs branch ran",
+  "session": "s_merge_docs",
+  "profile": null,
+  "project": null,
+  "service": null,
+  "url": null,
+  "incident": null,
+  "weight": "fyi",
+  "can": {
+    "notification.dismiss": true
+  }
+}

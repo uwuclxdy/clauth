@@ -1,0 +1,9 @@
+{
+  "id": "action_fx_capacity_reserve",
+  "action": "capacity.reserve",
+  "on": null,
+  "with": {
+    "on": true,
+    "until": "2026-12-27T19:30:00.000Z"
+  }
+}

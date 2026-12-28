@@ -1,0 +1,91 @@
+{
+  "id": "prof_fx_disabled",
+  "rev": 2,
+  "name": "team",
+  "harness": "claude",
+  "provider": {
+    "id": "prov_anthropic",
+    "name": "Anthropic"
+  },
+  "service": null,
+  "service_id": null,
+  "type": "login",
+  "endpoint": null,
+  "login": {
+    "state": "good",
+    "say": null,
+    "since": null,
+    "expires_at": null,
+    "fix": null
+  },
+  "account": null,
+  "preset": null,
+  "in_slots": [],
+  "in_chains": [],
+  "usage": [
+    {
+      "id": "5h",
+      "type": "window",
+      "name": "5h",
+      "unit": "percent",
+      "used": 12.0,
+      "left": null,
+      "of": null,
+      "length_s": 18000,
+      "resets_at": "2026-12-27T22:30:00.000Z",
+      "expires_at": null,
+      "model": null,
+      "read_at": "2026-12-27T18:29:30.000Z",
+      "from": "usage",
+      "state": "live",
+      "guessed": false,
+      "pace": null,
+      "text": null
+    }
+  ],
+  "headline": {
+    "short": "5h",
+    "long": null,
+    "stock": null
+  },
+  "available": {
+    "is": "no",
+    "why": [
+      "disabled"
+    ],
+    "say": "Switched off; no slot or chain picks it.",
+    "until": null
+  },
+  "reading": {
+    "state": "live",
+    "read_at": "2026-12-27T18:29:30.000Z",
+    "next_read_at": "2026-12-27T18:31:30.000Z",
+    "say": null
+  },
+  "sessions": 0,
+  "note": null,
+  "disabled": true,
+  "can": {
+    "profile.login": true,
+    "profile.logout": true,
+    "profile.rename": true,
+    "profile.copy": true,
+    "profile.set_note": true,
+    "profile.set_preferred": true,
+    "profile.enable": true,
+    "profile.disable": true,
+    "profile.refresh_usage": true,
+    "profile.renew_login": true,
+    "profile.delete_token": true,
+    "profile.delete": true,
+    "profile.apply_preset": true,
+    "model.set_favorite": true,
+    "model.refresh": true,
+    "profile.set_account": true,
+    "profile.use_reset": {
+      "why": "not_yet",
+      "fix": null
+    }
+  },
+  "unknown": []
+}

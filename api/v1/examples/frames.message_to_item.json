@@ -1,0 +1,153 @@
+[
+  {
+    "op": "put",
+    "topic": "sessions",
+    "n": 48217,
+    "kind": "message",
+    "id": "msg_frame_1",
+    "rev": 1,
+    "is": {
+      "id": "msg_frame_1",
+      "rev": 1,
+      "by": {
+        "type": "device",
+        "id": "dev_s23",
+        "name": "S23+",
+        "this": true
+      },
+      "to": [
+        {
+          "session": "s_bucket_move",
+          "start": null,
+          "item": null,
+          "outcome": "accepted",
+          "waiting_for": null,
+          "error": null
+        }
+      ],
+      "cause": null,
+      "observed": false,
+      "text": "Sort the copied files by date after this batch.",
+      "rest": null,
+      "files": [],
+      "when": {
+        "is": "now"
+      },
+      "outcome": "accepted",
+      "waiting_for": null,
+      "due": null,
+      "error": null,
+      "made_at": "2026-12-27T18:29:54.000Z",
+      "can": {
+        "message.edit": true,
+        "message.cancel": true,
+        "message.send_now": {
+          "why": "wrong_state",
+          "fix": null
+        }
+      }
+    }
+  },
+  {
+    "op": "patch",
+    "topic": "sessions",
+    "n": 48218,
+    "kind": "message",
+    "id": "msg_frame_1",
+    "base": 1,
+    "rev": 2,
+    "set": {
+      "outcome": "running",
+      "waiting_for": null,
+      "to": [
+        {
+          "session": "s_bucket_move",
+          "start": null,
+          "item": null,
+          "outcome": "running",
+          "waiting_for": null,
+          "error": null
+        }
+      ],
+      "can": {
+        "message.edit": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "message.cancel": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "message.send_now": {
+          "why": "wrong_state",
+          "fix": null
+        }
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "chat:s_bucket_move",
+    "n": 77,
+    "kind": "item",
+    "id": "it_bm_31",
+    "rev": 1,
+    "is": {
+      "id": "it_bm_31",
+      "rev": 1,
+      "session": "s_bucket_move",
+      "place": 31,
+      "turn": "t4",
+      "at": "2026-12-27T18:29:58.000Z",
+      "type": "message",
+      "text": "Sort the copied files by date after this batch.",
+      "rest": null,
+      "files": [],
+      "by": {
+        "type": "device",
+        "id": "dev_s23",
+        "name": "S23+",
+        "this": true
+      },
+      "message": "msg_frame_1",
+      "slash_command": null
+    }
+  },
+  {
+    "op": "patch",
+    "topic": "sessions",
+    "n": 48219,
+    "kind": "message",
+    "id": "msg_frame_1",
+    "base": 2,
+    "rev": 3,
+    "set": {
+      "outcome": "done",
+      "waiting_for": null,
+      "to": [
+        {
+          "session": "s_bucket_move",
+          "start": null,
+          "item": "it_bm_31",
+          "outcome": "done",
+          "waiting_for": null,
+          "error": null
+        }
+      ],
+      "can": {
+        "message.edit": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "message.cancel": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "message.send_now": {
+          "why": "wrong_state",
+          "fix": null
+        }
+      }
+    }
+  }
+]

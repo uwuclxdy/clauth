@@ -1,0 +1,9 @@
+{
+  "op": "hint",
+  "topic": "sessions",
+  "n": 90001,
+  "say": {
+    "text": "A frame of a newer build.",
+    "weight": 0.5
+  }
+}

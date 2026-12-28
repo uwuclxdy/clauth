@@ -1,0 +1,560 @@
+{
+  "$defs": {
+    "Condition": {
+      "properties": {
+        "field": {
+          "description": "Path into the object, `state.is`.",
+          "type": "string"
+        },
+        "is": {
+          "$ref": "#/$defs/ConditionIs"
+        },
+        "of": {
+          "$ref": "#/$defs/ConditionOf"
+        },
+        "value": {}
+      },
+      "required": [
+        "of",
+        "field",
+        "is",
+        "value"
+      ],
+      "type": "object"
+    },
+    "ConditionIs": {
+      "enum": [
+        "equal",
+        "not_equal",
+        "above",
+        "below",
+        "one_of",
+        "known"
+      ],
+      "type": "string"
+    },
+    "ConditionOf": {
+      "properties": {
+        "id": {
+          "description": "Null: the one the event is about.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "common.json#/$defs/Kind"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "Rule": {
+      "description": "An automation: either `when` something happens `do` these actions, once per change; or `while` these things are so `keep` something. A recurring prompt is a rule.",
+      "oneOf": [
+        {
+          "required": [
+            "when",
+            "do"
+          ]
+        },
+        {
+          "required": [
+            "while",
+            "keep"
+          ]
+        }
+      ],
+      "properties": {
+        "active": {
+          "description": "For `while`: whether it keeps now.",
+          "type": "boolean"
+        },
+        "built_in": {
+          "description": "Id of the ready-made rule it is, null for one somebody wrote.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "by": {
+          "$ref": "common.json#/$defs/Sender",
+          "description": "Who wrote it."
+        },
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "cooldown_s": {
+          "description": "Rest before it runs again for the same object.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "do": {
+          "items": {
+            "$ref": "#/$defs/RuleAction"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "if": {
+          "items": {
+            "$ref": "#/$defs/Condition"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "keep": {
+          "$ref": "#/$defs/RuleKeep",
+          "description": "The computer awake, questions kept for a device, a slot on its profile."
+        },
+        "limits": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/RuleLimits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "log": {
+          "description": "Newest first.",
+          "items": {
+            "$ref": "#/$defs/RuleLogEntry"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "missed": {
+          "$ref": "#/$defs/RuleMissed",
+          "description": "What a time that passed while the computer slept does."
+        },
+        "name": {
+          "type": "string"
+        },
+        "next_at": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on": {
+          "type": "boolean"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Parameters with their defaults. `$param.<name>` in a text of `do` takes one; rule.run may give others.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "until": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "when": {
+          "$ref": "#/$defs/RuleWhen"
+        },
+        "while": {
+          "description": "Empty: always.",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          },
+          "maxItems": 16,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "name",
+        "built_in",
+        "on",
+        "by",
+        "next_at",
+        "log",
+        "can"
+      ],
+      "type": "object"
+    },
+    "RuleAction": {
+      "description": "An action as in POST /actions, without an id. `$event.<field>` in `on` and in texts takes a value of the event, `$param.<name>` in texts one of the rule's `params`.",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "on": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "with": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "RuleKeep": {
+      "properties": {
+        "of": {
+          "description": "Id of the slot.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "what": {
+          "$ref": "#/$defs/RuleKeepWhat"
+        }
+      },
+      "required": [
+        "what"
+      ],
+      "type": "object"
+    },
+    "RuleKeepWhat": {
+      "enum": [
+        "awake",
+        "questions",
+        "slot"
+      ],
+      "type": "string"
+    },
+    "RuleLimits": {
+      "properties": {
+        "least_left": {
+          "description": "Percent a profile must have left.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "quiet": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/RuleLimitsQuiet"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runs_per_day": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "spend": {
+          "description": "Money a day. A rule that starts or writes to a session needs one.",
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RuleLimitsQuiet": {
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "zone": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "zone"
+      ],
+      "type": "object"
+    },
+    "RuleLogEntry": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "gave": {
+          "description": "Id of what it made.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "common.json#/$defs/Outcome"
+        },
+        "why": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "RuleMissed": {
+      "enum": [
+        "run_once",
+        "leave_out"
+      ],
+      "type": "string"
+    },
+    "RuleWhen": {
+      "discriminator": {
+        "propertyName": "is"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/RuleWhenEvent"
+        },
+        {
+          "$ref": "#/$defs/RuleWhenAt"
+        },
+        {
+          "$ref": "#/$defs/RuleWhenRepeat"
+        }
+      ]
+    },
+    "RuleWhenAt": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "is": {
+          "const": "at"
+        }
+      },
+      "required": [
+        "at",
+        "is"
+      ],
+      "type": "object"
+    },
+    "RuleWhenEvent": {
+      "properties": {
+        "event": {
+          "description": "An event of GET /schema.",
+          "type": "string"
+        },
+        "filter": {
+          "description": "Values its fields must have.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "for_s": {
+          "description": "It has to stay so for this long.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "is": {
+          "const": "event"
+        }
+      },
+      "required": [
+        "event",
+        "is"
+      ],
+      "type": "object"
+    },
+    "RuleWhenRepeat": {
+      "properties": {
+        "at": {
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$",
+          "type": "string"
+        },
+        "days": {
+          "items": {
+            "$ref": "common.json#/$defs/Day"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "is": {
+          "const": "repeat"
+        },
+        "zone": {
+          "description": "IANA name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "days",
+        "at",
+        "zone",
+        "is"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "rule.delete",
+      "on": "rule",
+      "right": "sessions"
+    },
+    {
+      "action": "rule.disable",
+      "on": "rule",
+      "right": "sessions"
+    },
+    {
+      "action": "rule.enable",
+      "on": "rule",
+      "right": "sessions"
+    },
+    {
+      "action": "rule.run",
+      "needs": [],
+      "on": "rule",
+      "refuses": [
+        "needs_event"
+      ],
+      "right": "sessions",
+      "with": {
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "rule.save",
+      "gives": [
+        "rule"
+      ],
+      "needs": [
+        "id",
+        "name"
+      ],
+      "on": "-",
+      "refuses": [
+        "event_unknown",
+        "action_not_allowed",
+        "no_cap"
+      ],
+      "right": "sessions",
+      "says": "With `when` and `do`, or with `while` and `keep`. The device needs the right of every action in `do`, and `settings` to keep questions. no_cap: its `do` starts or writes to a session and `limits.spend` is empty.",
+      "with": {
+        "cooldown_s": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "do": {
+          "items": {
+            "$ref": "#/$defs/RuleAction"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "if": {
+          "type": "array"
+        },
+        "keep": {
+          "type": "object"
+        },
+        "limits": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "missed": {
+          "$ref": "#/$defs/RuleMissed"
+        },
+        "name": {
+          "type": "string"
+        },
+        "on": {
+          "type": "boolean"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "until": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "when": {
+          "type": "object"
+        },
+        "while": {
+          "type": "array"
+        }
+      }
+    },
+    {
+      "action": "rule.try",
+      "gives": [
+        "would",
+        "why"
+      ],
+      "kept": false,
+      "on": "rule",
+      "right": "read",
+      "says": "Says what it would do now and does nothing."
+    }
+  ]
+}

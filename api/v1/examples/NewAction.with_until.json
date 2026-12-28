@@ -1,0 +1,10 @@
+{
+  "id": "action_fx_interrupt_late",
+  "action": "session.interrupt",
+  "on": "s_login_loop",
+  "with": {
+    "turn": "t3"
+  },
+  "expect": null,
+  "until": "2026-12-27T18:29:55.000Z"
+}

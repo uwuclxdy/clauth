@@ -1,0 +1,16 @@
+{
+  "id": "action_fx_away_start",
+  "action": "away.start",
+  "on": null,
+  "with": {
+    "level": "quiet",
+    "ask_first": "working",
+    "until_next": {
+      "days": [
+        "mon"
+      ],
+      "at": "08:00",
+      "zone": "Europe/Amsterdam"
+    }
+  }
+}

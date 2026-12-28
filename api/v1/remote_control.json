@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "settings": [
+    {
+      "applies": "restart",
+      "default": null,
+      "group": "remote_control",
+      "key": "remote_control.folder",
+      "name": "Folder",
+      "of": "service",
+      "right": "sessions",
+      "says": "The folder this remote-control server works in.",
+      "type": "path"
+    },
+    {
+      "applies": "restart",
+      "default": null,
+      "group": "remote_control",
+      "key": "remote_control.mode",
+      "name": "Permission mode",
+      "of": "service",
+      "right": "sessions",
+      "says": "The permission mode its sessions start in; unset leaves it to Claude Code.",
+      "type": "text"
+    },
+    {
+      "applies": "restart",
+      "default": null,
+      "group": "remote_control",
+      "key": "remote_control.profile",
+      "name": "Profile",
+      "of": "service",
+      "right": "sessions",
+      "says": "The one profile this remote-control server runs on.",
+      "type": "text"
+    }
+  ]
+}

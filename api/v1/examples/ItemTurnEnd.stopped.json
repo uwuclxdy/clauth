@@ -1,0 +1,18 @@
+{
+  "id": "it_fx_te_stopped",
+  "rev": 1,
+  "session": "s_example",
+  "place": 18,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "turn_end",
+  "how": "stopped",
+  "tokens": 285000,
+  "cost": {
+    "amount": 1.15,
+    "currency": "USD",
+    "estimate": true
+  },
+  "duration_ms": 1980000,
+  "changes": null
+}

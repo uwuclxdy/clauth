@@ -1,0 +1,290 @@
+{
+  "$defs": {
+    "Usage": {
+      "properties": {
+        "expires_at": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "Where it was read; `usage` and `profile` are the vendor's routes of that name.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/UsageFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "guessed": {
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "left": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "length_s": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "of": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "pace": {
+          "description": "An estimate.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/UsagePace"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "read_at": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resets_at": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/UsageState"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/UsageType"
+        },
+        "unit": {
+          "description": "percent, tokens, requests, resets, or a currency code.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "used": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "name",
+        "unit",
+        "read_at",
+        "state"
+      ],
+      "type": "object"
+    },
+    "UsageFrom": {
+      "enum": [
+        "usage",
+        "profile",
+        "headers",
+        "statusline",
+        "provider",
+        "proxy",
+        "pool"
+      ],
+      "type": "string"
+    },
+    "UsagePace": {
+      "properties": {
+        "per_hour": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "runs_out_at": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "UsageState": {
+      "enum": [
+        "live",
+        "refilled",
+        "stale"
+      ],
+      "type": "string"
+    },
+    "UsageType": {
+      "enum": [
+        "window",
+        "balance",
+        "tokens",
+        "meter",
+        "count",
+        "raw"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "events": [
+    {
+      "about": "profile",
+      "event": "usage.expiring",
+      "fields": {
+        "in_s": "number",
+        "usage_id": "text"
+      }
+    },
+    {
+      "about": "profile",
+      "event": "usage.reset",
+      "fields": {
+        "usage_id": "text"
+      }
+    },
+    {
+      "about": "profile",
+      "event": "usage.threshold_crossed",
+      "fields": {
+        "direction": "text",
+        "left": "number",
+        "usage_id": "text",
+        "used": "number"
+      },
+      "says": "direction: over, back."
+    }
+  ],
+  "settings": [
+    {
+      "applies": "now",
+      "default": null,
+      "group": "usage",
+      "key": "usage.alert_command",
+      "name": "Alert program",
+      "of": "host",
+      "right": "programs",
+      "risk": "This program runs on the computer with your rights each time the alert fires.",
+      "says": "Program to run when a profile crosses its alert threshold, with %s replaced by the message.",
+      "type": "text",
+      "was": "bell_command"
+    },
+    {
+      "applies": "now",
+      "default": false,
+      "group": "usage",
+      "key": "usage.auto_start_queue",
+      "name": "Space out auto-start",
+      "of": "host",
+      "right": "settings",
+      "says": "Open profiles' 5h windows one at a time instead of all at once.",
+      "type": "switch",
+      "was": "auto_start_queue"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 3600,
+        "min": 10,
+        "step": 10
+      },
+      "default": 90,
+      "group": "usage",
+      "key": "usage.refresh_every",
+      "name": "Refresh every",
+      "of": "host",
+      "right": "settings",
+      "says": "How often clauth reads every profile's usage.",
+      "type": "number",
+      "unit": "seconds",
+      "was": "refresh_interval_ms"
+    },
+    {
+      "applies": "now",
+      "default": true,
+      "group": "usage",
+      "key": "usage.refresh_spent",
+      "name": "Keep refreshing spent profiles",
+      "of": "host",
+      "right": "settings",
+      "says": "Keep reading a profile whose window is at 100% until it resets.",
+      "type": "switch",
+      "was": "refresh_spent_accounts"
+    },
+    {
+      "applies": "now",
+      "default": true,
+      "group": "usage",
+      "key": "usage.rotate_early",
+      "name": "Rotate tokens early",
+      "of": "host",
+      "right": "settings",
+      "says": "Refresh an OAuth token before it expires, not after a request is refused.",
+      "type": "switch",
+      "was": "preemptive_rotation"
+    },
+    {
+      "applies": "now",
+      "default": true,
+      "group": "usage",
+      "key": "usage.show_estimates",
+      "name": "Show estimates",
+      "of": "host",
+      "right": "settings",
+      "says": "Show the burn-rate estimate and time left on usage windows.",
+      "type": "switch",
+      "was": "show_estimates"
+    },
+    {
+      "applies": "now",
+      "default": false,
+      "group": "usage",
+      "key": "usage.show_pace",
+      "name": "Show pace",
+      "of": "host",
+      "right": "settings",
+      "says": "Draw an ideal-pace mark on each usage bar.",
+      "type": "switch",
+      "was": "show_pace"
+    }
+  ]
+}

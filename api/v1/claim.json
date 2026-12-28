@@ -1,0 +1,222 @@
+{
+  "$defs": {
+    "Claim": {
+      "description": "Marked `preview`. What a session or a program holds.",
+      "properties": {
+        "by": {
+          "$ref": "common.json#/$defs/Sender"
+        },
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "how": {
+          "$ref": "#/$defs/ClaimHow"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "idle_since": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "run": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "state": {
+          "$ref": "#/$defs/ClaimState"
+        },
+        "type": {
+          "$ref": "#/$defs/ClaimType"
+        },
+        "waiting": {
+          "items": {
+            "$ref": "common.json#/$defs/Sender"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "type",
+        "name",
+        "how",
+        "by",
+        "state",
+        "since",
+        "can"
+      ],
+      "type": "object"
+    },
+    "ClaimHow": {
+      "enum": [
+        "seen",
+        "structure",
+        "said"
+      ],
+      "type": "string"
+    },
+    "ClaimState": {
+      "enum": [
+        "held",
+        "left_behind"
+      ],
+      "type": "string"
+    },
+    "ClaimTakeType": {
+      "enum": [
+        "branch",
+        "task",
+        "deploy",
+        "slot",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ClaimType": {
+      "enum": [
+        "checkout",
+        "branch",
+        "task",
+        "job",
+        "deploy",
+        "slot",
+        "other"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "claim.break",
+      "asks": [
+        "still_working"
+      ],
+      "on": "claim",
+      "right": "control",
+      "says": "Ends somebody else's claim, or one left behind. The holder is told."
+    },
+    {
+      "action": "claim.release",
+      "agents": true,
+      "on": "claim",
+      "own": true,
+      "refuses": [
+        "not_the_holder"
+      ],
+      "right": "control"
+    },
+    {
+      "action": "claim.take",
+      "agents": true,
+      "gives": [
+        "claim"
+      ],
+      "needs": [
+        "type",
+        "name"
+      ],
+      "on": "-",
+      "own": true,
+      "refuses": [
+        "taken",
+        "no_slot_of_that_name"
+      ],
+      "right": "control",
+      "says": "With `wait` the action stays `running` with `waiting_for: claim` until it is free. It ends with the process that took it.",
+      "with": {
+        "name": {
+          "type": "string"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/ClaimTakeType"
+        },
+        "wait": {
+          "type": "boolean"
+        }
+      }
+    }
+  ],
+  "events": [
+    {
+      "about": "claim",
+      "event": "claim.left_behind",
+      "fields": {
+        "name": "text",
+        "project": "project",
+        "type": "text"
+      }
+    },
+    {
+      "about": "claim",
+      "event": "claim.released",
+      "fields": {
+        "name": "text",
+        "project": "project",
+        "type": "text"
+      }
+    },
+    {
+      "about": "claim",
+      "event": "claim.taken",
+      "fields": {
+        "name": "text",
+        "project": "project",
+        "type": "text"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "applies": "now",
+      "choices": [
+        {
+          "name": "Warn",
+          "value": "warn"
+        },
+        {
+          "name": "Refuse",
+          "value": "refuse"
+        }
+      ],
+      "default": "warn",
+      "group": "claim",
+      "key": "claim.on_edit",
+      "name": "Edit in a held checkout",
+      "of": "host",
+      "right": "settings",
+      "says": "What happens when a session edits where another one works.",
+      "type": "choice"
+    }
+  ]
+}

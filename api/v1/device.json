@@ -1,0 +1,283 @@
+{
+  "$defs": {
+    "Device": {
+      "properties": {
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "here": {
+          "description": "It has a stream open now.",
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "last_seen": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "notifications": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/DeviceNotifications"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paired": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rights": {
+          "items": {
+            "$ref": "common.json#/$defs/Right"
+          },
+          "type": "array"
+        },
+        "this": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "name",
+        "rights",
+        "this",
+        "paired"
+      ],
+      "type": "object"
+    },
+    "DeviceNotifications": {
+      "properties": {
+        "events": {
+          "items": {
+            "$ref": "notification.json#/$defs/NotificationType"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "events"
+      ],
+      "type": "object"
+    },
+    "Subscription": {
+      "properties": {
+        "auth": {
+          "type": "string"
+        },
+        "endpoint": {
+          "type": "string"
+        },
+        "p256dh": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "endpoint",
+        "p256dh",
+        "auth"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "device.invite",
+      "gives": [
+        "link",
+        "code",
+        "until",
+        "device",
+        "token"
+      ],
+      "needs": [
+        "name",
+        "rights"
+      ],
+      "on": "-",
+      "refuses": [
+        "right_not_held",
+        "no_listener",
+        "at_the_desk_only"
+      ],
+      "right": "devices",
+      "says": "`local`, at the desk alone: pairs a program on this computer at once. Then `result` has its `device` and its `token`, shown once, and no code.",
+      "with": {
+        "local": {
+          "type": "boolean"
+        },
+        "minutes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "rights": {
+          "items": {
+            "$ref": "common.json#/$defs/Right"
+          },
+          "type": "array"
+        }
+      }
+    },
+    {
+      "action": "device.remove",
+      "on": "device",
+      "right": "devices",
+      "says": "Itself always."
+    },
+    {
+      "action": "device.rename",
+      "needs": [
+        "name"
+      ],
+      "on": "device",
+      "refuses": [
+        "name_taken"
+      ],
+      "right": "devices",
+      "with": {
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "action": "device.set_notifications",
+      "needs": [
+        "events"
+      ],
+      "on": "device",
+      "right": "read",
+      "says": "On itself alone, unless it has `devices`. null as `subscription` ends the pushes.",
+      "with": {
+        "events": {
+          "items": {
+            "$ref": "notification.json#/$defs/NotificationType"
+          },
+          "type": "array"
+        },
+        "subscription": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Subscription"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "action": "device.set_rights",
+      "needs": [
+        "rights"
+      ],
+      "on": "device",
+      "refuses": [
+        "right_not_held"
+      ],
+      "right": "devices",
+      "says": "A device never gives a right it does not have.",
+      "with": {
+        "rights": {
+          "items": {
+            "$ref": "common.json#/$defs/Right"
+          },
+          "type": "array"
+        }
+      }
+    }
+  ],
+  "events": [
+    {
+      "about": "device",
+      "event": "device.connected",
+      "fields": {}
+    },
+    {
+      "about": "device",
+      "event": "device.disconnected",
+      "fields": {}
+    }
+  ],
+  "routes": [
+    {
+      "gives": {
+        "device": "Id",
+        "host": "Id",
+        "token": "string"
+      },
+      "right": "none",
+      "route": "POST /pair",
+      "says": "One use per code. Wrong three times: the code is void.",
+      "takes": {
+        "code": "string",
+        "name": "string"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "applies": "now",
+      "bounds": {
+        "pattern": "^https://"
+      },
+      "default": null,
+      "group": "device",
+      "key": "device.app_url",
+      "name": "Pairing page",
+      "of": "host",
+      "right": "programs",
+      "risk": "A pairing link opens this page.",
+      "says": "App page a pairing link opens; unset uses the single allowed origin.",
+      "type": "text",
+      "was": "serve.app_url"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 60,
+        "min": 1
+      },
+      "default": 5,
+      "group": "device",
+      "key": "device.invite_minutes",
+      "name": "Invitation minutes",
+      "of": "host",
+      "right": "settings",
+      "says": "How long an invitation code stays good.",
+      "type": "number",
+      "unit": "minutes"
+    },
+    {
+      "applies": "now",
+      "default": null,
+      "group": "device",
+      "key": "device.pair_address",
+      "name": "Pairing address",
+      "of": "host",
+      "right": "programs",
+      "risk": "A pairing link sends devices to this address.",
+      "says": "Address a pairing link names behind a reverse proxy; unset uses the listener.",
+      "type": "text",
+      "was": "serve.public_address"
+    }
+  ]
+}

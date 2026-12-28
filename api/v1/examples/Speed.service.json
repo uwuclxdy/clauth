@@ -1,0 +1,16 @@
+{
+  "id": "spd_service_shunt",
+  "rev": 1,
+  "of": {
+    "kind": "service",
+    "id": "svc_shunt"
+  },
+  "tokens_per_s": 187.0,
+  "mean_5m": 171.0,
+  "mean_1h": 180.0,
+  "spend_per_h": {
+    "amount": 2.85,
+    "currency": "USD",
+    "estimate": true
+  }
+}

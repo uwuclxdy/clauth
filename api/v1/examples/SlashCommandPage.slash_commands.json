@@ -1,0 +1,76 @@
+{
+  "slash_commands": [
+    {
+      "name": "/compact",
+      "says": "Summarise the conversation to free context.",
+      "hint": "[what to keep]",
+      "from": "harness",
+      "plugin": null,
+      "use_instead": "session.compact",
+      "closed": null
+    },
+    {
+      "name": "/clear",
+      "says": "Start a fresh conversation and keep this one in the list.",
+      "hint": null,
+      "from": "harness",
+      "plugin": null,
+      "use_instead": "session.clear",
+      "closed": null
+    },
+    {
+      "name": "/plan",
+      "says": "Switch the session to plan mode.",
+      "hint": null,
+      "from": "harness",
+      "plugin": null,
+      "use_instead": "session.set_mode",
+      "closed": null
+    },
+    {
+      "name": "/model",
+      "says": "Pick the model for the next turn.",
+      "hint": "[model]",
+      "from": "harness",
+      "plugin": null,
+      "use_instead": "session.set_model",
+      "closed": null
+    },
+    {
+      "name": "/deploy",
+      "says": "Open the deploy dialog in the terminal.",
+      "hint": null,
+      "from": "project",
+      "plugin": null,
+      "use_instead": null,
+      "closed": "Only at the desk."
+    },
+    {
+      "name": "/review",
+      "says": "Review the pending changes with the review kit.",
+      "hint": null,
+      "from": "skill",
+      "plugin": "clauthor",
+      "use_instead": null,
+      "closed": null
+    },
+    {
+      "name": "/release",
+      "says": "Cut a release from the repository's checklist.",
+      "hint": null,
+      "from": "plugin",
+      "plugin": "clauthor",
+      "use_instead": null,
+      "closed": null
+    },
+    {
+      "name": "/fix-login",
+      "says": "Check the login tests and the cookie order.",
+      "hint": null,
+      "from": "person",
+      "plugin": null,
+      "use_instead": null,
+      "closed": null
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "since": "2026-12-27T16:20:00.000Z",
+  "say": "2 sessions finished, 3 need an answer, and work reached its 7 d Opus limit. Upgrade to Flutter 3.50 goes on at the reset, in 9 h.",
+  "facts": {
+    "finished": 2,
+    "asked": 3,
+    "stopped": 1
+  },
+  "cost": null
+}

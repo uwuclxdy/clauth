@@ -1,0 +1,1923 @@
+[
+  {
+    "op": "reset",
+    "topic": "settings"
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 1,
+    "kind": "setting",
+    "id": "question.keep@host",
+    "rev": 2,
+    "is": {
+      "id": "question.keep@host",
+      "rev": 2,
+      "key": "question.keep",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "question",
+      "name": "Keep questions for my devices",
+      "says": "Keep questions for a device even when no device is connected.",
+      "value": true,
+      "default": false,
+      "from": "file",
+      "type": "switch",
+      "right": "settings",
+      "applies": "now",
+      "risk": "A question stays open for whichever device connects next, even after the phone that was asked has gone."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 2,
+    "kind": "setting",
+    "id": "usage.refresh_every@host",
+    "rev": 2,
+    "is": {
+      "id": "usage.refresh_every@host",
+      "rev": 2,
+      "key": "usage.refresh_every",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "usage",
+      "name": "Refresh every",
+      "says": "How often clauth reads every profile's usage.",
+      "value": 120,
+      "default": 90,
+      "from": "file",
+      "type": "number",
+      "right": "settings",
+      "applies": "now",
+      "unit": "seconds",
+      "bounds": {
+        "min": 10,
+        "max": 3600,
+        "step": 10
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 3,
+    "kind": "setting",
+    "id": "usage.alert_command@host",
+    "rev": 2,
+    "is": {
+      "id": "usage.alert_command@host",
+      "rev": 2,
+      "key": "usage.alert_command",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "usage",
+      "name": "Alert program",
+      "says": "Program to run when a profile crosses its alert threshold, with %s replaced by the message.",
+      "value": "clauth-alert %s",
+      "default": null,
+      "from": "file",
+      "type": "text",
+      "right": "programs",
+      "applies": "now",
+      "risk": "This program runs on the computer with your rights each time the alert fires."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 4,
+    "kind": "setting",
+    "id": "look.theme@host",
+    "rev": 2,
+    "is": {
+      "id": "look.theme@host",
+      "rev": 2,
+      "key": "look.theme",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "look",
+      "name": "Theme",
+      "says": "Colour depth for terminal screens.",
+      "value": "full",
+      "default": "auto",
+      "from": "file",
+      "type": "choice",
+      "right": "settings",
+      "applies": "now",
+      "choices": [
+        {
+          "value": "auto",
+          "name": "Auto",
+          "says": "Follow the terminal."
+        },
+        {
+          "value": "full",
+          "name": "Full colour"
+        },
+        {
+          "value": "compatible",
+          "name": "Compatible",
+          "says": "256 colours."
+        }
+      ]
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 5,
+    "kind": "setting",
+    "id": "look.reset_time@host",
+    "rev": 2,
+    "is": {
+      "id": "look.reset_time@host",
+      "rev": 2,
+      "key": "look.reset_time",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "look",
+      "name": "Reset time",
+      "says": "How a window's reset time shows: a countdown, a clock time, or both.",
+      "value": "sideways",
+      "default": "relative",
+      "from": "file",
+      "type": "choice",
+      "right": "settings",
+      "applies": "now",
+      "choices": [
+        {
+          "value": "relative",
+          "name": "Relative",
+          "says": "A countdown."
+        },
+        {
+          "value": "clock",
+          "name": "Clock",
+          "says": "The time of day."
+        },
+        {
+          "value": "both",
+          "name": "Both"
+        }
+      ],
+      "invalid": "The stored value is not one of the choices; the default is used instead."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 6,
+    "kind": "setting",
+    "id": "look.reduce_motion@host",
+    "rev": 1,
+    "is": {
+      "id": "look.reduce_motion@host",
+      "rev": 1,
+      "key": "look.reduce_motion",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "look",
+      "name": "Reduce motion",
+      "says": "Keep mascots, gauges and fades still.",
+      "value": false,
+      "default": false,
+      "from": "default",
+      "type": "switch",
+      "right": "settings",
+      "applies": "now"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 7,
+    "kind": "setting",
+    "id": "question.new_login@host",
+    "rev": 2,
+    "is": {
+      "id": "question.new_login@host",
+      "rev": 2,
+      "key": "question.new_login",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "question",
+      "name": "Diverged login",
+      "says": "What to do when Claude Code's live login differs from the active profile's stored login.",
+      "value": "ask",
+      "default": "ask",
+      "from": "default",
+      "type": "choice",
+      "right": "settings",
+      "applies": "now",
+      "choices": [
+        {
+          "value": "ask",
+          "name": "Ask"
+        },
+        {
+          "value": "overwrite",
+          "name": "Overwrite",
+          "says": "Keep the live login as the active profile's."
+        },
+        {
+          "value": "discard",
+          "name": "Discard",
+          "says": "Put the active profile's login back."
+        },
+        {
+          "value": "new",
+          "name": "New profile",
+          "says": "Save the live login as a new profile."
+        },
+        {
+          "value": "follow",
+          "name": "Follow",
+          "says": "Switch to the profile that owns the live login."
+        }
+      ],
+      "risk": "A saved answer resolves a later divergence with no question; overwrite or discard can drop the login Claude Code signed in with."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 8,
+    "kind": "setting",
+    "id": "chain.weekly_at@chain:chn_claude",
+    "rev": 2,
+    "is": {
+      "id": "chain.weekly_at@chain:chn_claude",
+      "rev": 2,
+      "key": "chain.weekly_at",
+      "of": {
+        "kind": "chain",
+        "id": "chn_claude"
+      },
+      "group": "chain",
+      "name": "Weekly threshold",
+      "says": "The weekly usage percent past which a profile counts as exhausted for the chain.",
+      "value": 95,
+      "default": 98,
+      "from": "file",
+      "type": "number",
+      "right": "settings",
+      "applies": "now",
+      "unit": "percent",
+      "bounds": {
+        "min": 50,
+        "max": 100
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 9,
+    "kind": "setting",
+    "id": "chain.spend_budget@chain:chn_claude",
+    "rev": 2,
+    "is": {
+      "id": "chain.spend_budget@chain:chn_claude",
+      "rev": 2,
+      "key": "chain.spend_budget",
+      "of": {
+        "kind": "chain",
+        "id": "chn_claude"
+      },
+      "group": "chain",
+      "name": "Spend budget",
+      "says": "Let auto-switch spend a profile's pay-as-you-go budget once its subscription is spent.",
+      "value": false,
+      "default": false,
+      "from": "default",
+      "type": "switch",
+      "right": "settings",
+      "applies": "now",
+      "risk": "Auto-switch may spend real money up to each member's own limit."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 10,
+    "kind": "setting",
+    "id": "chain.when_budget_out@chain:chn_claude",
+    "rev": 1,
+    "is": {
+      "id": "chain.when_budget_out@chain:chn_claude",
+      "rev": 1,
+      "key": "chain.when_budget_out",
+      "of": {
+        "kind": "chain",
+        "id": "chn_claude"
+      },
+      "group": "chain",
+      "name": "When the budget is spent",
+      "says": "When a profile has spent its budget limit: sign every profile out, or stay on the last one.",
+      "value": "sign_out",
+      "default": "sign_out",
+      "from": "default",
+      "type": "choice",
+      "right": "settings",
+      "applies": "now",
+      "choices": [
+        {
+          "value": "sign_out",
+          "name": "Sign out"
+        },
+        {
+          "value": "stay_on_last",
+          "name": "Stay on last"
+        }
+      ],
+      "needs": "chain.spend_budget"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 11,
+    "kind": "setting",
+    "id": "profile.check_credit_cap@profile:prof_work",
+    "rev": 1,
+    "is": {
+      "id": "profile.check_credit_cap@profile:prof_work",
+      "rev": 1,
+      "key": "profile.check_credit_cap",
+      "of": {
+        "kind": "profile",
+        "id": "prof_work"
+      },
+      "group": "profile",
+      "name": "Credit gate",
+      "says": "Keep this profile out of auto-switch while its usage-credit cap is spent.",
+      "value": true,
+      "default": true,
+      "from": "default",
+      "type": "switch",
+      "right": "settings",
+      "applies": "now"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 12,
+    "kind": "setting",
+    "id": "message.when@host",
+    "rev": 1,
+    "is": {
+      "id": "message.when@host",
+      "rev": 1,
+      "key": "message.when",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "message",
+      "name": "New message waits",
+      "says": "What a message without a when does: join the running turn now, or wait for its end.",
+      "value": "now",
+      "default": "now",
+      "from": "default",
+      "type": "choice",
+      "right": "settings",
+      "applies": "now",
+      "choices": [
+        {
+          "value": "now",
+          "name": "Now",
+          "says": "Join the running turn at its next step."
+        },
+        {
+          "value": "turn_end",
+          "name": "Turn end"
+        }
+      ]
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 13,
+    "kind": "setting",
+    "id": "profile.keep_other_keys@host",
+    "rev": 1,
+    "is": {
+      "id": "profile.keep_other_keys@host",
+      "rev": 1,
+      "key": "profile.keep_other_keys",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "profile",
+      "name": "Keep other keys",
+      "says": "Keep a profile's other saved logins and keys with it across switches.",
+      "value": true,
+      "default": true,
+      "from": "default",
+      "type": "switch",
+      "right": "settings",
+      "applies": "now"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 14,
+    "kind": "setting",
+    "id": "profile.api_key@profile:prof_deepseek",
+    "rev": 2,
+    "is": {
+      "id": "profile.api_key@profile:prof_deepseek",
+      "rev": 2,
+      "key": "profile.api_key",
+      "of": {
+        "kind": "profile",
+        "id": "prof_deepseek"
+      },
+      "group": "profile",
+      "name": "API key",
+      "says": "API key for this profile's endpoint.",
+      "value": null,
+      "default": null,
+      "from": "file",
+      "type": "secret",
+      "right": "profiles",
+      "applies": "now",
+      "risk": "Replaces the key this profile sends; the old key stops working for it.",
+      "stored": true
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 15,
+    "kind": "setting",
+    "id": "profile.endpoint@profile:prof_deepseek",
+    "rev": 2,
+    "is": {
+      "id": "profile.endpoint@profile:prof_deepseek",
+      "rev": 2,
+      "key": "profile.endpoint",
+      "of": {
+        "kind": "profile",
+        "id": "prof_deepseek"
+      },
+      "group": "profile",
+      "name": "Endpoint",
+      "says": "API base URL this profile calls instead of claude.ai; unset means an OAuth profile.",
+      "value": "https://api.deepseek.example.net",
+      "default": null,
+      "from": "file",
+      "type": "text",
+      "right": "profiles",
+      "applies": "now",
+      "risk": "This address receives the profile's key."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 16,
+    "kind": "setting",
+    "id": "profile.model@profile:prof_work",
+    "rev": 2,
+    "is": {
+      "id": "profile.model@profile:prof_work",
+      "rev": 2,
+      "key": "profile.model",
+      "of": {
+        "kind": "profile",
+        "id": "prof_work"
+      },
+      "group": "profile",
+      "name": "Model",
+      "says": "Default model for this profile's sessions.",
+      "value": "opus-5.6",
+      "default": null,
+      "from": "file",
+      "type": "text",
+      "right": "settings",
+      "applies": "next_session"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 17,
+    "kind": "setting",
+    "id": "profile.model_effort@profile:prof_work",
+    "rev": 1,
+    "is": {
+      "id": "profile.model_effort@profile:prof_work",
+      "rev": 1,
+      "key": "profile.model_effort",
+      "of": {
+        "kind": "profile",
+        "id": "prof_work"
+      },
+      "group": "profile",
+      "name": "Effort per model",
+      "says": "Reasoning effort for one model on this profile.",
+      "value": {
+        "opus-5.6": "high",
+        "fable-5": "medium"
+      },
+      "default": {},
+      "from": "file",
+      "type": "map",
+      "right": "settings",
+      "applies": "next_session"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 18,
+    "kind": "setting",
+    "id": "profile.model_picker@profile:prof_router",
+    "rev": 2,
+    "is": {
+      "id": "profile.model_picker@profile:prof_router",
+      "rev": 2,
+      "key": "profile.model_picker",
+      "of": {
+        "kind": "profile",
+        "id": "prof_router"
+      },
+      "group": "profile",
+      "name": "Model picker entries",
+      "says": "Extra models shown in Claude Code's /model picker for this profile.",
+      "value": [
+        "qwen-4-coder"
+      ],
+      "default": [],
+      "from": "file",
+      "type": "list",
+      "right": "settings",
+      "applies": "next_session"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 19,
+    "kind": "setting",
+    "id": "profile.usage_probe@profile:prof_deepseek",
+    "rev": 1,
+    "is": {
+      "id": "profile.usage_probe@profile:prof_deepseek",
+      "rev": 1,
+      "key": "profile.usage_probe",
+      "of": {
+        "kind": "profile",
+        "id": "prof_deepseek"
+      },
+      "group": "profile",
+      "name": "Usage probe",
+      "says": "Read usage by sending a one-token message when /usage cannot be read.",
+      "value": false,
+      "default": false,
+      "from": "default",
+      "type": "switch",
+      "right": "settings",
+      "applies": "now"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 20,
+    "kind": "setting",
+    "id": "profile.usage_probe_every@profile:prof_deepseek",
+    "rev": 1,
+    "is": {
+      "id": "profile.usage_probe_every@profile:prof_deepseek",
+      "rev": 1,
+      "key": "profile.usage_probe_every",
+      "of": {
+        "kind": "profile",
+        "id": "prof_deepseek"
+      },
+      "group": "profile",
+      "name": "Probe every",
+      "says": "How often the usage probe runs for this profile.",
+      "value": 90,
+      "default": 90,
+      "from": "default",
+      "type": "number",
+      "right": "settings",
+      "applies": "now",
+      "unit": "seconds",
+      "bounds": {
+        "min": 60,
+        "max": 450,
+        "step": 30
+      },
+      "needs": "profile.usage_probe"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 21,
+    "kind": "setting",
+    "id": "profile.env@profile:prof_work",
+    "rev": 2,
+    "is": {
+      "id": "profile.env@profile:prof_work",
+      "rev": 2,
+      "key": "profile.env",
+      "of": {
+        "kind": "profile",
+        "id": "prof_work"
+      },
+      "group": "profile",
+      "name": "Environment",
+      "says": "Extra environment variables for this profile's sessions. Names that another setting owns are refused.",
+      "value": {
+        "HTTPS_PROXY": "http://proxy.example.net:8080",
+        "NODE_ENV": "production",
+        "API_TOKEN": null
+      },
+      "default": {},
+      "from": "file",
+      "type": "map",
+      "right": "programs",
+      "applies": "next_session",
+      "risk": "Every session on this profile starts with these; an address here receives the profile's key.",
+      "secret_keys": [
+        "API_TOKEN"
+      ]
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 22,
+    "kind": "setting",
+    "id": "device.invite_minutes@host",
+    "rev": 1,
+    "is": {
+      "id": "device.invite_minutes@host",
+      "rev": 1,
+      "key": "device.invite_minutes",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "device",
+      "name": "Invitation minutes",
+      "says": "How long an invitation code stays good.",
+      "value": 5,
+      "default": 5,
+      "from": "default",
+      "type": "number",
+      "right": "settings",
+      "applies": "now",
+      "unit": "minutes",
+      "bounds": {
+        "min": 1,
+        "max": 60
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 23,
+    "kind": "setting",
+    "id": "device.app_url@host",
+    "rev": 2,
+    "is": {
+      "id": "device.app_url@host",
+      "rev": 2,
+      "key": "device.app_url",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "device",
+      "name": "Pairing page",
+      "says": "App page a pairing link opens; unset uses the single allowed origin.",
+      "value": "https://clauth.example.net/pair",
+      "default": null,
+      "from": "file",
+      "type": "text",
+      "right": "programs",
+      "applies": "now",
+      "bounds": {
+        "pattern": "^https://"
+      },
+      "risk": "A pairing link opens this page."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 24,
+    "kind": "setting",
+    "id": "uploads.max_mb@host",
+    "rev": 1,
+    "is": {
+      "id": "uploads.max_mb@host",
+      "rev": 1,
+      "key": "uploads.max_mb",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "uploads",
+      "name": "Largest file",
+      "says": "Largest single file a device may upload, in MB.",
+      "value": 30,
+      "default": 30,
+      "from": "default",
+      "type": "number",
+      "right": "settings",
+      "applies": "now",
+      "unit": "MB",
+      "bounds": {
+        "min": 1,
+        "max": 200
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 25,
+    "kind": "setting",
+    "id": "serve.listen@host",
+    "rev": 2,
+    "is": {
+      "id": "serve.listen@host",
+      "rev": 2,
+      "key": "serve.listen",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "serve",
+      "name": "Listen address",
+      "says": "Address and port the network API listens on; unset leaves it off.",
+      "value": "desktop.home-net.example.net:8443",
+      "default": null,
+      "from": "environment",
+      "type": "text",
+      "right": "programs",
+      "applies": "restart",
+      "bounds": {
+        "pattern": "^([A-Za-z0-9._-]+|\\[[0-9a-fA-F:]+\\]):[0-9]{1,5}$"
+      },
+      "risk": "Whoever reaches this address can try to pair."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 26,
+    "kind": "setting",
+    "id": "serve.cert@host",
+    "rev": 2,
+    "is": {
+      "id": "serve.cert@host",
+      "rev": 2,
+      "key": "serve.cert",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "serve",
+      "name": "Certificate",
+      "says": "PEM certificate file for the listener.",
+      "value": "/home/dev/.clauth/tls/cert.pem",
+      "default": null,
+      "from": "file",
+      "type": "path",
+      "right": "programs",
+      "applies": "restart",
+      "risk": "A wrong certificate locks every paired device out.",
+      "needs": "serve.listen"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 27,
+    "kind": "setting",
+    "id": "gateway.config@service:svc_shunt",
+    "rev": 2,
+    "is": {
+      "id": "gateway.config@service:svc_shunt",
+      "rev": 2,
+      "key": "gateway.config",
+      "of": {
+        "kind": "service",
+        "id": "svc_shunt"
+      },
+      "group": "gateway",
+      "name": "Gateway config",
+      "says": "Path of the shunt config file clauth manages.",
+      "value": "/home/dev/.config/shunt/config.yaml",
+      "default": null,
+      "from": "file",
+      "type": "path",
+      "right": "programs",
+      "applies": "now",
+      "risk": "The gateway sends every request where this file says."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 28,
+    "kind": "setting",
+    "id": "herdr.pane_tag@host",
+    "rev": 1,
+    "is": {
+      "id": "herdr.pane_tag@host",
+      "rev": 1,
+      "key": "herdr.pane_tag",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "herdr",
+      "name": "Pane tag",
+      "says": "Publish each herdr pane's profile as a tag.",
+      "value": true,
+      "default": true,
+      "from": "default",
+      "type": "switch",
+      "right": "services",
+      "applies": "now"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 29,
+    "kind": "setting",
+    "id": "session.keep_transcripts@host",
+    "rev": 1,
+    "is": {
+      "id": "session.keep_transcripts@host",
+      "rev": 1,
+      "key": "session.keep_transcripts",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "session",
+      "name": "Keep transcripts",
+      "says": "Days Claude Code keeps a transcript before it deletes it.",
+      "value": 30,
+      "default": 30,
+      "from": "default",
+      "type": "number",
+      "right": "settings",
+      "applies": "now",
+      "unit": "days",
+      "bounds": {
+        "min": 1
+      },
+      "risk": "A lower number deletes older chats for good."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 30,
+    "kind": "setting",
+    "id": "notification.quiet_from@device:dev_s23",
+    "rev": 1,
+    "is": {
+      "id": "notification.quiet_from@device:dev_s23",
+      "rev": 1,
+      "key": "notification.quiet_from",
+      "of": {
+        "kind": "device",
+        "id": "dev_s23"
+      },
+      "group": "notification",
+      "name": "Quiet hours start",
+      "says": "No push about this computer reaches the device from this time.",
+      "value": "22:00",
+      "default": "22:00",
+      "from": "device",
+      "type": "time",
+      "right": "settings",
+      "applies": "now",
+      "bounds": {
+        "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 31,
+    "kind": "setting",
+    "id": "rule.work_days@host",
+    "rev": 1,
+    "is": {
+      "id": "rule.work_days@host",
+      "rev": 1,
+      "key": "rule.work_days",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "rule",
+      "name": "Work days",
+      "says": "The days a rule that says weekdays runs on.",
+      "value": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri"
+      ],
+      "default": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri"
+      ],
+      "from": "default",
+      "type": "days",
+      "right": "settings",
+      "applies": "now"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 32,
+    "kind": "setting",
+    "id": "look.tabs@host",
+    "rev": 2,
+    "is": {
+      "id": "look.tabs@host",
+      "rev": 2,
+      "key": "look.tabs",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "look",
+      "name": "Tabs",
+      "says": "Which tabs the terminal dashboard shows, and in which order; empty shows all.",
+      "value": [
+        "overview",
+        "usage",
+        "fallback",
+        "config"
+      ],
+      "default": [],
+      "from": "file",
+      "type": "list",
+      "right": "settings",
+      "applies": "now"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 33,
+    "kind": "setting",
+    "id": "look.header_chips@host",
+    "rev": 2,
+    "is": {
+      "id": "look.header_chips@host",
+      "rev": 2,
+      "key": "look.header_chips",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "look",
+      "name": "Header chips",
+      "says": "Which chips the dashboard's header shows, and in which order; empty shows all.",
+      "value": [
+        "usage",
+        "speed"
+      ],
+      "default": [],
+      "from": "file",
+      "type": "list",
+      "right": "settings",
+      "applies": "now"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 34,
+    "kind": "setting",
+    "id": "profile.at_once@profile:prof_router",
+    "rev": 2,
+    "is": {
+      "id": "profile.at_once@profile:prof_router",
+      "rev": 2,
+      "key": "profile.at_once",
+      "of": {
+        "kind": "profile",
+        "id": "prof_router"
+      },
+      "group": "profile",
+      "name": "At most at once",
+      "says": "How many agents may run on this profile at the same time; unset is no bound.",
+      "value": 4,
+      "default": null,
+      "from": "file",
+      "type": "number",
+      "right": "settings",
+      "applies": "now",
+      "bounds": {
+        "min": 1,
+        "max": 1000
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 35,
+    "kind": "setting",
+    "id": "profile.free_until@profile:prof_router",
+    "rev": 2,
+    "is": {
+      "id": "profile.free_until@profile:prof_router",
+      "rev": 2,
+      "key": "profile.free_until",
+      "of": {
+        "kind": "profile",
+        "id": "prof_router"
+      },
+      "group": "profile",
+      "name": "Free until",
+      "says": "Kinds of work take this profile first until then, as YYYY-MM-DDTHH:MMZ.",
+      "value": "2026-12-31T23:00Z",
+      "default": null,
+      "from": "file",
+      "type": "text",
+      "right": "settings",
+      "applies": "now",
+      "bounds": {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z$"
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 36,
+    "kind": "setting",
+    "id": "profile.plan_price@profile:prof_work",
+    "rev": 2,
+    "is": {
+      "id": "profile.plan_price@profile:prof_work",
+      "rev": 2,
+      "key": "profile.plan_price",
+      "of": {
+        "kind": "profile",
+        "id": "prof_work"
+      },
+      "group": "profile",
+      "name": "Plan price",
+      "says": "What the profile's plan costs a month, as 200 USD; clauth works out from it what a million tokens cost.",
+      "value": "200 USD",
+      "default": null,
+      "from": "file",
+      "type": "text",
+      "right": "settings",
+      "applies": "now",
+      "bounds": {
+        "pattern": "^[0-9]+(\\.[0-9]{1,2})? [A-Z]{3}$"
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 37,
+    "kind": "setting",
+    "id": "profile.start_effort@profile:prof_work",
+    "rev": 2,
+    "is": {
+      "id": "profile.start_effort@profile:prof_work",
+      "rev": 2,
+      "key": "profile.start_effort",
+      "of": {
+        "kind": "profile",
+        "id": "prof_work"
+      },
+      "group": "profile",
+      "name": "Start effort",
+      "says": "Effort this profile's sessions start with, which /effort can still change; unset follows session.start_effort, \"default\" is the harness's own.",
+      "value": "max",
+      "default": null,
+      "from": "file",
+      "type": "text",
+      "right": "settings",
+      "applies": "next_session"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 38,
+    "kind": "setting",
+    "id": "profile.claude_args@profile:prof_work",
+    "rev": 2,
+    "is": {
+      "id": "profile.claude_args@profile:prof_work",
+      "rev": 2,
+      "key": "profile.claude_args",
+      "of": {
+        "kind": "profile",
+        "id": "prof_work"
+      },
+      "group": "profile",
+      "name": "Claude Code arguments",
+      "says": "Arguments every Claude Code start on this profile gets, before the caller's own; unset follows session.claude_args.",
+      "value": [
+        "--verbose"
+      ],
+      "default": null,
+      "from": "file",
+      "type": "list",
+      "right": "programs",
+      "applies": "next_session",
+      "risk": "An argument can name a program or a settings file that runs with your rights."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 39,
+    "kind": "setting",
+    "id": "session.context_text@host",
+    "rev": 2,
+    "is": {
+      "id": "session.context_text@host",
+      "rev": 2,
+      "key": "session.context_text",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "session",
+      "name": "Your words to the model",
+      "says": "Text that clauth's tools tell every session, word for word.",
+      "value": "Speak German with me.",
+      "default": null,
+      "from": "file",
+      "type": "text",
+      "right": "settings",
+      "applies": "next_session"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 40,
+    "kind": "setting",
+    "id": "agent.sandbox_paths@host",
+    "rev": 2,
+    "is": {
+      "id": "agent.sandbox_paths@host",
+      "rev": 2,
+      "key": "agent.sandbox_paths",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "agent",
+      "name": "More folders",
+      "says": "Folders a delegate may write to besides its own.",
+      "value": [
+        "/home/dev/.cache"
+      ],
+      "default": [],
+      "from": "file",
+      "type": "list",
+      "right": "settings",
+      "applies": "next_session",
+      "needs": "agent.sandbox"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 41,
+    "kind": "setting",
+    "id": "path.claude_dir@host",
+    "rev": 2,
+    "is": {
+      "id": "path.claude_dir@host",
+      "rev": 2,
+      "key": "path.claude_dir",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "path",
+      "name": "Claude Code's folder",
+      "says": "Where Claude Code keeps its settings and chats; taken from CLAUDE_CONFIG_DIR at the first start.",
+      "value": "/home/dev/.claude",
+      "default": null,
+      "from": "file",
+      "type": "path",
+      "right": "programs",
+      "applies": "restart",
+      "risk": "Every session starts with the settings and hooks in this folder."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 42,
+    "kind": "setting",
+    "id": "remote_control.profile@service:svc_remote_docs",
+    "rev": 2,
+    "is": {
+      "id": "remote_control.profile@service:svc_remote_docs",
+      "rev": 2,
+      "key": "remote_control.profile",
+      "of": {
+        "kind": "service",
+        "id": "svc_remote_docs"
+      },
+      "group": "remote_control",
+      "name": "Profile",
+      "says": "The one profile this remote-control server runs on.",
+      "value": "prof_team",
+      "default": null,
+      "from": "file",
+      "type": "text",
+      "right": "sessions",
+      "applies": "restart"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 43,
+    "kind": "setting",
+    "id": "remote_control.folder@service:svc_remote_docs",
+    "rev": 2,
+    "is": {
+      "id": "remote_control.folder@service:svc_remote_docs",
+      "rev": 2,
+      "key": "remote_control.folder",
+      "of": {
+        "kind": "service",
+        "id": "svc_remote_docs"
+      },
+      "group": "remote_control",
+      "name": "Folder",
+      "says": "The folder this remote-control server works in.",
+      "value": "/home/dev/code/docs-site",
+      "default": null,
+      "from": "file",
+      "type": "path",
+      "right": "sessions",
+      "applies": "restart"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 44,
+    "kind": "setting",
+    "id": "look.clock@host",
+    "rev": 1,
+    "is": {
+      "id": "look.clock@host",
+      "rev": 1,
+      "key": "look.clock",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "look",
+      "name": "Clock",
+      "says": "How the terminal dashboard writes a time of day.",
+      "value": "24h",
+      "default": "24h",
+      "from": "default",
+      "type": "choice",
+      "right": "settings",
+      "applies": "now",
+      "choices": [
+        {
+          "value": "24h",
+          "name": "24 hours"
+        },
+        {
+          "value": "12h",
+          "name": "12 hours"
+        }
+      ]
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 45,
+    "kind": "setting",
+    "id": "look.home_tab@host",
+    "rev": 1,
+    "is": {
+      "id": "look.home_tab@host",
+      "rev": 1,
+      "key": "look.home_tab",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "look",
+      "name": "Home tab",
+      "says": "The tab the terminal dashboard opens on; one that is gone opens the first.",
+      "value": "overview",
+      "default": "overview",
+      "from": "default",
+      "type": "text",
+      "right": "settings",
+      "applies": "restart"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 46,
+    "kind": "setting",
+    "id": "profile.encrypt_logins@host",
+    "rev": 1,
+    "is": {
+      "id": "profile.encrypt_logins@host",
+      "rev": 1,
+      "key": "profile.encrypt_logins",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "profile",
+      "name": "Encrypt stored logins",
+      "says": "Keeps stored logins and keys encrypted with a key this computer holds; a reinstall or another computer needs new sign-ins.",
+      "value": false,
+      "default": false,
+      "from": "default",
+      "type": "switch",
+      "right": "settings",
+      "applies": "now"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 47,
+    "kind": "setting",
+    "id": "profile.rescue_dead_login@host",
+    "rev": 1,
+    "is": {
+      "id": "profile.rescue_dead_login@host",
+      "rev": 1,
+      "key": "profile.rescue_dead_login",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "profile",
+      "name": "Rescue a dead login",
+      "says": "Put a stored login in the place of one that the vendor has ended.",
+      "value": false,
+      "default": false,
+      "from": "default",
+      "type": "switch",
+      "right": "settings",
+      "applies": "now"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 48,
+    "kind": "setting",
+    "id": "session.start_effort@host",
+    "rev": 1,
+    "is": {
+      "id": "session.start_effort@host",
+      "rev": 1,
+      "key": "session.start_effort",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "session",
+      "name": "Start effort",
+      "says": "Effort every session starts with where its profile says none, which /effort can still change; unset leaves it to the harness.",
+      "value": null,
+      "default": null,
+      "from": "default",
+      "type": "text",
+      "right": "settings",
+      "applies": "next_session"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 49,
+    "kind": "setting",
+    "id": "session.claude_args@host",
+    "rev": 1,
+    "is": {
+      "id": "session.claude_args@host",
+      "rev": 1,
+      "key": "session.claude_args",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "session",
+      "name": "Claude Code arguments",
+      "says": "Arguments every Claude Code start gets where its profile names none, before the caller's own.",
+      "value": [],
+      "default": [],
+      "from": "default",
+      "type": "list",
+      "right": "programs",
+      "applies": "next_session",
+      "risk": "An argument can name a program or a settings file that runs with your rights."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 50,
+    "kind": "setting",
+    "id": "session.context_detail@host",
+    "rev": 1,
+    "is": {
+      "id": "session.context_detail@host",
+      "rev": 1,
+      "key": "session.context_detail",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "session",
+      "name": "What the model is told",
+      "says": "How much clauth tells a session about profiles and usage; with a kind of work in use it sees kinds and no profile.",
+      "value": "full",
+      "default": "full",
+      "from": "default",
+      "type": "choice",
+      "right": "settings",
+      "applies": "next_session",
+      "choices": [
+        {
+          "value": "full",
+          "name": "All"
+        },
+        {
+          "value": "names_and_usage",
+          "name": "Names and usage"
+        }
+      ]
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 51,
+    "kind": "setting",
+    "id": "agent.sandbox@host",
+    "rev": 1,
+    "is": {
+      "id": "agent.sandbox@host",
+      "rev": 1,
+      "key": "agent.sandbox",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "agent",
+      "name": "Delegates write only in their folder",
+      "says": "Refuse writes of a delegate outside its folder and the listed ones.",
+      "value": false,
+      "default": false,
+      "from": "default",
+      "type": "switch",
+      "right": "settings",
+      "applies": "next_session"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 52,
+    "kind": "setting",
+    "id": "agent.batch_wait@host",
+    "rev": 1,
+    "is": {
+      "id": "agent.batch_wait@host",
+      "rev": 1,
+      "key": "agent.batch_wait",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "agent",
+      "name": "Hold finished results",
+      "says": "How long a finished delegate's result waits for others, so that they wake an idle session together; 0 sends each at once.",
+      "value": 180,
+      "default": 180,
+      "from": "default",
+      "type": "number",
+      "right": "settings",
+      "applies": "now",
+      "unit": "seconds",
+      "bounds": {
+        "min": 0,
+        "max": 3600
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 53,
+    "kind": "setting",
+    "id": "path.runs_dir@host",
+    "rev": 1,
+    "is": {
+      "id": "path.runs_dir@host",
+      "rev": 1,
+      "key": "path.runs_dir",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "path",
+      "name": "Folder of the running sessions",
+      "says": "Where clauth builds the folder each session runs from; unset is runs/ in clauth's own.",
+      "value": null,
+      "default": null,
+      "from": "default",
+      "type": "path",
+      "right": "programs",
+      "applies": "next_session",
+      "risk": "The logins of running sessions lie in this folder."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 54,
+    "kind": "setting",
+    "id": "job.wrap_up_at@host",
+    "rev": 1,
+    "is": {
+      "id": "job.wrap_up_at@host",
+      "rev": 1,
+      "key": "job.wrap_up_at",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "job",
+      "name": "Wrap up at",
+      "says": "Share of its context at which a session that holds a job is told to finish.",
+      "value": 85,
+      "default": 85,
+      "from": "default",
+      "type": "number",
+      "right": "settings",
+      "applies": "now",
+      "unit": "percent",
+      "bounds": {
+        "min": 40,
+        "max": 95
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 55,
+    "kind": "setting",
+    "id": "claim.on_edit@host",
+    "rev": 1,
+    "is": {
+      "id": "claim.on_edit@host",
+      "rev": 1,
+      "key": "claim.on_edit",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "claim",
+      "name": "Edit in a held checkout",
+      "says": "What happens when a session edits where another one works.",
+      "value": "warn",
+      "default": "warn",
+      "from": "default",
+      "type": "choice",
+      "right": "settings",
+      "applies": "now",
+      "choices": [
+        {
+          "value": "warn",
+          "name": "Warn"
+        },
+        {
+          "value": "refuse",
+          "name": "Refuse"
+        }
+      ]
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 56,
+    "kind": "setting",
+    "id": "capacity.memory_at@host",
+    "rev": 1,
+    "is": {
+      "id": "capacity.memory_at@host",
+      "rev": 1,
+      "key": "capacity.memory_at",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "capacity",
+      "name": "Memory pressure",
+      "says": "New starts wait while memory pressure stays over this for a minute; unset never waits.",
+      "value": 40,
+      "default": 40,
+      "from": "default",
+      "type": "number",
+      "right": "settings",
+      "applies": "now",
+      "unit": "percent",
+      "bounds": {
+        "min": 5,
+        "max": 95
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 57,
+    "kind": "setting",
+    "id": "capacity.disk_left_gb@host",
+    "rev": 1,
+    "is": {
+      "id": "capacity.disk_left_gb@host",
+      "rev": 1,
+      "key": "capacity.disk_left_gb",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "capacity",
+      "name": "Disk to keep free",
+      "says": "New starts wait while less than this is free.",
+      "value": 10,
+      "default": 10,
+      "from": "default",
+      "type": "number",
+      "right": "settings",
+      "applies": "now",
+      "unit": "GB",
+      "bounds": {
+        "min": 0,
+        "max": 1000
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 58,
+    "kind": "setting",
+    "id": "capacity.build_slots@host",
+    "rev": 1,
+    "is": {
+      "id": "capacity.build_slots@host",
+      "rev": 1,
+      "key": "capacity.build_slots",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "capacity",
+      "name": "Build slots",
+      "says": "How many builds may run at once; unset works it out from the memory.",
+      "value": null,
+      "default": null,
+      "from": "default",
+      "type": "number",
+      "right": "settings",
+      "applies": "now",
+      "bounds": {
+        "min": 1,
+        "max": 64
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 59,
+    "kind": "setting",
+    "id": "away.say@host",
+    "rev": 1,
+    "is": {
+      "id": "away.say@host",
+      "rev": 1,
+      "key": "away.say",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "away",
+      "name": "While away",
+      "says": "What a session is told when it asks and nobody is there.",
+      "value": "Nobody is there. Decide what can be undone, park the rest.",
+      "default": "Nobody is there. Decide what can be undone, park the rest.",
+      "from": "default",
+      "type": "text",
+      "right": "settings",
+      "applies": "now"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 60,
+    "kind": "setting",
+    "id": "away.least_left@host",
+    "rev": 1,
+    "is": {
+      "id": "away.least_left@host",
+      "rev": 1,
+      "key": "away.least_left",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "away",
+      "name": "Keep back while away",
+      "says": "Share of each window that stays unused while nobody is there.",
+      "value": 20,
+      "default": 20,
+      "from": "default",
+      "type": "number",
+      "right": "settings",
+      "applies": "now",
+      "unit": "percent",
+      "bounds": {
+        "min": 0,
+        "max": 90
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 61,
+    "kind": "setting",
+    "id": "update.check@host",
+    "rev": 1,
+    "is": {
+      "id": "update.check@host",
+      "rev": 1,
+      "key": "update.check",
+      "of": {
+        "kind": "host",
+        "id": null
+      },
+      "group": "update",
+      "name": "Look for updates",
+      "says": "Look once an hour whether a newer release is out.",
+      "value": true,
+      "default": true,
+      "from": "default",
+      "type": "switch",
+      "right": "settings",
+      "applies": "now"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 62,
+    "kind": "setting",
+    "id": "profile.codex_write_back@profile:prof_codex_main",
+    "rev": 1,
+    "is": {
+      "id": "profile.codex_write_back@profile:prof_codex_main",
+      "rev": 1,
+      "key": "profile.codex_write_back",
+      "of": {
+        "kind": "profile",
+        "id": "prof_codex_main"
+      },
+      "group": "profile",
+      "name": "Write codex's config back",
+      "says": "Write what a codex session changed in its config to your own; an edit you made meanwhile wins.",
+      "value": false,
+      "default": false,
+      "from": "default",
+      "type": "switch",
+      "right": "settings",
+      "applies": "next_session",
+      "risk": "A session on this profile can change the config that a plain codex starts with."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 63,
+    "kind": "setting",
+    "id": "profile.codex_carry_hooks@profile:prof_codex_main",
+    "rev": 1,
+    "is": {
+      "id": "profile.codex_carry_hooks@profile:prof_codex_main",
+      "rev": 1,
+      "key": "profile.codex_carry_hooks",
+      "of": {
+        "kind": "profile",
+        "id": "prof_codex_main"
+      },
+      "group": "profile",
+      "name": "Carry codex hooks",
+      "says": "Give codex sessions on this profile your own hooks, with the trust you gave them.",
+      "value": false,
+      "default": false,
+      "from": "default",
+      "type": "switch",
+      "right": "programs",
+      "applies": "next_session",
+      "risk": "The programs your hooks name run in every codex session on this profile."
+    }
+  },
+  {
+    "op": "put",
+    "topic": "settings",
+    "n": 64,
+    "kind": "setting",
+    "id": "remote_control.mode@service:svc_remote_docs",
+    "rev": 1,
+    "is": {
+      "id": "remote_control.mode@service:svc_remote_docs",
+      "rev": 1,
+      "key": "remote_control.mode",
+      "of": {
+        "kind": "service",
+        "id": "svc_remote_docs"
+      },
+      "group": "remote_control",
+      "name": "Permission mode",
+      "says": "The permission mode its sessions start in; unset leaves it to Claude Code.",
+      "value": null,
+      "default": null,
+      "from": "default",
+      "type": "text",
+      "right": "sessions",
+      "applies": "restart"
+    }
+  },
+  {
+    "op": "ready",
+    "topic": "settings",
+    "n": 64
+  }
+]

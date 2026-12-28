@@ -1,0 +1,10 @@
+{
+  "id": "action_fx_session_keep_left",
+  "action": "session.keep_left",
+  "on": "s_fx_left",
+  "with": {
+    "left": [
+      "left_1"
+    ]
+  }
+}

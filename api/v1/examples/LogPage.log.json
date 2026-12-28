@@ -1,0 +1,29 @@
+{
+  "lines": [
+    {
+      "at": "2026-12-27T17:45:00.000Z",
+      "level": "error",
+      "part": "openrouter proxy",
+      "say": "stopped: listen tcp :8444: bind: address already in use"
+    },
+    {
+      "at": "2026-12-27T17:45:00.000Z",
+      "level": "warn",
+      "part": "shunt",
+      "say": "pool-dan rests: 5h window spent, back in 50 min"
+    },
+    {
+      "at": "2026-12-27T18:00:00.000Z",
+      "level": "info",
+      "part": "zcode proxy",
+      "say": "update 1.2.1 is ready"
+    },
+    {
+      "at": "2026-12-27T18:24:00.000Z",
+      "level": "info",
+      "part": "clauth",
+      "say": "started version 1.0.0 on desktop.home-net.example.net:8443"
+    }
+  ],
+  "next": null
+}

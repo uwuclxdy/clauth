@@ -1,0 +1,42 @@
+{
+  "id": "away",
+  "rev": 4,
+  "state": "on",
+  "level": "desk",
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "from": "2026-12-27T18:25:00.000Z",
+  "until": "2026-12-28T07:00:00.000Z",
+  "asked": [
+    {
+      "session": "s_login_loop",
+      "answered": true
+    },
+    {
+      "session": "s_bucket_move",
+      "answered": false
+    }
+  ],
+  "caps": {
+    "per_day": 6,
+    "spend": {
+      "amount": 10,
+      "currency": "USD",
+      "estimate": false
+    },
+    "least_left": 20
+  },
+  "digest": null,
+  "can": {
+    "away.start": true,
+    "away.try": true,
+    "away.end": {
+      "why": "wrong_state",
+      "fix": null
+    }
+  }
+}

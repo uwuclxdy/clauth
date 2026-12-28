@@ -1,0 +1,214 @@
+[
+  {
+    "op": "open",
+    "stream": "str_7f3a9c1e",
+    "epoch": "e7",
+    "now": "2026-12-27T18:30:00.000Z"
+  },
+  {
+    "op": "reset",
+    "topic": "actions"
+  },
+  {
+    "op": "put",
+    "topic": "actions",
+    "n": 1,
+    "kind": "action",
+    "id": "msg_login_followup",
+    "rev": 1,
+    "is": {
+      "id": "msg_login_followup",
+      "rev": 1,
+      "action": "session.send",
+      "on": "s_login_loop",
+      "by": {
+        "type": "device",
+        "id": "dev_s23",
+        "name": "S23+",
+        "this": true
+      },
+      "outcome": "accepted",
+      "cause": null,
+      "waiting_for": null,
+      "question": null,
+      "made_at": "2026-12-27T18:28:50.000Z",
+      "result": {
+        "message": "msg_login_followup"
+      },
+      "error": null
+    }
+  },
+  {
+    "op": "put",
+    "topic": "actions",
+    "n": 2,
+    "kind": "action",
+    "id": "action_spend_budget",
+    "rev": 1,
+    "is": {
+      "id": "action_spend_budget",
+      "rev": 1,
+      "action": "setting.set",
+      "on": "chain.spend_budget@chain:chn_claude",
+      "by": {
+        "type": "device",
+        "id": "dev_s23",
+        "name": "S23+",
+        "this": true
+      },
+      "outcome": "running",
+      "cause": null,
+      "waiting_for": "question",
+      "question": "qst_spend_budget",
+      "made_at": "2026-12-27T18:29:40.000Z",
+      "result": null,
+      "error": null
+    }
+  },
+  {
+    "op": "put",
+    "topic": "actions",
+    "n": 3,
+    "kind": "action",
+    "id": "action_pin_login",
+    "rev": 1,
+    "is": {
+      "id": "action_pin_login",
+      "rev": 1,
+      "action": "session.pin",
+      "on": "s_login_loop",
+      "by": {
+        "type": "device",
+        "id": "dev_s23",
+        "name": "S23+",
+        "this": true
+      },
+      "outcome": "done",
+      "cause": null,
+      "waiting_for": null,
+      "question": null,
+      "made_at": "2026-12-27T18:25:00.000Z",
+      "result": null,
+      "error": null
+    }
+  },
+  {
+    "op": "put",
+    "topic": "actions",
+    "n": 4,
+    "kind": "action",
+    "id": "action_stop_flutter",
+    "rev": 1,
+    "is": {
+      "id": "action_stop_flutter",
+      "rev": 1,
+      "action": "session.interrupt",
+      "on": "s_flutter_upgrade",
+      "by": {
+        "type": "device",
+        "id": "dev_s23",
+        "name": "S23+",
+        "this": true
+      },
+      "outcome": "refused",
+      "cause": null,
+      "waiting_for": null,
+      "question": null,
+      "made_at": "2026-12-27T18:27:00.000Z",
+      "result": null,
+      "error": {
+        "error": "wrong_state",
+        "say": "This session is stopped, so there is nothing to stop.",
+        "retry": "when_changed",
+        "ran": "no",
+        "fix": "session.resume",
+        "field": null
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "actions",
+    "n": 5,
+    "kind": "action",
+    "id": "action_push_docs",
+    "rev": 1,
+    "is": {
+      "id": "action_push_docs",
+      "rev": 1,
+      "action": "git.push",
+      "on": "prj_docs_site",
+      "by": {
+        "type": "device",
+        "id": "dev_s23",
+        "name": "S23+",
+        "this": true
+      },
+      "outcome": "unknown",
+      "cause": null,
+      "waiting_for": null,
+      "question": null,
+      "made_at": "2026-12-27T18:28:00.000Z",
+      "result": null,
+      "error": null
+    }
+  },
+  {
+    "op": "put",
+    "topic": "actions",
+    "n": 6,
+    "kind": "question",
+    "id": "qst_spend_budget",
+    "rev": 1,
+    "is": {
+      "id": "qst_spend_budget",
+      "rev": 1,
+      "basis": 1,
+      "as_of": null,
+      "right": "settings",
+      "by": "action",
+      "action": "action_spend_budget",
+      "session": null,
+      "about": {
+        "kind": "setting",
+        "id": "chain.spend_budget@chain:chn_claude"
+      },
+      "title": "Turn on the spend budget?",
+      "type": "confirm",
+      "at": "2026-12-27T18:29:40.000Z",
+      "until": null,
+      "step": null,
+      "from": null,
+      "answerable": true,
+      "wants": {
+        "body": "Auto-switch may spend real money up to each member's own limit.",
+        "why": "risk",
+        "options": [
+          {
+            "id": "turn_on",
+            "name": "Turn it on",
+            "says": "Auto-switch may spend real money up to each member's own limit.",
+            "danger": true,
+            "with": null
+          },
+          {
+            "id": "cancel",
+            "name": "Cancel",
+            "says": null,
+            "danger": false,
+            "with": null
+          }
+        ]
+      },
+      "ref": null,
+      "short": null,
+      "risk": null,
+      "closed": null
+    }
+  },
+  {
+    "op": "ready",
+    "topic": "actions",
+    "n": 6
+  }
+]

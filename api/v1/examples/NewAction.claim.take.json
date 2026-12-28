@@ -1,0 +1,11 @@
+{
+  "id": "action_fx_claim_take",
+  "action": "claim.take",
+  "on": null,
+  "with": {
+    "type": "deploy",
+    "name": "docs-site",
+    "project": "prj_docs_site",
+    "wait": true
+  }
+}

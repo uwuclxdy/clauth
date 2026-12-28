@@ -1,0 +1,25 @@
+{
+  "id": "action_fx_job_kind_save",
+  "action": "job_kind.save",
+  "on": null,
+  "with": {
+    "id": "kind_review",
+    "name": "review",
+    "says": "Reads a change and says what is wrong with it.",
+    "picks": [
+      {
+        "profile": "prof_router",
+        "chain": null,
+        "model": "qwen-4-coder",
+        "effort": null
+      },
+      {
+        "profile": null,
+        "chain": "chn_claude",
+        "model": "sonnet-5",
+        "effort": "medium"
+      }
+    ],
+    "when_full": "next"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "id": "it_fx_mark_compacted",
+  "rev": 1,
+  "session": "s_example",
+  "place": 5,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "mark",
+  "what": "compacted",
+  "say": "Compacted 188k tokens to 42k",
+  "from": null,
+  "to": null,
+  "before": 188000,
+  "after": 42000
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "settings": [
+    {
+      "applies": "now",
+      "default": true,
+      "group": "plugin",
+      "key": "plugin.idle_wake",
+      "name": "Idle wake",
+      "of": "host",
+      "right": "settings",
+      "says": "Wake an idle session when the delegate it started finishes.",
+      "type": "switch",
+      "was": "plugin.idle_wake"
+    }
+  ]
+}

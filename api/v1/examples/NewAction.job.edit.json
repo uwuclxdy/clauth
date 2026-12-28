@@ -1,0 +1,13 @@
+{
+  "id": "action_fx_job_edit",
+  "action": "job.edit",
+  "on": "job_docs_search",
+  "with": {
+    "policy": {
+      "next": "alone",
+      "caps": {
+        "per_day": 4
+      }
+    }
+  }
+}

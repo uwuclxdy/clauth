@@ -1,0 +1,50 @@
+{
+  "id": "capacity",
+  "rev": 9,
+  "measures": [
+    {
+      "id": "memory_pressure",
+      "name": "Memory pressure",
+      "used": 12,
+      "of": 100,
+      "unit": "percent",
+      "limit": 40,
+      "crossed": false
+    },
+    {
+      "id": "disk",
+      "name": "Disk",
+      "used": 412,
+      "of": 953,
+      "unit": "GB",
+      "limit": 943,
+      "crossed": false
+    }
+  ],
+  "slots": [
+    {
+      "name": "build",
+      "of": 3,
+      "used": 1
+    }
+  ],
+  "reserved": {
+    "by": {
+      "type": "device",
+      "id": "dev_s23",
+      "name": "S23+",
+      "this": true
+    },
+    "since": "2026-12-27T18:00:00.000Z",
+    "until": "2026-12-27T19:30:00.000Z"
+  },
+  "waiting": [],
+  "can": {
+    "capacity.reserve": true,
+    "capacity.admit": {
+      "why": "wrong_state",
+      "fix": null
+    }
+  },
+  "unknown": []
+}

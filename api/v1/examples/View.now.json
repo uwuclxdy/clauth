@@ -1,0 +1,20 @@
+{
+  "id": "view_weather_now",
+  "rev": 1,
+  "of": "svc_weather_of_models",
+  "place": "now",
+  "target": null,
+  "title": "Now",
+  "short": "18 C",
+  "state": "idle",
+  "body": [
+    {
+      "type": "text",
+      "text": "Opus 5.6 is in the clear; rate limits are unlikely."
+    }
+  ],
+  "as_of": null,
+  "can": {
+    "view.delete": true
+  }
+}

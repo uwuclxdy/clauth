@@ -1,0 +1,6 @@
+{
+  "id": "action_fx_job_kind_delete",
+  "action": "job_kind.delete",
+  "on": "kind_review",
+  "with": {}
+}

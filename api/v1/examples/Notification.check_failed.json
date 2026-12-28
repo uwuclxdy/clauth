@@ -1,0 +1,18 @@
+{
+  "id": "nt_fx_check_failed",
+  "rev": 1,
+  "type": "check_failed",
+  "at": "2026-12-27T18:20:00.000Z",
+  "say": "The checks of pull request 31 failed.",
+  "title": "notes-app checks failed",
+  "session": null,
+  "profile": null,
+  "project": null,
+  "service": null,
+  "url": null,
+  "incident": null,
+  "weight": "soon",
+  "can": {
+    "notification.dismiss": true
+  }
+}

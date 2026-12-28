@@ -1,0 +1,48 @@
+{
+  "id": "host_desktop",
+  "rev": 5,
+  "name": "desktop",
+  "version": "1.0.0",
+  "state": "stopping",
+  "update": null,
+  "awake": {
+    "kept": false,
+    "why": null,
+    "until": null,
+    "rule": null
+  },
+  "can": {
+    "session.start": true,
+    "terminal.open": true,
+    "rule.save": true,
+    "project.add": true,
+    "chain.save": true,
+    "profile.add": true,
+    "profile.refresh_all_usage": true,
+    "preset.save": true,
+    "view.save": true,
+    "service.rescan": true,
+    "device.invite": true,
+    "host.rename": true,
+    "host.keep_awake": true,
+    "host.restart": true,
+    "host.update": {
+      "why": "not_yet",
+      "fix": null
+    },
+    "host.check_update": true,
+    "session.try": true,
+    "question.snooze": true,
+    "profile.login_all": true,
+    "job.import": true,
+    "job.add": true,
+    "job_kind.save": true
+  },
+  "counts": {
+    "working": 0,
+    "waiting": 0,
+    "stopped": 0,
+    "unread": 0
+  },
+  "up_since": "2026-12-21T18:30:00.000Z"
+}

@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "settings": [
+    {
+      "applies": "now",
+      "choices": [
+        {
+          "name": "24 hours",
+          "value": "24h"
+        },
+        {
+          "name": "12 hours",
+          "value": "12h"
+        }
+      ],
+      "default": "24h",
+      "group": "look",
+      "key": "look.clock",
+      "name": "Clock",
+      "of": "host",
+      "right": "settings",
+      "says": "How the terminal dashboard writes a time of day.",
+      "type": "choice",
+      "was": "clock_format"
+    },
+    {
+      "applies": "now",
+      "default": [],
+      "group": "look",
+      "key": "look.header_chips",
+      "name": "Header chips",
+      "of": "host",
+      "right": "settings",
+      "says": "Which chips the dashboard's header shows, and in which order; empty shows all.",
+      "type": "list"
+    },
+    {
+      "applies": "restart",
+      "default": "overview",
+      "group": "look",
+      "key": "look.home_tab",
+      "name": "Home tab",
+      "of": "host",
+      "right": "settings",
+      "says": "The tab the terminal dashboard opens on; one that is gone opens the first.",
+      "type": "text",
+      "was": "home_tab"
+    },
+    {
+      "applies": "now",
+      "default": false,
+      "group": "look",
+      "key": "look.reduce_motion",
+      "name": "Reduce motion",
+      "of": "host",
+      "right": "settings",
+      "says": "Keep mascots, gauges and fades still.",
+      "type": "switch",
+      "was": "reduce_motion"
+    },
+    {
+      "applies": "now",
+      "choices": [
+        {
+          "name": "Relative",
+          "says": "A countdown.",
+          "value": "relative"
+        },
+        {
+          "name": "Clock",
+          "says": "The time of day.",
+          "value": "clock"
+        },
+        {
+          "name": "Both",
+          "value": "both"
+        }
+      ],
+      "default": "relative",
+      "group": "look",
+      "key": "look.reset_time",
+      "name": "Reset time",
+      "of": "host",
+      "right": "settings",
+      "says": "How a window's reset time shows: a countdown, a clock time, or both.",
+      "type": "choice",
+      "was": "reset_display"
+    },
+    {
+      "applies": "now",
+      "default": [],
+      "group": "look",
+      "key": "look.tabs",
+      "name": "Tabs",
+      "of": "host",
+      "right": "settings",
+      "says": "Which tabs the terminal dashboard shows, and in which order; empty shows all.",
+      "type": "list"
+    },
+    {
+      "applies": "now",
+      "choices": [
+        {
+          "name": "Auto",
+          "says": "Follow the terminal.",
+          "value": "auto"
+        },
+        {
+          "name": "Full colour",
+          "value": "full"
+        },
+        {
+          "name": "Compatible",
+          "says": "256 colours.",
+          "value": "compatible"
+        }
+      ],
+      "default": "auto",
+      "group": "look",
+      "key": "look.theme",
+      "name": "Theme",
+      "of": "host",
+      "right": "settings",
+      "says": "Colour depth for terminal screens.",
+      "type": "choice",
+      "was": "theme"
+    }
+  ]
+}

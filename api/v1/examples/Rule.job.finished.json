@@ -1,0 +1,48 @@
+{
+  "id": "rul_fx_job_finished",
+  "rev": 1,
+  "name": "Start the docs after the bucket",
+  "built_in": null,
+  "on": true,
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "when": {
+    "is": "event",
+    "event": "job.finished",
+    "filter": null,
+    "for_s": null
+  },
+  "if": [],
+  "do": [
+    {
+      "action": "job.start",
+      "on": "job_docs_search"
+    }
+  ],
+  "params": null,
+  "limits": {
+    "runs_per_day": null,
+    "spend": {
+      "amount": 5,
+      "currency": "USD",
+      "estimate": false
+    },
+    "least_left": null,
+    "quiet": null
+  },
+  "cooldown_s": null,
+  "missed": "leave_out",
+  "next_at": null,
+  "log": [],
+  "can": {
+    "rule.enable": true,
+    "rule.disable": true,
+    "rule.run": true,
+    "rule.try": true,
+    "rule.delete": true
+  }
+}

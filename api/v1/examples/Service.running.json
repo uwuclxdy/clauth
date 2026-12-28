@@ -1,0 +1,22 @@
+{
+  "id": "svc_fx_running",
+  "rev": 2,
+  "type": "extension",
+  "name": "deck",
+  "state": "running",
+  "say": "Serving the deck on port 8090.",
+  "since": "2026-12-27T18:27:00.000Z",
+  "version": "0.4.2",
+  "update": null,
+  "address": "http://localhost:8090",
+  "stats": [],
+  "errors": [],
+  "views": [],
+  "actions": [],
+  "can": {
+    "service.start": true,
+    "service.stop": true,
+    "service.restart": true,
+    "service.check": true
+  }
+}

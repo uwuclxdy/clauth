@@ -1,0 +1,92 @@
+{
+  "id": "chn_claude",
+  "rev": 6,
+  "name": "claude",
+  "harness": "claude",
+  "members": [
+    {
+      "id": "prof_work",
+      "state": "in_use",
+      "why_out": null,
+      "back_at": null,
+      "cannot_serve": [
+        "opus-5.6"
+      ],
+      "thresholds": [
+        {
+          "id": "thr_work_5h",
+          "usage_id": "5h",
+          "type": "window",
+          "length_s": 18000,
+          "at": 95.0,
+          "own": true,
+          "on": true,
+          "crossed": false
+        },
+        {
+          "id": "thr_work_opus",
+          "usage_id": "7d:opus",
+          "type": "window",
+          "length_s": 604800,
+          "at": 98.0,
+          "own": true,
+          "on": true,
+          "crossed": true
+        }
+      ],
+      "may_spend": null,
+      "stop_here": false,
+      "early_margin": 3
+    },
+    {
+      "id": "prof_team",
+      "state": "ready",
+      "why_out": null,
+      "back_at": null,
+      "cannot_serve": [],
+      "thresholds": [
+        {
+          "id": "thr_team_5h",
+          "usage_id": null,
+          "type": "window",
+          "length_s": 18000,
+          "at": 95.0,
+          "own": true,
+          "on": true,
+          "crossed": false
+        }
+      ],
+      "may_spend": null,
+      "stop_here": false,
+      "early_margin": null
+    }
+  ],
+  "order": "as_listed",
+  "next": {
+    "profile": "prof_team",
+    "why": "order"
+  },
+  "when_out": "stay_on_last",
+  "early": {
+    "on": true,
+    "above": null,
+    "look_ahead_s": 60
+  },
+  "say": null,
+  "used_by": {
+    "slots": [
+      "home:claude"
+    ],
+    "sessions": 6
+  },
+  "can": {
+    "chain.edit": true,
+    "chain.set_members": true,
+    "chain.edit_member": true,
+    "chain.delete": {
+      "why": "wrong_state",
+      "fix": "slot.set_chain"
+    }
+  },
+  "rest_s": 600
+}

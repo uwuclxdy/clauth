@@ -1,0 +1,186 @@
+{
+  "id": "prof_fx_value",
+  "rev": 2,
+  "name": "work",
+  "harness": "claude",
+  "provider": {
+    "id": "prov_anthropic",
+    "name": "Anthropic"
+  },
+  "service": null,
+  "service_id": null,
+  "type": "login",
+  "endpoint": null,
+  "login": {
+    "state": "good",
+    "say": null,
+    "since": null,
+    "expires_at": null,
+    "fix": null
+  },
+  "account": {
+    "id": "acct_work",
+    "name": "work@example.net",
+    "plan": {
+      "name": "Max 20x",
+      "state": "active",
+      "ends_at": null,
+      "bills_at": null
+    },
+    "by_hand": true
+  },
+  "preset": null,
+  "in_slots": [],
+  "in_chains": [],
+  "usage": [
+    {
+      "id": "5h",
+      "type": "window",
+      "name": "5h",
+      "unit": "percent",
+      "used": 62.0,
+      "left": null,
+      "of": null,
+      "length_s": 18000,
+      "resets_at": "2026-12-27T20:10:00.000Z",
+      "expires_at": null,
+      "model": null,
+      "read_at": "2026-12-27T18:29:30.000Z",
+      "from": "usage",
+      "state": "live",
+      "guessed": false,
+      "pace": null,
+      "text": null
+    },
+    {
+      "id": "7d",
+      "type": "window",
+      "name": "7d",
+      "unit": "percent",
+      "used": 41.0,
+      "left": null,
+      "of": null,
+      "length_s": 604800,
+      "resets_at": "2026-12-30T18:30:00.000Z",
+      "expires_at": null,
+      "model": null,
+      "read_at": "2026-12-27T18:29:30.000Z",
+      "from": "usage",
+      "state": "live",
+      "guessed": false,
+      "pace": null,
+      "text": null
+    },
+    {
+      "id": "7d:opus",
+      "type": "window",
+      "name": "7d Opus",
+      "unit": "percent",
+      "used": 100.0,
+      "left": null,
+      "of": null,
+      "length_s": 604800,
+      "resets_at": "2026-12-28T03:30:00.000Z",
+      "expires_at": null,
+      "model": "opus-5.6",
+      "read_at": "2026-12-27T18:29:30.000Z",
+      "from": "usage",
+      "state": "live",
+      "guessed": false,
+      "pace": null,
+      "text": null
+    },
+    {
+      "id": "spend:month",
+      "type": "meter",
+      "name": "Spend cap",
+      "unit": "USD",
+      "used": 4.0,
+      "left": 46.0,
+      "of": 50.0,
+      "length_s": null,
+      "resets_at": null,
+      "expires_at": null,
+      "model": null,
+      "read_at": "2026-12-27T18:29:30.000Z",
+      "from": "profile",
+      "state": "live",
+      "guessed": false,
+      "pace": null,
+      "text": "8% of 50 USD used"
+    }
+  ],
+  "headline": {
+    "short": null,
+    "long": null,
+    "stock": null
+  },
+  "available": {
+    "is": "yes",
+    "why": [],
+    "say": null,
+    "until": null
+  },
+  "reading": {
+    "state": "live",
+    "read_at": "2026-12-27T18:29:30.000Z",
+    "next_read_at": "2026-12-27T18:31:30.000Z",
+    "say": null
+  },
+  "sessions": 0,
+  "note": null,
+  "disabled": false,
+  "can": {
+    "profile.login": true,
+    "profile.logout": true,
+    "profile.rename": true,
+    "profile.copy": true,
+    "profile.set_note": true,
+    "profile.set_preferred": true,
+    "profile.enable": true,
+    "profile.disable": true,
+    "profile.refresh_usage": true,
+    "profile.renew_login": true,
+    "profile.delete_token": true,
+    "profile.delete": true,
+    "profile.apply_preset": true,
+    "model.set_favorite": true,
+    "model.refresh": true,
+    "profile.set_account": true,
+    "profile.use_reset": {
+      "why": "not_yet",
+      "fix": null
+    }
+  },
+  "unknown": [],
+  "buys": {
+    "estimate": true,
+    "from": "2026-11-27T18:30:00.000Z",
+    "to": "2026-12-27T18:30:00.000Z",
+    "windows": [
+      {
+        "usage_id": "5h",
+        "tokens": 41000000
+      },
+      {
+        "usage_id": "7d",
+        "tokens": 390000000
+      }
+    ],
+    "plan_price": {
+      "amount": 200,
+      "currency": "USD",
+      "estimate": false
+    },
+    "price_per_million": {
+      "amount": 0.12,
+      "currency": "USD",
+      "estimate": true
+    }
+  },
+  "seats": {
+    "used": 4,
+    "of": 6
+  },
+  "free_until": null
+}

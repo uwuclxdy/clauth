@@ -1,0 +1,894 @@
+{
+  "$defs": {
+    "Job": {
+      "description": "Marked `preview`. A line of work that belongs to no session. Its tasks and notes are in the brief, a file; what stands here of them was read from it.",
+      "properties": {
+        "brief": {
+          "$ref": "#/$defs/JobBrief"
+        },
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "decisions": {
+          "description": "Those given through clauth. The brief may hold more.",
+          "items": {
+            "$ref": "#/$defs/Words"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "goal": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Words"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "holder": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/JobHolder"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "launch": {
+          "description": "What the next session starts with.",
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Launch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "maxLength": 80,
+          "type": "string"
+        },
+        "policy": {
+          "$ref": "#/$defs/JobPolicy"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessions": {
+          "description": "Newest first.",
+          "items": {
+            "$ref": "#/$defs/JobSession"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/JobState"
+        },
+        "unknown": {
+          "$ref": "common.json#/$defs/Unknown"
+        },
+        "usage": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/JobUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "name",
+        "project",
+        "brief",
+        "state",
+        "holder",
+        "policy",
+        "sessions",
+        "can",
+        "unknown"
+      ],
+      "type": "object"
+    },
+    "JobBrief": {
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "counts": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/JobBriefCounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "launch": {
+          "description": "Its launch line, as written.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Absolute.",
+          "type": "string"
+        },
+        "read_at": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "saved_at": {
+          "description": "Its own save stamp, as written.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/JobBriefState"
+        },
+        "tasks": {
+          "description": "Only on GET /jobs/{id}.",
+          "items": {
+            "$ref": "common.json#/$defs/PlanItem"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "waits_for_person": {
+          "description": "Not empty: nothing starts alone.",
+          "items": {
+            "maxLength": 400,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        }
+      },
+      "required": [
+        "path",
+        "state"
+      ],
+      "type": "object"
+    },
+    "JobBriefCounts": {
+      "properties": {
+        "done": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "open": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "open",
+        "done"
+      ],
+      "type": "object"
+    },
+    "JobBriefState": {
+      "enum": [
+        "read",
+        "missing",
+        "unreadable",
+        "too_large"
+      ],
+      "type": "string"
+    },
+    "JobHolder": {
+      "properties": {
+        "lives": {
+          "$ref": "common.json#/$defs/YesNoUnknown"
+        },
+        "run": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "since": {
+          "$ref": "common.json#/$defs/Time"
+        }
+      },
+      "required": [
+        "session",
+        "since",
+        "lives"
+      ],
+      "type": "object"
+    },
+    "JobPolicy": {
+      "properties": {
+        "caps": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Caps"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "check": {
+          "description": "A program that says whether the brief can be handed on: 0 for yes. `{brief}` stands for its path. Setting it needs the right `programs`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "next": {
+          "$ref": "#/$defs/JobPolicyNext",
+          "default": "ask",
+          "description": "How the next session starts: after a question, by itself, or only by hand."
+        },
+        "unchanged": {
+          "default": 2,
+          "description": "Stop after so many in a row that changed neither the brief nor a commit.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wrap_up_at": {
+          "description": "Percent of the context. Null: the setting `job.wrap_up_at`.",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "next"
+      ],
+      "type": "object"
+    },
+    "JobPolicyNext": {
+      "enum": [
+        "ask",
+        "alone",
+        "never"
+      ],
+      "type": "string"
+    },
+    "JobSession": {
+      "properties": {
+        "changed": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/JobSessionChanged"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "from": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "how": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/JobSessionHow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "to": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usage": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/JobUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "from",
+        "how"
+      ],
+      "type": "object"
+    },
+    "JobSessionChanged": {
+      "properties": {
+        "brief": {
+          "type": "boolean"
+        },
+        "commits": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "JobSessionHow": {
+      "enum": [
+        "released",
+        "died",
+        "stopped"
+      ],
+      "type": "string"
+    },
+    "JobState": {
+      "properties": {
+        "is": {
+          "$ref": "#/$defs/JobStateIs"
+        },
+        "question": {
+          "description": "The open question it waits for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "say": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "why": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/JobStateWhy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "is",
+        "since"
+      ],
+      "type": "object"
+    },
+    "JobStateIs": {
+      "enum": [
+        "free",
+        "starting",
+        "held",
+        "wrapping_up",
+        "waiting",
+        "stopped",
+        "done",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "JobStateWhy": {
+      "enum": [
+        "question",
+        "brief_waits",
+        "no_capacity",
+        "cap",
+        "no_progress",
+        "check_failed",
+        "holder_unknown",
+        "died_unsaved"
+      ],
+      "type": "string"
+    },
+    "JobUsage": {
+      "description": "Helpers and delegates counted in.",
+      "properties": {
+        "cost": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tokens": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tokens"
+      ],
+      "type": "object"
+    },
+    "JobVersion": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "decisions_changed": {
+          "type": "boolean"
+        },
+        "kept": {
+          "description": "False for one over 40 KB.",
+          "type": "boolean"
+        },
+        "n": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "n",
+        "at",
+        "bytes",
+        "kept"
+      ],
+      "type": "object"
+    },
+    "JobVersions": {
+      "description": "The older briefs of a job.",
+      "properties": {
+        "versions": {
+          "items": {
+            "$ref": "#/$defs/JobVersion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "versions"
+      ],
+      "type": "object"
+    },
+    "Words": {
+      "description": "A person's own words, never shortened, handed on as they are.",
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "by": {
+          "$ref": "common.json#/$defs/Sender"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "text": {
+          "maxLength": 8000,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "by",
+        "at"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "job.add",
+      "gives": [
+        "job"
+      ],
+      "needs": [
+        "name"
+      ],
+      "on": "-",
+      "refuses": [
+        "file_exists",
+        "folder_missing",
+        "name_taken",
+        "no_cap"
+      ],
+      "right": "sessions",
+      "says": "Writes a new brief at `brief`, else under clauth's own `jobs/`.",
+      "with": {
+        "brief": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "goal": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "launch": {
+          "$ref": "common.json#/$defs/Launch"
+        },
+        "name": {
+          "type": "string"
+        },
+        "policy": {
+          "type": "object"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "job.add_decision",
+      "gives": [
+        "words"
+      ],
+      "needs": [
+        "text"
+      ],
+      "on": "job",
+      "right": "control",
+      "says": "Keeps a person's words; with `goal` they are the job's goal. null as `text` takes back what `replaces` names.",
+      "with": {
+        "goal": {
+          "type": "boolean"
+        },
+        "replaces": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "job.edit",
+      "needs": [],
+      "on": "job",
+      "refuses": [
+        "name_taken",
+        "no_cap",
+        "right_not_held"
+      ],
+      "right": "sessions",
+      "says": "A `check` in `policy` needs the right `programs`.",
+      "with": {
+        "launch": {
+          "$ref": "common.json#/$defs/Launch"
+        },
+        "name": {
+          "type": "string"
+        },
+        "policy": {
+          "type": "object"
+        }
+      }
+    },
+    {
+      "action": "job.finish",
+      "asks": [
+        "still_working"
+      ],
+      "on": "job",
+      "right": "control"
+    },
+    {
+      "action": "job.import",
+      "gives": [
+        "job"
+      ],
+      "needs": [
+        "brief"
+      ],
+      "on": "-",
+      "refuses": [
+        "file_missing",
+        "not_text",
+        "already_a_job",
+        "name_taken",
+        "no_cap"
+      ],
+      "right": "sessions",
+      "says": "Takes a file as it is and changes no byte of it.",
+      "with": {
+        "brief": {
+          "type": "string"
+        },
+        "launch": {
+          "$ref": "common.json#/$defs/Launch"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "policy": {
+          "type": "object"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "job.release",
+      "agents": true,
+      "needs": [],
+      "on": "job",
+      "own": true,
+      "refuses": [
+        "not_the_holder",
+        "still_working",
+        "check_failed"
+      ],
+      "right": "control",
+      "with": {
+        "say": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "job.remove",
+      "asks": [
+        "still_working"
+      ],
+      "on": "job",
+      "right": "sessions",
+      "says": "The file stays."
+    },
+    {
+      "action": "job.restore",
+      "asks": [
+        "replaces_newer"
+      ],
+      "needs": [
+        "version"
+      ],
+      "on": "job",
+      "refuses": [
+        "held",
+        "version_missing"
+      ],
+      "right": "control",
+      "says": "Puts an older brief back. The file as it is now is kept first.",
+      "with": {
+        "version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      }
+    },
+    {
+      "action": "job.start",
+      "asks": [
+        "holder_unknown",
+        "brief_waits",
+        "no_capacity",
+        "mode_skips_all_questions"
+      ],
+      "gives": [
+        "session"
+      ],
+      "needs": [],
+      "on": "job",
+      "refuses": [
+        "held",
+        "file_missing",
+        "profile_unusable"
+      ],
+      "right": "sessions",
+      "with": {
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "where": {
+          "$ref": "common.json#/$defs/LaunchWhere"
+        }
+      }
+    },
+    {
+      "action": "job.take",
+      "agents": true,
+      "on": "job",
+      "own": true,
+      "refuses": [
+        "held",
+        "not_a_session"
+      ],
+      "right": "control",
+      "says": "The calling session takes it. The plugin's start hook sends it."
+    },
+    {
+      "action": "job.unassign",
+      "asks": [
+        "still_working"
+      ],
+      "on": "job",
+      "refuses": [
+        "not_held"
+      ],
+      "right": "control",
+      "says": "Takes it from its holder, whose run goes on."
+    },
+    {
+      "action": "job.wrap_up",
+      "needs": [],
+      "now": true,
+      "on": "job",
+      "refuses": [
+        "not_held"
+      ],
+      "right": "control",
+      "says": "Tells the holder to finish, save and release.",
+      "with": {
+        "say": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  ],
+  "events": [
+    {
+      "about": "job",
+      "event": "job.died",
+      "fields": {
+        "session": "session",
+        "why": "text"
+      },
+      "says": "Its holder ended without a release."
+    },
+    {
+      "about": "job",
+      "event": "job.finished",
+      "fields": {}
+    },
+    {
+      "about": "job",
+      "event": "job.released",
+      "fields": {
+        "session": "session"
+      }
+    },
+    {
+      "about": "job",
+      "event": "job.taken",
+      "fields": {
+        "session": "session"
+      }
+    },
+    {
+      "about": "job",
+      "event": "job.waiting",
+      "fields": {
+        "why": "text"
+      }
+    },
+    {
+      "about": "job",
+      "event": "job.wrapping_up",
+      "fields": {
+        "session": "session",
+        "why": "text"
+      },
+      "says": "why: context, person."
+    }
+  ],
+  "routes": [
+    {
+      "gives": "Job",
+      "right": "read",
+      "route": "GET /jobs/{id}",
+      "says": "With the brief's tasks. Marked `preview`, like the two below."
+    },
+    {
+      "gives": "FileChange",
+      "query": {
+        "from": "a version",
+        "to": "a version, or `now`"
+      },
+      "right": "files",
+      "route": "GET /jobs/{id}/diff"
+    },
+    {
+      "gives": "JobVersions",
+      "right": "read",
+      "route": "GET /jobs/{id}/versions"
+    }
+  ],
+  "settings": [
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 95,
+        "min": 40
+      },
+      "default": 85,
+      "group": "job",
+      "key": "job.wrap_up_at",
+      "name": "Wrap up at",
+      "of": "host",
+      "right": "settings",
+      "says": "Share of its context at which a session that holds a job is told to finish.",
+      "type": "number",
+      "unit": "percent"
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "id": "msg_fx_refused",
+  "rev": 2,
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "to": [
+    {
+      "session": "s_summer_release",
+      "start": null,
+      "item": null,
+      "outcome": "refused",
+      "waiting_for": null,
+      "error": {
+        "error": "wrong_state",
+        "say": "This session has ended. Resume it before you send a message.",
+        "retry": "when_changed",
+        "ran": "no",
+        "fix": "session.resume",
+        "field": null
+      }
+    }
+  ],
+  "cause": null,
+  "observed": false,
+  "text": "Please carry on with the plan.",
+  "rest": null,
+  "files": [],
+  "when": {
+    "is": "now"
+  },
+  "outcome": "refused",
+  "waiting_for": null,
+  "due": null,
+  "error": {
+    "error": "wrong_state",
+    "say": "This session has ended. Resume it before you send a message.",
+    "retry": "when_changed",
+    "ran": "no",
+    "fix": "session.resume",
+    "field": null
+  },
+  "made_at": "2026-12-27T18:28:00.000Z",
+  "can": {
+    "message.edit": {
+      "why": "wrong_state",
+      "fix": null
+    },
+    "message.cancel": {
+      "why": "wrong_state",
+      "fix": null
+    },
+    "message.send_now": {
+      "why": "wrong_state",
+      "fix": null
+    }
+  }
+}

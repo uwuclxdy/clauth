@@ -1,0 +1,258 @@
+{
+  "$defs": {
+    "Applies": {
+      "enum": [
+        "now",
+        "next_session",
+        "restart"
+      ],
+      "type": "string"
+    },
+    "Setting": {
+      "properties": {
+        "applies": {
+          "$ref": "#/$defs/Applies"
+        },
+        "bounds": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SettingBounds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "choices": {
+          "items": {
+            "$ref": "#/$defs/SettingChoice"
+          },
+          "type": "array"
+        },
+        "default": {},
+        "from": {
+          "$ref": "#/$defs/SettingFrom"
+        },
+        "group": {
+          "type": "string"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id",
+          "description": "<key>@<of.kind>[:<of.id>]"
+        },
+        "invalid": {
+          "description": "Why the stored value is not used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "needs": {
+          "description": "Key of a setting that has to be on first.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "of": {
+          "$ref": "#/$defs/SettingOf"
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "right": {
+          "$ref": "common.json#/$defs/Right"
+        },
+        "risk": {
+          "description": "One sentence, shown where it is switched on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "says": {
+          "type": "string"
+        },
+        "secret_keys": {
+          "description": "For a map: the entries that are secret. Their value reads null.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "stored": {
+          "description": "For a secret: whether one is stored. The value itself never comes back.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/SettingType"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "description": "By `type`. For a secret: null, with `stored`."
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "key",
+        "of",
+        "says",
+        "value",
+        "default",
+        "from",
+        "type",
+        "right",
+        "applies"
+      ],
+      "type": "object"
+    },
+    "SettingBounds": {
+      "properties": {
+        "max": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "min": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "pattern": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "step": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SettingChoice": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "says": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {}
+      },
+      "required": [
+        "value",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SettingFrom": {
+      "enum": [
+        "default",
+        "file",
+        "device",
+        "environment"
+      ],
+      "type": "string"
+    },
+    "SettingOf": {
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SettingOfKind"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SettingOfKind": {
+      "enum": [
+        "host",
+        "profile",
+        "chain",
+        "project",
+        "session",
+        "device",
+        "service"
+      ],
+      "type": "string"
+    },
+    "SettingType": {
+      "enum": [
+        "switch",
+        "number",
+        "text",
+        "choice",
+        "list",
+        "map",
+        "time",
+        "days",
+        "secret",
+        "path"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "setting.reset",
+      "on": "setting",
+      "refuses": [
+        "from_environment"
+      ],
+      "right": "settings"
+    },
+    {
+      "action": "setting.set",
+      "asks": [
+        "risk"
+      ],
+      "needs": [
+        "value"
+      ],
+      "on": "setting",
+      "refuses": [
+        "invalid",
+        "needs_another",
+        "from_environment"
+      ],
+      "right": "settings",
+      "says": "A setting names its own right where another one is needed.",
+      "with": {
+        "value": {}
+      }
+    }
+  ]
+}

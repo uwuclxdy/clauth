@@ -1,0 +1,131 @@
+{
+  "id": "view_weather_page",
+  "rev": 4,
+  "of": "svc_weather_of_models",
+  "place": "page",
+  "target": null,
+  "title": "Weather of models",
+  "short": null,
+  "state": null,
+  "body": [
+    {
+      "type": "text",
+      "text": "Which models are in the clear today."
+    },
+    {
+      "type": "facts",
+      "rows": [
+        {
+          "name": "Station",
+          "value": "desktop",
+          "state": null,
+          "copy": false
+        },
+        {
+          "name": "Updated",
+          "value": "2 min ago",
+          "state": "idle",
+          "copy": false
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "name": "Models",
+      "rows": [
+        {
+          "id": "opus-5.6",
+          "label": "Opus 5.6",
+          "detail": "Clear, 18 C",
+          "value": "Good",
+          "state": "good",
+          "open": "view_weather_page",
+          "presses": [
+            {
+              "label": "Refresh",
+              "action": {
+                "action": "service.run_action",
+                "on": "svc_weather_of_models",
+                "with": {
+                  "action": "refresh",
+                  "row": null,
+                  "with": {}
+                }
+              },
+              "danger": false,
+              "confirm": null
+            }
+          ]
+        },
+        {
+          "id": "sonnet-5",
+          "label": "Sonnet 5",
+          "detail": "Light rain, 14 C",
+          "value": "Fair",
+          "state": "warn",
+          "open": null,
+          "presses": []
+        }
+      ],
+      "more": {
+        "label": "All models",
+        "action": {
+          "action": "service.run_action",
+          "on": "svc_weather_of_models",
+          "with": {
+            "action": "list_all",
+            "row": null,
+            "with": {}
+          }
+        },
+        "danger": false,
+        "confirm": null
+      }
+    },
+    {
+      "type": "chart",
+      "name": "Clarity",
+      "unit": "percent",
+      "shape": "line",
+      "points": [
+        [
+          "06:00",
+          72
+        ],
+        [
+          "12:00",
+          88
+        ],
+        [
+          "18:00",
+          64
+        ]
+      ]
+    },
+    {
+      "type": "picture",
+      "picture": {
+        "id": "fil_fx_1",
+        "name": "screenshot.png",
+        "bytes": 48213,
+        "media": "image/png",
+        "picture": {
+          "width": 1280,
+          "height": 720,
+          "thumb": "blb_fx_thumb_1"
+        },
+        "state": "here"
+      },
+      "says": "Sky over the model yard."
+    },
+    {
+      "type": "code",
+      "text": "forecast: fair\nmodels: 6",
+      "language": "text"
+    }
+  ],
+  "as_of": null,
+  "can": {
+    "view.delete": true
+  }
+}

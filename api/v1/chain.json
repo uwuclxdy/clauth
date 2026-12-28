@@ -1,0 +1,469 @@
+{
+  "$defs": {
+    "Chain": {
+      "properties": {
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "early": {
+          "description": "Leave ahead of time by the pace.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ChainEarly"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "harness": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Harness"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "members": {
+          "items": {
+            "$ref": "#/$defs/ChainMember"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "next": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Next"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "order": {
+          "$ref": "#/$defs/ChainOrder"
+        },
+        "rest_s": {
+          "description": "Rest of one session between two moves. Null: 300.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "say": {
+          "description": "Why nothing can take over, when nothing can.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "used_by": {
+          "$ref": "#/$defs/ChainUsedBy"
+        },
+        "when_out": {
+          "$ref": "#/$defs/ChainWhenOut"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "name",
+        "members",
+        "order",
+        "when_out",
+        "can"
+      ],
+      "type": "object"
+    },
+    "ChainEarly": {
+      "properties": {
+        "above": {
+          "description": "One floor in percent for all members: under it nobody leaves early. Null: each member's `early_margin` alone.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "look_ahead_s": {
+          "maximum": 3600,
+          "minimum": 10,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "on"
+      ],
+      "type": "object"
+    },
+    "ChainMember": {
+      "properties": {
+        "back_at": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cannot_serve": {
+          "description": "Models it cannot serve now although its state is `ready` or `in_use`: one model's window is spent, the rest is not.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "early_margin": {
+          "description": "With `early`: how far under its own window thresholds the pace may already move it on, in percent. Null: 2.",
+          "minimum": 0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id",
+          "description": "The profile's id."
+        },
+        "may_spend": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ChainMemberState"
+        },
+        "stop_here": {
+          "description": "The walk ends here.",
+          "type": "boolean"
+        },
+        "thresholds": {
+          "description": "Where the chain leaves this profile. A window's is a used share, a stock's an amount left, a meter's an amount used. They belong to this membership: a profile in two chains has two sets.",
+          "items": {
+            "$ref": "#/$defs/Threshold"
+          },
+          "type": "array"
+        },
+        "why_out": {
+          "description": "The threshold that was crossed or the profile's own reason.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "thresholds"
+      ],
+      "type": "object"
+    },
+    "ChainMemberState": {
+      "enum": [
+        "in_use",
+        "ready",
+        "spent",
+        "skipped",
+        "disabled",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "ChainOrder": {
+      "enum": [
+        "as_listed",
+        "soonest_reset",
+        "most_left"
+      ],
+      "type": "string"
+    },
+    "ChainUsedBy": {
+      "properties": {
+        "sessions": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "slots": {
+          "items": {
+            "$ref": "common.json#/$defs/Id"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "slots",
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "ChainWhenOut": {
+      "enum": [
+        "stay_on_last",
+        "sign_out"
+      ],
+      "type": "string"
+    },
+    "Threshold": {
+      "properties": {
+        "at": {
+          "type": "number"
+        },
+        "crossed": {
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "length_s": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "on": {
+          "type": "boolean"
+        },
+        "own": {
+          "description": "False when it follows the chain's.",
+          "type": "boolean"
+        },
+        "type": {
+          "$ref": "#/$defs/ThresholdType"
+        },
+        "usage_id": {
+          "description": "One of the profile's `usage`. Null: every one of this `type` and `length_s`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "usage_id",
+        "type",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ThresholdType": {
+      "enum": [
+        "window",
+        "balance",
+        "tokens",
+        "meter"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "chain.delete",
+      "asks": [
+        "still_used"
+      ],
+      "on": "chain",
+      "right": "control"
+    },
+    {
+      "action": "chain.edit",
+      "needs": [],
+      "on": "chain",
+      "right": "control",
+      "with": {
+        "early": {
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "order": {
+          "$ref": "#/$defs/ChainOrder"
+        },
+        "rest_s": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "when_out": {
+          "$ref": "#/$defs/ChainWhenOut"
+        }
+      }
+    },
+    {
+      "action": "chain.edit_member",
+      "needs": [
+        "profile"
+      ],
+      "on": "chain",
+      "refuses": [
+        "not_a_member"
+      ],
+      "right": "control",
+      "with": {
+        "early_margin": {
+          "minimum": 0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "may_spend": {},
+        "profile": {
+          "type": "string"
+        },
+        "stop_here": {
+          "type": "boolean"
+        },
+        "thresholds": {
+          "type": "array"
+        }
+      }
+    },
+    {
+      "action": "chain.save",
+      "gives": [
+        "chain"
+      ],
+      "needs": [
+        "id",
+        "name"
+      ],
+      "on": "-",
+      "right": "control",
+      "with": {
+        "harness": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "action": "chain.set_members",
+      "needs": [
+        "members"
+      ],
+      "on": "chain",
+      "refuses": [
+        "profile_missing",
+        "wrong_harness"
+      ],
+      "right": "control",
+      "says": "The whole order at once.",
+      "with": {
+        "members": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      }
+    }
+  ],
+  "events": [
+    {
+      "about": "chain",
+      "event": "chain.available",
+      "fields": {
+        "next_reset_at": "time"
+      }
+    },
+    {
+      "about": "chain",
+      "event": "chain.exhausted",
+      "fields": {
+        "next_reset_at": "time"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "applies": "now",
+      "default": false,
+      "group": "chain",
+      "key": "chain.spend_budget",
+      "name": "Spend budget",
+      "of": "chain",
+      "right": "settings",
+      "risk": "Auto-switch may spend real money up to each member's own limit.",
+      "says": "Let auto-switch spend a profile's pay-as-you-go budget once its subscription is spent.",
+      "type": "switch",
+      "was": "spend_budget_switching"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 100,
+        "min": 50
+      },
+      "default": 98,
+      "group": "chain",
+      "key": "chain.weekly_at",
+      "name": "Weekly threshold",
+      "of": "chain",
+      "right": "settings",
+      "says": "The weekly usage percent past which a profile counts as exhausted for the chain.",
+      "type": "number",
+      "unit": "percent",
+      "was": "weekly_switch_threshold"
+    },
+    {
+      "applies": "now",
+      "choices": [
+        {
+          "name": "Sign out",
+          "value": "sign_out"
+        },
+        {
+          "name": "Stay on last",
+          "value": "stay_on_last"
+        }
+      ],
+      "default": "sign_out",
+      "group": "chain",
+      "key": "chain.when_budget_out",
+      "name": "When the budget is spent",
+      "needs": "chain.spend_budget",
+      "of": "chain",
+      "right": "settings",
+      "says": "When a profile has spent its budget limit: sign every profile out, or stay on the last one.",
+      "type": "choice",
+      "was": "switch_off_when_budget_spent"
+    }
+  ]
+}

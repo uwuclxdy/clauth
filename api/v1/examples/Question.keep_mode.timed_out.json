@@ -1,0 +1,54 @@
+{
+  "id": "qst_keep_mode_timed_out",
+  "rev": 2,
+  "basis": 1,
+  "as_of": null,
+  "right": "control",
+  "by": "harness",
+  "action": null,
+  "session": "s_example",
+  "about": null,
+  "title": "Example session",
+  "type": "keep_mode",
+  "at": "2026-12-27T18:28:00.000Z",
+  "until": null,
+  "step": "it_fx_question",
+  "from": null,
+  "answerable": true,
+  "wants": {
+    "old": "ask",
+    "new": "accept_edits",
+    "call": {
+      "verb": "run",
+      "tool": "Bash",
+      "why": "Run the test suite.",
+      "because": "picked_mode",
+      "command": "npm test",
+      "change": null,
+      "more_changes": [],
+      "input": {
+        "command": "npm test"
+      },
+      "facts": [],
+      "rules": [
+        {
+          "id": "rule_test",
+          "rule": "Bash(npm test:*)",
+          "holds": "session"
+        }
+      ]
+    }
+  },
+  "ref": null,
+  "short": {
+    "text": "Switch the mode to Accept edits?",
+    "whole": false
+  },
+  "risk": null,
+  "closed": {
+    "how": "timed_out",
+    "by": null,
+    "at": "2026-12-27T18:29:00.000Z",
+    "answer": null
+  }
+}

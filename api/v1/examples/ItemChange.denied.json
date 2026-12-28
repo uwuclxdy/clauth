@@ -1,0 +1,25 @@
+{
+  "id": "it_fx_chg_denied",
+  "rev": 1,
+  "session": "s_example",
+  "place": 14,
+  "turn": "t1",
+  "at": "2026-12-27T18:28:00.000Z",
+  "type": "change",
+  "state": "denied",
+  "files": [
+    {
+      "path": "config/prod.json",
+      "was": null,
+      "how": "deleted",
+      "added": null,
+      "removed": 12,
+      "binary": false,
+      "hunks": [],
+      "full": null,
+      "exact": true
+    }
+  ],
+  "why": "Remove the old production config",
+  "question": "qst_permission_denied"
+}

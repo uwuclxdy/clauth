@@ -1,0 +1,23 @@
+{
+  "id": "it_fx_msg_slash_command",
+  "rev": 1,
+  "session": "s_example",
+  "place": 10,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "message",
+  "text": "/compact keep the last two steps",
+  "rest": null,
+  "files": [],
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "message": null,
+  "slash_command": {
+    "name": "compact",
+    "args": "keep the last two steps"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "id": "it_fx_drawing",
+  "rev": 1,
+  "session": "s_example",
+  "place": 41,
+  "turn": "t3",
+  "at": "2026-12-27T18:29:30.000Z",
+  "type": "drawing",
+  "strokes": [
+    [
+      0,
+      1
+    ],
+    [
+      2,
+      3
+    ]
+  ],
+  "by": null
+}

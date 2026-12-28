@@ -1,0 +1,563 @@
+{
+  "$defs": {
+    "Block": {
+      "description": "A block a client does not know is skipped.",
+      "discriminator": {
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/BlockText"
+        },
+        {
+          "$ref": "#/$defs/BlockFacts"
+        },
+        {
+          "$ref": "#/$defs/BlockUsage"
+        },
+        {
+          "$ref": "#/$defs/BlockBar"
+        },
+        {
+          "$ref": "#/$defs/BlockList"
+        },
+        {
+          "$ref": "#/$defs/BlockChart"
+        },
+        {
+          "$ref": "#/$defs/BlockPicture"
+        },
+        {
+          "$ref": "#/$defs/BlockCode"
+        },
+        {
+          "$ref": "#/$defs/BlockForm"
+        },
+        {
+          "$ref": "#/$defs/BlockButtons"
+        }
+      ]
+    },
+    "BlockBar": {
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "mark": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "share": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "state": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Mood"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "bar"
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "label",
+        "share",
+        "type"
+      ],
+      "type": "object"
+    },
+    "BlockButtons": {
+      "properties": {
+        "presses": {
+          "items": {
+            "$ref": "#/$defs/Press"
+          },
+          "maxItems": 4,
+          "minItems": 1,
+          "type": "array"
+        },
+        "type": {
+          "const": "buttons"
+        }
+      },
+      "required": [
+        "presses",
+        "type"
+      ],
+      "type": "object"
+    },
+    "BlockChart": {
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "points": {
+          "description": "`[time or label, number]`.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "maxItems": 400,
+          "type": "array"
+        },
+        "shape": {
+          "$ref": "#/$defs/BlockChartShape"
+        },
+        "type": {
+          "const": "chart"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "points",
+        "type"
+      ],
+      "type": "object"
+    },
+    "BlockChartShape": {
+      "enum": [
+        "line",
+        "bars"
+      ],
+      "type": "string"
+    },
+    "BlockCode": {
+      "properties": {
+        "language": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "maxLength": 16000,
+          "type": "string"
+        },
+        "type": {
+          "const": "code"
+        }
+      },
+      "required": [
+        "text",
+        "type"
+      ],
+      "type": "object"
+    },
+    "BlockFact": {
+      "properties": {
+        "copy": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "state": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Mood"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "BlockFacts": {
+      "properties": {
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/BlockFact"
+          },
+          "maxItems": 40,
+          "type": "array"
+        },
+        "type": {
+          "const": "facts"
+        }
+      },
+      "required": [
+        "rows",
+        "type"
+      ],
+      "type": "object"
+    },
+    "BlockForm": {
+      "properties": {
+        "fields": {
+          "description": "JSON Schema, one level deep.",
+          "type": "object"
+        },
+        "press": {
+          "$ref": "#/$defs/Press"
+        },
+        "type": {
+          "const": "form"
+        },
+        "values": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "fields",
+        "press",
+        "type"
+      ],
+      "type": "object"
+    },
+    "BlockList": {
+      "properties": {
+        "more": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Press"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/BlockRow"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "type": {
+          "const": "list"
+        }
+      },
+      "required": [
+        "rows",
+        "type"
+      ],
+      "type": "object"
+    },
+    "BlockPicture": {
+      "properties": {
+        "picture": {
+          "$ref": "common.json#/$defs/FileRef"
+        },
+        "says": {
+          "type": "string"
+        },
+        "type": {
+          "const": "picture"
+        }
+      },
+      "required": [
+        "picture",
+        "type"
+      ],
+      "type": "object"
+    },
+    "BlockRow": {
+      "properties": {
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "label": {
+          "type": "string"
+        },
+        "open": {
+          "description": "Id of a view of place `page`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "presses": {
+          "items": {
+            "$ref": "#/$defs/Press"
+          },
+          "maxItems": 6,
+          "type": "array"
+        },
+        "state": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Mood"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "BlockText": {
+      "properties": {
+        "quiet": {
+          "type": "boolean"
+        },
+        "text": {
+          "description": "Markdown without pictures or raw HTML.",
+          "maxLength": 4000,
+          "type": "string"
+        },
+        "type": {
+          "const": "text"
+        }
+      },
+      "required": [
+        "text",
+        "type"
+      ],
+      "type": "object"
+    },
+    "BlockUsage": {
+      "properties": {
+        "type": {
+          "const": "usage"
+        },
+        "usage": {
+          "$ref": "usage.json#/$defs/Usage"
+        }
+      },
+      "required": [
+        "usage",
+        "type"
+      ],
+      "type": "object"
+    },
+    "Mood": {
+      "enum": [
+        "good",
+        "busy",
+        "warn",
+        "bad",
+        "idle"
+      ],
+      "type": "string"
+    },
+    "Press": {
+      "description": "What pressing something does: an action as in POST /actions.",
+      "properties": {
+        "action": {
+          "$ref": "rule.json#/$defs/RuleAction"
+        },
+        "confirm": {
+          "description": "One sentence to agree to first.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "danger": {
+          "type": "boolean"
+        },
+        "label": {
+          "maxLength": 40,
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "action"
+      ],
+      "type": "object"
+    },
+    "View": {
+      "description": "Something an extension shows, as data. Every client draws it with its own parts.",
+      "properties": {
+        "as_of": {
+          "description": "Set while its extension is not connected.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "body": {
+          "items": {
+            "$ref": "#/$defs/Block"
+          },
+          "maxItems": 40,
+          "type": "array"
+        },
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "of": {
+          "description": "The service that shows it.",
+          "type": "string"
+        },
+        "place": {
+          "$ref": "#/$defs/ViewPlace",
+          "description": "badge and menu sit on `target`."
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "short": {
+          "description": "For header and badge.",
+          "maxLength": 24,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Mood"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ViewTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "maxLength": 80,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "of",
+        "place",
+        "title",
+        "body"
+      ],
+      "type": "object"
+    },
+    "ViewPlace": {
+      "enum": [
+        "header",
+        "page",
+        "tab",
+        "now",
+        "badge",
+        "menu"
+      ],
+      "type": "string"
+    },
+    "ViewTarget": {
+      "properties": {
+        "id": {
+          "description": "Null: on every object of the kind.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "common.json#/$defs/Kind"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "view.delete",
+      "kept": false,
+      "on": "view",
+      "refuses": [
+        "not_an_extension"
+      ],
+      "right": "read",
+      "says": "For an extension, its own views alone."
+    },
+    {
+      "action": "view.save",
+      "gives": [
+        "view"
+      ],
+      "kept": false,
+      "needs": [
+        "view"
+      ],
+      "on": "-",
+      "refuses": [
+        "not_an_extension",
+        "too_large"
+      ],
+      "right": "read",
+      "says": "For an extension, its own views alone.",
+      "with": {
+        "view": {
+          "type": "object"
+        }
+      }
+    }
+  ]
+}

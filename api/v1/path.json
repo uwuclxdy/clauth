@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "settings": [
+    {
+      "applies": "restart",
+      "default": null,
+      "group": "path",
+      "key": "path.claude_dir",
+      "name": "Claude Code's folder",
+      "of": "host",
+      "right": "programs",
+      "risk": "Every session starts with the settings and hooks in this folder.",
+      "says": "Where Claude Code keeps its settings and chats; taken from CLAUDE_CONFIG_DIR at the first start.",
+      "type": "path",
+      "was": "CLAUDE_CONFIG_DIR"
+    },
+    {
+      "applies": "next_session",
+      "default": null,
+      "group": "path",
+      "key": "path.runs_dir",
+      "name": "Folder of the running sessions",
+      "of": "host",
+      "right": "programs",
+      "risk": "The logins of running sessions lie in this folder.",
+      "says": "Where clauth builds the folder each session runs from; unset is runs/ in clauth's own.",
+      "type": "path"
+    }
+  ]
+}

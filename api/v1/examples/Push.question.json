@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "host": "host_desktop",
+  "type": "question",
+  "at": "2026-12-27T18:29:55.000Z",
+  "question": "qst_docs_rsync",
+  "basis": 1,
+  "session": "s_new_docs",
+  "title": "Publish the new docs",
+  "text": "npm run build && rsync -a --delete dist/ docs@web:/srv/docs",
+  "whole": true,
+  "notification": null,
+  "notification_type": null
+}

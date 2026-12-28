@@ -1,9 +1,55 @@
 allow-unwrap-in-tests = true
-allow-expect-in-tests = true
 
+# What hides behind a method, so that no import shows it. Denied in `Cargo.toml`, allowed with a
+# reason in the `mod.rs` of a layer that may.
 disallowed-methods = [
-  { path = "std::fs::canonicalize", reason = "canonicalize through crate::canonical by purpose" },
-  { path = "std::path::Path::canonicalize", reason = "canonicalize through crate::canonical by purpose" },
-  { path = "dunce::canonicalize", reason = "canonicalize through crate::canonical by purpose" },
-  { path = "dunce::simplified", reason = "canonicalize through crate::canonical by purpose" },
+  # clocks
+  { path = "std::time::SystemTime::now", reason = "the time comes in with an event" },
+  { path = "std::time::Instant::now", reason = "the time comes in with an event" },
+  { path = "std::time::SystemTime::elapsed", reason = "the time comes in with an event" },
+  { path = "std::time::Instant::elapsed", reason = "the time comes in with an event" },
+  { path = "tokio::time::Instant::now", reason = "the time comes in with an event" },
+  { path = "tokio::time::Instant::elapsed", reason = "the time comes in with an event" },
+  { path = "jiff::Timestamp::now", reason = "the time comes in with an event" },
+  { path = "jiff::ZonedDateTime::now", reason = "the time comes in with an event" },
+  { path = "jiff::tz::TimeZone::system", reason = "the zone of this computer is asked for in `platform`" },
+  { path = "jiff::tz::TimeZone::try_system", reason = "the zone of this computer is asked for in `platform`" },
+  # files behind a path
+  { path = "std::path::Path::exists", reason = "files are asked for in `platform`" },
+  { path = "std::path::Path::try_exists", reason = "files are asked for in `platform`" },
+  { path = "std::path::Path::is_file", reason = "files are asked for in `platform`" },
+  { path = "std::path::Path::is_dir", reason = "files are asked for in `platform`" },
+  { path = "std::path::Path::is_symlink", reason = "files are asked for in `platform`" },
+  { path = "std::path::Path::metadata", reason = "files are asked for in `platform`" },
+  { path = "std::path::Path::symlink_metadata", reason = "files are asked for in `platform`" },
+  { path = "std::path::Path::read_dir", reason = "files are asked for in `platform`" },
+  { path = "std::path::Path::read_link", reason = "files are asked for in `platform`" },
+  { path = "std::path::Path::canonicalize", reason = "files are asked for in `platform`" },
+  { path = "std::fs::canonicalize", reason = "files are asked for in `platform`" },
+  # environment
+  { path = "std::env::var", reason = "the environment is read in `platform`" },
+  { path = "std::env::var_os", reason = "the environment is read in `platform`" },
+  { path = "std::env::vars", reason = "the environment is read in `platform`" },
+  { path = "std::env::vars_os", reason = "the environment is read in `platform`" },
+  { path = "std::env::set_var", reason = "the environment of a running process is never changed" },
+  { path = "std::env::remove_var", reason = "the environment of a running process is never changed" },
+  { path = "std::env::current_dir", reason = "the environment is read in `platform`" },
+  { path = "std::env::set_current_dir", reason = "the folder of a running process is never changed" },
+  { path = "std::env::current_exe", reason = "the environment is read in `platform`" },
+  { path = "std::env::home_dir", reason = "the environment is read in `platform`" },
+  { path = "std::env::temp_dir", reason = "the environment is read in `platform`" },
+  # sleeping
+  { path = "std::thread::sleep", reason = "a deadline is a field in the state, not a sleep" },
+  { path = "tokio::time::sleep", reason = "a deadline is a field in the state, not a sleep" },
+  { path = "tokio::time::sleep_until", reason = "a deadline is a field in the state, not a sleep" },
+  { path = "tokio::time::interval", reason = "a deadline is a field in the state, not a sleep" },
+  # spawning
+  { path = "std::thread::spawn", reason = "threads and tasks start in `engine` and `platform`" },
+  { path = "std::thread::Builder::spawn", reason = "threads and tasks start in `engine` and `platform`" },
+  { path = "tokio::spawn", reason = "threads and tasks start in `engine` and `platform`" },
+  { path = "tokio::task::spawn", reason = "threads and tasks start in `engine` and `platform`" },
+  { path = "tokio::task::spawn_blocking", reason = "threads and tasks start in `engine` and `platform`" },
+  { path = "std::process::Command::spawn", reason = "processes start in `platform`" },
+  { path = "std::process::Command::output", reason = "processes start in `platform`" },
+  { path = "std::process::Command::status", reason = "processes start in `platform`" },
 ]

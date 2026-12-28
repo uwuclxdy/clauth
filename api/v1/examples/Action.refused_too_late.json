@@ -1,0 +1,26 @@
+{
+  "id": "action_fx_interrupt_late",
+  "rev": 1,
+  "action": "session.interrupt",
+  "on": "s_login_loop",
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "outcome": "refused",
+  "cause": null,
+  "waiting_for": null,
+  "question": null,
+  "made_at": "2026-12-27T18:29:52.000Z",
+  "result": null,
+  "error": {
+    "error": "too_late",
+    "say": "This action arrived after the turn it was meant for.",
+    "retry": "no",
+    "ran": "no",
+    "fix": null,
+    "field": null
+  }
+}

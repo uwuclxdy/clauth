@@ -1,0 +1,27 @@
+{
+  "id": "it_fx_step_stopped",
+  "rev": 1,
+  "session": "s_example",
+  "place": 10,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "step",
+  "verb": "edit",
+  "tool": "Edit",
+  "subject": "src/pages/settings.tsx",
+  "why": "Rename the settings page",
+  "state": "stopped",
+  "duration_ms": null,
+  "preview": null,
+  "input": {
+    "ref": "blb_fx_step_in",
+    "bytes": 58,
+    "media": "application/json",
+    "preview": "{\"command\":\"npm test -- login\"}"
+  },
+  "output": null,
+  "exit_code": null,
+  "child": null,
+  "pictures": [],
+  "question": null
+}

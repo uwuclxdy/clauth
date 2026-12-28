@@ -1,0 +1,345 @@
+{
+  "$defs": {
+    "PossibleMove": {
+      "properties": {
+        "how": {
+          "$ref": "#/$defs/PossibleMoveHow",
+          "description": "restart: after the turn, as a new run of the same session."
+        },
+        "profile": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "why": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "profile",
+        "how"
+      ],
+      "type": "object"
+    },
+    "PossibleMoveHow": {
+      "enum": [
+        "in_place",
+        "restart",
+        "no"
+      ],
+      "type": "string"
+    },
+    "Run": {
+      "description": "One process of a harness. `/clear` changes its session and keeps the run; a resume and a restart make a new run of the same session.",
+      "properties": {
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "died_of": {
+          "description": "own_memory: it met its own bound. host_memory: this computer had none left.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/RunDiedOf"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ended": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "follows": {
+          "description": "The chain it follows.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harness": {
+          "$ref": "common.json#/$defs/Harness"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "launch": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Launch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limits": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/GoalLimit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "memory": {
+          "description": "In bytes, its helpers' processes counted in.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/RunMemory"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "moves": {
+          "description": "Where it could move, per profile.",
+          "items": {
+            "$ref": "#/$defs/PossibleMove"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/RunOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reach": {
+          "$ref": "common.json#/$defs/Reach"
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "started": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "state": {
+          "$ref": "#/$defs/RunState"
+        },
+        "unknown": {
+          "$ref": "common.json#/$defs/Unknown"
+        },
+        "version": {
+          "description": "The harness's version.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "session",
+        "harness",
+        "state",
+        "profile",
+        "reach",
+        "started",
+        "can"
+      ],
+      "type": "object"
+    },
+    "RunDiedOf": {
+      "enum": [
+        "own_memory",
+        "host_memory",
+        "signal",
+        "crash"
+      ],
+      "type": "string"
+    },
+    "RunMemory": {
+      "properties": {
+        "of": {
+          "description": "The bound of its own group.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "peak": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "used": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "used"
+      ],
+      "type": "object"
+    },
+    "RunOutcome": {
+      "enum": [
+        "finished",
+        "stopped",
+        "crashed"
+      ],
+      "type": "string"
+    },
+    "RunState": {
+      "enum": [
+        "starting",
+        "running",
+        "ended",
+        "unknown"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "run.end",
+      "agents": true,
+      "asks": [
+        "still_working"
+      ],
+      "now": true,
+      "on": "run",
+      "refuses": [
+        "ended"
+      ],
+      "right": "control"
+    },
+    {
+      "action": "run.interrupt",
+      "agents": true,
+      "needs": [],
+      "now": true,
+      "on": "run",
+      "refuses": [
+        "no_turn"
+      ],
+      "right": "control",
+      "with": {
+        "turn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "run.move",
+      "asks": [
+        "loses_cache",
+        "model_not_offered",
+        "needs_restart"
+      ],
+      "needs": [
+        "profile"
+      ],
+      "on": "run",
+      "refuses": [
+        "cannot_move",
+        "profile_unusable",
+        "model_not_offered"
+      ],
+      "right": "control",
+      "says": "How it moves stands in the run's `moves`. One that needs a restart is `accepted` with `waiting_for: turn_end` until the turn is over.",
+      "with": {
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "action": "run.send_keys",
+      "needs": [
+        "keys"
+      ],
+      "now": true,
+      "on": "run",
+      "refuses": [
+        "no_terminal",
+        "key_unknown"
+      ],
+      "right": "terminal",
+      "with": {
+        "keys": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        }
+      }
+    },
+    {
+      "action": "run.set_chain",
+      "needs": [
+        "chain"
+      ],
+      "on": "run",
+      "refuses": [
+        "cannot_move"
+      ],
+      "right": "control",
+      "with": {
+        "chain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "run.set_limits",
+      "needs": [
+        "limits"
+      ],
+      "on": "run",
+      "right": "control",
+      "with": {
+        "limits": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/GoalLimit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

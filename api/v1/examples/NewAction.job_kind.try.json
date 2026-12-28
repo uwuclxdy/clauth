@@ -1,0 +1,6 @@
+{
+  "id": "action_fx_job_kind_try",
+  "action": "job_kind.try",
+  "on": "kind_review",
+  "with": {}
+}

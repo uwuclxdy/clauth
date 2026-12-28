@@ -1,0 +1,329 @@
+{
+  "files": [
+    {
+      "path": "src/auth/session.ts",
+      "was": null,
+      "how": "changed",
+      "added": 10,
+      "removed": 2,
+      "binary": false,
+      "hunks": [
+        {
+          "old": 36,
+          "new": 36,
+          "lines": [
+            {
+              "is": "same",
+              "text": "export function login(res, user) {"
+            },
+            {
+              "is": "removed",
+              "text": "  res.cookie('sid', sign(user), { ...cookieOptions, path: '/' });"
+            },
+            {
+              "is": "added",
+              "text": "  res.clearCookie('sid', { path: '/checkout' });"
+            },
+            {
+              "is": "added",
+              "text": "  res.cookie('sid', sign(user), cookieOptions);"
+            },
+            {
+              "is": "same",
+              "text": "}"
+            }
+          ]
+        },
+        {
+          "old": 12,
+          "new": 12,
+          "lines": [
+            {
+              "is": "removed",
+              "text": "export const cookieOptions = { httpOnly: true, sameSite: 'lax' };"
+            },
+            {
+              "is": "added",
+              "text": "export const cookieOptions = {"
+            },
+            {
+              "is": "added",
+              "text": "  httpOnly: true,"
+            },
+            {
+              "is": "added",
+              "text": "  sameSite: 'lax' as const,"
+            },
+            {
+              "is": "added",
+              "text": "  secure: process.env.NODE_ENV === 'production',"
+            },
+            {
+              "is": "added",
+              "text": "  path: '/',"
+            },
+            {
+              "is": "added",
+              "text": "  maxAge: 30 * 24 * 60 * 60 * 1000,"
+            },
+            {
+              "is": "added",
+              "text": "};"
+            }
+          ]
+        },
+        {
+          "old": 58,
+          "new": 58,
+          "lines": [
+            {
+              "is": "same",
+              "text": "export function logout(req, res) {"
+            },
+            {
+              "is": "added",
+              "text": "  res.clearCookie('sid', { path: '/checkout' });"
+            },
+            {
+              "is": "added",
+              "text": "  res.clearCookie('sid_guest', { path: '/checkout' });"
+            },
+            {
+              "is": "same",
+              "text": "  res.clearCookie('sid', { path: '/' });"
+            },
+            {
+              "is": "same",
+              "text": "}"
+            }
+          ]
+        }
+      ],
+      "full": null,
+      "exact": true
+    },
+    {
+      "path": "src/checkout/guest.ts",
+      "was": null,
+      "how": "changed",
+      "added": 8,
+      "removed": 0,
+      "binary": false,
+      "hunks": [
+        {
+          "old": 20,
+          "new": 20,
+          "lines": [
+            {
+              "is": "same",
+              "text": "export function startGuestCheckout(req, res) {"
+            },
+            {
+              "is": "added",
+              "text": "  // clear a sid left at the checkout path before this request"
+            },
+            {
+              "is": "added",
+              "text": "  res.clearCookie('sid', { path: '/checkout' });"
+            },
+            {
+              "is": "added",
+              "text": "  res.clearCookie('sid_guest', { path: '/checkout' });"
+            },
+            {
+              "is": "same",
+              "text": "  res.cookie('sid', signGuest(), { path: '/checkout' });"
+            }
+          ]
+        }
+      ],
+      "full": {
+        "ref": "blb_diff_guest",
+        "bytes": 940,
+        "media": "text/x-diff",
+        "preview": "@@ -20,6 +20,14 @@"
+      },
+      "exact": false
+    },
+    {
+      "path": "test/login.test.ts",
+      "was": null,
+      "how": "changed",
+      "added": 28,
+      "removed": 4,
+      "binary": false,
+      "hunks": [
+        {
+          "old": 40,
+          "new": 40,
+          "lines": [
+            {
+              "is": "same",
+              "text": "  it('keeps the site cookie after login', async () => {"
+            },
+            {
+              "is": "added",
+              "text": "  it('clears a leftover checkout cookie on login', async () => {"
+            },
+            {
+              "is": "added",
+              "text": "    const res = await login({ cookies: { sid: 'checkout' } });"
+            },
+            {
+              "is": "added",
+              "text": "    expect(res.cookies.sid.path).toBe('/');"
+            },
+            {
+              "is": "same",
+              "text": "  });"
+            }
+          ]
+        }
+      ],
+      "full": {
+        "ref": "blb_diff_login_test",
+        "bytes": 2640,
+        "media": "text/x-diff",
+        "preview": "@@ -40,4 +40,28 @@"
+      },
+      "exact": false
+    },
+    {
+      "path": "src/middleware/clearLegacyCookie.ts",
+      "was": null,
+      "how": "changed",
+      "added": 14,
+      "removed": 0,
+      "binary": false,
+      "hunks": [
+        {
+          "old": 1,
+          "new": 1,
+          "lines": [
+            {
+              "is": "added",
+              "text": "import type { Request, Response, NextFunction } from 'express';"
+            },
+            {
+              "is": "added",
+              "text": ""
+            },
+            {
+              "is": "added",
+              "text": "// Drop the checkout path cookie once; the site cookie is enough."
+            },
+            {
+              "is": "added",
+              "text": "export function clearLegacyCookie(req: Request, res: Response, next: NextFunction) {"
+            },
+            {
+              "is": "added",
+              "text": "  if (req.cookies.sid && req.cookies.sid_path === '/checkout') {"
+            },
+            {
+              "is": "added",
+              "text": "    res.clearCookie('sid', { path: '/checkout' });"
+            },
+            {
+              "is": "added",
+              "text": "  }"
+            },
+            {
+              "is": "added",
+              "text": "  next();"
+            },
+            {
+              "is": "added",
+              "text": "}"
+            }
+          ]
+        }
+      ],
+      "full": null,
+      "exact": true
+    },
+    {
+      "path": "src/server.ts",
+      "was": null,
+      "how": "changed",
+      "added": 3,
+      "removed": 1,
+      "binary": false,
+      "hunks": [
+        {
+          "old": 18,
+          "new": 18,
+          "lines": [
+            {
+              "is": "removed",
+              "text": "app.use(sessionMiddleware);"
+            },
+            {
+              "is": "added",
+              "text": "app.use(clearLegacyCookie);"
+            },
+            {
+              "is": "added",
+              "text": "app.use(sessionMiddleware);"
+            },
+            {
+              "is": "added",
+              "text": "app.use(rateLimit({ windowMs: 60000, max: 120 }));"
+            }
+          ]
+        }
+      ],
+      "full": null,
+      "exact": true
+    },
+    {
+      "path": "docs/login.md",
+      "was": null,
+      "how": "changed",
+      "added": 42,
+      "removed": 18,
+      "binary": false,
+      "hunks": [],
+      "full": {
+        "ref": "blb_diff_login_doc",
+        "bytes": 3100,
+        "media": "text/x-diff",
+        "preview": null
+      },
+      "exact": false
+    },
+    {
+      "path": "src/auth/readSession.ts",
+      "was": null,
+      "how": "changed",
+      "added": 43,
+      "removed": 27,
+      "binary": false,
+      "hunks": [],
+      "full": {
+        "ref": "blb_diff_read_session",
+        "bytes": 3480,
+        "media": "text/x-diff",
+        "preview": null
+      },
+      "exact": false
+    }
+  ],
+  "commits": [
+    {
+      "id": "9c4a1f2",
+      "title": "Clear the leftover checkout cookie on login",
+      "by": "work",
+      "at": "2026-12-27T18:05:00.000Z",
+      "pushed": false
+    },
+    {
+      "id": "4d81b0e",
+      "title": "Clear the legacy cookie on the next page view",
+      "by": "work",
+      "at": "2026-12-27T18:15:00.000Z",
+      "pushed": false
+    }
+  ],
+  "read_at": "2026-12-27T18:27:00.000Z"
+}

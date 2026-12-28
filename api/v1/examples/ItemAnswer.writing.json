@@ -1,0 +1,18 @@
+{
+  "id": "it_fx_ans_writing",
+  "rev": 1,
+  "session": "s_example",
+  "place": 10,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "answer",
+  "text": "I found two places that set the cookie:",
+  "rest": null,
+  "thinking": {
+    "text": "Reading the session code...",
+    "seconds": 3
+  },
+  "writing": true,
+  "cut": false,
+  "last_of_turn": false
+}

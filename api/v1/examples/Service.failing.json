@@ -1,0 +1,27 @@
+{
+  "id": "svc_fx_failing",
+  "rev": 2,
+  "type": "speech",
+  "name": "speech",
+  "state": "failing",
+  "say": "The speech service exited 3 times in a row.",
+  "since": "2026-12-27T18:27:00.000Z",
+  "version": "0.9.1",
+  "update": null,
+  "address": null,
+  "stats": [],
+  "errors": [
+    {
+      "at": "2026-12-27T18:28:00.000Z",
+      "say": "exit status 1: model file not found"
+    }
+  ],
+  "views": [],
+  "actions": [],
+  "can": {
+    "service.start": true,
+    "service.stop": true,
+    "service.restart": true,
+    "service.check": true
+  }
+}

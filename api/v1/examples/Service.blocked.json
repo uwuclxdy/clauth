@@ -1,0 +1,22 @@
+{
+  "id": "svc_fx_blocked",
+  "rev": 2,
+  "type": "plugin",
+  "name": "herdr plugin",
+  "state": "blocked",
+  "say": "Waiting for herdr to finish loading its plugins.",
+  "since": "2026-12-27T18:27:00.000Z",
+  "version": "0.3.1",
+  "update": null,
+  "address": null,
+  "stats": [],
+  "errors": [],
+  "views": [],
+  "actions": [],
+  "can": {
+    "service.start": true,
+    "service.stop": true,
+    "service.restart": true,
+    "service.check": true
+  }
+}

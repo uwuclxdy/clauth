@@ -1,0 +1,20 @@
+{
+  "id": "it_fx_msg_plain",
+  "rev": 1,
+  "session": "s_example",
+  "place": 10,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "message",
+  "text": "Please run the login tests again after this change.",
+  "rest": null,
+  "files": [],
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "message": "msg_fx_1",
+  "slash_command": null
+}

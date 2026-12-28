@@ -1,0 +1,31 @@
+{
+  "id": "action_fx_question_add",
+  "action": "question.add",
+  "on": null,
+  "with": {
+    "title": "Which header?",
+    "questions": [
+      {
+        "id": "header",
+        "head": "Header",
+        "text": "Which header should the shop get?",
+        "can_note": true,
+        "default": "calm",
+        "options": [
+          {
+            "id": "calm",
+            "label": "Calm",
+            "says": "Text alone.",
+            "picture": "/home/dev/code/web-shop/shots/header-a.png"
+          },
+          {
+            "id": "bold",
+            "label": "Bold",
+            "says": "With the big picture.",
+            "picture": "fil_fx_header_b"
+          }
+        ]
+      }
+    ]
+  }
+}

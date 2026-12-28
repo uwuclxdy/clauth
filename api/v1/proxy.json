@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "settings": [
+    {
+      "applies": "now",
+      "default": null,
+      "group": "proxy",
+      "key": "proxy.binary",
+      "name": "Proxy program",
+      "of": "service",
+      "right": "programs",
+      "risk": "This program runs on the computer with your rights.",
+      "says": "Program clauth runs for the proxy; unset finds it on PATH.",
+      "type": "path",
+      "was": "<service>.binary"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 65535,
+        "min": 1
+      },
+      "default": null,
+      "group": "proxy",
+      "key": "proxy.port",
+      "name": "Proxy port",
+      "of": "service",
+      "right": "programs",
+      "risk": "Profiles of this proxy stop working until they know the new port.",
+      "says": "Port the proxy listens on; fixed once its profiles use it.",
+      "type": "number",
+      "was": "<service>.port"
+    }
+  ]
+}

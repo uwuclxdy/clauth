@@ -1,0 +1,2712 @@
+[
+  {
+    "op": "reset",
+    "topic": "profiles"
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 1,
+    "kind": "host",
+    "id": "host_desktop",
+    "rev": 4,
+    "is": {
+      "id": "host_desktop",
+      "rev": 4,
+      "name": "desktop",
+      "version": "1.0.0",
+      "state": "running",
+      "update": null,
+      "awake": {
+        "kept": true,
+        "why": "working",
+        "until": null,
+        "rule": "rul_awake"
+      },
+      "can": {
+        "session.start": true,
+        "terminal.open": true,
+        "rule.save": true,
+        "project.add": true,
+        "chain.save": true,
+        "profile.add": true,
+        "profile.refresh_all_usage": true,
+        "preset.save": true,
+        "view.save": true,
+        "service.rescan": true,
+        "device.invite": true,
+        "host.rename": true,
+        "host.keep_awake": true,
+        "host.restart": true,
+        "host.update": {
+          "why": "not_yet",
+          "fix": null
+        },
+        "host.check_update": true,
+        "session.try": true,
+        "question.snooze": true,
+        "profile.login_all": true,
+        "job.import": true,
+        "job.add": true,
+        "job_kind.save": true
+      },
+      "counts": {
+        "working": 6,
+        "waiting": 3,
+        "stopped": 2,
+        "unread": 1
+      },
+      "up_since": "2026-12-21T18:30:00.000Z"
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 2,
+    "kind": "profile",
+    "id": "prof_work",
+    "rev": 11,
+    "is": {
+      "id": "prof_work",
+      "rev": 11,
+      "name": "work",
+      "harness": "claude",
+      "provider": {
+        "id": "prov_anthropic",
+        "name": "Anthropic"
+      },
+      "service": null,
+      "service_id": null,
+      "type": "login",
+      "endpoint": null,
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": {
+        "id": "acct_work",
+        "name": "work@example.net",
+        "plan": {
+          "name": "Max 20x",
+          "state": "active",
+          "ends_at": null,
+          "bills_at": "2027-01-01"
+        }
+      },
+      "preset": null,
+      "in_slots": [
+        "home:claude"
+      ],
+      "in_chains": [
+        "chn_claude"
+      ],
+      "usage": [
+        {
+          "id": "5h",
+          "type": "window",
+          "name": "5h",
+          "unit": "percent",
+          "used": 62.0,
+          "left": null,
+          "of": null,
+          "length_s": 18000,
+          "resets_at": "2026-12-27T20:10:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        },
+        {
+          "id": "7d",
+          "type": "window",
+          "name": "7d",
+          "unit": "percent",
+          "used": 41.0,
+          "left": null,
+          "of": null,
+          "length_s": 604800,
+          "resets_at": "2026-12-30T18:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        },
+        {
+          "id": "7d:opus",
+          "type": "window",
+          "name": "7d Opus",
+          "unit": "percent",
+          "used": 100.0,
+          "left": null,
+          "of": null,
+          "length_s": 604800,
+          "resets_at": "2026-12-28T03:30:00.000Z",
+          "expires_at": null,
+          "model": "opus-5.6",
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        },
+        {
+          "id": "spend:month",
+          "type": "meter",
+          "name": "Spend cap",
+          "unit": "USD",
+          "used": 4.0,
+          "left": 46.0,
+          "of": 50.0,
+          "length_s": null,
+          "resets_at": null,
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "profile",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": "8% of 50 USD used"
+        }
+      ],
+      "headline": {
+        "short": "5h",
+        "long": "7d",
+        "stock": null
+      },
+      "available": {
+        "is": "yes",
+        "why": [],
+        "say": null,
+        "until": null
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 4,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": true
+      },
+      "unknown": [],
+      "resets": [
+        {
+          "id": "rst_work_opus",
+          "name": "7d Opus reset",
+          "resets_what": [
+            "7d:opus"
+          ],
+          "state": "usable",
+          "until": "2027-01-10T00:00:00.000Z"
+        }
+      ]
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 3,
+    "kind": "profile",
+    "id": "prof_work_2",
+    "rev": 1,
+    "is": {
+      "id": "prof_work_2",
+      "rev": 1,
+      "name": "work-2",
+      "harness": "claude",
+      "provider": {
+        "id": "prov_anthropic",
+        "name": "Anthropic"
+      },
+      "service": null,
+      "service_id": null,
+      "type": "login",
+      "endpoint": null,
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": {
+        "id": "acct_work",
+        "name": "work@example.net",
+        "plan": {
+          "name": "Max 20x",
+          "state": "active",
+          "ends_at": null,
+          "bills_at": "2027-01-01"
+        }
+      },
+      "preset": null,
+      "in_slots": [],
+      "in_chains": [],
+      "usage": [
+        {
+          "id": "5h",
+          "type": "window",
+          "name": "5h",
+          "unit": "percent",
+          "used": 62.0,
+          "left": null,
+          "of": null,
+          "length_s": 18000,
+          "resets_at": "2026-12-27T20:10:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        },
+        {
+          "id": "7d",
+          "type": "window",
+          "name": "7d",
+          "unit": "percent",
+          "used": 41.0,
+          "left": null,
+          "of": null,
+          "length_s": 604800,
+          "resets_at": "2026-12-30T18:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        },
+        {
+          "id": "7d:opus",
+          "type": "window",
+          "name": "7d Opus",
+          "unit": "percent",
+          "used": 100.0,
+          "left": null,
+          "of": null,
+          "length_s": 604800,
+          "resets_at": "2026-12-28T03:30:00.000Z",
+          "expires_at": null,
+          "model": "opus-5.6",
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        },
+        {
+          "id": "spend:month",
+          "type": "meter",
+          "name": "Spend cap",
+          "unit": "USD",
+          "used": 4.0,
+          "left": 46.0,
+          "of": 50.0,
+          "length_s": null,
+          "resets_at": null,
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "profile",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": "8% of 50 USD used"
+        }
+      ],
+      "headline": {
+        "short": "5h",
+        "long": "7d",
+        "stock": null
+      },
+      "available": {
+        "is": "yes",
+        "why": [],
+        "say": null,
+        "until": null
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 0,
+      "note": "Same vendor account as work; its usage is shown once.",
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 4,
+    "kind": "profile",
+    "id": "prof_team",
+    "rev": 8,
+    "is": {
+      "id": "prof_team",
+      "rev": 8,
+      "name": "team",
+      "harness": "claude",
+      "provider": {
+        "id": "prov_anthropic",
+        "name": "Anthropic"
+      },
+      "service": null,
+      "service_id": null,
+      "type": "login",
+      "endpoint": null,
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": {
+        "id": "acct_team",
+        "name": "team@example.net",
+        "plan": {
+          "name": "Team",
+          "state": "active",
+          "ends_at": null,
+          "bills_at": "2027-01-05"
+        }
+      },
+      "preset": null,
+      "in_slots": [
+        "home:claude"
+      ],
+      "in_chains": [
+        "chn_claude"
+      ],
+      "usage": [
+        {
+          "id": "5h",
+          "type": "window",
+          "name": "5h",
+          "unit": "percent",
+          "used": 12.0,
+          "left": null,
+          "of": null,
+          "length_s": 18000,
+          "resets_at": "2026-12-27T22:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        },
+        {
+          "id": "7d",
+          "type": "window",
+          "name": "7d",
+          "unit": "percent",
+          "used": 30.0,
+          "left": null,
+          "of": null,
+          "length_s": 604800,
+          "resets_at": "2027-01-01T18:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        }
+      ],
+      "headline": {
+        "short": "5h",
+        "long": "7d",
+        "stock": null
+      },
+      "available": {
+        "is": "yes",
+        "why": [],
+        "say": null,
+        "until": null
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 1,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 5,
+    "kind": "profile",
+    "id": "prof_ultra",
+    "rev": 7,
+    "is": {
+      "id": "prof_ultra",
+      "rev": 7,
+      "name": "ultra",
+      "harness": "claude",
+      "provider": {
+        "id": "prov_anthropic",
+        "name": "Anthropic"
+      },
+      "service": null,
+      "service_id": null,
+      "type": "login",
+      "endpoint": null,
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": {
+        "id": "acct_ultra",
+        "name": "ultra@example.net",
+        "plan": {
+          "name": "Ultra",
+          "state": "active",
+          "ends_at": null,
+          "bills_at": "2027-01-08"
+        }
+      },
+      "preset": null,
+      "in_slots": [],
+      "in_chains": [
+        "chn_claude"
+      ],
+      "usage": [
+        {
+          "id": "7d",
+          "type": "window",
+          "name": "7d",
+          "unit": "percent",
+          "used": 88.0,
+          "left": null,
+          "of": null,
+          "length_s": 604800,
+          "resets_at": "2026-12-28T03:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        }
+      ],
+      "headline": {
+        "short": "7d",
+        "long": null,
+        "stock": null
+      },
+      "available": {
+        "is": "yes",
+        "why": [],
+        "say": null,
+        "until": null
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 2,
+      "note": "no 5 h window on this plan",
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 6,
+    "kind": "profile",
+    "id": "prof_lab",
+    "rev": 3,
+    "is": {
+      "id": "prof_lab",
+      "rev": 3,
+      "name": "lab",
+      "harness": "claude",
+      "provider": {
+        "id": "prov_anthropic",
+        "name": "Anthropic"
+      },
+      "service": null,
+      "service_id": null,
+      "type": "login",
+      "endpoint": null,
+      "login": {
+        "state": "missing",
+        "say": "Signed out. No login is stored for this profile.",
+        "since": "2026-12-27T15:30:00.000Z",
+        "expires_at": null,
+        "fix": "profile.login"
+      },
+      "account": {
+        "id": "acct_lab",
+        "name": "lab@example.net",
+        "plan": {
+          "name": "Max 5x",
+          "state": "active",
+          "ends_at": null,
+          "bills_at": null
+        }
+      },
+      "preset": null,
+      "in_slots": [],
+      "in_chains": [],
+      "usage": [],
+      "headline": {
+        "short": null,
+        "long": null,
+        "stock": null
+      },
+      "available": {
+        "is": "no",
+        "why": [
+          "signed_out"
+        ],
+        "say": "Signed out.",
+        "until": null
+      },
+      "reading": {
+        "state": "off",
+        "read_at": null,
+        "next_read_at": null,
+        "say": "Signed out."
+      },
+      "sessions": 0,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": {
+          "why": "wrong_state",
+          "fix": "profile.login"
+        },
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": {
+          "why": "wrong_state",
+          "fix": "profile.login"
+        },
+        "profile.delete_token": {
+          "why": "wrong_state",
+          "fix": "profile.login"
+        },
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "wrong_state",
+          "fix": "profile.login"
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 7,
+    "kind": "profile",
+    "id": "prof_deepseek",
+    "rev": 6,
+    "is": {
+      "id": "prof_deepseek",
+      "rev": 6,
+      "name": "deepseek",
+      "harness": "claude",
+      "provider": {
+        "id": "prov_deepseek",
+        "name": "DeepSeek"
+      },
+      "service": null,
+      "service_id": null,
+      "type": "api_key",
+      "endpoint": "https://api.deepseek.example.net",
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": null,
+      "preset": null,
+      "in_slots": [],
+      "in_chains": [],
+      "usage": [
+        {
+          "id": "balance",
+          "type": "balance",
+          "name": "balance",
+          "unit": "USD",
+          "used": null,
+          "left": 31.4,
+          "of": null,
+          "length_s": null,
+          "resets_at": null,
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "provider",
+          "state": "live",
+          "guessed": false,
+          "pace": {
+            "per_hour": 0.33,
+            "runs_out_at": "2026-12-31T18:30:00.000Z"
+          },
+          "text": "about 4 d at this pace"
+        }
+      ],
+      "headline": {
+        "short": "balance",
+        "long": "balance",
+        "stock": "balance"
+      },
+      "available": {
+        "is": "yes",
+        "why": [],
+        "say": null,
+        "until": null
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 3,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 8,
+    "kind": "profile",
+    "id": "prof_router",
+    "rev": 4,
+    "is": {
+      "id": "prof_router",
+      "rev": 4,
+      "name": "router",
+      "harness": "claude",
+      "provider": {
+        "id": "prov_openrouter",
+        "name": "OpenRouter"
+      },
+      "service": null,
+      "service_id": null,
+      "type": "api_key",
+      "endpoint": "https://api.openrouter.example.net/api/v1",
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": null,
+      "preset": null,
+      "in_slots": [],
+      "in_chains": [],
+      "usage": [
+        {
+          "id": "balance",
+          "type": "balance",
+          "name": "balance",
+          "unit": "USD",
+          "used": null,
+          "left": 8.12,
+          "of": null,
+          "length_s": null,
+          "resets_at": null,
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "provider",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        }
+      ],
+      "headline": {
+        "short": "balance",
+        "long": "balance",
+        "stock": "balance"
+      },
+      "available": {
+        "is": "yes",
+        "why": [],
+        "say": null,
+        "until": null
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 3,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unknown": [],
+      "models": {
+        "count": 412,
+        "default": "qwen-4-coder"
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 9,
+    "kind": "profile",
+    "id": "prof_codex_main",
+    "rev": 9,
+    "is": {
+      "id": "prof_codex_main",
+      "rev": 9,
+      "name": "codex-main",
+      "harness": "codex",
+      "provider": {
+        "id": "prov_openai",
+        "name": "OpenAI"
+      },
+      "service": null,
+      "service_id": null,
+      "type": "login",
+      "endpoint": null,
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": {
+        "id": "acct_codex_main",
+        "name": "codex-main@example.net",
+        "plan": {
+          "name": "Pro",
+          "state": "active",
+          "ends_at": null,
+          "bills_at": "2027-01-12"
+        }
+      },
+      "preset": null,
+      "in_slots": [
+        "home:codex"
+      ],
+      "in_chains": [
+        "chn_codex"
+      ],
+      "usage": [
+        {
+          "id": "5h",
+          "type": "window",
+          "name": "5h",
+          "unit": "percent",
+          "used": 34.0,
+          "left": null,
+          "of": null,
+          "length_s": 18000,
+          "resets_at": "2026-12-27T20:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        },
+        {
+          "id": "7d",
+          "type": "window",
+          "name": "7d",
+          "unit": "percent",
+          "used": 58.0,
+          "left": null,
+          "of": null,
+          "length_s": 604800,
+          "resets_at": "2026-12-29T18:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        }
+      ],
+      "headline": {
+        "short": "5h",
+        "long": "7d",
+        "stock": null
+      },
+      "available": {
+        "is": "yes",
+        "why": [],
+        "say": null,
+        "until": null
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 1,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 10,
+    "kind": "profile",
+    "id": "prof_codex_spare",
+    "rev": 5,
+    "is": {
+      "id": "prof_codex_spare",
+      "rev": 5,
+      "name": "codex-spare",
+      "harness": "codex",
+      "provider": {
+        "id": "prov_openai",
+        "name": "OpenAI"
+      },
+      "service": null,
+      "service_id": null,
+      "type": "login",
+      "endpoint": null,
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": {
+        "id": "acct_codex_spare",
+        "name": "codex-spare@example.net",
+        "plan": {
+          "name": "Plus",
+          "state": "active",
+          "ends_at": null,
+          "bills_at": "2027-01-20"
+        }
+      },
+      "preset": null,
+      "in_slots": [],
+      "in_chains": [
+        "chn_codex"
+      ],
+      "usage": [
+        {
+          "id": "5h",
+          "type": "window",
+          "name": "5h",
+          "unit": "percent",
+          "used": 0.0,
+          "left": null,
+          "of": null,
+          "length_s": 18000,
+          "resets_at": null,
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        },
+        {
+          "id": "7d",
+          "type": "window",
+          "name": "7d",
+          "unit": "percent",
+          "used": 6.0,
+          "left": null,
+          "of": null,
+          "length_s": 604800,
+          "resets_at": "2027-01-02T18:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        }
+      ],
+      "headline": {
+        "short": "5h",
+        "long": "7d",
+        "stock": null
+      },
+      "available": {
+        "is": "yes",
+        "why": [],
+        "say": null,
+        "until": null
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 0,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 11,
+    "kind": "profile",
+    "id": "prof_gemini_lab",
+    "rev": 5,
+    "is": {
+      "id": "prof_gemini_lab",
+      "rev": 5,
+      "name": "gemini-lab",
+      "harness": "agy",
+      "provider": {
+        "id": "prov_google",
+        "name": "Google"
+      },
+      "service": null,
+      "service_id": null,
+      "type": "login",
+      "endpoint": null,
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": {
+        "id": "acct_gemini_lab",
+        "name": "gemini-lab@example.net",
+        "plan": {
+          "name": "AI Pro",
+          "state": "active",
+          "ends_at": null,
+          "bills_at": "2027-01-03"
+        }
+      },
+      "preset": null,
+      "in_slots": [
+        "home:agy"
+      ],
+      "in_chains": [],
+      "usage": [
+        {
+          "id": "day",
+          "type": "window",
+          "name": "day",
+          "unit": "percent",
+          "used": 22.0,
+          "left": null,
+          "of": null,
+          "length_s": 86400,
+          "resets_at": "2026-12-28T05:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        }
+      ],
+      "headline": {
+        "short": "day",
+        "long": null,
+        "stock": null
+      },
+      "available": {
+        "is": "yes",
+        "why": [],
+        "say": null,
+        "until": null
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 1,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 12,
+    "kind": "profile",
+    "id": "prof_pool_ada",
+    "rev": 4,
+    "is": {
+      "id": "prof_pool_ada",
+      "rev": 4,
+      "name": "pool-ada",
+      "harness": null,
+      "provider": {
+        "id": "prov_anthropic",
+        "name": "Anthropic"
+      },
+      "service": "svc_shunt",
+      "service_id": "shunt-pool-ada",
+      "type": "pool_member",
+      "endpoint": null,
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": null,
+      "preset": null,
+      "in_slots": [
+        "pool:shunt:anthropic"
+      ],
+      "in_chains": [],
+      "usage": [
+        {
+          "id": "5h",
+          "type": "window",
+          "name": "5h",
+          "unit": "percent",
+          "used": 71.0,
+          "left": null,
+          "of": null,
+          "length_s": 18000,
+          "resets_at": "2026-12-27T20:35:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "pool",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        },
+        {
+          "id": "7d",
+          "type": "window",
+          "name": "7d",
+          "unit": "percent",
+          "used": 40.0,
+          "left": null,
+          "of": null,
+          "length_s": 604800,
+          "resets_at": "2026-12-29T18:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "pool",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        }
+      ],
+      "headline": {
+        "short": "5h",
+        "long": "7d",
+        "stock": null
+      },
+      "available": {
+        "is": "yes",
+        "why": [],
+        "say": null,
+        "until": null
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 0,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 13,
+    "kind": "profile",
+    "id": "prof_pool_ben",
+    "rev": 4,
+    "is": {
+      "id": "prof_pool_ben",
+      "rev": 4,
+      "name": "pool-ben",
+      "harness": null,
+      "provider": {
+        "id": "prov_anthropic",
+        "name": "Anthropic"
+      },
+      "service": "svc_shunt",
+      "service_id": "shunt-pool-ben",
+      "type": "pool_member",
+      "endpoint": null,
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": null,
+      "preset": null,
+      "in_slots": [
+        "pool:shunt:anthropic"
+      ],
+      "in_chains": [],
+      "usage": [
+        {
+          "id": "5h",
+          "type": "window",
+          "name": "5h",
+          "unit": "percent",
+          "used": 24.0,
+          "left": null,
+          "of": null,
+          "length_s": 18000,
+          "resets_at": "2026-12-27T20:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "pool",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        },
+        {
+          "id": "7d",
+          "type": "window",
+          "name": "7d",
+          "unit": "percent",
+          "used": 52.0,
+          "left": null,
+          "of": null,
+          "length_s": 604800,
+          "resets_at": "2026-12-30T18:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "pool",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        }
+      ],
+      "headline": {
+        "short": "5h",
+        "long": "7d",
+        "stock": null
+      },
+      "available": {
+        "is": "yes",
+        "why": [],
+        "say": null,
+        "until": null
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 0,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 14,
+    "kind": "profile",
+    "id": "prof_pool_cleo",
+    "rev": 4,
+    "is": {
+      "id": "prof_pool_cleo",
+      "rev": 4,
+      "name": "pool-cleo",
+      "harness": null,
+      "provider": {
+        "id": "prov_anthropic",
+        "name": "Anthropic"
+      },
+      "service": "svc_shunt",
+      "service_id": "shunt-pool-cleo",
+      "type": "pool_member",
+      "endpoint": null,
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": null,
+      "preset": null,
+      "in_slots": [
+        "pool:shunt:anthropic"
+      ],
+      "in_chains": [],
+      "usage": [
+        {
+          "id": "5h",
+          "type": "window",
+          "name": "5h",
+          "unit": "percent",
+          "used": 9.0,
+          "left": null,
+          "of": null,
+          "length_s": 18000,
+          "resets_at": "2026-12-27T21:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "pool",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        },
+        {
+          "id": "7d",
+          "type": "window",
+          "name": "7d",
+          "unit": "percent",
+          "used": 11.0,
+          "left": null,
+          "of": null,
+          "length_s": 604800,
+          "resets_at": "2026-12-31T18:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "pool",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        }
+      ],
+      "headline": {
+        "short": "5h",
+        "long": "7d",
+        "stock": null
+      },
+      "available": {
+        "is": "yes",
+        "why": [],
+        "say": null,
+        "until": null
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 0,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 15,
+    "kind": "profile",
+    "id": "prof_pool_dan",
+    "rev": 4,
+    "is": {
+      "id": "prof_pool_dan",
+      "rev": 4,
+      "name": "pool-dan",
+      "harness": null,
+      "provider": {
+        "id": "prov_anthropic",
+        "name": "Anthropic"
+      },
+      "service": "svc_shunt",
+      "service_id": "shunt-pool-dan",
+      "type": "pool_member",
+      "endpoint": null,
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": null,
+      "preset": null,
+      "in_slots": [
+        "pool:shunt:anthropic"
+      ],
+      "in_chains": [],
+      "usage": [
+        {
+          "id": "5h",
+          "type": "window",
+          "name": "5h",
+          "unit": "percent",
+          "used": 100.0,
+          "left": null,
+          "of": null,
+          "length_s": 18000,
+          "resets_at": "2026-12-27T19:20:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "pool",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        },
+        {
+          "id": "7d",
+          "type": "window",
+          "name": "7d",
+          "unit": "percent",
+          "used": 83.0,
+          "left": null,
+          "of": null,
+          "length_s": 604800,
+          "resets_at": "2026-12-29T18:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "pool",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        }
+      ],
+      "headline": {
+        "short": "5h",
+        "long": "7d",
+        "stock": null
+      },
+      "available": {
+        "is": "no",
+        "why": [
+          "spent"
+        ],
+        "say": "5h window spent; back in 50 min.",
+        "until": "2026-12-27T19:20:00.000Z"
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 0,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 16,
+    "kind": "profile",
+    "id": "prof_gpt_one",
+    "rev": 3,
+    "is": {
+      "id": "prof_gpt_one",
+      "rev": 3,
+      "name": "gpt-one",
+      "harness": null,
+      "provider": {
+        "id": "prov_openai",
+        "name": "OpenAI"
+      },
+      "service": "svc_shunt",
+      "service_id": "shunt-gpt-one",
+      "type": "pool_member",
+      "endpoint": null,
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": null,
+      "preset": null,
+      "in_slots": [
+        "pool:shunt:openai"
+      ],
+      "in_chains": [],
+      "usage": [
+        {
+          "id": "5h",
+          "type": "window",
+          "name": "5h",
+          "unit": "percent",
+          "used": 45.0,
+          "left": null,
+          "of": null,
+          "length_s": 18000,
+          "resets_at": "2026-12-27T20:15:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "pool",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        },
+        {
+          "id": "7d",
+          "type": "window",
+          "name": "7d",
+          "unit": "percent",
+          "used": 19.0,
+          "left": null,
+          "of": null,
+          "length_s": 604800,
+          "resets_at": "2026-12-29T18:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "pool",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        }
+      ],
+      "headline": {
+        "short": "5h",
+        "long": "7d",
+        "stock": null
+      },
+      "available": {
+        "is": "yes",
+        "why": [],
+        "say": null,
+        "until": null
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 0,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 17,
+    "kind": "profile",
+    "id": "prof_gpt_two",
+    "rev": 3,
+    "is": {
+      "id": "prof_gpt_two",
+      "rev": 3,
+      "name": "gpt-two",
+      "harness": null,
+      "provider": {
+        "id": "prov_openai",
+        "name": "OpenAI"
+      },
+      "service": "svc_shunt",
+      "service_id": "shunt-gpt-two",
+      "type": "pool_member",
+      "endpoint": null,
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": null,
+      "preset": null,
+      "in_slots": [
+        "pool:shunt:openai"
+      ],
+      "in_chains": [],
+      "usage": [
+        {
+          "id": "5h",
+          "type": "window",
+          "name": "5h",
+          "unit": "percent",
+          "used": 3.0,
+          "left": null,
+          "of": null,
+          "length_s": 18000,
+          "resets_at": "2026-12-27T22:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "pool",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        },
+        {
+          "id": "7d",
+          "type": "window",
+          "name": "7d",
+          "unit": "percent",
+          "used": 64.0,
+          "left": null,
+          "of": null,
+          "length_s": 604800,
+          "resets_at": "2027-01-01T18:30:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "pool",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        }
+      ],
+      "headline": {
+        "short": "5h",
+        "long": "7d",
+        "stock": null
+      },
+      "available": {
+        "is": "yes",
+        "why": [],
+        "say": null,
+        "until": null
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 0,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 18,
+    "kind": "profile",
+    "id": "prof_gpt_three",
+    "rev": 2,
+    "is": {
+      "id": "prof_gpt_three",
+      "rev": 2,
+      "name": "gpt-three",
+      "harness": null,
+      "provider": {
+        "id": "prov_openai",
+        "name": "OpenAI"
+      },
+      "service": "svc_shunt",
+      "service_id": "shunt-gpt-three",
+      "type": "pool_member",
+      "endpoint": null,
+      "login": {
+        "state": "missing",
+        "say": "Signed out. The login ended.",
+        "since": "2026-12-27T15:30:00.000Z",
+        "expires_at": null,
+        "fix": "profile.login"
+      },
+      "account": null,
+      "preset": null,
+      "in_slots": [
+        "pool:shunt:openai"
+      ],
+      "in_chains": [],
+      "usage": [],
+      "headline": {
+        "short": null,
+        "long": null,
+        "stock": null
+      },
+      "available": {
+        "is": "no",
+        "why": [
+          "signed_out"
+        ],
+        "say": "Signed out.",
+        "until": null
+      },
+      "reading": {
+        "state": "off",
+        "read_at": null,
+        "next_read_at": null,
+        "say": "Signed out."
+      },
+      "sessions": 0,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": {
+          "why": "wrong_state",
+          "fix": "profile.login"
+        },
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": {
+          "why": "wrong_state",
+          "fix": "profile.login"
+        },
+        "profile.delete_token": {
+          "why": "wrong_state",
+          "fix": "profile.login"
+        },
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "wrong_state",
+          "fix": "profile.login"
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 19,
+    "kind": "profile",
+    "id": "prof_glm_promo",
+    "rev": 4,
+    "is": {
+      "id": "prof_glm_promo",
+      "rev": 4,
+      "name": "glm-promo",
+      "harness": null,
+      "provider": {
+        "id": "prov_zai",
+        "name": "Z.ai"
+      },
+      "service": "svc_zcode",
+      "service_id": "zcode-glm-promo",
+      "type": "proxy",
+      "endpoint": "https://api.zai.example.net/v1",
+      "login": {
+        "state": "good",
+        "say": null,
+        "since": null,
+        "expires_at": null,
+        "fix": null
+      },
+      "account": null,
+      "preset": null,
+      "in_slots": [
+        "pool:zcode"
+      ],
+      "in_chains": [],
+      "usage": [
+        {
+          "id": "tokens",
+          "type": "tokens",
+          "name": "tokens",
+          "unit": "tokens",
+          "used": 1400000000.0,
+          "left": 2100000000.0,
+          "of": 3500000000.0,
+          "length_s": null,
+          "resets_at": null,
+          "expires_at": "2027-01-02T18:30:00.000Z",
+          "model": "glm-5.4",
+          "read_at": "2026-12-27T18:29:30.000Z",
+          "from": "provider",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        }
+      ],
+      "headline": {
+        "short": "tokens",
+        "long": "tokens",
+        "stock": "tokens"
+      },
+      "available": {
+        "is": "yes",
+        "why": [],
+        "say": null,
+        "until": null
+      },
+      "reading": {
+        "state": "live",
+        "read_at": "2026-12-27T18:29:30.000Z",
+        "next_read_at": "2026-12-27T18:31:30.000Z",
+        "say": null
+      },
+      "sessions": 0,
+      "note": null,
+      "disabled": false,
+      "can": {
+        "profile.login": true,
+        "profile.logout": true,
+        "profile.rename": true,
+        "profile.copy": true,
+        "profile.set_note": true,
+        "profile.set_preferred": true,
+        "profile.enable": true,
+        "profile.disable": true,
+        "profile.refresh_usage": true,
+        "profile.renew_login": true,
+        "profile.delete_token": true,
+        "profile.delete": true,
+        "profile.apply_preset": true,
+        "model.set_favorite": true,
+        "model.refresh": true,
+        "profile.set_account": true,
+        "profile.use_reset": {
+          "why": "not_yet",
+          "fix": null
+        }
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 20,
+    "kind": "slot",
+    "id": "home:claude",
+    "rev": 3,
+    "is": {
+      "id": "home:claude",
+      "rev": 3,
+      "type": "home",
+      "name": "Claude Code",
+      "harness": "claude",
+      "provider": {
+        "id": "prov_anthropic",
+        "name": "Anthropic"
+      },
+      "service": null,
+      "profiles": [
+        "prof_work"
+      ],
+      "resting": [],
+      "chain": "chn_claude",
+      "next": {
+        "profile": "prof_team",
+        "why": "order"
+      },
+      "off": null,
+      "pending": null,
+      "sessions": 4,
+      "can": {
+        "slot.set": true,
+        "slot.set_chain": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 21,
+    "kind": "slot",
+    "id": "home:codex",
+    "rev": 2,
+    "is": {
+      "id": "home:codex",
+      "rev": 2,
+      "type": "home",
+      "name": "Codex",
+      "harness": "codex",
+      "provider": {
+        "id": "prov_openai",
+        "name": "OpenAI"
+      },
+      "service": null,
+      "profiles": [
+        "prof_codex_main"
+      ],
+      "resting": [],
+      "chain": "chn_codex",
+      "next": {
+        "profile": "prof_codex_spare",
+        "why": "order"
+      },
+      "off": null,
+      "pending": null,
+      "sessions": 1,
+      "can": {
+        "slot.set": true,
+        "slot.set_chain": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 22,
+    "kind": "slot",
+    "id": "home:agy",
+    "rev": 1,
+    "is": {
+      "id": "home:agy",
+      "rev": 1,
+      "type": "home",
+      "name": "Antigravity",
+      "harness": "agy",
+      "provider": {
+        "id": "prov_google",
+        "name": "Google"
+      },
+      "service": null,
+      "profiles": [
+        "prof_gemini_lab"
+      ],
+      "resting": [],
+      "chain": null,
+      "next": null,
+      "off": null,
+      "pending": null,
+      "sessions": 1,
+      "can": {
+        "slot.set": true,
+        "slot.set_chain": true
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 23,
+    "kind": "slot",
+    "id": "pool:shunt:anthropic",
+    "rev": 4,
+    "is": {
+      "id": "pool:shunt:anthropic",
+      "rev": 4,
+      "type": "pool",
+      "name": "Anthropic",
+      "harness": null,
+      "provider": {
+        "id": "prov_anthropic",
+        "name": "Anthropic"
+      },
+      "service": "svc_shunt",
+      "profiles": [
+        "prof_pool_ada",
+        "prof_pool_ben",
+        "prof_pool_cleo"
+      ],
+      "resting": [
+        "prof_pool_dan"
+      ],
+      "chain": null,
+      "next": null,
+      "off": null,
+      "pending": null,
+      "sessions": 0,
+      "can": {
+        "slot.set": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "slot.set_chain": {
+          "why": "not_supported",
+          "fix": null
+        }
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 24,
+    "kind": "slot",
+    "id": "pool:shunt:openai",
+    "rev": 3,
+    "is": {
+      "id": "pool:shunt:openai",
+      "rev": 3,
+      "type": "pool",
+      "name": "OpenAI",
+      "harness": null,
+      "provider": {
+        "id": "prov_openai",
+        "name": "OpenAI"
+      },
+      "service": "svc_shunt",
+      "profiles": [
+        "prof_gpt_one",
+        "prof_gpt_two"
+      ],
+      "resting": [
+        "prof_gpt_three"
+      ],
+      "chain": null,
+      "next": null,
+      "off": null,
+      "pending": null,
+      "sessions": 0,
+      "can": {
+        "slot.set": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "slot.set_chain": {
+          "why": "not_supported",
+          "fix": null
+        }
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 25,
+    "kind": "slot",
+    "id": "pool:zcode",
+    "rev": 2,
+    "is": {
+      "id": "pool:zcode",
+      "rev": 2,
+      "type": "pool",
+      "name": "Z.ai",
+      "harness": null,
+      "provider": {
+        "id": "prov_zai",
+        "name": "Z.ai"
+      },
+      "service": "svc_zcode",
+      "profiles": [
+        "prof_glm_promo"
+      ],
+      "resting": [],
+      "chain": null,
+      "next": null,
+      "off": null,
+      "pending": null,
+      "sessions": 0,
+      "can": {
+        "slot.set": {
+          "why": "wrong_state",
+          "fix": null
+        },
+        "slot.set_chain": {
+          "why": "not_supported",
+          "fix": null
+        }
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 26,
+    "kind": "chain",
+    "id": "chn_claude",
+    "rev": 6,
+    "is": {
+      "id": "chn_claude",
+      "rev": 6,
+      "name": "claude",
+      "harness": "claude",
+      "members": [
+        {
+          "id": "prof_work",
+          "state": "in_use",
+          "why_out": null,
+          "back_at": null,
+          "cannot_serve": [
+            "opus-5.6"
+          ],
+          "thresholds": [
+            {
+              "id": "thr_work_5h",
+              "usage_id": "5h",
+              "type": "window",
+              "length_s": 18000,
+              "at": 95.0,
+              "own": true,
+              "on": true,
+              "crossed": false
+            },
+            {
+              "id": "thr_work_opus",
+              "usage_id": "7d:opus",
+              "type": "window",
+              "length_s": 604800,
+              "at": 98.0,
+              "own": true,
+              "on": true,
+              "crossed": true
+            }
+          ],
+          "may_spend": null,
+          "stop_here": false
+        },
+        {
+          "id": "prof_team",
+          "state": "ready",
+          "why_out": null,
+          "back_at": null,
+          "cannot_serve": [],
+          "thresholds": [
+            {
+              "id": "thr_team_5h",
+              "usage_id": null,
+              "type": "window",
+              "length_s": 18000,
+              "at": 95.0,
+              "own": true,
+              "on": true,
+              "crossed": false
+            }
+          ],
+          "may_spend": null,
+          "stop_here": false
+        },
+        {
+          "id": "prof_ultra",
+          "state": "ready",
+          "why_out": null,
+          "back_at": null,
+          "cannot_serve": [],
+          "thresholds": [
+            {
+              "id": "thr_ultra_7d",
+              "usage_id": "7d",
+              "type": "window",
+              "length_s": 604800,
+              "at": 90.0,
+              "own": true,
+              "on": true,
+              "crossed": false
+            }
+          ],
+          "may_spend": null,
+          "stop_here": false
+        },
+        {
+          "id": "prof_deepseek",
+          "state": "ready",
+          "why_out": null,
+          "back_at": null,
+          "cannot_serve": [],
+          "thresholds": [
+            {
+              "id": "thr_deepseek_balance",
+              "usage_id": "balance",
+              "type": "balance",
+              "length_s": null,
+              "at": 2.0,
+              "own": true,
+              "on": true,
+              "crossed": false
+            }
+          ],
+          "may_spend": null,
+          "stop_here": false
+        }
+      ],
+      "order": "as_listed",
+      "next": {
+        "profile": "prof_team",
+        "why": "order"
+      },
+      "when_out": "stay_on_last",
+      "early": {
+        "on": true,
+        "above": 90,
+        "look_ahead_s": 1800
+      },
+      "say": null,
+      "used_by": {
+        "slots": [
+          "home:claude"
+        ],
+        "sessions": 6
+      },
+      "can": {
+        "chain.edit": true,
+        "chain.set_members": true,
+        "chain.edit_member": true,
+        "chain.delete": {
+          "why": "wrong_state",
+          "fix": "slot.set_chain"
+        }
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 27,
+    "kind": "chain",
+    "id": "chn_codex",
+    "rev": 3,
+    "is": {
+      "id": "chn_codex",
+      "rev": 3,
+      "name": "codex",
+      "harness": "codex",
+      "members": [
+        {
+          "id": "prof_codex_main",
+          "state": "in_use",
+          "why_out": null,
+          "back_at": null,
+          "cannot_serve": [],
+          "thresholds": [
+            {
+              "id": "thr_codex_main_5h",
+              "usage_id": "5h",
+              "type": "window",
+              "length_s": 18000,
+              "at": 90.0,
+              "own": true,
+              "on": true,
+              "crossed": false
+            }
+          ],
+          "may_spend": null,
+          "stop_here": false
+        },
+        {
+          "id": "prof_codex_spare",
+          "state": "ready",
+          "why_out": null,
+          "back_at": null,
+          "cannot_serve": [],
+          "thresholds": [
+            {
+              "id": "thr_codex_spare_5h",
+              "usage_id": "5h",
+              "type": "window",
+              "length_s": 18000,
+              "at": 98.0,
+              "own": true,
+              "on": true,
+              "crossed": false
+            }
+          ],
+          "may_spend": null,
+          "stop_here": false
+        }
+      ],
+      "order": "as_listed",
+      "next": {
+        "profile": "prof_codex_spare",
+        "why": "order"
+      },
+      "when_out": "stay_on_last",
+      "early": {
+        "on": false,
+        "above": null,
+        "look_ahead_s": null
+      },
+      "say": null,
+      "used_by": {
+        "slots": [
+          "home:codex"
+        ],
+        "sessions": 1
+      },
+      "can": {
+        "chain.edit": true,
+        "chain.set_members": true,
+        "chain.edit_member": true,
+        "chain.delete": {
+          "why": "wrong_state",
+          "fix": "slot.set_chain"
+        }
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 28,
+    "kind": "preset",
+    "id": "pre_anthropic",
+    "rev": 1,
+    "is": {
+      "id": "pre_anthropic",
+      "rev": 1,
+      "name": "Anthropic",
+      "built_in": true,
+      "provider": {
+        "id": "prov_anthropic",
+        "name": "Anthropic"
+      },
+      "endpoint": "https://api.anthropic.example.net",
+      "models": {
+        "default": "opus-5.6",
+        "opus": "opus-5.6",
+        "sonnet": "sonnet-5"
+      },
+      "can": {
+        "preset.delete": {
+          "why": "not_supported",
+          "fix": null
+        }
+      }
+    }
+  },
+  {
+    "op": "put",
+    "topic": "profiles",
+    "n": 29,
+    "kind": "preset",
+    "id": "pre_openrouter",
+    "rev": 1,
+    "is": {
+      "id": "pre_openrouter",
+      "rev": 1,
+      "name": "OpenRouter",
+      "built_in": false,
+      "provider": {
+        "id": "prov_openrouter",
+        "name": "OpenRouter"
+      },
+      "endpoint": "https://api.openrouter.example.net/api/v1",
+      "models": {
+        "default": "qwen-4-coder",
+        "qwen": "qwen-4-coder"
+      },
+      "can": {
+        "preset.delete": true
+      }
+    }
+  },
+  {
+    "op": "ready",
+    "topic": "profiles",
+    "n": 29
+  }
+]

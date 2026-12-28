@@ -1,0 +1,18 @@
+{
+  "id": "nt_fx_limit_near",
+  "rev": 1,
+  "type": "limit_near",
+  "at": "2026-12-27T18:20:00.000Z",
+  "say": "work's 5h window is at 88%, near its threshold at 95%.",
+  "title": "work is near its 5h threshold",
+  "session": null,
+  "profile": "prof_work",
+  "project": null,
+  "service": null,
+  "url": null,
+  "incident": null,
+  "weight": "soon",
+  "can": {
+    "notification.dismiss": true
+  }
+}

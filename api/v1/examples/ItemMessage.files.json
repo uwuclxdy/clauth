@@ -1,0 +1,33 @@
+{
+  "id": "it_fx_msg_files",
+  "rev": 1,
+  "session": "s_example",
+  "place": 10,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "message",
+  "text": "Here is the screenshot of the login page.",
+  "rest": null,
+  "files": [
+    {
+      "id": "fil_fx_1",
+      "name": "screenshot.png",
+      "bytes": 48213,
+      "media": "image/png",
+      "picture": {
+        "width": 1280,
+        "height": 720,
+        "thumb": "blb_fx_thumb_1"
+      },
+      "state": "here"
+    }
+  ],
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "message": null,
+  "slash_command": null
+}

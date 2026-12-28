@@ -1,0 +1,584 @@
+{
+  "$defs": {
+    "Hello": {
+      "properties": {
+        "contract": {
+          "const": 1,
+          "description": "Grows only when an old client could no longer work at all.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "device": {
+          "$ref": "#/$defs/HelloDevice",
+          "description": "Who asks. On the local socket: `desk` with every right, each one listed, for the person at the computer; `nobody` with `read` for a program that cannot be traced to one."
+        },
+        "engine_in": {
+          "$ref": "#/$defs/HelloEngineIn",
+          "description": "What clauth's engine lives in now."
+        },
+        "features": {
+          "description": "What this build and system can do. A client asks for a feature, never for a version.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fingerprint": {
+          "description": "SHA-256 of the certificate's public key (SPKI), lower-case hex. It stays when the certificate is renewed. Null on the local socket alone; over TLS it is always there.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "limits": {
+          "$ref": "#/$defs/HelloLimits"
+        },
+        "name": {
+          "type": "string"
+        },
+        "now": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "off": {
+          "items": {
+            "$ref": "#/$defs/HelloOff"
+          },
+          "type": "array"
+        },
+        "provisional": {
+          "description": "The kinds marked `preview`: they may still change within 1.x.",
+          "items": {
+            "$ref": "common.json#/$defs/Kind"
+          },
+          "type": "array"
+        },
+        "stays": {
+          "description": "False when it ends with a window or a command.",
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "version",
+        "contract",
+        "engine_in",
+        "stays",
+        "fingerprint",
+        "features",
+        "device",
+        "limits",
+        "off",
+        "now"
+      ],
+      "type": "object"
+    },
+    "HelloDevice": {
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "name": {
+          "type": "string"
+        },
+        "rights": {
+          "items": {
+            "$ref": "common.json#/$defs/Right"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "rights"
+      ],
+      "type": "object"
+    },
+    "HelloEngineIn": {
+      "enum": [
+        "daemon",
+        "tui",
+        "command"
+      ],
+      "type": "string"
+    },
+    "HelloLimits": {
+      "properties": {
+        "file_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files_per_message": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "message_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file_bytes",
+        "files_per_message",
+        "message_bytes",
+        "page"
+      ],
+      "type": "object"
+    },
+    "HelloOff": {
+      "properties": {
+        "feature": {
+          "type": "string"
+        },
+        "setting": {
+          "description": "Key of the setting that switches it on.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "feature",
+        "setting"
+      ],
+      "type": "object"
+    },
+    "Host": {
+      "description": "One object, on `sessions` and `profiles`.",
+      "properties": {
+        "awake": {
+          "$ref": "#/$defs/HostAwake"
+        },
+        "can": {
+          "$ref": "common.json#/$defs/Can",
+          "description": "The actions that are on no object."
+        },
+        "counts": {
+          "$ref": "#/$defs/HostCounts"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "name": {
+          "type": "string"
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/HostState"
+        },
+        "up_since": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "update": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/HostUpdateInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "name",
+        "version",
+        "state",
+        "awake",
+        "counts"
+      ],
+      "type": "object"
+    },
+    "HostAwake": {
+      "properties": {
+        "kept": {
+          "type": "boolean"
+        },
+        "rule": {
+          "description": "The rule that keeps it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "until": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "why": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/HostAwakeWhy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kept",
+        "why"
+      ],
+      "type": "object"
+    },
+    "HostAwakeWhy": {
+      "enum": [
+        "working",
+        "waiting",
+        "asked"
+      ],
+      "type": "string"
+    },
+    "HostCounts": {
+      "properties": {
+        "stopped": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unread": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "working": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "working",
+        "waiting",
+        "stopped"
+      ],
+      "type": "object"
+    },
+    "HostState": {
+      "enum": [
+        "running",
+        "stopping",
+        "updating"
+      ],
+      "type": "string"
+    },
+    "HostUpdateInfo": {
+      "properties": {
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "common.json#/$defs/UpdateState"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "state"
+      ],
+      "type": "object"
+    },
+    "SchemaAction": {
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "agents": {
+          "type": "boolean"
+        },
+        "asks": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "desk": {
+          "type": "boolean"
+        },
+        "kept": {
+          "type": "boolean"
+        },
+        "now": {
+          "type": "boolean"
+        },
+        "on": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "own": {
+          "type": "boolean"
+        },
+        "refuses": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "right": {
+          "$ref": "common.json#/$defs/Right"
+        },
+        "says": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "with": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "action",
+        "refuses",
+        "agents",
+        "on",
+        "right",
+        "kept"
+      ],
+      "type": "object"
+    },
+    "SchemaEvent": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/SchemaEventField"
+          },
+          "type": "array"
+        },
+        "says": {
+          "description": "Null: it has no sentence yet.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "event",
+        "says",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "SchemaEventField": {
+      "properties": {
+        "kind": {
+          "description": "For an id: of what.",
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Kind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "type": "object"
+    },
+    "SchemaPage": {
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/SchemaAction"
+          },
+          "type": "array"
+        },
+        "events": {
+          "items": {
+            "$ref": "#/$defs/SchemaEvent"
+          },
+          "type": "array"
+        },
+        "rights": {
+          "items": {
+            "$ref": "#/$defs/SchemaRight"
+          },
+          "type": "array"
+        },
+        "settings": {
+          "items": {
+            "$ref": "#/$defs/SchemaSetting"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rights",
+        "actions",
+        "settings",
+        "events"
+      ],
+      "type": "object"
+    },
+    "SchemaRight": {
+      "properties": {
+        "right": {
+          "$ref": "common.json#/$defs/Right"
+        },
+        "risk": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "says": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "right",
+        "says"
+      ],
+      "type": "object"
+    },
+    "SchemaSetting": {
+      "properties": {
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "host.check_update",
+      "kept": false,
+      "on": "-",
+      "right": "read"
+    },
+    {
+      "action": "host.keep_awake",
+      "gives": [
+        "rule"
+      ],
+      "needs": [
+        "hours"
+      ],
+      "on": "-",
+      "right": "control",
+      "says": "A short way to the ready-made rule.",
+      "with": {
+        "hours": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "host.rename",
+      "needs": [
+        "name"
+      ],
+      "on": "-",
+      "right": "settings",
+      "with": {
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "action": "host.restart",
+      "asks": [
+        "still_working"
+      ],
+      "on": "-",
+      "right": "services"
+    },
+    {
+      "action": "host.update",
+      "asks": [
+        "still_working"
+      ],
+      "on": "-",
+      "refuses": [
+        "no_update"
+      ],
+      "right": "services"
+    }
+  ],
+  "events": [
+    {
+      "about": "host",
+      "event": "host.update_found",
+      "fields": {
+        "major": "switch",
+        "version": "text"
+      }
+    },
+    {
+      "about": "host",
+      "event": "host.woke",
+      "fields": {
+        "slept_s": "number"
+      }
+    }
+  ],
+  "routes": [
+    {
+      "gives": "Hello",
+      "right": "read",
+      "route": "GET /hello"
+    },
+    {
+      "gives": "SchemaPage",
+      "right": "read",
+      "route": "GET /schema",
+      "says": "The actions, settings and events of this build."
+    }
+  ]
+}

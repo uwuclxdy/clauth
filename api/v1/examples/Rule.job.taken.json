@@ -1,0 +1,39 @@
+{
+  "id": "rul_fx_job_taken",
+  "rev": 1,
+  "name": "Read the usage when work starts",
+  "built_in": null,
+  "on": true,
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "when": {
+    "is": "event",
+    "event": "job.taken",
+    "filter": null,
+    "for_s": null
+  },
+  "if": [],
+  "do": [
+    {
+      "action": "profile.refresh_all_usage",
+      "on": null
+    }
+  ],
+  "params": null,
+  "limits": null,
+  "cooldown_s": null,
+  "missed": "leave_out",
+  "next_at": null,
+  "log": [],
+  "can": {
+    "rule.enable": true,
+    "rule.disable": true,
+    "rule.run": true,
+    "rule.try": true,
+    "rule.delete": true
+  }
+}

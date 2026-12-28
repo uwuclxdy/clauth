@@ -1,0 +1,51 @@
+{
+  "id": "msg_fx_quotes",
+  "rev": 2,
+  "by": {
+    "type": "session",
+    "id": "s_login_loop",
+    "name": "Fix the login loop",
+    "this": false
+  },
+  "to": [
+    {
+      "session": "s_login_loop",
+      "start": null,
+      "item": null,
+      "outcome": "running",
+      "waiting_for": null,
+      "error": null
+    }
+  ],
+  "cause": null,
+  "observed": false,
+  "text": "Try the checkout page after that.",
+  "rest": null,
+  "files": [],
+  "when": {
+    "is": "now"
+  },
+  "outcome": "running",
+  "waiting_for": null,
+  "due": null,
+  "error": null,
+  "made_at": "2026-12-27T18:29:40.000Z",
+  "can": {
+    "message.edit": {
+      "why": "wrong_state",
+      "fix": null
+    },
+    "message.cancel": {
+      "why": "wrong_state",
+      "fix": null
+    },
+    "message.send_now": {
+      "why": "wrong_state",
+      "fix": null
+    }
+  },
+  "quotes": {
+    "item": "it_login_22",
+    "text": "Can you clear it on the next page they open?"
+  }
+}

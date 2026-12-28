@@ -1,0 +1,23 @@
+[
+  {
+    "op": "drop",
+    "topic": "sessions",
+    "n": 48221,
+    "kind": "session",
+    "id": "s_summer_release"
+  },
+  {
+    "op": "drop",
+    "topic": "project:prj_notes_app",
+    "n": 54,
+    "kind": "session",
+    "id": "s_summer_release"
+  },
+  {
+    "op": "drop",
+    "topic": "chat:s_summer_release",
+    "n": 12,
+    "kind": "session",
+    "id": "s_summer_release"
+  }
+]

@@ -1,0 +1,1486 @@
+{
+  "$defs": {
+    "LimitReset": {
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "name": {
+          "type": "string"
+        },
+        "resets_what": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/LimitResetState"
+        },
+        "until": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "state"
+      ],
+      "type": "object"
+    },
+    "LimitResetState": {
+      "enum": [
+        "usable",
+        "not_now",
+        "spent"
+      ],
+      "type": "string"
+    },
+    "PlanValue": {
+      "description": "What the plan buys, worked out from the person's own use between `from` and `to`. No vendor says it, so every client marks it as an estimate. Null until there was enough use to say.",
+      "properties": {
+        "estimate": {
+          "const": true
+        },
+        "from": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "plan_price": {
+          "description": "A month, out of the setting `profile.plan_price`.",
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "price_per_million": {
+          "description": "Per million tokens. Null while `plan_price` is.",
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "windows": {
+          "items": {
+            "$ref": "#/$defs/PlanWindow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "estimate",
+        "from",
+        "to",
+        "windows",
+        "price_per_million"
+      ],
+      "type": "object"
+    },
+    "PlanWindow": {
+      "properties": {
+        "tokens": {
+          "description": "What one whole window gives, with the models and the cache this person uses.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "usage_id": {
+          "description": "A window out of `usage`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "usage_id",
+        "tokens"
+      ],
+      "type": "object"
+    },
+    "Profile": {
+      "properties": {
+        "account": {
+          "description": "What stands behind the login at the vendor. Two profiles with the same `account.id` spend one: their usage is the same and is shown once.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ProfileAccount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "available": {
+          "$ref": "#/$defs/ProfileAvailable"
+        },
+        "buys": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PlanValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "free_until": {
+          "description": "Kinds of work take it first until then.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harness": {
+          "description": "Null for a profile of a pool that serves every harness.",
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Harness"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "headline": {
+          "$ref": "#/$defs/ProfileHeadline",
+          "description": "For a narrow row, each an id out of `usage`: the short window, the long one, and what is there as an amount (a balance, tokens)."
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "in_chains": {
+          "items": {
+            "$ref": "common.json#/$defs/Id"
+          },
+          "type": "array"
+        },
+        "in_slots": {
+          "items": {
+            "$ref": "common.json#/$defs/Id"
+          },
+          "type": "array"
+        },
+        "login": {
+          "$ref": "#/$defs/ProfileLoginStatus"
+        },
+        "models": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ProfileModels"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preferred": {
+          "type": "boolean"
+        },
+        "preferred_days": {
+          "items": {
+            "$ref": "common.json#/$defs/Day"
+          },
+          "type": "array"
+        },
+        "preset": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ProfilePreset"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provider": {
+          "$ref": "common.json#/$defs/Named"
+        },
+        "reading": {
+          "$ref": "#/$defs/ProfileReading"
+        },
+        "resets": {
+          "description": "Banked limit resets.",
+          "items": {
+            "$ref": "#/$defs/LimitReset"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seats": {
+          "$ref": "#/$defs/ProfileSeats",
+          "description": "Sessions, delegates and seen subagents that run on it now, and those a kind of work picked it for that have not started."
+        },
+        "service": {
+          "description": "The service that owns it (shunt, a proxy). Null when clauth does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_id": {
+          "description": "The service's own id of it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessions": {
+          "description": "Live sessions that spend it.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "$ref": "#/$defs/ProfileType",
+          "description": "pool_member: inside shunt or a proxy, clauth holds no login of it. gateway_client: spends through shunt."
+        },
+        "unknown": {
+          "$ref": "common.json#/$defs/Unknown"
+        },
+        "usage": {
+          "items": {
+            "$ref": "usage.json#/$defs/Usage"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "name",
+        "harness",
+        "provider",
+        "type",
+        "login",
+        "in_slots",
+        "usage",
+        "headline",
+        "available",
+        "disabled",
+        "can",
+        "unknown"
+      ],
+      "type": "object"
+    },
+    "ProfileAccount": {
+      "properties": {
+        "by_hand": {
+          "description": "True when a person said with `profile.set_account` whose it is.",
+          "type": "boolean"
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The email or the name the vendor gives it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ProfileAccountPlan"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ProfileAccountPlan": {
+      "properties": {
+        "bills_at": {
+          "format": "date",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ends_at": {
+          "format": "date",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ProfileAccountPlanState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ProfileAccountPlanState": {
+      "enum": [
+        "active",
+        "canceled",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "ProfileAddHow": {
+      "enum": [
+        "browser",
+        "code",
+        "api_key",
+        "token",
+        "take_current",
+        "preset",
+        "proxy",
+        "pool",
+        "console"
+      ],
+      "type": "string"
+    },
+    "ProfileAvailable": {
+      "properties": {
+        "is": {
+          "$ref": "common.json#/$defs/YesNoUnknown"
+        },
+        "say": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "until": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "why": {
+          "description": "The one that weighs most first.",
+          "items": {
+            "$ref": "#/$defs/ProfileAvailableWhy"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "is"
+      ],
+      "type": "object"
+    },
+    "ProfileAvailableWhy": {
+      "enum": [
+        "spent",
+        "disabled",
+        "signed_out",
+        "refused",
+        "credit_cap",
+        "cooling_down",
+        "not_polled"
+      ],
+      "type": "string"
+    },
+    "ProfileHeadline": {
+      "properties": {
+        "long": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "short": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stock": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "short",
+        "long",
+        "stock"
+      ],
+      "type": "object"
+    },
+    "ProfileLoginAllHow": {
+      "enum": [
+        "browser",
+        "code"
+      ],
+      "type": "string"
+    },
+    "ProfileLoginHow": {
+      "enum": [
+        "browser",
+        "code",
+        "token",
+        "api_key",
+        "take_current",
+        "console",
+        "proxy"
+      ],
+      "type": "string"
+    },
+    "ProfileLoginState": {
+      "enum": [
+        "good",
+        "expiring",
+        "dead",
+        "missing",
+        "refused",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "ProfileLoginStatus": {
+      "properties": {
+        "expires_at": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "say": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ProfileLoginState"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "ProfileModels": {
+      "properties": {
+        "count": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "default": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "count"
+      ],
+      "type": "object"
+    },
+    "ProfilePreset": {
+      "properties": {
+        "behind": {
+          "description": "Model names that still hold the preset's old ones.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        }
+      },
+      "required": [
+        "id",
+        "behind"
+      ],
+      "type": "object"
+    },
+    "ProfileReading": {
+      "properties": {
+        "next_read_at": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "read_at": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "say": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ProfileReadingState"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "ProfileReadingState": {
+      "enum": [
+        "live",
+        "stale",
+        "failed",
+        "off"
+      ],
+      "type": "string"
+    },
+    "ProfileSeats": {
+      "properties": {
+        "of": {
+          "description": "The setting `profile.at_once`. Null: no bound.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "used": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "used"
+      ],
+      "type": "object"
+    },
+    "ProfileType": {
+      "enum": [
+        "login",
+        "api_key",
+        "token",
+        "proxy",
+        "pool_member",
+        "gateway_client"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "profile.add",
+      "asks": [
+        "name_taken",
+        "login_belongs_to_another"
+      ],
+      "gives": [
+        "profile"
+      ],
+      "needs": [
+        "name",
+        "how"
+      ],
+      "on": "-",
+      "refuses": [
+        "name_taken",
+        "name_invalid",
+        "key_refused",
+        "harness_missing"
+      ],
+      "right": "profiles",
+      "says": "browser and code open a question of type `sign_in`.",
+      "with": {
+        "endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harness": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "how": {
+          "$ref": "#/$defs/ProfileAddHow"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "preset": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secret": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "profile.apply_preset",
+      "needs": [
+        "preset"
+      ],
+      "on": "profile",
+      "right": "profiles",
+      "says": "`only`: these model names (Profile.preset.behind); a person's own names stay.",
+      "with": {
+        "only": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "preset": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "action": "profile.copy",
+      "gives": [
+        "profile"
+      ],
+      "needs": [
+        "name"
+      ],
+      "on": "profile",
+      "refuses": [
+        "name_taken",
+        "name_invalid"
+      ],
+      "right": "profiles",
+      "with": {
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "action": "profile.delete",
+      "asks": [
+        "delete_for_good",
+        "still_used"
+      ],
+      "on": "profile",
+      "refuses": [
+        "pool_member"
+      ],
+      "right": "profiles"
+    },
+    {
+      "action": "profile.delete_token",
+      "asks": [
+        "still_used"
+      ],
+      "on": "profile",
+      "right": "profiles",
+      "says": "Deletes a stored long-lived token and keeps the login."
+    },
+    {
+      "action": "profile.disable",
+      "asks": [
+        "still_used"
+      ],
+      "on": "profile",
+      "right": "control"
+    },
+    {
+      "action": "profile.enable",
+      "on": "profile",
+      "right": "control"
+    },
+    {
+      "action": "profile.login",
+      "asks": [
+        "replaces_a_login",
+        "still_used",
+        "login_belongs_to_another"
+      ],
+      "needs": [
+        "how"
+      ],
+      "on": "profile",
+      "refuses": [
+        "pool_member",
+        "harness_missing",
+        "key_refused"
+      ],
+      "right": "profiles",
+      "says": "console: Alibaba's console login. proxy: signs in again through the proxy that owns it.",
+      "with": {
+        "how": {
+          "$ref": "#/$defs/ProfileLoginHow"
+        },
+        "secret": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "profile.login_all",
+      "asks": [
+        "login_belongs_to_another"
+      ],
+      "gives": [
+        "done",
+        "skipped",
+        "left"
+      ],
+      "needs": [],
+      "on": "-",
+      "refuses": [
+        "nothing_broken",
+        "harness_missing"
+      ],
+      "right": "profiles",
+      "says": "Signs in again to `profiles`, else to every one whose `login.state` is dead, missing or refused and that a sign-in can mend. One question of type `sign_in` at a time: the next opens when the one before closed, and deny skips that profile. A login lands on the one of them whose account it is. `result` holds their ids and grows with each.",
+      "with": {
+        "how": {
+          "$ref": "#/$defs/ProfileLoginAllHow",
+          "default": "browser"
+        },
+        "profiles": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "profile.logout",
+      "asks": [
+        "still_used"
+      ],
+      "on": "profile",
+      "right": "profiles"
+    },
+    {
+      "action": "profile.refresh_all_usage",
+      "kept": false,
+      "on": "-",
+      "right": "read"
+    },
+    {
+      "action": "profile.refresh_usage",
+      "kept": false,
+      "on": "profile",
+      "refuses": [
+        "cooling_down",
+        "pool_member"
+      ],
+      "right": "read",
+      "says": "Reads its usage now."
+    },
+    {
+      "action": "profile.rename",
+      "needs": [
+        "name"
+      ],
+      "on": "profile",
+      "refuses": [
+        "name_taken",
+        "name_invalid"
+      ],
+      "right": "profiles",
+      "with": {
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "action": "profile.renew_login",
+      "on": "profile",
+      "refuses": [
+        "no_login",
+        "cooling_down"
+      ],
+      "right": "profiles",
+      "says": "Rotates its token now."
+    },
+    {
+      "action": "profile.set_account",
+      "needs": [
+        "same_as"
+      ],
+      "on": "profile",
+      "refuses": [
+        "vendor_says_otherwise"
+      ],
+      "right": "profiles",
+      "says": "This profile and that one share one account. null goes back to what the vendor says.",
+      "with": {
+        "same_as": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "profile.set_note",
+      "needs": [
+        "note"
+      ],
+      "on": "profile",
+      "right": "control",
+      "with": {
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "profile.set_preferred",
+      "asks": [
+        "day_taken"
+      ],
+      "needs": [],
+      "on": "profile",
+      "refuses": [
+        "day_taken"
+      ],
+      "right": "control",
+      "says": "The profile a chain returns to, always or on these days.",
+      "with": {
+        "days": {
+          "items": {
+            "$ref": "common.json#/$defs/Day"
+          },
+          "type": "array"
+        },
+        "preferred": {
+          "type": "boolean"
+        }
+      }
+    },
+    {
+      "action": "profile.use_reset",
+      "asks": [
+        "spends_a_reset"
+      ],
+      "needs": [
+        "reset"
+      ],
+      "on": "profile",
+      "refuses": [
+        "not_usable_now"
+      ],
+      "right": "profiles",
+      "with": {
+        "reset": {
+          "type": "string"
+        }
+      }
+    }
+  ],
+  "events": [
+    {
+      "about": "profile",
+      "event": "profile.login_failing",
+      "fields": {
+        "why": "text"
+      }
+    },
+    {
+      "about": "profile",
+      "event": "profile.plan_changed",
+      "fields": {
+        "from": "text",
+        "to": "text"
+      }
+    },
+    {
+      "about": "profile",
+      "event": "profile.signed_out",
+      "fields": {
+        "why": "text"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 100,
+        "min": 0
+      },
+      "default": null,
+      "group": "profile",
+      "key": "profile.alert_at",
+      "name": "Alert at",
+      "of": "profile",
+      "right": "settings",
+      "says": "Usage percent at which this profile's alert fires; unset turns the alert off.",
+      "type": "number",
+      "unit": "percent",
+      "was": "bell_threshold"
+    },
+    {
+      "applies": "now",
+      "default": null,
+      "group": "profile",
+      "key": "profile.api_key",
+      "name": "API key",
+      "of": "profile",
+      "right": "profiles",
+      "risk": "Replaces the key this profile sends; the old key stops working for it.",
+      "says": "API key for this profile's endpoint.",
+      "type": "secret",
+      "was": "api_key"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 1000,
+        "min": 1
+      },
+      "default": null,
+      "group": "profile",
+      "key": "profile.at_once",
+      "name": "At most at once",
+      "of": "profile",
+      "right": "settings",
+      "says": "How many agents may run on this profile at the same time; unset is no bound.",
+      "type": "number"
+    },
+    {
+      "applies": "now",
+      "default": false,
+      "group": "profile",
+      "key": "profile.auto_start",
+      "name": "Auto-start",
+      "of": "profile",
+      "right": "settings",
+      "says": "Send a one-token message each tick while the profile has no 5h window, so one opens.",
+      "type": "switch",
+      "was": "auto_start"
+    },
+    {
+      "applies": "now",
+      "default": true,
+      "group": "profile",
+      "key": "profile.check_credit_cap",
+      "name": "Credit gate",
+      "of": "profile",
+      "right": "settings",
+      "says": "Keep this profile out of auto-switch while its usage-credit cap is spent.",
+      "type": "switch",
+      "was": "check_credit_cap"
+    },
+    {
+      "applies": "next_session",
+      "default": null,
+      "group": "profile",
+      "key": "profile.claude_args",
+      "name": "Claude Code arguments",
+      "of": "profile",
+      "right": "programs",
+      "risk": "An argument can name a program or a settings file that runs with your rights.",
+      "says": "Arguments every Claude Code start on this profile gets, before the caller's own; unset follows session.claude_args.",
+      "type": "list"
+    },
+    {
+      "applies": "next_session",
+      "default": false,
+      "group": "profile",
+      "key": "profile.codex_carry_hooks",
+      "name": "Carry codex hooks",
+      "of": "profile",
+      "right": "programs",
+      "risk": "The programs your hooks name run in every codex session on this profile.",
+      "says": "Give codex sessions on this profile your own hooks, with the trust you gave them.",
+      "type": "switch"
+    },
+    {
+      "applies": "next_session",
+      "default": false,
+      "group": "profile",
+      "key": "profile.codex_write_back",
+      "name": "Write codex's config back",
+      "of": "profile",
+      "right": "settings",
+      "risk": "A session on this profile can change the config that a plain codex starts with.",
+      "says": "Write what a codex session changed in its config to your own; an edit you made meanwhile wins.",
+      "type": "switch"
+    },
+    {
+      "applies": "now",
+      "default": "cn-beijing",
+      "group": "profile",
+      "key": "profile.console_region",
+      "name": "Console region",
+      "of": "profile",
+      "right": "profiles",
+      "says": "Region id this profile's Alibaba console token sends.",
+      "type": "text",
+      "was": "console.region"
+    },
+    {
+      "applies": "now",
+      "choices": [
+        {
+          "name": "Domestic",
+          "value": "domestic"
+        },
+        {
+          "name": "International",
+          "value": "international"
+        }
+      ],
+      "default": "domestic",
+      "group": "profile",
+      "key": "profile.console_site",
+      "name": "Console site",
+      "of": "profile",
+      "right": "profiles",
+      "says": "Which Alibaba Model Studio console the token belongs to.",
+      "type": "choice",
+      "was": "console.site"
+    },
+    {
+      "applies": "now",
+      "default": null,
+      "group": "profile",
+      "key": "profile.console_token",
+      "name": "Console token",
+      "of": "profile",
+      "right": "profiles",
+      "risk": "Replaces the console session this profile reads usage with.",
+      "says": "Session token of an Alibaba Model Studio console login.",
+      "type": "secret",
+      "was": "console.token"
+    },
+    {
+      "applies": "next_session",
+      "default": null,
+      "group": "profile",
+      "key": "profile.effort",
+      "name": "Effort",
+      "of": "profile",
+      "right": "settings",
+      "says": "Reasoning effort for this profile's sessions.",
+      "type": "text",
+      "was": "effort"
+    },
+    {
+      "applies": "now",
+      "default": false,
+      "group": "profile",
+      "key": "profile.encrypt_logins",
+      "name": "Encrypt stored logins",
+      "of": "host",
+      "right": "settings",
+      "says": "Keeps stored logins and keys encrypted with a key this computer holds; a reinstall or another computer needs new sign-ins.",
+      "type": "switch"
+    },
+    {
+      "applies": "now",
+      "default": null,
+      "group": "profile",
+      "key": "profile.endpoint",
+      "name": "Endpoint",
+      "of": "profile",
+      "right": "profiles",
+      "risk": "This address receives the profile's key.",
+      "says": "API base URL this profile calls instead of claude.ai; unset means an OAuth profile.",
+      "type": "text",
+      "was": "base_url"
+    },
+    {
+      "applies": "next_session",
+      "default": {},
+      "group": "profile",
+      "key": "profile.env",
+      "name": "Environment",
+      "of": "profile",
+      "right": "programs",
+      "risk": "Every session on this profile starts with these; an address here receives the profile's key.",
+      "says": "Extra environment variables for this profile's sessions. Names that another setting owns are refused.",
+      "type": "map",
+      "was": "env"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z$"
+      },
+      "default": null,
+      "group": "profile",
+      "key": "profile.free_until",
+      "name": "Free until",
+      "of": "profile",
+      "right": "settings",
+      "says": "Kinds of work take this profile first until then, as YYYY-MM-DDTHH:MMZ.",
+      "type": "text"
+    },
+    {
+      "applies": "now",
+      "default": true,
+      "group": "profile",
+      "key": "profile.keep_other_keys",
+      "name": "Keep other keys",
+      "of": "host",
+      "right": "settings",
+      "says": "Keep a profile's other saved logins and keys with it across switches.",
+      "type": "switch",
+      "was": "preserve_non_login_keys"
+    },
+    {
+      "applies": "next_session",
+      "default": null,
+      "group": "profile",
+      "key": "profile.model",
+      "name": "Model",
+      "of": "profile",
+      "right": "settings",
+      "says": "Default model for this profile's sessions.",
+      "type": "text",
+      "was": "models.default"
+    },
+    {
+      "applies": "next_session",
+      "default": null,
+      "group": "profile",
+      "key": "profile.model_advisor",
+      "name": "Advisor model",
+      "of": "profile",
+      "right": "settings",
+      "says": "Model Claude Code's server-side advisor runs on for this profile.",
+      "type": "text",
+      "was": "models.advisor"
+    },
+    {
+      "applies": "next_session",
+      "default": {},
+      "group": "profile",
+      "key": "profile.model_effort",
+      "name": "Effort per model",
+      "of": "profile",
+      "right": "settings",
+      "says": "Reasoning effort for one model on this profile.",
+      "type": "map",
+      "was": "model_effort"
+    },
+    {
+      "applies": "next_session",
+      "default": null,
+      "group": "profile",
+      "key": "profile.model_fable",
+      "name": "Fable model",
+      "of": "profile",
+      "right": "settings",
+      "says": "Model the fable tier alias resolves to for this profile.",
+      "type": "text",
+      "was": "models.fable"
+    },
+    {
+      "applies": "next_session",
+      "default": null,
+      "group": "profile",
+      "key": "profile.model_haiku",
+      "name": "Haiku model",
+      "of": "profile",
+      "right": "settings",
+      "says": "Model the haiku tier alias resolves to for this profile.",
+      "type": "text",
+      "was": "models.haiku"
+    },
+    {
+      "applies": "next_session",
+      "default": null,
+      "group": "profile",
+      "key": "profile.model_opus",
+      "name": "Opus model",
+      "of": "profile",
+      "right": "settings",
+      "says": "Model the opus tier alias resolves to for this profile.",
+      "type": "text",
+      "was": "models.opus"
+    },
+    {
+      "applies": "next_session",
+      "default": [],
+      "group": "profile",
+      "key": "profile.model_picker",
+      "name": "Model picker entries",
+      "of": "profile",
+      "right": "settings",
+      "says": "Extra models shown in Claude Code's /model picker for this profile.",
+      "type": "list",
+      "was": "model_picker.options"
+    },
+    {
+      "applies": "next_session",
+      "default": false,
+      "group": "profile",
+      "key": "profile.model_picker_only",
+      "name": "Picker entries only",
+      "needs": "profile.model_picker",
+      "of": "profile",
+      "right": "settings",
+      "says": "Show only the configured models in Claude Code's /model picker.",
+      "type": "switch",
+      "was": "model_picker.replace_built_in"
+    },
+    {
+      "applies": "next_session",
+      "default": null,
+      "group": "profile",
+      "key": "profile.model_sonnet",
+      "name": "Sonnet model",
+      "of": "profile",
+      "right": "settings",
+      "says": "Model the sonnet tier alias resolves to for this profile.",
+      "type": "text",
+      "was": "models.sonnet"
+    },
+    {
+      "applies": "next_session",
+      "default": null,
+      "group": "profile",
+      "key": "profile.model_subagent",
+      "name": "Subagent model",
+      "of": "profile",
+      "right": "settings",
+      "says": "Model subagents run on for this profile.",
+      "type": "text",
+      "was": "models.subagent"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+      },
+      "default": null,
+      "group": "profile",
+      "key": "profile.plan_ends",
+      "name": "Plan ends",
+      "of": "profile",
+      "right": "settings",
+      "says": "Day the profile's canceled plan ends, as YYYY-MM-DD.",
+      "type": "text",
+      "was": "plan_ends"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "pattern": "^[0-9]+(\\.[0-9]{1,2})? [A-Z]{3}$"
+      },
+      "default": null,
+      "group": "profile",
+      "key": "profile.plan_price",
+      "name": "Plan price",
+      "of": "profile",
+      "right": "settings",
+      "says": "What the profile's plan costs a month, as 200 USD; clauth works out from it what a million tokens cost.",
+      "type": "text"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+      },
+      "default": null,
+      "group": "profile",
+      "key": "profile.plan_renews",
+      "name": "Plan renews",
+      "of": "profile",
+      "right": "settings",
+      "says": "Billing day of the profile's renewing plan, as YYYY-MM-DD.",
+      "type": "text",
+      "was": "plan_renews"
+    },
+    {
+      "applies": "now",
+      "default": false,
+      "group": "profile",
+      "key": "profile.renewed_token",
+      "name": "Renewed token",
+      "of": "profile",
+      "right": "settings",
+      "says": "Give this profile's sessions a token the daemon re-stamps from the usage chain.",
+      "type": "switch",
+      "was": "rolling_token"
+    },
+    {
+      "applies": "now",
+      "default": false,
+      "group": "profile",
+      "key": "profile.rescue_dead_login",
+      "name": "Rescue a dead login",
+      "of": "host",
+      "right": "settings",
+      "says": "Put a stored login in the place of one that the vendor has ended.",
+      "type": "switch"
+    },
+    {
+      "applies": "next_session",
+      "default": null,
+      "group": "profile",
+      "key": "profile.start_effort",
+      "name": "Start effort",
+      "of": "profile",
+      "right": "settings",
+      "says": "Effort this profile's sessions start with, which /effort can still change; unset follows session.start_effort, \"default\" is the harness's own.",
+      "type": "text"
+    },
+    {
+      "applies": "now",
+      "default": true,
+      "group": "profile",
+      "key": "profile.sync_mcp_logins",
+      "name": "Sync MCP logins",
+      "of": "host",
+      "right": "settings",
+      "says": "Keep MCP server logins the same across every profile.",
+      "type": "switch",
+      "was": "sync_mcp_logins"
+    },
+    {
+      "applies": "now",
+      "default": false,
+      "group": "profile",
+      "key": "profile.usage_probe",
+      "name": "Usage probe",
+      "of": "profile",
+      "right": "settings",
+      "says": "Read usage by sending a one-token message when /usage cannot be read.",
+      "type": "switch",
+      "was": "usage_probe"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 450,
+        "min": 60,
+        "step": 30
+      },
+      "default": 90,
+      "group": "profile",
+      "key": "profile.usage_probe_every",
+      "name": "Probe every",
+      "needs": "profile.usage_probe",
+      "of": "profile",
+      "right": "settings",
+      "says": "How often the usage probe runs for this profile.",
+      "type": "number",
+      "unit": "seconds",
+      "was": "usage_probe_interval_ms"
+    }
+  ]
+}

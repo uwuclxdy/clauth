@@ -1,0 +1,20 @@
+{
+  "id": "svc_fx_stopped",
+  "rev": 2,
+  "type": "proxy",
+  "name": "openrouter proxy",
+  "state": "stopped",
+  "say": "The config names a port in use.",
+  "since": "2026-12-27T18:27:00.000Z",
+  "version": "1.0.3",
+  "update": null,
+  "address": null,
+  "stats": [],
+  "errors": [],
+  "views": [],
+  "actions": [],
+  "can": {
+    "service.start": true,
+    "service.check": true
+  }
+}

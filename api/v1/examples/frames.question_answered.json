@@ -1,0 +1,99 @@
+[
+  {
+    "op": "patch",
+    "topic": "chat:s_new_docs",
+    "n": 88,
+    "kind": "question",
+    "id": "qst_docs_rsync",
+    "base": 1,
+    "rev": 2,
+    "set": {
+      "closed": {
+        "how": "allowed",
+        "by": {
+          "type": "desk",
+          "id": null,
+          "name": null,
+          "this": false
+        },
+        "at": "2026-12-27T18:29:56.000Z",
+        "answer": {
+          "decision": "allow",
+          "rule": null
+        }
+      }
+    }
+  },
+  {
+    "op": "drop",
+    "topic": "inbox",
+    "n": 90003,
+    "kind": "question",
+    "id": "qst_docs_rsync"
+  },
+  {
+    "op": "patch",
+    "topic": "sessions",
+    "n": 48215,
+    "kind": "session",
+    "id": "s_new_docs",
+    "base": 8,
+    "rev": 9,
+    "set": {
+      "state": {
+        "is": "working",
+        "since": "2026-12-27T18:29:56.000Z",
+        "questions": [],
+        "only_desk": null
+      },
+      "now": {
+        "verb": "run",
+        "text": "Running npm run build",
+        "since": "2026-12-27T18:29:56.000Z",
+        "step": null
+      },
+      "last_active": "2026-12-27T18:29:56.000Z"
+    }
+  },
+  {
+    "op": "patch",
+    "topic": "chat:s_new_docs",
+    "n": 89,
+    "kind": "session",
+    "id": "s_new_docs",
+    "base": 8,
+    "rev": 9,
+    "set": {
+      "state": {
+        "is": "working",
+        "since": "2026-12-27T18:29:56.000Z",
+        "questions": [],
+        "only_desk": null
+      },
+      "now": {
+        "verb": "run",
+        "text": "Running npm run build",
+        "since": "2026-12-27T18:29:56.000Z",
+        "step": null
+      },
+      "last_active": "2026-12-27T18:29:56.000Z"
+    }
+  },
+  {
+    "op": "patch",
+    "topic": "sessions",
+    "n": 48216,
+    "kind": "host",
+    "id": "host_desktop",
+    "base": 4,
+    "rev": 5,
+    "set": {
+      "counts": {
+        "working": 7,
+        "waiting": 2,
+        "stopped": 2,
+        "unread": 1
+      }
+    }
+  }
+]

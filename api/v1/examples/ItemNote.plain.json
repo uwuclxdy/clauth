@@ -1,0 +1,11 @@
+{
+  "id": "it_fx_note_plain",
+  "rev": 1,
+  "session": "s_example",
+  "place": 30,
+  "turn": "t2",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "note",
+  "say": "The test runner skipped 2 checkout tests because TEST_SCOPE=login is set.",
+  "raw": null
+}

@@ -1,0 +1,78 @@
+{
+  "id": "qst_choice_pictures",
+  "rev": 1,
+  "basis": 1,
+  "as_of": null,
+  "right": "control",
+  "by": "action",
+  "action": "action_fx_pictures",
+  "session": "s_login_loop",
+  "about": null,
+  "title": "Which header?",
+  "type": "choice",
+  "at": "2026-12-27T18:28:00.000Z",
+  "until": null,
+  "step": null,
+  "from": null,
+  "answerable": true,
+  "wants": {
+    "questions": [
+      {
+        "id": "header",
+        "head": "Header",
+        "text": "Which header should the shop get?",
+        "multiple": false,
+        "free_text": true,
+        "can_note": true,
+        "default": "calm",
+        "options": [
+          {
+            "id": "calm",
+            "label": "Calm",
+            "says": "Text alone.",
+            "preview": null,
+            "preview_format": null,
+            "picture": {
+              "id": "fil_fx_header_a",
+              "name": "header-a.png",
+              "bytes": 48213,
+              "media": "image/png",
+              "picture": {
+                "width": 1280,
+                "height": 720,
+                "thumb": "blb_fx_thumb_1"
+              },
+              "state": "here"
+            }
+          },
+          {
+            "id": "bold",
+            "label": "Bold",
+            "says": "With the big picture.",
+            "preview": null,
+            "preview_format": null,
+            "picture": {
+              "id": "fil_fx_header_b",
+              "name": "header-b.png",
+              "bytes": 48213,
+              "media": "image/png",
+              "picture": {
+                "width": 1280,
+                "height": 720,
+                "thumb": "blb_fx_thumb_1"
+              },
+              "state": "here"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "ref": null,
+  "short": {
+    "text": "Which header should the shop get?",
+    "whole": false
+  },
+  "risk": null,
+  "closed": null
+}

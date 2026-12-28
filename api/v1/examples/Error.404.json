@@ -1,0 +1,8 @@
+{
+  "error": "not_found",
+  "say": "There is no session with this id.",
+  "retry": "no",
+  "ran": "no",
+  "fix": null,
+  "field": null
+}

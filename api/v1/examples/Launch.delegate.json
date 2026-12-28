@@ -1,0 +1,24 @@
+{
+  "folder": "/home/dev/code/web-shop",
+  "project": "prj_web_shop",
+  "worktree": null,
+  "harness": "claude",
+  "profile": null,
+  "chain": null,
+  "model": null,
+  "effort": null,
+  "mode": null,
+  "args": [],
+  "env": null,
+  "isolated": false,
+  "where": "background",
+  "title": "Review the login change",
+  "job_kind": "kind_review",
+  "job": "job_image_bucket",
+  "role": "delegate",
+  "limits": {
+    "tokens": 400000,
+    "cost": null,
+    "seconds": 1800
+  }
+}

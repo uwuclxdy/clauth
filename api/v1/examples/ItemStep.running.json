@@ -1,0 +1,27 @@
+{
+  "id": "it_fx_step_running",
+  "rev": 1,
+  "session": "s_example",
+  "place": 10,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "step",
+  "verb": "run",
+  "tool": "Bash",
+  "subject": "npm test -- login",
+  "why": "Run the login tests",
+  "state": "running",
+  "duration_ms": null,
+  "preview": null,
+  "input": {
+    "ref": "blb_fx_step_in",
+    "bytes": 58,
+    "media": "application/json",
+    "preview": "{\"command\":\"npm test -- login\"}"
+  },
+  "output": null,
+  "exit_code": null,
+  "child": null,
+  "pictures": [],
+  "question": null
+}

@@ -1,0 +1,51 @@
+{
+  "id": "rul_fx_capacity_restored",
+  "rev": 1,
+  "name": "Go on when it eases",
+  "built_in": null,
+  "on": true,
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "when": {
+    "is": "event",
+    "event": "capacity.restored",
+    "filter": null,
+    "for_s": null
+  },
+  "if": [],
+  "do": [
+    {
+      "action": "session.send",
+      "on": "s_new_docs",
+      "with": {
+        "text": "There is memory again."
+      }
+    }
+  ],
+  "params": null,
+  "limits": {
+    "runs_per_day": null,
+    "spend": {
+      "amount": 1,
+      "currency": "USD",
+      "estimate": false
+    },
+    "least_left": null,
+    "quiet": null
+  },
+  "cooldown_s": null,
+  "missed": "leave_out",
+  "next_at": null,
+  "log": [],
+  "can": {
+    "rule.enable": true,
+    "rule.disable": true,
+    "rule.run": true,
+    "rule.try": true,
+    "rule.delete": true
+  }
+}

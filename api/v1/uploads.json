@@ -1,0 +1,119 @@
+{
+  "$defs": {
+    "Stored": {
+      "properties": {
+        "file": {
+          "$ref": "common.json#/$defs/FileRef"
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "routes": [
+    {
+      "gives": "the bytes, with ranges",
+      "right": "read",
+      "route": "GET /blobs/{ref}",
+      "says": "A FileRef's id is a ref too."
+    },
+    {
+      "gives": "Stored",
+      "query": {
+        "name": "string"
+      },
+      "right": "control",
+      "route": "POST /uploads",
+      "takes": "raw bytes, Content-Length needed"
+    }
+  ],
+  "settings": [
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 168,
+        "min": 1
+      },
+      "default": 24,
+      "group": "uploads",
+      "key": "uploads.keep_hours",
+      "name": "Keep uploads",
+      "of": "host",
+      "right": "settings",
+      "says": "How long an uploaded file is kept, in hours.",
+      "type": "number",
+      "unit": "hours",
+      "was": "serve.files.keep_hours"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 200,
+        "min": 1
+      },
+      "default": 30,
+      "group": "uploads",
+      "key": "uploads.max_mb",
+      "name": "Largest file",
+      "of": "host",
+      "right": "settings",
+      "says": "Largest single file a device may upload, in MB.",
+      "type": "number",
+      "unit": "MB",
+      "was": "serve.files.max_mb"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 50,
+        "min": 1
+      },
+      "default": 20,
+      "group": "uploads",
+      "key": "uploads.per_message",
+      "name": "Files per message",
+      "of": "host",
+      "right": "settings",
+      "says": "How many uploaded files one message may name.",
+      "type": "number",
+      "was": "serve.files.per_prompt"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 10240,
+        "min": 100
+      },
+      "default": 1024,
+      "group": "uploads",
+      "key": "uploads.store_mb",
+      "name": "Store size",
+      "of": "host",
+      "right": "settings",
+      "says": "Total size the upload store may hold, in MB.",
+      "type": "number",
+      "unit": "MB",
+      "was": "serve.files.store_mb"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "max": 60,
+        "min": 1
+      },
+      "default": 10,
+      "group": "uploads",
+      "key": "uploads.upload_minutes",
+      "name": "Upload limit",
+      "of": "host",
+      "right": "settings",
+      "says": "How long one upload may take, in minutes.",
+      "type": "number",
+      "unit": "minutes",
+      "was": "serve.files.upload_minutes"
+    }
+  ]
+}

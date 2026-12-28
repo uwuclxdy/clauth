@@ -1,0 +1,37 @@
+{
+  "id": "svc_weather_of_models",
+  "rev": 1,
+  "type": "extension",
+  "name": "weather-of-models",
+  "state": "running",
+  "say": "Shows the weather over each model.",
+  "since": "2026-12-27T16:30:00.000Z",
+  "version": "0.3.0",
+  "update": null,
+  "address": "http://localhost:8095",
+  "stats": [],
+  "errors": [],
+  "views": [
+    "view_weather_header",
+    "view_weather_page",
+    "view_weather_tab",
+    "view_weather_now",
+    "view_weather_badge",
+    "view_weather_menu"
+  ],
+  "actions": [
+    {
+      "id": "refresh",
+      "name": "Refresh",
+      "says": "Read the forecast again.",
+      "with": null,
+      "right": "read",
+      "asks_first": false
+    }
+  ],
+  "can": {
+    "service.restart": true,
+    "service.stop": true,
+    "service.check": true
+  }
+}

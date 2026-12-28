@@ -1,0 +1,45 @@
+[
+  {
+    "op": "patch",
+    "topic": "services",
+    "n": 3301,
+    "kind": "service",
+    "id": "svc_clauth",
+    "base": 3,
+    "rev": 4,
+    "set": {
+      "state": "stopping",
+      "say": "Stopping for a restart.",
+      "since": "2026-12-27T18:29:59.000Z"
+    }
+  },
+  {
+    "op": "patch",
+    "topic": "sessions",
+    "n": 48222,
+    "kind": "host",
+    "id": "host_desktop",
+    "base": 4,
+    "rev": 5,
+    "set": {
+      "state": "stopping"
+    }
+  },
+  {
+    "op": "patch",
+    "topic": "profiles",
+    "n": 7715,
+    "kind": "host",
+    "id": "host_desktop",
+    "base": 4,
+    "rev": 5,
+    "set": {
+      "state": "stopping"
+    }
+  },
+  {
+    "op": "bye",
+    "why": "stopping",
+    "back_in_s": 20
+  }
+]

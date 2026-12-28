@@ -1,0 +1,26 @@
+{
+  "id": "home:claude",
+  "rev": 3,
+  "type": "home",
+  "name": "Claude Code",
+  "harness": "claude",
+  "provider": {
+    "id": "prov_anthropic",
+    "name": "Anthropic"
+  },
+  "service": null,
+  "profiles": [],
+  "resting": [],
+  "chain": "chn_claude",
+  "next": null,
+  "off": {
+    "by": "person",
+    "since": "2026-12-27T15:30:00.000Z"
+  },
+  "pending": null,
+  "sessions": 0,
+  "can": {
+    "slot.set": true,
+    "slot.set_chain": true
+  }
+}

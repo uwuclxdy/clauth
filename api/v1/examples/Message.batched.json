@@ -1,0 +1,38 @@
+{
+  "id": "msg_fx_batched",
+  "rev": 1,
+  "by": {
+    "type": "session",
+    "id": "s_helper_links",
+    "name": "Check the docs links",
+    "this": false
+  },
+  "to": [
+    {
+      "session": "s_new_docs",
+      "start": null,
+      "item": null,
+      "outcome": "accepted",
+      "waiting_for": "batch",
+      "error": null
+    }
+  ],
+  "cause": null,
+  "observed": false,
+  "text": "All 84 internal links resolve.",
+  "rest": null,
+  "files": [],
+  "when": {
+    "is": "now"
+  },
+  "outcome": "accepted",
+  "waiting_for": "batch",
+  "due": "2026-12-27T18:32:30.000Z",
+  "error": null,
+  "made_at": "2026-12-27T18:04:00.000Z",
+  "can": {
+    "message.edit": true,
+    "message.cancel": true,
+    "message.send_now": true
+  }
+}

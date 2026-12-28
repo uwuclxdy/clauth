@@ -1,0 +1,213 @@
+//! `core`: the state and every decision. It may use `types`, and of std only what holds data: it
+//! reads no clock, file, socket or environment.
+
+pub mod action;
+pub mod agent;
+pub mod away;
+pub mod capacity;
+pub mod chain;
+pub mod claim;
+pub mod command;
+pub mod device;
+pub mod gateway;
+pub mod git;
+pub mod herdr;
+pub mod host;
+pub mod incident;
+pub mod item;
+pub mod job;
+pub mod job_kind;
+pub mod look;
+pub mod message;
+pub mod model;
+pub mod notification;
+pub mod path;
+pub mod plugin;
+pub mod preset;
+pub mod price;
+pub mod profile;
+pub mod project;
+pub mod proxy;
+pub mod question;
+pub mod remote_control;
+pub mod rule;
+pub mod run;
+pub mod serve;
+pub mod service;
+pub mod session;
+pub mod setting;
+pub mod slot;
+pub mod speed;
+pub mod terminal;
+pub mod token;
+pub mod update;
+pub mod uploads;
+pub mod usage;
+pub mod view;
+
+use std::time::Duration;
+
+use crate::types::common::{Id, Kind, Object, Time};
+
+/// Something that entered the core, with the time of its own entry. The engine stamps both times:
+/// an action that carries `until` is judged by them, not by the last tick's.
+#[derive(Debug)]
+pub struct Entered<E> {
+    pub wall: Time,
+    /// How long the computer had been up.
+    pub boot: Duration,
+    pub event: E,
+}
+
+/// An object that changed.
+#[derive(Debug)]
+pub enum Change {
+    Saved(Object),
+    Deleted { kind: Kind, id: Id },
+}
+
+/// What one event led to. The engine writes and tells the changes first, then runs the effects.
+#[derive(Debug, Default)]
+pub struct Step {
+    pub changes: Vec<Change>,
+    pub effects: Vec<Effect>,
+}
+
+/// Makes the frame out of one list: the domains in the order in which they see an event.
+macro_rules! frame {
+    ($($domain:ident: $variant:ident,)+) => {
+        /// One domain of the core.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Domain {
+            $($variant,)+
+        }
+
+        /// The order in which the domains see an event. A domain comes after the ones it reads.
+        pub const ORDER: &[Domain] = &[$(Domain::$variant),+];
+
+        impl Domain {
+            /// The first part of its ids.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => stringify!($domain),)+
+                }
+            }
+
+            fn step(self, world: &mut World, event: &Event, step: &mut Step) {
+                match self {
+                    $(Self::$variant => $domain::step(world, event, step),)+
+                }
+            }
+        }
+
+        /// The state of the engine, one part for each domain.
+        #[derive(Debug, Default)]
+        pub struct World {
+            $(pub $domain: $domain::Part,)+
+        }
+
+        /// Something that happened, for the domain that knows what it means.
+        #[derive(Debug)]
+        pub enum Event {
+            $($variant(Entered<$domain::Event>),)+
+        }
+
+        impl Event {
+            /// When it entered: the time of the clock, and how long the computer had been up.
+            pub fn entered(&self) -> (Time, Duration) {
+                match self {
+                    $(Self::$variant(entered) => (entered.wall, entered.boot),)+
+                }
+            }
+        }
+
+        /// Something to do outside the core. What came of it enters as an event.
+        #[derive(Debug)]
+        pub enum Effect {
+            $($variant($domain::Effect),)+
+        }
+    };
+}
+
+frame! {
+    host: Host,
+    setting: Setting,
+    device: Device,
+    preset: Preset,
+    price: Price,
+    incident: Incident,
+    service: Service,
+    view: View,
+    profile: Profile,
+    usage: Usage,
+    model: Model,
+    slot: Slot,
+    chain: Chain,
+    capacity: Capacity,
+    claim: Claim,
+    project: Project,
+    terminal: Terminal,
+    session: Session,
+    run: Run,
+    item: Item,
+    command: Command,
+    message: Message,
+    question: Question,
+    job: Job,
+    job_kind: JobKind,
+    agent: Agent,
+    action: Action,
+    rule: Rule,
+    git: Git,
+    away: Away,
+    notification: Notification,
+    speed: Speed,
+    token: Token,
+    uploads: Uploads,
+    look: Look,
+    path: Path,
+    plugin: Plugin,
+    herdr: Herdr,
+    gateway: Gateway,
+    proxy: Proxy,
+    remote_control: RemoteControl,
+    serve: Serve,
+    update: Update,
+}
+
+/// A domain that holds, hears and does nothing yet. The task that builds it writes these four
+/// items out in its file.
+macro_rules! nothing_yet {
+    () => {
+        /// The state of this domain.
+        #[derive(Debug, Default)]
+        pub struct Part;
+
+        /// What this domain hears.
+        #[derive(Debug)]
+        pub enum Event {}
+
+        /// What this domain asks for.
+        #[derive(Debug)]
+        pub enum Effect {}
+
+        pub(super) fn step(
+            _: &mut $crate::core::World,
+            _: &$crate::core::Event,
+            _: &mut $crate::core::Step,
+        ) {
+        }
+    };
+}
+
+use nothing_yet;
+
+/// Lets `world` see `event`. A change never enters `step` again within the same step.
+#[expect(clippy::needless_pass_by_value, reason = "an event enters once")]
+pub fn step(world: &mut World, event: Event) -> Step {
+    let mut step = Step::default();
+    for domain in ORDER {
+        domain.step(world, &event, &mut step);
+    }
+    step
+}

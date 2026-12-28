@@ -1,0 +1,218 @@
+{
+  "$defs": {
+    "Notification": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "incident": {
+          "oneOf": [
+            {
+              "$ref": "incident.json#/$defs/Incident"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "say": {
+          "type": "string"
+        },
+        "service": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/NotificationType"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "weight": {
+          "$ref": "#/$defs/NotificationWeight"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "type",
+        "at",
+        "say"
+      ],
+      "type": "object"
+    },
+    "NotificationType": {
+      "description": "access_changed: there is a new device, or a rule, that was not made in the TUI or in a terminal of the person's; `title` names who made it.",
+      "enum": [
+        "questions",
+        "stopped",
+        "done",
+        "limit_near",
+        "limit_spent",
+        "moved_profile",
+        "login_failing",
+        "plan_ending",
+        "check_failed",
+        "service_failing",
+        "update_ready",
+        "incident",
+        "rule_ran",
+        "capacity_low",
+        "away_ended",
+        "access_changed"
+      ],
+      "type": "string"
+    },
+    "NotificationWeight": {
+      "enum": [
+        "now",
+        "soon",
+        "fyi"
+      ],
+      "type": "string"
+    },
+    "Push": {
+      "description": "What a push carries, encrypted for the device (RFC 8291). At most 3 KB.",
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "basis": {
+          "description": "The `basis` for an answer out of the notification.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "host": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "notification": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notification_type": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/NotificationType"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "question": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/PushType"
+        },
+        "v": {
+          "const": 1
+        },
+        "whole": {
+          "description": "As `Question.short.whole`: whether Allow may stand in the notification.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "v",
+        "host",
+        "type",
+        "at"
+      ],
+      "type": "object"
+    },
+    "PushType": {
+      "enum": [
+        "question",
+        "question_closed",
+        "notification"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "notification.dismiss",
+      "kept": false,
+      "on": "notification",
+      "right": "read",
+      "says": "For this device alone."
+    }
+  ],
+  "routes": [
+    {
+      "gives": {
+        "key": "string"
+      },
+      "right": "read",
+      "route": "GET /push/key",
+      "says": "Every push body is a Push."
+    }
+  ]
+}

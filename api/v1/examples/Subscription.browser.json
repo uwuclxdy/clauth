@@ -1,0 +1,5 @@
+{
+  "endpoint": "https://push.example.net/send/9c1a7f3e2b",
+  "p256dh": "BEx7r7F2jQ4wY1b0vYyG3Q2dH8k4mQ9cS1pX6zL0eN8y2cVbQ4rG5tK7wP0aZ1xM2n",
+  "auth": "c2VjcmV0LWF1dGgtZm9yLXRoZS1leGFtcGxl"
+}

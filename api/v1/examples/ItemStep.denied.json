@@ -1,0 +1,27 @@
+{
+  "id": "it_fx_step_denied",
+  "rev": 1,
+  "session": "s_example",
+  "place": 10,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "step",
+  "verb": "run",
+  "tool": "Bash",
+  "subject": "rm -rf build",
+  "why": "Delete the old build directory",
+  "state": "denied",
+  "duration_ms": 2,
+  "preview": null,
+  "input": {
+    "ref": "blb_fx_step_in",
+    "bytes": 58,
+    "media": "application/json",
+    "preview": "{\"command\":\"npm test -- login\"}"
+  },
+  "output": null,
+  "exit_code": null,
+  "child": null,
+  "pictures": [],
+  "question": "qst_permission_denied"
+}

@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "settings": [
+    {
+      "applies": "restart",
+      "default": null,
+      "group": "serve",
+      "key": "serve.cert",
+      "name": "Certificate",
+      "needs": "serve.listen",
+      "of": "host",
+      "right": "programs",
+      "risk": "A wrong certificate locks every paired device out.",
+      "says": "PEM certificate file for the listener.",
+      "type": "path",
+      "was": "--cert"
+    },
+    {
+      "applies": "restart",
+      "default": null,
+      "group": "serve",
+      "key": "serve.cert_dir",
+      "name": "Certificate directory",
+      "needs": "serve.listen",
+      "of": "host",
+      "right": "programs",
+      "risk": "A wrong certificate locks every paired device out.",
+      "says": "Directory of lego certificates for the listener; unset uses the platform default.",
+      "type": "path",
+      "was": "cert_dir"
+    },
+    {
+      "applies": "restart",
+      "default": null,
+      "group": "serve",
+      "key": "serve.key",
+      "name": "Private key",
+      "needs": "serve.listen",
+      "of": "host",
+      "right": "programs",
+      "risk": "A wrong key locks every paired device out.",
+      "says": "PEM private key file for the listener.",
+      "type": "path",
+      "was": "--key"
+    },
+    {
+      "applies": "restart",
+      "bounds": {
+        "pattern": "^([A-Za-z0-9._-]+|\\[[0-9a-fA-F:]+\\]):[0-9]{1,5}$"
+      },
+      "default": null,
+      "group": "serve",
+      "key": "serve.listen",
+      "name": "Listen address",
+      "of": "host",
+      "right": "programs",
+      "risk": "Whoever reaches this address can try to pair.",
+      "says": "Address and port the network API listens on; unset leaves it off.",
+      "type": "text",
+      "was": "--listen"
+    },
+    {
+      "applies": "now",
+      "default": [],
+      "group": "serve",
+      "key": "serve.origins",
+      "name": "Browser origins",
+      "of": "host",
+      "right": "programs",
+      "risk": "A page from a listed address can use this computer through a paired browser.",
+      "says": "Exact browser origins whose pages may call this computer's API.",
+      "type": "list",
+      "was": "serve.app_origins"
+    }
+  ]
+}

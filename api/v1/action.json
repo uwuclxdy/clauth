@@ -1,0 +1,193 @@
+{
+  "$defs": {
+    "Action": {
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "by": {
+          "$ref": "common.json#/$defs/Sender"
+        },
+        "cause": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Cause"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "made_at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "on": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "common.json#/$defs/Outcome"
+        },
+        "question": {
+          "description": "The open question it waits for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result": {
+          "description": "By action: ids of what it made, a secret shown once.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting_for": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/WaitingFor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "action",
+        "outcome",
+        "made_at"
+      ],
+      "type": "object"
+    },
+    "ActionAnswers": {
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/Action"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "actions"
+      ],
+      "type": "object"
+    },
+    "ActionList": {
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/NewAction"
+          },
+          "maxItems": 200,
+          "minItems": 1,
+          "type": "array"
+        },
+        "stop_on_refusal": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "actions"
+      ],
+      "type": "object"
+    },
+    "NewAction": {
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "expect": {
+          "description": "What the object showed when the person decided, keyed by path into it (`model.live`). Another value refuses with `moved`.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "on": {
+          "description": "Id of the object. `$<action id>` names what an earlier action of the same list made.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run": {
+          "description": "Which run, for an action on a session with more than one live.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "until": {
+          "description": "Not begun by then: refused with `too_late`.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "with": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "action"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "action.cancel",
+      "on": "action",
+      "refuses": [
+        "begun"
+      ],
+      "right": "control",
+      "says": "Only what has not begun. Of a `profile.login_all` it calls off the sign-ins that are left."
+    }
+  ],
+  "routes": [
+    {
+      "gives": "Action",
+      "right": "read",
+      "route": "GET /actions/{id}",
+      "says": "Only for the device that sent it."
+    },
+    {
+      "gives": "ActionAnswers",
+      "right": "by action",
+      "route": "POST /actions",
+      "says": "200 with ActionAnswers whenever the body could be read; refusals stand in the actions. Over the WebSocket: ClientFrame `actions`, answered by FrameActions.",
+      "takes": "ActionList"
+    }
+  ]
+}

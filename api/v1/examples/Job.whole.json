@@ -1,0 +1,162 @@
+{
+  "id": "job_image_bucket",
+  "rev": 3,
+  "name": "image bucket",
+  "project": "prj_image_bucket",
+  "brief": {
+    "path": "/home/dev/code/web-shop/.worktrees/image-bucket/docs/handoff/bucket.md",
+    "state": "read",
+    "read_at": "2026-12-27T18:26:00.000Z",
+    "bytes": 7310,
+    "saved_at": "2026-12-27 19:12",
+    "launch": null,
+    "counts": {
+      "open": 3,
+      "waiting": 0,
+      "done": 2
+    },
+    "waits_for_person": [],
+    "tasks": [
+      {
+        "id": "pi_bucket_1",
+        "text": "Find the images to move",
+        "is": "done",
+        "saying": null,
+        "waits_for": []
+      },
+      {
+        "id": "pi_bucket_2",
+        "text": "Make the new bucket",
+        "is": "done",
+        "saying": null,
+        "waits_for": []
+      },
+      {
+        "id": "pi_bucket_3",
+        "text": "Copying the images to the new bucket",
+        "is": "doing",
+        "saying": "Copying 1,204 of 3,310 files",
+        "waits_for": []
+      },
+      {
+        "id": "pi_bucket_4",
+        "text": "Check the copied files",
+        "is": "open",
+        "saying": null,
+        "waits_for": []
+      },
+      {
+        "id": "pi_bucket_5",
+        "text": "Remove the old images",
+        "is": "open",
+        "saying": null,
+        "waits_for": []
+      }
+    ]
+  },
+  "goal": {
+    "id": "wrd_goal",
+    "text": "All pictures of the shop come from the new bucket.",
+    "by": {
+      "type": "device",
+      "id": "dev_s23",
+      "name": "S23+",
+      "this": true
+    },
+    "at": "2026-12-27T18:10:00.000Z"
+  },
+  "decisions": [
+    {
+      "id": "wrd_keep",
+      "text": "Keep the old files until January.",
+      "by": {
+        "type": "device",
+        "id": "dev_s23",
+        "name": "S23+",
+        "this": true
+      },
+      "at": "2026-12-27T18:19:00.000Z"
+    }
+  ],
+  "state": {
+    "is": "held",
+    "since": "2026-12-27T18:16:00.000Z",
+    "why": null,
+    "say": null,
+    "question": null
+  },
+  "holder": {
+    "session": "s_bucket_move",
+    "run": "run_bucket_1",
+    "since": "2026-12-27T18:16:00.000Z",
+    "lives": "yes"
+  },
+  "launch": {
+    "folder": "/home/dev/code/web-shop/.worktrees/image-bucket",
+    "project": "prj_image_bucket",
+    "worktree": {
+      "branch": "feat/image-bucket",
+      "from": "fix/login-cookies"
+    },
+    "harness": "claude",
+    "profile": null,
+    "chain": null,
+    "model": "deepseek-v4-pro",
+    "effort": "high",
+    "mode": "accept_edits",
+    "args": [],
+    "env": null,
+    "isolated": false,
+    "where": "terminal",
+    "title": "Move images to the new bucket"
+  },
+  "policy": {
+    "next": "ask",
+    "wrap_up_at": null,
+    "caps": {
+      "per_day": null,
+      "spend": null,
+      "least_left": null
+    },
+    "unchanged": 2,
+    "check": null
+  },
+  "sessions": [
+    {
+      "session": "s_bucket_move",
+      "profile": "prof_deepseek",
+      "from": "2026-12-27T18:16:00.000Z",
+      "to": null,
+      "how": null,
+      "usage": {
+        "tokens": 1953000,
+        "cost": null
+      },
+      "changed": {
+        "brief": false,
+        "commits": 0
+      }
+    }
+  ],
+  "usage": {
+    "tokens": 1953000,
+    "cost": null
+  },
+  "can": {
+    "job.edit": true,
+    "job.add_decision": true,
+    "job.start": {
+      "why": "wrong_state",
+      "fix": null
+    },
+    "job.wrap_up": true,
+    "job.unassign": true,
+    "job.restore": {
+      "why": "wrong_state",
+      "fix": null
+    },
+    "job.finish": true,
+    "job.remove": true
+  },
+  "unknown": []
+}

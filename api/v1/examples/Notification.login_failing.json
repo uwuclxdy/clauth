@@ -1,0 +1,18 @@
+{
+  "id": "nt_fx_login_failing",
+  "rev": 1,
+  "type": "login_failing",
+  "at": "2026-12-27T18:20:00.000Z",
+  "say": "The login of lab is refused by the provider.",
+  "title": "lab cannot sign in",
+  "session": null,
+  "profile": "prof_lab",
+  "project": null,
+  "service": null,
+  "url": null,
+  "incident": null,
+  "weight": "soon",
+  "can": {
+    "notification.dismiss": true
+  }
+}

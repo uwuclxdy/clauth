@@ -1,0 +1,45 @@
+{
+  "id": "qst_sign_in_denied",
+  "rev": 2,
+  "basis": 1,
+  "as_of": null,
+  "right": "profiles",
+  "by": "action",
+  "action": "action_fx_login",
+  "session": null,
+  "about": {
+    "kind": "profile",
+    "id": "prof_lab"
+  },
+  "title": "Sign in to lab",
+  "type": "sign_in",
+  "at": "2026-12-27T18:28:00.000Z",
+  "until": null,
+  "step": "it_fx_question",
+  "from": null,
+  "answerable": true,
+  "wants": {
+    "url": "https://login.example.net/authorize?flow=8f2a41c9",
+    "from": "Anthropic",
+    "code_wanted": true,
+    "show_code": null,
+    "expires_at": "2026-12-27T18:40:00.000Z"
+  },
+  "ref": null,
+  "short": null,
+  "risk": null,
+  "closed": {
+    "how": "denied",
+    "by": {
+      "type": "device",
+      "id": "dev_s23",
+      "name": "S23+",
+      "this": true
+    },
+    "at": "2026-12-27T18:29:00.000Z",
+    "answer": {
+      "decision": "deny",
+      "say": "Not now."
+    }
+  }
+}

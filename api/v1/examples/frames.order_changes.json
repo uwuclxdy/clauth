@@ -1,0 +1,36 @@
+[
+  {
+    "op": "patch",
+    "topic": "chat:s_login_loop",
+    "n": 905,
+    "kind": "session",
+    "id": "s_login_loop",
+    "base": 14,
+    "rev": 15,
+    "order": {
+      "plan.items": [
+        "pi_login_1",
+        "pi_login_2",
+        "pi_login_3",
+        "pi_login_4",
+        "pi_login_6",
+        "pi_login_5"
+      ]
+    }
+  },
+  {
+    "op": "patch",
+    "topic": "sessions",
+    "n": 48220,
+    "kind": "session",
+    "id": "s_login_loop",
+    "base": 14,
+    "rev": 15,
+    "set": {
+      "plan": {
+        "done": 4,
+        "of": 6
+      }
+    }
+  }
+]

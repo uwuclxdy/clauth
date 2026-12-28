@@ -1,0 +1,13 @@
+{
+  "profile": "prof_team",
+  "model": "opus-5.6",
+  "why": "order",
+  "say": "team, the first of the chain with Opus left.",
+  "left_out": [
+    {
+      "profile": "prof_work",
+      "why": "spent"
+    }
+  ],
+  "capacity": "known"
+}

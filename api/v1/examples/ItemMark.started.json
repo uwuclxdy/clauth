@@ -1,0 +1,15 @@
+{
+  "id": "it_fx_mark_started",
+  "rev": 1,
+  "session": "s_example",
+  "place": 5,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "mark",
+  "what": "started",
+  "say": "Started in web-shop on fix/login-cookies",
+  "from": null,
+  "to": null,
+  "before": null,
+  "after": null
+}

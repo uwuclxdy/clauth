@@ -1,0 +1,9 @@
+{
+  "id": "action_fx_question_snooze",
+  "action": "question.snooze",
+  "on": null,
+  "with": {
+    "back_at": "2026-12-27T18:35:00.000Z",
+    "say": "Back in five minutes."
+  }
+}

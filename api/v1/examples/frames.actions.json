@@ -1,0 +1,41 @@
+[
+  {
+    "op": "actions",
+    "tag": "tag_pin_1",
+    "actions": [
+      {
+        "id": "action_cf_pin",
+        "rev": 1,
+        "action": "session.pin",
+        "on": "s_login_loop",
+        "by": {
+          "type": "device",
+          "id": "dev_s23",
+          "name": "S23+",
+          "this": true
+        },
+        "outcome": "done",
+        "cause": null,
+        "waiting_for": null,
+        "question": null,
+        "made_at": "2026-12-27T18:29:58.000Z",
+        "result": null,
+        "error": null
+      }
+    ],
+    "error": null
+  },
+  {
+    "op": "actions",
+    "tag": "tag_bad_2",
+    "actions": [],
+    "error": {
+      "error": "bad_request",
+      "say": "The action's `with` has no `text` field.",
+      "retry": "no",
+      "ran": "no",
+      "fix": null,
+      "field": "/actions/0/with/text"
+    }
+  }
+]

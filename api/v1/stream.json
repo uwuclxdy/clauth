@@ -1,0 +1,515 @@
+{
+  "$defs": {
+    "ClientFrame": {
+      "description": "What a client sends over the WebSocket.",
+      "discriminator": {
+        "propertyName": "op"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ClientFrameTopics"
+        },
+        {
+          "$ref": "#/$defs/ClientFrameShows"
+        },
+        {
+          "$ref": "#/$defs/ClientFrameActions"
+        }
+      ]
+    },
+    "ClientFrameActions": {
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "action.json#/$defs/NewAction"
+          },
+          "type": "array"
+        },
+        "op": {
+          "const": "actions"
+        },
+        "stop_on_refusal": {
+          "type": "boolean"
+        },
+        "tag": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "actions",
+        "op"
+      ],
+      "type": "object"
+    },
+    "ClientFrameShows": {
+      "properties": {
+        "front": {
+          "type": "boolean"
+        },
+        "op": {
+          "const": "shows"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "op"
+      ],
+      "type": "object"
+    },
+    "ClientFrameTopics": {
+      "properties": {
+        "add": {
+          "items": {
+            "$ref": "#/$defs/TopicFrom"
+          },
+          "type": "array"
+        },
+        "drop": {
+          "items": {
+            "$ref": "#/$defs/Topic"
+          },
+          "type": "array"
+        },
+        "op": {
+          "const": "topics"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "type": "object"
+    },
+    "Frame": {
+      "discriminator": {
+        "propertyName": "op"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/FrameOpen"
+        },
+        {
+          "$ref": "#/$defs/FrameReset"
+        },
+        {
+          "$ref": "#/$defs/FramePut"
+        },
+        {
+          "$ref": "#/$defs/FramePatch"
+        },
+        {
+          "$ref": "#/$defs/FrameDrop"
+        },
+        {
+          "$ref": "#/$defs/FrameReady"
+        },
+        {
+          "$ref": "#/$defs/FrameBeat"
+        },
+        {
+          "$ref": "#/$defs/FrameText"
+        },
+        {
+          "$ref": "#/$defs/FrameBye"
+        },
+        {
+          "$ref": "#/$defs/FrameActions"
+        }
+      ]
+    },
+    "FrameActions": {
+      "description": "Only over the WebSocket: the answer to one ClientFrame `actions`, what POST /actions would have answered.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "action.json#/$defs/Action"
+          },
+          "type": "array"
+        },
+        "error": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "op": {
+          "const": "actions"
+        },
+        "tag": {
+          "description": "`tag` of the request.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "actions",
+        "op"
+      ],
+      "type": "object"
+    },
+    "FrameBeat": {
+      "properties": {
+        "last": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Each topic's last number.",
+          "type": "object"
+        },
+        "op": {
+          "const": "beat"
+        }
+      },
+      "required": [
+        "last",
+        "op"
+      ],
+      "type": "object"
+    },
+    "FrameBye": {
+      "properties": {
+        "back_in_s": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "op": {
+          "const": "bye"
+        },
+        "why": {
+          "$ref": "#/$defs/FrameByeWhy"
+        }
+      },
+      "required": [
+        "why",
+        "op"
+      ],
+      "type": "object"
+    },
+    "FrameByeWhy": {
+      "enum": [
+        "stopping",
+        "updating",
+        "removed",
+        "too_slow"
+      ],
+      "type": "string"
+    },
+    "FrameDrop": {
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "kind": {
+          "$ref": "common.json#/$defs/Kind"
+        },
+        "n": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "op": {
+          "const": "drop"
+        },
+        "topic": {
+          "$ref": "#/$defs/Topic"
+        }
+      },
+      "required": [
+        "topic",
+        "n",
+        "kind",
+        "id",
+        "op"
+      ],
+      "type": "object"
+    },
+    "FrameOpen": {
+      "properties": {
+        "epoch": {
+          "type": "string"
+        },
+        "now": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "op": {
+          "const": "open"
+        },
+        "stream": {
+          "$ref": "common.json#/$defs/Id"
+        }
+      },
+      "required": [
+        "stream",
+        "epoch",
+        "now",
+        "op"
+      ],
+      "type": "object"
+    },
+    "FramePatch": {
+      "properties": {
+        "base": {
+          "description": "The revision of this object that this topic last sent to this client.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "kind": {
+          "$ref": "common.json#/$defs/Kind"
+        },
+        "n": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "op": {
+          "const": "patch"
+        },
+        "order": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "common.json#/$defs/Id"
+            },
+            "type": "array"
+          },
+          "description": "The full order of a list, when it changed.",
+          "type": "object"
+        },
+        "remove": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "common.json#/$defs/Id"
+            },
+            "type": "array"
+          },
+          "type": "object"
+        },
+        "rev": {
+          "description": "The revision it leads to.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "set": {
+          "description": "Each named top-level field, replaced whole. null is a value.",
+          "type": "object"
+        },
+        "topic": {
+          "$ref": "#/$defs/Topic"
+        },
+        "upsert": {
+          "additionalProperties": {
+            "items": {
+              "required": [
+                "id"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "description": "For a list of things with ids: replace by id, or append. The key may be a path (`plan.items`).",
+          "type": "object"
+        }
+      },
+      "required": [
+        "topic",
+        "n",
+        "kind",
+        "id",
+        "base",
+        "rev",
+        "op"
+      ],
+      "type": "object"
+    },
+    "FramePut": {
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "is": {
+          "description": "The whole object of that kind.",
+          "type": "object"
+        },
+        "kind": {
+          "$ref": "common.json#/$defs/Kind"
+        },
+        "n": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "op": {
+          "const": "put"
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "topic": {
+          "$ref": "#/$defs/Topic"
+        }
+      },
+      "required": [
+        "kind",
+        "is",
+        "topic",
+        "n",
+        "id",
+        "rev",
+        "op"
+      ],
+      "type": "object"
+    },
+    "FrameReady": {
+      "properties": {
+        "n": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "op": {
+          "const": "ready"
+        },
+        "topic": {
+          "$ref": "#/$defs/Topic"
+        }
+      },
+      "required": [
+        "topic",
+        "n",
+        "op"
+      ],
+      "type": "object"
+    },
+    "FrameReset": {
+      "properties": {
+        "op": {
+          "const": "reset"
+        },
+        "topic": {
+          "$ref": "#/$defs/Topic"
+        }
+      },
+      "required": [
+        "topic",
+        "op"
+      ],
+      "type": "object"
+    },
+    "FrameText": {
+      "description": "Words as they are written. Not counted by `n`, never replayed: the item's own put is the truth.",
+      "properties": {
+        "add": {
+          "type": "string"
+        },
+        "from": {
+          "description": "Offset in UTF-16 code units at which `add` stands. A gap means: wait for the item.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "item": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "op": {
+          "const": "text"
+        },
+        "part": {
+          "$ref": "#/$defs/FrameTextPart"
+        },
+        "topic": {
+          "$ref": "#/$defs/Topic"
+        }
+      },
+      "required": [
+        "topic",
+        "item",
+        "from",
+        "add",
+        "op"
+      ],
+      "type": "object"
+    },
+    "FrameTextPart": {
+      "enum": [
+        "text",
+        "thinking"
+      ],
+      "type": "string"
+    },
+    "Topic": {
+      "pattern": "^(inbox|sessions|profiles|speed|automations|services|jobs|devices|settings|actions|chat:[^@,]+|text:[^@,]+|project:[^@,]+)$",
+      "type": "string"
+    },
+    "TopicFrom": {
+      "properties": {
+        "n": {
+          "description": "The last number after which `ready` came, null for a snapshot.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "topic": {
+          "$ref": "#/$defs/Topic"
+        }
+      },
+      "required": [
+        "topic"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "routes": [
+    {
+      "gives": "Frame, as an event stream; with `Upgrade: websocket` the same frames as text messages",
+      "query": {
+        "beat": "seconds, 15 to 1500",
+        "epoch": "string",
+        "pace": "ms between two speeds",
+        "topics": "list, each `<topic>` or `<topic>@<n>`"
+      },
+      "right": "read",
+      "route": "GET /stream"
+    },
+    {
+      "right": "read",
+      "route": "POST /stream/{stream}/shows",
+      "says": "What the person has in sight now. Counts only from a device with `control`. Over the WebSocket: ClientFrame `shows`.",
+      "takes": {
+        "front": "boolean",
+        "session": "Id or null"
+      }
+    },
+    {
+      "right": "read",
+      "route": "POST /stream/{stream}/topics",
+      "says": "Over the WebSocket: ClientFrame `topics`.",
+      "takes": {
+        "add": [
+          "TopicFrom"
+        ],
+        "drop": [
+          "Topic"
+        ]
+      }
+    }
+  ]
+}

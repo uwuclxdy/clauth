@@ -1,0 +1,47 @@
+{
+  "id": "msg_fx_observed",
+  "rev": 1,
+  "by": {
+    "type": "session",
+    "id": "s_helper_check",
+    "name": "Check the copied files",
+    "this": false
+  },
+  "to": [
+    {
+      "session": "s_bucket_move",
+      "start": null,
+      "item": null,
+      "outcome": "accepted",
+      "waiting_for": null,
+      "error": null
+    }
+  ],
+  "cause": null,
+  "observed": true,
+  "text": "812 of 1,204 files match their checksums so far.",
+  "rest": null,
+  "files": [],
+  "when": {
+    "is": "now"
+  },
+  "outcome": "accepted",
+  "waiting_for": null,
+  "due": null,
+  "error": null,
+  "made_at": "2026-12-27T18:29:30.000Z",
+  "can": {
+    "message.edit": {
+      "why": "wrong_state",
+      "fix": null
+    },
+    "message.cancel": {
+      "why": "wrong_state",
+      "fix": null
+    },
+    "message.send_now": {
+      "why": "wrong_state",
+      "fix": null
+    }
+  }
+}

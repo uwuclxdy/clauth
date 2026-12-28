@@ -1,0 +1,20 @@
+{
+  "id": "trm_fx_idle",
+  "rev": 1,
+  "title": "web-shop dev server",
+  "program": "npm",
+  "project": "prj_web_shop",
+  "session": "s_login_loop",
+  "from": "herdr",
+  "state": "idle",
+  "size": {
+    "columns": 120,
+    "rows": 32
+  },
+  "held_by": null,
+  "can": {
+    "terminal.send_keys": true,
+    "terminal.send_text": true,
+    "terminal.close": true
+  }
+}

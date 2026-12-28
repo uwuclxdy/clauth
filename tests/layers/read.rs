@@ -1,0 +1,533 @@
+//! Reads a source file: its modules, the names each of them has, and every path that it names.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
+use syn::{spanned::Spanned, visit::Visit};
+
+/// The segments of a path. Those inside the crate start with `crate`.
+pub(crate) type Path = Vec<String>;
+
+/// One module of the crate, wherever it is written.
+#[derive(Debug, Default)]
+pub(crate) struct Module {
+    /// Names that lead somewhere else: imports and type aliases, with the paths behind them.
+    pub(crate) links: BTreeMap<String, BTreeSet<Path>>,
+    /// Paths whose names were all imported.
+    pub(crate) globs: BTreeSet<Path>,
+    /// Names of items and modules that it defines.
+    pub(crate) own: BTreeSet<String>,
+    /// Those of them that are macros: they are seen below their definition without an import.
+    pub(crate) macros: BTreeSet<String>,
+}
+
+/// A path that a file names.
+#[derive(Debug)]
+pub(crate) struct Named {
+    pub(crate) line: usize,
+    /// The module it stands in, from the crate's root.
+    pub(crate) module: Path,
+    pub(crate) path: Path,
+    pub(crate) form: Form,
+}
+
+/// Where a path stands, as far as the rules differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Form {
+    Import,
+    Macro,
+    Other,
+}
+
+/// What a file holds.
+#[derive(Debug, Default)]
+pub(crate) struct Read {
+    pub(crate) modules: BTreeMap<Path, Module>,
+    pub(crate) named: Vec<Named>,
+    /// Modules that exist in tests alone.
+    pub(crate) tests: BTreeSet<Path>,
+    /// Lines that no rule can judge, with the reason.
+    pub(crate) refused: Vec<(usize, &'static str)>,
+}
+
+/// Reads a file whose own module is `module`.
+pub(crate) fn read(text: &str, module: Path) -> syn::Result<Read> {
+    let file = syn::parse_file(text)?;
+    let mut reader = Reader {
+        module: module.clone(),
+        read: Read::default(),
+    };
+    if file.attrs.iter().any(is_test) {
+        reader.read.tests.insert(module.clone());
+    }
+    reader.read.modules.insert(module, Module::default());
+    reader.visit_file(&file);
+    Ok(reader.read)
+}
+
+/// Whether the attribute is `#[cfg(test)]`.
+pub(crate) fn is_test(attribute: &syn::Attribute) -> bool {
+    attribute.path().is_ident("cfg")
+        && attribute
+            .parse_args::<syn::Ident>()
+            .is_ok_and(|name| name == "test")
+}
+
+struct Reader {
+    module: Path,
+    read: Read,
+}
+
+impl Reader {
+    fn here(&mut self) -> &mut Module {
+        self.read.modules.entry(self.module.clone()).or_default()
+    }
+
+    fn name(&mut self, line: usize, path: Path, form: Form) {
+        self.read.named.push(Named {
+            line,
+            module: self.module.clone(),
+            path,
+            form,
+        });
+    }
+
+    fn own(&mut self, name: &syn::Ident) {
+        self.here().own.insert(plain(name));
+    }
+
+    fn enter(&mut self, name: String, inside: impl FnOnce(&mut Self)) {
+        self.here().own.insert(name.clone());
+        self.module.push(name);
+        self.here();
+        inside(self);
+        self.module.pop();
+    }
+
+    fn import(&mut self, before: &Path, tree: &syn::UseTree) {
+        let line = tree.span().start().line;
+        match tree {
+            syn::UseTree::Path(part) => {
+                let mut path = before.clone();
+                path.push(plain(&part.ident));
+                self.import(&path, &part.tree);
+            }
+            syn::UseTree::Group(group) => {
+                for tree in &group.items {
+                    self.import(before, tree);
+                }
+            }
+            syn::UseTree::Glob(_) => {
+                self.here().globs.insert(before.clone());
+                let mut path = before.clone();
+                path.push("*".to_owned());
+                self.name(line, path, Form::Import);
+            }
+            syn::UseTree::Name(syn::UseName { ident }) => self.link(line, before, ident, ident),
+            syn::UseTree::Rename(rename) => self.link(line, before, &rename.ident, &rename.rename),
+        }
+    }
+
+    fn link(&mut self, line: usize, before: &Path, name: &syn::Ident, here: &syn::Ident) {
+        let mut path = before.clone();
+        // `use a::b::{self}` imports `b`.
+        if name != "self" || path.is_empty() {
+            path.push(plain(name));
+        }
+        let here = if here == "self" {
+            path.last().cloned().unwrap_or_default()
+        } else {
+            plain(here)
+        };
+        self.here()
+            .links
+            .entry(here)
+            .or_default()
+            .insert(path.clone());
+        self.name(line, path, Form::Import);
+    }
+
+    /// Finds the paths in tokens that syn leaves alone: the arguments of a macro, an attribute,
+    /// the body of a `macro_rules!`.
+    fn tokens(&mut self, tokens: TokenStream, place: Place) {
+        // Most macros take expressions, statements or items; then nothing has to be guessed.
+        if place == Place::Arguments {
+            if let Ok(file) = syn::parse2::<syn::File>(tokens.clone()) {
+                return self.visit_file(&file);
+            }
+            let block = quote_block(tokens.clone());
+            if let Ok(block) = syn::parse2::<syn::Block>(block) {
+                return self.visit_block(&block);
+            }
+        }
+        let tokens: Vec<_> = tokens.into_iter().collect();
+        let mut at = 0;
+        while at < tokens.len() {
+            at = self.token(&tokens, at, place);
+        }
+    }
+
+    /// Reads what starts at `at` and says where the next thing starts.
+    fn token(&mut self, tokens: &[TokenTree], at: usize, place: Place) -> usize {
+        match &tokens[at] {
+            TokenTree::Group(group) => {
+                let module = match (at.checked_sub(2).map(|i| &tokens[i]), at.checked_sub(1)) {
+                    (Some(TokenTree::Ident(word)), Some(name)) if word == "mod" => {
+                        Some(tokens[name].to_string())
+                    }
+                    _ => None,
+                };
+                let inside = group.stream();
+                let is_attribute = group.delimiter() == Delimiter::Bracket
+                    && at.checked_sub(1).is_some_and(|i| is_sign(&tokens[i], '#'));
+                match module {
+                    Some(name) => self.enter(name, |reader| reader.tokens(inside, place)),
+                    None if is_attribute => self.attribute(inside, place),
+                    None => self.tokens(inside, place.within()),
+                }
+                at + 1
+            }
+            TokenTree::Ident(_) => {
+                let after = |sign| at.checked_sub(1).is_some_and(|i| is_sign(&tokens[i], sign));
+                let is_crate = tokens[at].to_string() == "crate";
+                // A method or a field.
+                if after('.') && !at.checked_sub(2).is_some_and(|i| is_sign(&tokens[i], '.')) {
+                    return at + 1;
+                }
+                // A path from a name that the macro's caller gives: it is read where that stands.
+                if after('$') && !is_crate {
+                    let mut end = at + 1;
+                    while is_colons(tokens, end)
+                        && matches!(tokens.get(end + 2), Some(TokenTree::Ident(_)))
+                    {
+                        end += 3;
+                    }
+                    return end;
+                }
+                // `pub(in path)` opens an item and uses nothing.
+                if tokens[at].to_string() == "pub"
+                    && matches!(tokens.get(at + 1), Some(TokenTree::Group(group))
+                        if group.delimiter() == Delimiter::Parenthesis)
+                {
+                    return at + 2;
+                }
+                // `::name` starts at the root, `<T>::name` does not.
+                let from_root = at >= 2
+                    && is_colons(tokens, at - 2)
+                    && !at.checked_sub(3).is_some_and(|i| is_sign(&tokens[i], '>'));
+                let before = if from_root {
+                    vec![String::new()]
+                } else {
+                    Vec::new()
+                };
+                self.path_in(tokens, at, before, place)
+            }
+            TokenTree::Literal(literal) if place == Place::Strings => {
+                if let Ok(text) = syn::parse_str::<syn::LitStr>(&literal.to_string())
+                    && let Ok(inside) = text.value().parse::<TokenStream>()
+                {
+                    self.tokens(moved_to(literal.span(), inside), Place::Rest);
+                }
+                at + 1
+            }
+            TokenTree::Punct(_) | TokenTree::Literal(_) => at + 1,
+        }
+    }
+
+    /// Reads a path whose next segment is the word at `at`.
+    fn path_in(
+        &mut self,
+        tokens: &[TokenTree],
+        mut at: usize,
+        mut path: Path,
+        place: Place,
+    ) -> usize {
+        let line = tokens[at].span().start().line;
+        loop {
+            path.push(tokens[at].to_string().trim_start_matches("r#").to_owned());
+            at += 1;
+            if !is_colons(tokens, at) {
+                break;
+            }
+            match tokens.get(at + 2) {
+                Some(TokenTree::Ident(_)) => at += 2,
+                Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => {
+                    self.group_in(group, &path, place);
+                    return at + 3;
+                }
+                Some(star) if is_sign(star, '*') => {
+                    path.push("*".to_owned());
+                    at += 3;
+                    break;
+                }
+                Some(dollar) if is_sign(dollar, '$') && path == ["crate"] => {
+                    self.read
+                        .refused
+                        .push((line, "a macro puts a layer together from parts"));
+                    return at + 3;
+                }
+                _ => break,
+            }
+        }
+        let is_macro = tokens.get(at).is_some_and(|sign| is_sign(sign, '!'))
+            && matches!(tokens.get(at + 1), Some(TokenTree::Group(_)));
+        if place == Place::Rules && matches!(path[0].as_str(), "self" | "super") && path.len() > 1 {
+            self.read.refused.push((
+                line,
+                "a `macro_rules!` body names a path from where it is called; write `$crate::`",
+            ));
+        } else {
+            self.name(line, path, if is_macro { Form::Macro } else { Form::Other });
+        }
+        at
+    }
+
+    /// Reads `path::{a, b::c}`.
+    fn group_in(&mut self, group: &proc_macro2::Group, path: &Path, place: Place) {
+        let inside: Vec<_> = group.stream().into_iter().collect();
+        for part in inside.split(|token| is_sign(token, ',')) {
+            match part.first() {
+                Some(TokenTree::Ident(_)) => {
+                    self.path_in(part, 0, path.clone(), place);
+                }
+                Some(star) if is_sign(star, '*') => {
+                    let mut path = path.clone();
+                    path.push("*".to_owned());
+                    self.name(star.span().start().line, path, Form::Other);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn attribute(&mut self, inside: TokenStream, place: Place) {
+        let name = inside
+            .clone()
+            .into_iter()
+            .next()
+            .map(|name| name.to_string());
+        match name.as_deref() {
+            // They hold words and the names of lints.
+            Some("doc" | "allow" | "expect" | "warn" | "deny" | "forbid") => {}
+            // `cfg_attr(<when>, path = "..")` holds further attributes.
+            Some("cfg_attr") => {
+                for token in inside {
+                    if let TokenTree::Group(group) = token {
+                        let parts: Vec<_> = group.stream().into_iter().collect();
+                        for part in parts.split(|token| is_sign(token, ',')).skip(1) {
+                            self.attribute(part.iter().cloned().collect(), place);
+                        }
+                    }
+                }
+            }
+            Some("path") => {
+                let line = inside.span().start().line;
+                self.read
+                    .refused
+                    .push((line, "`#[path]` hides where a module lies"));
+            }
+            Some("serde" | "schemars") if place != Place::Rules => {
+                // Their options are paths and types in strings, and words that are no paths.
+                self.tokens(inside, Place::Strings);
+            }
+            Some("serde" | "schemars") => {
+                self.tokens(inside.clone(), Place::Rules);
+                self.tokens(inside, Place::Strings);
+            }
+            _ => self.tokens(inside, place.within()),
+        }
+    }
+}
+
+/// Where tokens come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// The arguments of a macro.
+    Arguments,
+    /// Attributes whose strings hold paths.
+    Strings,
+    /// The body of a `macro_rules!`.
+    Rules,
+    Rest,
+}
+
+impl Place {
+    /// The place of a group in it. Only the whole arguments of a macro may be a file or a block.
+    fn within(self) -> Self {
+        match self {
+            Self::Arguments => Self::Rest,
+            Self::Strings | Self::Rules | Self::Rest => self,
+        }
+    }
+}
+
+#[expect(
+    clippy::renamed_function_params,
+    reason = "syn calls nearly all of them `i`"
+)]
+impl<'ast> Visit<'ast> for Reader {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        match item {
+            syn::Item::Const(item) => self.own(&item.ident),
+            syn::Item::Enum(item) => self.own(&item.ident),
+            syn::Item::Fn(item) => self.own(&item.sig.ident),
+            syn::Item::Static(item) => self.own(&item.ident),
+            syn::Item::Struct(item) => self.own(&item.ident),
+            syn::Item::Trait(item) => self.own(&item.ident),
+            syn::Item::Union(item) => self.own(&item.ident),
+            syn::Item::Type(item) => {
+                self.own(&item.ident);
+                if let syn::Type::Path(to) = &*item.ty {
+                    let to = segments(&to.path);
+                    self.here()
+                        .links
+                        .entry(plain(&item.ident))
+                        .or_default()
+                        .insert(to);
+                }
+            }
+            syn::Item::Macro(item) => {
+                if let Some(name) = &item.ident {
+                    self.own(name);
+                    self.here().macros.insert(plain(name));
+                    self.tokens(item.mac.tokens.clone(), Place::Rules);
+                    return;
+                }
+            }
+            _ => {}
+        }
+        syn::visit::visit_item(self, item);
+    }
+
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        for attribute in &item.attrs {
+            self.visit_attribute(attribute);
+        }
+        let is_test = item.attrs.iter().any(is_test);
+        self.enter(plain(&item.ident), |reader| {
+            if is_test {
+                reader.read.tests.insert(reader.module.clone());
+            }
+            for item in item.content.iter().flat_map(|(_, items)| items) {
+                reader.visit_item(item);
+            }
+        });
+    }
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        let from_root = item.leading_colon.is_some();
+        let before = if from_root {
+            vec![String::new()]
+        } else {
+            Vec::new()
+        };
+        self.import(&before, &item.tree);
+    }
+
+    fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
+        let name = plain(&item.ident);
+        let path = if name == "self" {
+            vec!["crate".to_owned()]
+        } else {
+            vec![String::new(), name.clone()]
+        };
+        let here = item.rename.as_ref().map_or(name, |(_, name)| plain(name));
+        self.here()
+            .links
+            .entry(here)
+            .or_default()
+            .insert(path.clone());
+        self.name(item.span().start().line, path, Form::Import);
+    }
+
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        self.name(path.span().start().line, segments(path), Form::Other);
+        syn::visit::visit_path(self, path);
+    }
+
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        self.name(
+            call.path.span().start().line,
+            segments(&call.path),
+            Form::Macro,
+        );
+        self.tokens(call.tokens.clone(), Place::Arguments);
+    }
+
+    fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
+        let name = segments(attribute.path());
+        if name.len() > 1 {
+            self.name(attribute.span().start().line, name, Form::Other);
+        }
+        let tokens = match &attribute.meta {
+            syn::Meta::Path(path) => quote(path),
+            syn::Meta::List(list) => {
+                let mut tokens = quote(&list.path);
+                tokens.extend([TokenTree::Group(proc_macro2::Group::new(
+                    Delimiter::Parenthesis,
+                    list.tokens.clone(),
+                ))]);
+                tokens
+            }
+            syn::Meta::NameValue(pair) => {
+                if let syn::Expr::Macro(value) = &pair.value {
+                    self.visit_macro(&value.mac);
+                }
+                quote(&pair.path)
+            }
+        };
+        self.attribute(tokens, Place::Rest);
+    }
+
+    /// `pub(in path)` opens an item and uses nothing.
+    fn visit_vis_restricted(&mut self, _: &'ast syn::VisRestricted) {}
+}
+
+/// The tokens as if all of them stood in one place: those of a string know no line.
+fn moved_to(place: proc_macro2::Span, tokens: TokenStream) -> TokenStream {
+    let moved = tokens.into_iter().map(|token| {
+        let mut token = match token {
+            TokenTree::Group(group) => {
+                let inside = moved_to(place, group.stream());
+                TokenTree::Group(proc_macro2::Group::new(group.delimiter(), inside))
+            }
+            token => token,
+        };
+        token.set_span(place);
+        token
+    });
+    moved.collect()
+}
+
+/// A path as tokens. An attribute's own name is all that is read of it.
+fn quote(path: &syn::Path) -> TokenStream {
+    let names = path
+        .segments
+        .iter()
+        .map(|part| TokenTree::Ident(part.ident.clone()));
+    names.take(1).collect()
+}
+
+fn quote_block(inside: TokenStream) -> TokenStream {
+    TokenTree::Group(proc_macro2::Group::new(Delimiter::Brace, inside)).into()
+}
+
+fn segments(path: &syn::Path) -> Path {
+    let root = path.leading_colon.map(|_| String::new());
+    let names = path.segments.iter().map(|part| plain(&part.ident));
+    root.into_iter().chain(names).collect()
+}
+
+fn plain(name: &syn::Ident) -> String {
+    name.to_string().trim_start_matches("r#").to_owned()
+}
+
+fn is_sign(token: &TokenTree, sign: char) -> bool {
+    matches!(token, TokenTree::Punct(punct) if punct.as_char() == sign)
+}
+
+fn is_colons(tokens: &[TokenTree], at: usize) -> bool {
+    let first = matches!(tokens.get(at), Some(TokenTree::Punct(sign))
+        if sign.as_char() == ':' && sign.spacing() == Spacing::Joint);
+    first && tokens.get(at + 1).is_some_and(|sign| is_sign(sign, ':'))
+}

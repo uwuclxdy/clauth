@@ -1,0 +1,18 @@
+{
+  "id": "nt_fx_access_changed",
+  "rev": 1,
+  "type": "access_changed",
+  "at": "2026-12-27T18:20:00.000Z",
+  "say": "There is a new rule: Merge the docs branch if the checks pass.",
+  "title": "Publish the new docs made a rule",
+  "session": "s_new_docs",
+  "profile": null,
+  "project": null,
+  "service": null,
+  "url": null,
+  "incident": null,
+  "weight": "now",
+  "can": {
+    "notification.dismiss": true
+  }
+}

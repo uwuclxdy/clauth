@@ -1,0 +1,39 @@
+{
+  "id": "rul_fx_claim_left_behind",
+  "rev": 1,
+  "name": "Free what was left behind",
+  "built_in": null,
+  "on": true,
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "when": {
+    "is": "event",
+    "event": "claim.left_behind",
+    "filter": null,
+    "for_s": null
+  },
+  "if": [],
+  "do": [
+    {
+      "action": "claim.break",
+      "on": "$event.id"
+    }
+  ],
+  "params": null,
+  "limits": null,
+  "cooldown_s": null,
+  "missed": "leave_out",
+  "next_at": null,
+  "log": [],
+  "can": {
+    "rule.enable": true,
+    "rule.disable": true,
+    "rule.run": true,
+    "rule.try": true,
+    "rule.delete": true
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "id": "kind_review",
+  "rev": 2,
+  "name": "review",
+  "says": "Reads a change and says what is wrong with it.",
+  "needs": {
+    "sees_pictures": false,
+    "window": 200000
+  },
+  "picks": [
+    {
+      "profile": "prof_router",
+      "chain": null,
+      "model": "qwen-4-coder",
+      "effort": null
+    },
+    {
+      "profile": null,
+      "chain": "chn_claude",
+      "model": "sonnet-5",
+      "effort": "medium"
+    }
+  ],
+  "when_full": "next",
+  "at_once": 3,
+  "caps": {
+    "per_day": null,
+    "spend": null,
+    "least_left": null
+  },
+  "running": 2,
+  "now": {
+    "profile": "prof_router",
+    "model": "qwen-4-coder",
+    "why": "free_until",
+    "say": "router, because its tokens are free until Thursday.",
+    "left_out": [],
+    "capacity": "known"
+  },
+  "can": {
+    "job_kind.delete": true,
+    "job_kind.try": true
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "id": "it_fx_chg_stopped",
+  "rev": 1,
+  "session": "s_example",
+  "place": 14,
+  "turn": "t1",
+  "at": "2026-12-27T18:28:00.000Z",
+  "type": "change",
+  "state": "stopped",
+  "files": [
+    {
+      "path": "src/pages/settings.tsx",
+      "was": null,
+      "how": "changed",
+      "added": 4,
+      "removed": 2,
+      "binary": false,
+      "hunks": [],
+      "full": {
+        "ref": "blb_fx_chg_stopped",
+        "bytes": 640,
+        "media": "text/x-diff",
+        "preview": "@@ -12,4 +12,6 @@"
+      },
+      "exact": false
+    }
+  ],
+  "why": "Rename the settings page",
+  "question": null
+}

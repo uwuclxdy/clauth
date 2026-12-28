@@ -1,0 +1,32 @@
+{
+  "id": "qst_plan_open",
+  "rev": 1,
+  "basis": 1,
+  "as_of": null,
+  "right": "control",
+  "by": "harness",
+  "action": null,
+  "session": "s_example",
+  "about": null,
+  "title": "Example session",
+  "type": "plan",
+  "at": "2026-12-27T18:28:00.000Z",
+  "until": null,
+  "step": "it_fx_question",
+  "from": null,
+  "answerable": true,
+  "wants": {
+    "text": "# Plan\n\n1. Add the table.\n2. Backfill it.\n3. Draw the chart.",
+    "modes": [
+      "ask",
+      "accept_edits"
+    ]
+  },
+  "ref": null,
+  "short": {
+    "text": "Store one row per shop and day, build the chart from that.",
+    "whole": false
+  },
+  "risk": null,
+  "closed": null
+}

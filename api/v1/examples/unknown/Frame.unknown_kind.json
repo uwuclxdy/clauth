@@ -1,0 +1,21 @@
+{
+  "op": "put",
+  "topic": "services",
+  "n": 90002,
+  "kind": "printer",
+  "id": "prn_hall",
+  "rev": 3,
+  "is": {
+    "id": "prn_hall",
+    "rev": 3,
+    "name": "Hall",
+    "pages": [
+      1,
+      2.5,
+      null
+    ],
+    "can": {
+      "printer.feed": true
+    }
+  }
+}

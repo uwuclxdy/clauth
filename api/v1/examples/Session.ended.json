@@ -1,0 +1,192 @@
+{
+  "id": "s_fx_ended",
+  "rev": 2,
+  "as_of": null,
+  "harness": "claude",
+  "harness_id": "00000000-0000-4000-8000-000000000001",
+  "role": "main",
+  "parent": null,
+  "parent_call": null,
+  "went_on": null,
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "cause": null,
+  "came_from": null,
+  "attended": true,
+  "title": "Example session",
+  "named_by": "person",
+  "project": "prj_web_shop",
+  "folder": "/home/dev/code/web-shop",
+  "branch": "main",
+  "profile": {
+    "id": "prof_work",
+    "name": "work",
+    "why": "chosen",
+    "chain": null,
+    "next": null
+  },
+  "state": {
+    "is": "ended",
+    "since": "2026-12-27T18:29:00.000Z"
+  },
+  "now": null,
+  "retry": null,
+  "stopped": null,
+  "plan": null,
+  "context": {
+    "used": 42000,
+    "window": 200000
+  },
+  "model": {
+    "live": "opus-5.6",
+    "live_name": "Opus 5.6",
+    "picked": null,
+    "picked_name": null,
+    "by": null,
+    "from": null
+  },
+  "effort": {
+    "live": "high",
+    "live_name": "High",
+    "picked": null,
+    "picked_name": null,
+    "by": null,
+    "from": null
+  },
+  "mode": {
+    "live": "ask",
+    "live_name": "Ask before edits",
+    "picked": null,
+    "picked_name": null,
+    "by": null,
+    "from": null
+  },
+  "usage": {
+    "tokens": 12000,
+    "cost": {
+      "amount": 0.05,
+      "currency": "USD",
+      "estimate": true
+    },
+    "turns": 1
+  },
+  "waiting_messages": 0,
+  "helpers": {
+    "running": 0,
+    "of": 0
+  },
+  "commands": {
+    "running": 0
+  },
+  "changes": null,
+  "goal": null,
+  "last": null,
+  "marks": {
+    "pinned": false,
+    "archived": false
+  },
+  "unread": {
+    "replies": 0,
+    "from": null
+  },
+  "started": "2026-12-27T18:22:00.000Z",
+  "ended": "2026-12-27T18:29:00.000Z",
+  "last_active": "2026-12-27T18:29:00.000Z",
+  "runs": [
+    "run_fx_ended"
+  ],
+  "reach": {
+    "by": [
+      "mod"
+    ],
+    "terminal": null
+  },
+  "readable": true,
+  "can": {
+    "session.send": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.slash_command": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.interrupt": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.set_model": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.set_effort": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.set_mode": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.cancel_pick": {
+      "why": "wrong_state",
+      "fix": null
+    },
+    "session.set_on_limit": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.set_goal": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.rename": true,
+    "session.pin": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.unpin": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.archive": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.unarchive": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.mark_read": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.fork": true,
+    "session.rewind": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.resume": true,
+    "session.compact": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.clear": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.end": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    },
+    "session.delete": true,
+    "session.delegate": {
+      "why": "wrong_state",
+      "fix": "session.resume"
+    }
+  },
+  "unknown": []
+}

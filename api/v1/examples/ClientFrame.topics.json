@@ -1,0 +1,16 @@
+{
+  "op": "topics",
+  "add": [
+    {
+      "topic": "inbox",
+      "n": 90000
+    },
+    {
+      "topic": "chat:s_login_loop",
+      "n": null
+    }
+  ],
+  "drop": [
+    "speed"
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "id": "nt_fx_plan_ending",
+  "rev": 1,
+  "type": "plan_ending",
+  "at": "2026-12-27T18:20:00.000Z",
+  "say": "The Team plan of team ends on 2027-01-05.",
+  "title": "team's plan ends soon",
+  "session": null,
+  "profile": "prof_team",
+  "project": null,
+  "service": null,
+  "url": null,
+  "incident": null,
+  "weight": "fyi",
+  "can": {
+    "notification.dismiss": true
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "id": "it_fx_chg_failed",
+  "rev": 1,
+  "session": "s_example",
+  "place": 14,
+  "turn": "t1",
+  "at": "2026-12-27T18:28:00.000Z",
+  "type": "change",
+  "state": "failed",
+  "files": [
+    {
+      "path": "assets/logo.png",
+      "was": null,
+      "how": "changed",
+      "added": null,
+      "removed": null,
+      "binary": true,
+      "hunks": [],
+      "full": null,
+      "exact": true
+    }
+  ],
+  "why": "Resize the logo for the new header",
+  "question": null
+}

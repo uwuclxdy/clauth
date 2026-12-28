@@ -1,0 +1,45 @@
+{
+  "items": [
+    {
+      "id": "it_login_20",
+      "rev": 1,
+      "session": "s_login_loop",
+      "place": 20,
+      "turn": "t2",
+      "at": "2026-12-27T18:13:00.000Z",
+      "type": "step",
+      "verb": "search",
+      "subject": "maxAge",
+      "state": "done",
+      "tool": "Grep",
+      "why": "Check how long the old cookie lives",
+      "duration_ms": 18,
+      "preview": "src/auth/session.ts:17: maxAge: 30 * 24 * 60 * 60 * 1000,",
+      "input": null,
+      "output": null,
+      "exit_code": null,
+      "child": null,
+      "pictures": [],
+      "question": null
+    },
+    {
+      "id": "it_login_21",
+      "rev": 1,
+      "session": "s_login_loop",
+      "place": 21,
+      "turn": "t2",
+      "at": "2026-12-27T18:13:20.000Z",
+      "type": "answer",
+      "text": "Not yet. They keep the old cookie until it runs out, up to **30 days**. I can also clear it on the next page they open.",
+      "rest": null,
+      "thinking": null,
+      "writing": false,
+      "cut": false,
+      "last_of_turn": false
+    }
+  ],
+  "questions": [],
+  "older": "it_login_19",
+  "newer": "it_login_22",
+  "reset": false
+}

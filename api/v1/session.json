@@ -1,0 +1,2413 @@
+{
+  "$defs": {
+    "ContextPage": {
+      "properties": {
+        "parts": {
+          "items": {
+            "$ref": "#/$defs/ContextPart"
+          },
+          "type": "array"
+        },
+        "read_at": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "whole": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "parts",
+        "whole"
+      ],
+      "type": "object"
+    },
+    "ContextPart": {
+      "properties": {
+        "from": {
+          "description": "A path, a server, a tool.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "price_per_turn": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "times": {
+          "description": "How often it was loaded. 2 is one too many for a file.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokens": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "$ref": "#/$defs/ContextPartType"
+        },
+        "what": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "what",
+        "tokens"
+      ],
+      "type": "object"
+    },
+    "ContextPartType": {
+      "enum": [
+        "instructions",
+        "skill",
+        "hook",
+        "tools",
+        "reply",
+        "chat",
+        "not_explained"
+      ],
+      "type": "string"
+    },
+    "DelegateInfo": {
+      "properties": {
+        "collected": {
+          "description": "The session that asked has taken the result.",
+          "type": "boolean"
+        },
+        "isolated": {
+          "type": "boolean"
+        },
+        "partial": {
+          "description": "The result is what it had when it broke off.",
+          "type": "boolean"
+        },
+        "result": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tools": {
+          "description": "Null: all of them.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "until": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wake": {
+          "$ref": "#/$defs/Wake",
+          "description": "When its result wakes the session that asked, as `session.delegate` said."
+        }
+      },
+      "required": [
+        "isolated"
+      ],
+      "type": "object"
+    },
+    "FirstMessage": {
+      "properties": {
+        "files": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "Left": {
+      "description": "One thing a session left behind.",
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "effect": {
+          "$ref": "#/$defs/LeftEffect",
+          "description": "What taking it away would do."
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "kept": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/LeftType"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "name",
+        "effect",
+        "kept"
+      ],
+      "type": "object"
+    },
+    "LeftEffect": {
+      "enum": [
+        "safe",
+        "loses_work",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "LeftType": {
+      "enum": [
+        "edits",
+        "commits",
+        "worktree",
+        "folder",
+        "process"
+      ],
+      "type": "string"
+    },
+    "Mode": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "looser_than": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "needs_yes": {
+          "type": "boolean"
+        },
+        "says": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "says"
+      ],
+      "type": "object"
+    },
+    "Pick": {
+      "description": "What runs now, and what somebody chose that is not live yet.",
+      "properties": {
+        "by": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Sender"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "from": {
+          "description": "When `picked` becomes live.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PickFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "live": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "live_name": {
+          "description": "The name to show for `live`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "picked": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "picked_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "live",
+        "picked"
+      ],
+      "type": "object"
+    },
+    "PickFrom": {
+      "enum": [
+        "next_turn",
+        "next_check",
+        "next_message"
+      ],
+      "type": "string"
+    },
+    "Said": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "item": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "who": {
+          "$ref": "#/$defs/SaidWho"
+        }
+      },
+      "required": [
+        "who",
+        "text",
+        "at"
+      ],
+      "type": "object"
+    },
+    "SaidWho": {
+      "enum": [
+        "person",
+        "agent"
+      ],
+      "type": "string"
+    },
+    "SearchHit": {
+      "properties": {
+        "at": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "item": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "spans": {
+          "description": "Start and end of each hit in `words`.",
+          "items": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        },
+        "who": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SearchHitWho"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "words": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "title",
+        "at",
+        "words"
+      ],
+      "type": "object"
+    },
+    "SearchHitWho": {
+      "enum": [
+        "person",
+        "agent",
+        "step",
+        "title"
+      ],
+      "type": "string"
+    },
+    "SearchPage": {
+      "properties": {
+        "hits": {
+          "items": {
+            "$ref": "#/$defs/SearchHit"
+          },
+          "type": "array"
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "whole": {
+          "description": "False while the index is still being built.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hits",
+        "next",
+        "whole"
+      ],
+      "type": "object"
+    },
+    "Session": {
+      "description": "One conversation. What carries it now is a `run`; the live run's profile, model, state and reach stand here too, so that a card needs no second object.",
+      "properties": {
+        "agent_type": {
+          "description": "The harness's own name of the kind of helper (Explore, code-reviewer).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "as_of": {
+          "description": "Set while the state comes from a file and its way in has not reported since.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attended": {
+          "description": "False for a run nobody sits at (a script, a schedule).",
+          "type": "boolean"
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "by": {
+          "description": "Who started it.",
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Sender"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "came_from": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SessionCameFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "cause": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Cause"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changes": {
+          "description": "What this session itself changed.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SessionChanges"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commands": {
+          "$ref": "#/$defs/SessionCommands"
+        },
+        "context": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SessionContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "delegate": {
+          "description": "Only for role `delegate`.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/DelegateInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effort": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Pick"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ended": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "first": {
+          "description": "The person's first words.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Said"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "folder": {
+          "type": "string"
+        },
+        "goal": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SessionGoal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "harness": {
+          "$ref": "common.json#/$defs/Harness"
+        },
+        "harness_id": {
+          "description": "The harness's own id of the conversation.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "helpers": {
+          "$ref": "#/$defs/SessionHelpers"
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "job": {
+          "description": "The line of work it carries or helps with.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Said"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_active": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "launch": {
+          "description": "What it was started with. A resume, a restore and a rule start from the same. Only on `chat:`.",
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Launch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "left": {
+          "description": "What it left behind. Set when it ended.",
+          "items": {
+            "$ref": "#/$defs/Left"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "live_folder": {
+          "description": "Where it works now, when that is not `folder` (a codex session with its own working folder or worktree).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "marks": {
+          "$ref": "#/$defs/SessionMarks"
+        },
+        "mode": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Pick"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Pick"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modes": {
+          "description": "Only on `chat:`.",
+          "items": {
+            "$ref": "#/$defs/Mode"
+          },
+          "type": "array"
+        },
+        "more_live": {
+          "type": "boolean"
+        },
+        "named_by": {
+          "$ref": "#/$defs/SessionNamedBy"
+        },
+        "now": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SessionNow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "on_limit": {
+          "$ref": "#/$defs/SessionOnLimit"
+        },
+        "parent": {
+          "description": "The session that started it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_call": {
+          "description": "The step of the parent that started it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "description": "The harness's own task list, where the session has one. `items` only on `chat:`.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SessionPlan"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "profile": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SessionProfile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reach": {
+          "$ref": "common.json#/$defs/Reach"
+        },
+        "readable": {
+          "description": "Whether there is a transcript to show.",
+          "type": "boolean"
+        },
+        "retry": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SessionRetry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rights": {
+          "description": "What a person at the computer gave it on top.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SessionRights"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/SessionRole"
+        },
+        "runs": {
+          "description": "The live one first. More than one live: `more_live` is true and an action on the session names the run.",
+          "items": {
+            "$ref": "common.json#/$defs/Id"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "started": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState"
+        },
+        "stopped": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SessionStopped"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "taken": {
+          "description": "Set when it was started by a kind of work: who that was and why.",
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Taken"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "unknown": {
+          "$ref": "common.json#/$defs/Unknown"
+        },
+        "unread": {
+          "$ref": "#/$defs/SessionUnread"
+        },
+        "usage": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SessionUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "waiting_messages": {
+          "description": "Messages for it that were not handed over.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waits_for_capacity": {
+          "description": "While `state.is` is `starting` and this computer has no capacity for it.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SessionWaitsForCapacity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "went_on": {
+          "description": "The session its run carries now. What was waiting here went there.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SessionWentOn"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "harness",
+        "role",
+        "title",
+        "project",
+        "folder",
+        "profile",
+        "state",
+        "model",
+        "usage",
+        "marks",
+        "runs",
+        "reach",
+        "can",
+        "unknown"
+      ],
+      "type": "object"
+    },
+    "SessionCameFrom": {
+      "properties": {
+        "how": {
+          "$ref": "#/$defs/SessionCameFromHow"
+        },
+        "item": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        }
+      },
+      "required": [
+        "session",
+        "how"
+      ],
+      "type": "object"
+    },
+    "SessionCameFromHow": {
+      "enum": [
+        "clear",
+        "fork",
+        "rewind"
+      ],
+      "type": "string"
+    },
+    "SessionCancelPickOf": {
+      "enum": [
+        "model",
+        "effort",
+        "mode"
+      ],
+      "type": "string"
+    },
+    "SessionChanges": {
+      "properties": {
+        "added": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removed": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "files",
+        "added",
+        "removed"
+      ],
+      "type": "object"
+    },
+    "SessionCommands": {
+      "properties": {
+        "running": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "running"
+      ],
+      "type": "object"
+    },
+    "SessionContext": {
+      "properties": {
+        "compacting": {
+          "type": "boolean"
+        },
+        "parts": {
+          "description": "The 30 largest. GET /sessions/{id}/context has every one.",
+          "items": {
+            "$ref": "#/$defs/ContextPart"
+          },
+          "type": "array"
+        },
+        "used": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "window": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "used",
+        "window"
+      ],
+      "type": "object"
+    },
+    "SessionGoal": {
+      "properties": {
+        "limit": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/GoalLimit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rule": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/SessionGoalState"
+        },
+        "text": {
+          "type": "string"
+        },
+        "used": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/GoalLimit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text",
+        "state"
+      ],
+      "type": "object"
+    },
+    "SessionGoalState": {
+      "enum": [
+        "on",
+        "met",
+        "spent",
+        "given_up"
+      ],
+      "type": "string"
+    },
+    "SessionHelpers": {
+      "properties": {
+        "of": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "running",
+        "of"
+      ],
+      "type": "object"
+    },
+    "SessionMarks": {
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "pinned": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pinned",
+        "archived"
+      ],
+      "type": "object"
+    },
+    "SessionNamedBy": {
+      "enum": [
+        "person",
+        "harness",
+        "first_words"
+      ],
+      "type": "string"
+    },
+    "SessionNow": {
+      "properties": {
+        "since": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "step": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "verb": {
+          "$ref": "common.json#/$defs/Verb"
+        }
+      },
+      "required": [
+        "verb",
+        "text",
+        "since"
+      ],
+      "type": "object"
+    },
+    "SessionOnLimit": {
+      "properties": {
+        "is": {
+          "$ref": "#/$defs/SessionOnLimitIs"
+        },
+        "rule": {
+          "description": "The rule that carries it out; its `log` says when it ran.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "is",
+        "rule"
+      ],
+      "type": "object"
+    },
+    "SessionOnLimitIs": {
+      "enum": [
+        "stay",
+        "at_reset",
+        "next_profile"
+      ],
+      "type": "string"
+    },
+    "SessionPage": {
+      "properties": {
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/Session"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions",
+        "next"
+      ],
+      "type": "object"
+    },
+    "SessionPlan": {
+      "properties": {
+        "done": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "items": {
+            "$ref": "common.json#/$defs/PlanItem"
+          },
+          "type": "array"
+        },
+        "of": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "done",
+        "of"
+      ],
+      "type": "object"
+    },
+    "SessionProfile": {
+      "properties": {
+        "chain": {
+          "description": "The chain it follows by itself, null when it stays.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "name": {
+          "type": "string"
+        },
+        "next": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Next"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "why": {
+          "$ref": "#/$defs/SessionProfileWhy"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "why"
+      ],
+      "type": "object"
+    },
+    "SessionProfileWhy": {
+      "enum": [
+        "chosen",
+        "slot",
+        "chain",
+        "project",
+        "moved"
+      ],
+      "type": "string"
+    },
+    "SessionRetry": {
+      "properties": {
+        "n": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "next_at": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "of": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "why": {
+          "$ref": "#/$defs/StopWhy"
+        }
+      },
+      "required": [
+        "n",
+        "why"
+      ],
+      "type": "object"
+    },
+    "SessionRights": {
+      "properties": {
+        "granted": {
+          "items": {
+            "$ref": "common.json#/$defs/Right"
+          },
+          "type": "array"
+        },
+        "until": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "granted"
+      ],
+      "type": "object"
+    },
+    "SessionRole": {
+      "enum": [
+        "main",
+        "subagent",
+        "delegate",
+        "teammate"
+      ],
+      "type": "string"
+    },
+    "SessionSendQuotes": {
+      "properties": {
+        "item": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "text"
+      ],
+      "type": "object"
+    },
+    "SessionState": {
+      "properties": {
+        "is": {
+          "$ref": "#/$defs/SessionStateIs",
+          "description": "unknown: it was killed or its way in is gone, and nobody can say how it ended."
+        },
+        "only_desk": {
+          "description": "What only the computer can answer, in words.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "questions": {
+          "description": "Open questions, oldest first.",
+          "items": {
+            "$ref": "common.json#/$defs/Id"
+          },
+          "type": "array"
+        },
+        "since": {
+          "$ref": "common.json#/$defs/Time"
+        }
+      },
+      "required": [
+        "is",
+        "since"
+      ],
+      "type": "object"
+    },
+    "SessionStateIs": {
+      "enum": [
+        "starting",
+        "working",
+        "waiting",
+        "idle",
+        "stopped",
+        "ended",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "SessionStopped": {
+      "properties": {
+        "model": {
+          "description": "For `model_refused`: the model that refused or was stopped.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "say": {
+          "type": "string"
+        },
+        "until": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usage_id": {
+          "description": "Which of the profile's `usage` ran out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "why": {
+          "$ref": "#/$defs/StopWhy"
+        }
+      },
+      "required": [
+        "why",
+        "say"
+      ],
+      "type": "object"
+    },
+    "SessionUnread": {
+      "properties": {
+        "from": {
+          "description": "The first item this device has not seen.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "replies": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "replies"
+      ],
+      "type": "object"
+    },
+    "SessionUsage": {
+      "properties": {
+        "cost": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tokens": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "turns": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "tokens"
+      ],
+      "type": "object"
+    },
+    "SessionWaitsForCapacity": {
+      "properties": {
+        "place": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "since": {
+          "$ref": "common.json#/$defs/Time"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "why",
+        "since"
+      ],
+      "type": "object"
+    },
+    "SessionWentOn": {
+      "properties": {
+        "how": {
+          "$ref": "#/$defs/SessionWentOnHow"
+        },
+        "session": {
+          "$ref": "common.json#/$defs/Id"
+        }
+      },
+      "required": [
+        "session",
+        "how"
+      ],
+      "type": "object"
+    },
+    "SessionWentOnHow": {
+      "enum": [
+        "clear",
+        "rewind"
+      ],
+      "type": "string"
+    },
+    "SlashCommand": {
+      "properties": {
+        "closed": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "$ref": "#/$defs/SlashCommandFrom"
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "plugin": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "says": {
+          "type": "string"
+        },
+        "use_instead": {
+          "description": "The action that does the same, for one that would open a dialog at the desk.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "says",
+        "from"
+      ],
+      "type": "object"
+    },
+    "SlashCommandFrom": {
+      "enum": [
+        "harness",
+        "project",
+        "person",
+        "plugin",
+        "skill"
+      ],
+      "type": "string"
+    },
+    "SlashCommandPage": {
+      "properties": {
+        "slash_commands": {
+          "items": {
+            "$ref": "#/$defs/SlashCommand"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "slash_commands"
+      ],
+      "type": "object"
+    },
+    "StopWhy": {
+      "description": "model_refused: the model refused, or its maker's safeguards stopped it. Another model may go on.",
+      "enum": [
+        "usage_limit",
+        "rate_limit",
+        "overloaded",
+        "signed_out",
+        "billing",
+        "bad_request",
+        "connection",
+        "crash",
+        "model_refused",
+        "other"
+      ],
+      "type": "string"
+    },
+    "Summary": {
+      "properties": {
+        "cost": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "facts": {
+          "$ref": "#/$defs/SummaryFacts"
+        },
+        "say": {
+          "description": "Written by a model; null when none is set up.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "$ref": "common.json#/$defs/Time"
+        }
+      },
+      "required": [
+        "since",
+        "say",
+        "facts"
+      ],
+      "type": "object"
+    },
+    "SummaryFacts": {
+      "properties": {
+        "asked": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "finished": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stopped": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "Wake": {
+      "enum": [
+        "batch",
+        "each",
+        "all"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "session.archive",
+      "on": "session",
+      "right": "control"
+    },
+    {
+      "action": "session.cancel_pick",
+      "needs": [
+        "of"
+      ],
+      "on": "session",
+      "refuses": [
+        "no_pick"
+      ],
+      "right": "control",
+      "says": "Takes back a pick that is not live yet.",
+      "with": {
+        "of": {
+          "$ref": "#/$defs/SessionCancelPickOf"
+        }
+      }
+    },
+    {
+      "action": "session.clean_up",
+      "asks": [
+        "loses_work"
+      ],
+      "needs": [
+        "left"
+      ],
+      "on": "session",
+      "refuses": [
+        "used_by_another",
+        "live"
+      ],
+      "right": "git",
+      "says": "Takes away what the session left. Asks for each whose `effect` is not `safe`.",
+      "with": {
+        "left": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      }
+    },
+    {
+      "action": "session.clear",
+      "gives": [
+        "session"
+      ],
+      "on": "session",
+      "refuses": [
+        "busy"
+      ],
+      "right": "control"
+    },
+    {
+      "action": "session.compact",
+      "needs": [],
+      "on": "session",
+      "refuses": [
+        "busy"
+      ],
+      "right": "control",
+      "with": {
+        "keep": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "session.delegate",
+      "agents": true,
+      "asks": [
+        "mode_skips_all_questions"
+      ],
+      "gives": [
+        "session"
+      ],
+      "needs": [
+        "spec",
+        "text"
+      ],
+      "on": "session",
+      "refuses": [
+        "too_deep",
+        "profile_unusable",
+        "login_dead",
+        "model_not_offered",
+        "option_unknown",
+        "cannot_follow_chain",
+        "job_kind_missing",
+        "nothing_fits",
+        "held"
+      ],
+      "right": "sessions",
+      "says": "A run of its own on another profile, whose answer goes back to this session. `wake`, for one in the background: `batch` holds its result for at most `agent.batch_wait` so that several come together, `each` sends it at once, `all` waits for the last delegate still running.",
+      "with": {
+        "background": {
+          "type": "boolean"
+        },
+        "spec": {
+          "$ref": "common.json#/$defs/Launch"
+        },
+        "text": {
+          "type": "string"
+        },
+        "wake": {
+          "$ref": "#/$defs/Wake",
+          "default": "batch"
+        }
+      }
+    },
+    {
+      "action": "session.delete",
+      "asks": [
+        "delete_for_good"
+      ],
+      "on": "session",
+      "refuses": [
+        "live"
+      ],
+      "right": "sessions"
+    },
+    {
+      "action": "session.end",
+      "agents": true,
+      "asks": [
+        "still_working"
+      ],
+      "now": true,
+      "on": "session",
+      "refuses": [
+        "ended"
+      ],
+      "right": "control",
+      "says": "Ends its live run. The same as run.end when there is one."
+    },
+    {
+      "action": "session.fork",
+      "asks": [
+        "mode_skips_all_questions"
+      ],
+      "gives": [
+        "session"
+      ],
+      "needs": [],
+      "on": "session",
+      "refuses": [
+        "no_transcript",
+        "item_missing"
+      ],
+      "right": "sessions",
+      "with": {
+        "item": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FirstMessage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "session.interrupt",
+      "agents": true,
+      "needs": [],
+      "now": true,
+      "on": "session",
+      "refuses": [
+        "no_turn"
+      ],
+      "right": "control",
+      "says": "The same as run.interrupt when there is one live run. With `turn` it stops that turn and no later one.",
+      "with": {
+        "turn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "session.keep_left",
+      "needs": [
+        "left"
+      ],
+      "on": "session",
+      "right": "control",
+      "says": "Keeps these things it left behind; clauth names them no more.",
+      "with": {
+        "left": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      }
+    },
+    {
+      "action": "session.mark_read",
+      "kept": false,
+      "needs": [
+        "item"
+      ],
+      "on": "session",
+      "right": "read",
+      "says": "The end of this item was in sight on this device.",
+      "with": {
+        "item": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "action": "session.pin",
+      "on": "session",
+      "right": "control"
+    },
+    {
+      "action": "session.rename",
+      "needs": [
+        "title"
+      ],
+      "on": "session",
+      "right": "control",
+      "says": "null gives the name back to the harness.",
+      "with": {
+        "title": {
+          "maxLength": 200,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "session.resume",
+      "asks": [
+        "mode_skips_all_questions"
+      ],
+      "gives": [
+        "session"
+      ],
+      "needs": [],
+      "on": "session",
+      "refuses": [
+        "live",
+        "no_transcript",
+        "folder_missing",
+        "profile_unusable",
+        "login_dead",
+        "cannot_follow_chain"
+      ],
+      "right": "sessions",
+      "with": {
+        "chain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FirstMessage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "where": {
+          "$ref": "common.json#/$defs/LaunchWhere"
+        }
+      }
+    },
+    {
+      "action": "session.rewind",
+      "gives": [
+        "session"
+      ],
+      "needs": [
+        "item"
+      ],
+      "on": "session",
+      "refuses": [
+        "busy",
+        "item_missing"
+      ],
+      "right": "control",
+      "says": "`item` is the last one kept. The old chat stays. Files are not touched.",
+      "with": {
+        "item": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "action": "session.send",
+      "agents": true,
+      "gives": [
+        "message"
+      ],
+      "needs": [
+        "text"
+      ],
+      "on": "session",
+      "refuses": [
+        "ended",
+        "went_on",
+        "files_unsupported",
+        "too_large",
+        "not_said"
+      ],
+      "right": "control",
+      "says": "The action's id is the message's id. `to` names more sessions. `quotes`: the person's own words that a session passes on.",
+      "with": {
+        "files": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "quotes": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SessionSendQuotes"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "to": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "when": {
+          "$ref": "message.json#/$defs/When"
+        }
+      }
+    },
+    {
+      "action": "session.set_effort",
+      "needs": [
+        "effort"
+      ],
+      "on": "session",
+      "refuses": [
+        "level_unknown",
+        "not_live_here"
+      ],
+      "right": "control",
+      "with": {
+        "effort": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "action": "session.set_goal",
+      "needs": [
+        "text"
+      ],
+      "on": "session",
+      "right": "control",
+      "says": "null ends the goal.",
+      "with": {
+        "limit": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/GoalLimit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "session.set_mode",
+      "asks": [
+        "mode_skips_all_questions"
+      ],
+      "needs": [
+        "mode"
+      ],
+      "on": "session",
+      "refuses": [
+        "mode_unknown"
+      ],
+      "right": "control",
+      "with": {
+        "mode": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "action": "session.set_model",
+      "needs": [
+        "model"
+      ],
+      "on": "session",
+      "refuses": [
+        "model_not_offered",
+        "not_live_here"
+      ],
+      "right": "control",
+      "with": {
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "action": "session.set_on_limit",
+      "needs": [
+        "on_limit"
+      ],
+      "on": "session",
+      "right": "control",
+      "says": "Runs as a ready-made rule.",
+      "with": {
+        "on_limit": {
+          "$ref": "#/$defs/SessionOnLimitIs"
+        }
+      }
+    },
+    {
+      "action": "session.set_rights",
+      "desk": true,
+      "needs": [
+        "rights"
+      ],
+      "on": "session",
+      "refuses": [
+        "at_the_desk_only",
+        "right_not_grantable",
+        "ended"
+      ],
+      "right": "programs",
+      "says": "Only out of read, control, sessions, files and git. An empty list takes all back.",
+      "with": {
+        "rights": {
+          "items": {
+            "$ref": "common.json#/$defs/Right"
+          },
+          "type": "array"
+        },
+        "until": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    {
+      "action": "session.slash_command",
+      "gives": [
+        "message"
+      ],
+      "needs": [
+        "name"
+      ],
+      "on": "session",
+      "refuses": [
+        "ended",
+        "went_on",
+        "no_command",
+        "opens_dialog"
+      ],
+      "right": "control",
+      "with": {
+        "args": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "when": {
+          "$ref": "message.json#/$defs/When"
+        }
+      }
+    },
+    {
+      "action": "session.start",
+      "asks": [
+        "folder_not_trusted",
+        "profile_spent",
+        "mode_skips_all_questions",
+        "no_capacity"
+      ],
+      "gives": [
+        "session",
+        "message",
+        "project"
+      ],
+      "needs": [
+        "spec"
+      ],
+      "on": "-",
+      "refuses": [
+        "folder_missing",
+        "profile_unusable",
+        "login_dead",
+        "model_not_offered",
+        "harness_missing",
+        "option_unknown",
+        "cannot_follow_chain",
+        "job_kind_missing",
+        "nothing_fits",
+        "held"
+      ],
+      "right": "sessions",
+      "says": "With `role: delegate` in `spec` it starts a delegate that no session asked for.",
+      "with": {
+        "message": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FirstMessage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "spec": {
+          "$ref": "common.json#/$defs/Launch"
+        }
+      }
+    },
+    {
+      "action": "session.try",
+      "gives": [
+        "taken"
+      ],
+      "kept": false,
+      "needs": [
+        "spec"
+      ],
+      "on": "-",
+      "refuses": [
+        "profile_unusable",
+        "login_dead",
+        "model_not_offered",
+        "cannot_follow_chain",
+        "job_kind_missing",
+        "nothing_fits"
+      ],
+      "right": "read",
+      "says": "Which profile a start with this `spec` would take now, and why. Starts and reserves nothing.",
+      "with": {
+        "spec": {
+          "$ref": "common.json#/$defs/Launch"
+        }
+      }
+    },
+    {
+      "action": "session.unarchive",
+      "on": "session",
+      "right": "control"
+    },
+    {
+      "action": "session.unpin",
+      "on": "session",
+      "right": "control"
+    }
+  ],
+  "events": [
+    {
+      "about": "session",
+      "event": "session.context_high",
+      "fields": {
+        "share": "number"
+      }
+    },
+    {
+      "about": "session",
+      "event": "session.ended",
+      "fields": {
+        "outcome": "text",
+        "parent": "session",
+        "role": "text"
+      },
+      "says": "outcome: finished, stopped, crashed."
+    },
+    {
+      "about": "session",
+      "event": "session.idle",
+      "fields": {
+        "for_s": "number"
+      }
+    },
+    {
+      "about": "session",
+      "event": "session.left_something",
+      "fields": {
+        "commits": "number",
+        "edits": "number",
+        "processes": "number"
+      }
+    },
+    {
+      "about": "session",
+      "event": "session.started",
+      "fields": {
+        "harness": "text",
+        "profile": "profile",
+        "project": "project",
+        "role": "text"
+      }
+    },
+    {
+      "about": "session",
+      "event": "session.stopped",
+      "fields": {
+        "model": "text",
+        "why": "text"
+      },
+      "says": "why: a StopWhy; for model_refused `model` is the one that refused."
+    },
+    {
+      "about": "session",
+      "event": "session.turn_ended",
+      "fields": {
+        "cost": "money",
+        "tokens": "number"
+      }
+    },
+    {
+      "about": "session",
+      "event": "session.waiting",
+      "fields": {
+        "type": "text"
+      }
+    }
+  ],
+  "routes": [
+    {
+      "gives": "SearchPage",
+      "query": {
+        "before": "string",
+        "in": "session or project id",
+        "q": "string"
+      },
+      "right": "read",
+      "route": "GET /search"
+    },
+    {
+      "gives": "SessionPage",
+      "query": {
+        "archived": "boolean",
+        "before": "string",
+        "harness": "string",
+        "limit": "integer",
+        "parent": "Id",
+        "profile": "Id",
+        "project": "Id",
+        "role": "main (default), all"
+      },
+      "right": "read",
+      "route": "GET /sessions"
+    },
+    {
+      "gives": "Session",
+      "right": "read",
+      "route": "GET /sessions/{id}"
+    },
+    {
+      "gives": "ContextPage",
+      "right": "read",
+      "route": "GET /sessions/{id}/context",
+      "says": "Every part. The object has the 30 largest."
+    },
+    {
+      "gives": "the harness's own rows, verbatim",
+      "query": {
+        "before": "integer",
+        "limit": "integer"
+      },
+      "right": "read",
+      "route": "GET /sessions/{id}/raw"
+    },
+    {
+      "gives": "SlashCommandPage",
+      "right": "read",
+      "route": "GET /sessions/{id}/slash_commands"
+    },
+    {
+      "gives": "Summary",
+      "query": {
+        "since": "Time"
+      },
+      "right": "control",
+      "route": "GET /sessions/{id}/summary",
+      "says": "Costs a model call."
+    }
+  ],
+  "settings": [
+    {
+      "applies": "next_session",
+      "default": [],
+      "group": "session",
+      "key": "session.claude_args",
+      "name": "Claude Code arguments",
+      "of": "host",
+      "right": "programs",
+      "risk": "An argument can name a program or a settings file that runs with your rights.",
+      "says": "Arguments every Claude Code start gets where its profile names none, before the caller's own.",
+      "type": "list"
+    },
+    {
+      "applies": "next_session",
+      "choices": [
+        {
+          "name": "All",
+          "value": "full"
+        },
+        {
+          "name": "Names and usage",
+          "value": "names_and_usage"
+        }
+      ],
+      "default": "full",
+      "group": "session",
+      "key": "session.context_detail",
+      "name": "What the model is told",
+      "of": "host",
+      "right": "settings",
+      "says": "How much clauth tells a session about profiles and usage; with a kind of work in use it sees kinds and no profile.",
+      "type": "choice"
+    },
+    {
+      "applies": "next_session",
+      "default": null,
+      "group": "session",
+      "key": "session.context_text",
+      "name": "Your words to the model",
+      "of": "host",
+      "right": "settings",
+      "says": "Text that clauth's tools tell every session, word for word.",
+      "type": "text"
+    },
+    {
+      "applies": "now",
+      "bounds": {
+        "min": 1
+      },
+      "default": 30,
+      "group": "session",
+      "key": "session.keep_transcripts",
+      "name": "Keep transcripts",
+      "of": "host",
+      "right": "settings",
+      "risk": "A lower number deletes older chats for good.",
+      "says": "Days Claude Code keeps a transcript before it deletes it.",
+      "type": "number",
+      "unit": "days",
+      "was": "cleanupPeriodDays"
+    },
+    {
+      "applies": "next_session",
+      "default": null,
+      "group": "session",
+      "key": "session.start_effort",
+      "name": "Start effort",
+      "of": "host",
+      "right": "settings",
+      "says": "Effort every session starts with where its profile says none, which /effort can still change; unset leaves it to the harness.",
+      "type": "text"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "error": "bad_request",
+  "say": "The action's `with` has no `text` field.",
+  "retry": "no",
+  "ran": "no",
+  "fix": null,
+  "field": "/actions/0/with/text"
+}

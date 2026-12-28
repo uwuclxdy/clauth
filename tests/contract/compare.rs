@@ -1,0 +1,302 @@
+//! Compares two documents of the contract, each in the form that `clauth api --schema` prints.
+//!
+//! What may differ without a word: titles, number formats, `minimum: 0` of a whole number, the
+//! spelling of a discriminator, where an inline shape is named, how a null is spelled, whether a
+//! base shape is spread into its heir, and the order of a list that has none ([`normal`]).
+//! Everything else is listed.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Map, Value, json};
+
+const DEFS: &str = "#/$defs/";
+
+/// The tables of a document with the column that holds a row's id.
+const TABLES: [(&str, &str); 5] = [
+    ("actions", "action"),
+    ("settings", "key"),
+    ("events", "event"),
+    ("routes", "route"),
+    ("rights", "right"),
+];
+
+/// Every difference, one line each: where it is, then the left and the right side.
+pub(crate) fn differences(left: &Value, right: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    let both = Both {
+        left: Side::new(left),
+        right: Side::new(right),
+    };
+    for name in keys(&left["$defs"], &right["$defs"]) {
+        let at = format!("shape {name}");
+        match (&left["$defs"][&name], &right["$defs"][&name]) {
+            (_, Value::Null) => found.push(format!("{at}: only on the left")),
+            // The right side may name what stands inline on the left; it is compared where it is used.
+            (Value::Null, _) => {}
+            (a, b) => {
+                let (mut a, mut b) = (normal(a, both.left.defs), normal(b, both.right.defs));
+                // A shape that may be null says so at each use of it.
+                a.remove(NULL);
+                b.remove(NULL);
+                both.shapes(&at, &a, &b, &mut found);
+            }
+        }
+    }
+    for (table, id) in TABLES {
+        let (a, b) = (rows(&left[table], id), rows(&right[table], id));
+        let ids: BTreeSet<_> = a.keys().chain(b.keys()).collect();
+        for row in ids {
+            let at = format!("{} {row}", table.trim_end_matches('s'));
+            match (a.get(row), b.get(row)) {
+                (Some(a), Some(b)) => both.rows(&at, a, b, &mut found),
+                (Some(_), None) => found.push(format!("{at}: only on the left")),
+                (None, _) => found.push(format!("{at}: only on the right")),
+            }
+        }
+    }
+    found
+}
+
+/// Whether two values say the same, where a field left out and a null are one and numbers are
+/// compared by value. The answer names the first place where they do not.
+pub(crate) fn same_value(left: &Value, right: &Value) -> Result<(), String> {
+    fn walk(at: &str, a: &Value, b: &Value) -> Result<(), String> {
+        match (a, b) {
+            (Value::Object(x), Value::Object(y)) => keys(a, b).iter().try_for_each(|key| {
+                let of = |fields: &Map<_, _>| fields.get(key).cloned().unwrap_or_default();
+                walk(&format!("{at}/{key}"), &of(x), &of(y))
+            }),
+            (Value::Array(x), Value::Array(y)) if x.len() == y.len() => x
+                .iter()
+                .zip(y)
+                .enumerate()
+                .try_for_each(|(i, (x, y))| walk(&format!("{at}/{i}"), x, y)),
+            (Value::Number(x), Value::Number(y)) if x.as_f64() == y.as_f64() => Ok(()),
+            _ if a == b => Ok(()),
+            _ => Err(format!("{at}: {a} != {b}")),
+        }
+    }
+    walk("", left, right)
+}
+
+struct Side<'a> {
+    defs: &'a Map<String, Value>,
+}
+
+impl<'a> Side<'a> {
+    fn new(document: &'a Value) -> Self {
+        let defs = document["$defs"].as_object();
+        Self {
+            defs: defs.expect("a document has $defs"),
+        }
+    }
+
+    /// The shape behind a reference, with what stands beside the reference.
+    fn resolved(&self, node: &Map<String, Value>) -> Map<String, Value> {
+        let Some(target) = reference(node) else {
+            return node.clone();
+        };
+        let shape = self.defs.get(target);
+        let mut whole = normal(
+            shape.unwrap_or_else(|| panic!("no shape {target}")),
+            self.defs,
+        );
+        whole.remove(NULL);
+        whole.extend(node.clone().into_iter().filter(|(key, _)| key != "$ref"));
+        self.resolved(&whole)
+    }
+}
+
+struct Both<'a> {
+    left: Side<'a>,
+    right: Side<'a>,
+}
+
+impl Both<'_> {
+    fn shapes(
+        &self,
+        at: &str,
+        a: &Map<String, Value>,
+        b: &Map<String, Value>,
+        found: &mut Vec<String>,
+    ) {
+        let (a, b) = if reference(a) == reference(b) {
+            (a.clone(), b.clone())
+        } else {
+            (self.left.resolved(a), self.right.resolved(b))
+        };
+        let columns: BTreeSet<_> = a.keys().chain(b.keys()).collect();
+        for key in columns {
+            match (key.as_str(), a.get(key), b.get(key)) {
+                ("properties", Some(x), Some(y)) => {
+                    for field in keys(x, y) {
+                        let at = format!("{at}.{field}");
+                        match (x.get(&field), y.get(&field)) {
+                            (Some(x), Some(y)) => self.nodes(&at, x, y, found),
+                            (Some(_), None) => found.push(format!("{at}: only on the left")),
+                            (None, _) => found.push(format!("{at}: only on the right")),
+                        }
+                    }
+                }
+                ("items" | "additionalProperties", Some(x), Some(y)) => {
+                    self.nodes(&format!("{at}[]"), x, y, found);
+                }
+                ("oneOf", Some(Value::Array(x)), Some(Value::Array(y))) if x.len() == y.len() => {
+                    for (i, (x, y)) in x.iter().zip(y).enumerate() {
+                        self.nodes(&format!("{at}|{i}"), x, y, found);
+                    }
+                }
+                (key, x, y) => values(&format!("{at}: {key}"), x, y, found),
+            }
+        }
+    }
+
+    fn nodes(&self, at: &str, a: &Value, b: &Value, found: &mut Vec<String>) {
+        let (a, b) = (normal(a, self.left.defs), normal(b, self.right.defs));
+        self.shapes(at, &a, &b, found);
+    }
+
+    fn rows(&self, at: &str, a: &Value, b: &Value, found: &mut Vec<String>) {
+        let shape = |fields: &Value| Map::from_iter([("properties".to_owned(), fields.clone())]);
+        for column in keys(a, b) {
+            match (column.as_str(), a.get(&column), b.get(&column)) {
+                ("with", Some(x), Some(y)) => self.shapes(at, &shape(x), &shape(y), found),
+                (column, x, y) => values(&format!("{at}: {column}"), x, y, found),
+            }
+        }
+    }
+}
+
+/// The key under which [`normal`] says that a node may be null.
+const NULL: &str = "null";
+
+/// One form for each meaning. A null among the types, in the `enum`, or as a choice beside one
+/// other schema becomes the mark [`NULL`]; a base shape under `allOf` is spread into its heir; the
+/// lists `enum` and `required`, which have no order, are sorted.
+fn normal(schema: &Value, defs: &Map<String, Value>) -> Map<String, Value> {
+    let mut node = schema.as_object().cloned().unwrap_or_default();
+    let mut nullable = false;
+
+    if let Some(Value::Array(bases)) = node.remove("allOf") {
+        for base in bases {
+            let base = match base["$ref"].as_str().and_then(|to| to.strip_prefix(DEFS)) {
+                Some(name) => normal(&defs[name], defs),
+                None => normal(&base, defs),
+            };
+            spread(&mut node, base);
+        }
+    }
+    for key in ["anyOf", "oneOf"] {
+        let is_null = |choice: &Value| *choice == json!({ "type": "null" });
+        let Some(Value::Array(choices)) = node.get_mut(key) else {
+            continue;
+        };
+        if !choices.iter().any(is_null) {
+            continue;
+        }
+        nullable = true;
+        choices.retain(|choice| !is_null(choice));
+        if let [only] = choices.as_slice() {
+            let only = normal(only, defs);
+            node.remove(key);
+            for (key, value) in only.into_iter().filter(|(key, _)| key != NULL) {
+                node.entry(key).or_insert(value);
+            }
+        }
+    }
+    if let Some(Value::Array(types)) = node.get_mut("type") {
+        nullable |= types.iter().any(|name| name == "null");
+        types.retain(|name| name != "null");
+        if types.len() == 1 {
+            let only = types.remove(0);
+            node.insert("type".to_owned(), only);
+        }
+    }
+    if let Some(Value::Array(words)) = node.get_mut("enum") {
+        nullable |= words.iter().any(Value::is_null);
+        words.retain(|word| !word.is_null());
+        words.sort_by_key(Value::to_string);
+    }
+    if let Some(Value::Array(fields)) = node.get_mut("required") {
+        fields.sort_by_key(Value::to_string);
+    }
+    if let Some(name) = reference(&node) {
+        nullable |= normal(&defs[name], defs).contains_key(NULL);
+    }
+
+    let is_number = matches!(
+        node.get("type").and_then(Value::as_str),
+        Some("integer" | "number")
+    );
+    node.retain(|key, value| match key.as_str() {
+        "title" | "discriminator" => false,
+        "format" => !is_number,
+        "minimum" => !(is_number && value.as_f64() == Some(0.0)) || node_is_float(schema),
+        _ => true,
+    });
+    if nullable {
+        node.insert(NULL.to_owned(), json!(true));
+    }
+    node
+}
+
+/// `minimum: 0` says nothing new of a whole number that has no sign, but it bounds a `number`.
+fn node_is_float(schema: &Value) -> bool {
+    match &schema["type"] {
+        Value::Array(types) => types.contains(&json!("number")),
+        name => name == "number",
+    }
+}
+
+fn spread(heir: &mut Map<String, Value>, base: Map<String, Value>) {
+    for (key, value) in base {
+        match (key.as_str(), heir.get_mut(&key), value) {
+            ("properties", Some(Value::Object(own)), Value::Object(fields)) => {
+                for (name, field) in fields {
+                    own.entry(name).or_insert(field);
+                }
+            }
+            ("required", Some(Value::Array(own)), Value::Array(fields)) => {
+                let more = fields.into_iter().filter(|field| !own.contains(field));
+                let more: Vec<_> = more.collect();
+                own.extend(more);
+            }
+            (_, None, value) => {
+                heir.insert(key, value);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn reference(node: &Map<String, Value>) -> Option<&str> {
+    node.get("$ref")?.as_str()?.strip_prefix(DEFS)
+}
+
+fn values(at: &str, a: Option<&Value>, b: Option<&Value>, found: &mut Vec<String>) {
+    match (a, b) {
+        (Some(a @ Value::Object(_)), Some(b @ Value::Object(_))) => {
+            for key in keys(a, b) {
+                values(&format!("{at}.{key}"), a.get(&key), b.get(&key), found);
+            }
+        }
+        (Some(Value::Number(x)), Some(Value::Number(y))) if x.as_f64() == y.as_f64() => {}
+        _ if a == b => {}
+        _ => {
+            let show =
+                |side: Option<&Value>| side.map_or_else(|| "nothing".to_owned(), Value::to_string);
+            found.push(format!("{at}: {} != {}", show(a), show(b)));
+        }
+    }
+}
+
+fn keys(a: &Value, b: &Value) -> BTreeSet<String> {
+    let of = |value: &Value| value.as_object().cloned().unwrap_or_default().into_iter();
+    of(a).chain(of(b)).map(|(key, _)| key).collect()
+}
+
+fn rows<'a>(table: &'a Value, id: &str) -> BTreeMap<&'a str, &'a Value> {
+    let rows = table.as_array().into_iter().flatten();
+    rows.map(|row| (row[id].as_str().expect("a row has its id"), row))
+        .collect()
+}

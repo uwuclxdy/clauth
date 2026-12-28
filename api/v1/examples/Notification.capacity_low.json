@@ -1,0 +1,18 @@
+{
+  "id": "nt_fx_capacity_low",
+  "rev": 1,
+  "type": "capacity_low",
+  "at": "2026-12-27T18:20:00.000Z",
+  "say": "Memory pressure is over 40%; 2 sessions wait to start.",
+  "title": "This computer is full",
+  "session": null,
+  "profile": null,
+  "project": null,
+  "service": null,
+  "url": null,
+  "incident": null,
+  "weight": "soon",
+  "can": {
+    "notification.dismiss": true
+  }
+}

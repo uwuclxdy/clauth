@@ -1,0 +1,8 @@
+{
+  "id": "action_fx_job_add_decision",
+  "action": "job.add_decision",
+  "on": "job_image_bucket",
+  "with": {
+    "text": "Keep the old files until January."
+  }
+}

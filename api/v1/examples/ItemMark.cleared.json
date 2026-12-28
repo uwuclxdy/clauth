@@ -1,0 +1,15 @@
+{
+  "id": "it_fx_mark_cleared",
+  "rev": 1,
+  "session": "s_example",
+  "place": 5,
+  "turn": "t1",
+  "at": "2026-12-27T18:27:00.000Z",
+  "type": "mark",
+  "what": "cleared",
+  "say": "Context cleared.",
+  "from": null,
+  "to": null,
+  "before": null,
+  "after": null
+}

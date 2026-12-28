@@ -1,0 +1,34 @@
+[
+  {
+    "op": "patch",
+    "topic": "profiles",
+    "n": 7710,
+    "kind": "profile",
+    "id": "prof_work",
+    "base": 11,
+    "rev": 12,
+    "upsert": {
+      "usage": [
+        {
+          "id": "5h",
+          "type": "window",
+          "name": "5h",
+          "unit": "percent",
+          "used": 63.0,
+          "left": null,
+          "of": null,
+          "length_s": 18000,
+          "resets_at": "2026-12-27T20:10:00.000Z",
+          "expires_at": null,
+          "model": null,
+          "read_at": "2026-12-27T18:29:58.000Z",
+          "from": "usage",
+          "state": "live",
+          "guessed": false,
+          "pace": null,
+          "text": null
+        }
+      ]
+    }
+  }
+]

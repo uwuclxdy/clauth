@@ -1,0 +1,99 @@
+{
+  "$defs": {
+    "Preset": {
+      "properties": {
+        "built_in": {
+          "type": "boolean"
+        },
+        "can": {
+          "$ref": "common.json#/$defs/Can"
+        },
+        "endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "models": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "provider": {
+          "oneOf": [
+            {
+              "$ref": "common.json#/$defs/Named"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rev": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "rev",
+        "name",
+        "built_in"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "actions": [
+    {
+      "action": "preset.delete",
+      "on": "preset",
+      "right": "profiles"
+    },
+    {
+      "action": "preset.save",
+      "gives": [
+        "preset"
+      ],
+      "needs": [
+        "id",
+        "name"
+      ],
+      "on": "-",
+      "right": "profiles",
+      "with": {
+        "endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from_profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "models": {
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    }
+  ]
+}
