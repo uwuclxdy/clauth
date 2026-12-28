@@ -3,6 +3,11 @@
 //! It sees `use` trees with groups, renames and globs, `self` and `super`, paths in expressions,
 //! types and patterns, in the options of serde and schemars, and in the tokens of a macro. What
 //! it cannot follow it refuses. It does not see through a method: those stand in `clippy.toml`.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::allow_attributes,
+    reason = "the import test reads the source files"
+)]
 
 mod judge;
 mod read;
@@ -146,6 +151,12 @@ fn nobody_reaches_a_third_layer_through_another() {
         "pub use crate::store::Thing as Lent;",
         "pub use crate::store::{Thing as Lent};",
         "pub type Lent = crate::store::Thing;",
+        "pub type Lent = Option<crate::store::Thing>;",
+        "pub type Lent = Vec<crate::store::Thing>;",
+        "pub type Lent = (crate::store::Thing,);",
+        "pub type Lent = &'static crate::store::Thing;",
+        "pub type Lent = [crate::store::Thing; 1];",
+        "pub type Lent = fn(crate::store::Thing);",
         "mod inner { pub use crate::store::Thing as Lent; }\npub use inner::*;",
     ] {
         let files = with(&small, "engine/mod.rs", lends);
@@ -253,6 +264,49 @@ fn a_planted_way_out_is_found() {
         ("engine/mod.rs", "#[cfg_attr(unix, inline)]\nfn p() {}"),
         (
             "engine/mod.rs",
+            "#[cfg(target_arch = \"x86_64\")]\nfn p() {}",
+        ),
+        (
+            "engine/mod.rs",
+            "#[cfg(target_pointer_width = \"64\")]\nfn p() {}",
+        ),
+        (
+            "engine/mod.rs",
+            "#[cfg(target_endian = \"little\")]\nfn p() {}",
+        ),
+        (
+            "engine/mod.rs",
+            "#[cfg(target_feature = \"avx2\")]\nfn p() {}",
+        ),
+        ("engine/mod.rs", "#[cfg(target_env = \"gnu\")]\nfn p() {}"),
+        (
+            "engine/mod.rs",
+            "#[cfg(target_vendor = \"apple\")]\nfn p() {}",
+        ),
+        (
+            "engine/mod.rs",
+            "#[cfg(target_family = \"unix\")]\nfn p() {}",
+        ),
+        (
+            "engine/mod.rs",
+            "fn p() -> bool { cfg!(target_arch = \"aarch64\") }",
+        ),
+        (
+            "engine/mod.rs",
+            "#[cfg_attr(target_arch = \"x86_64\", inline)]\nfn p() {}",
+        ),
+        ("engine/mod.rs", "const X: &str = env!(\"HOME\");"),
+        (
+            "engine/mod.rs",
+            "const X: Option<&str> = option_env!(\"HOME\");",
+        ),
+        ("engine/mod.rs", "use std::os::unix::fs::MetadataExt;"),
+        (
+            "engine/mod.rs",
+            "fn p() -> bool { cfg!(target_env = \"msvc\") }",
+        ),
+        (
+            "engine/mod.rs",
             "cfg_select! { windows => { fn p() {} } _ => {} }",
         ),
         ("engine/mod.rs", "use std::cfg as c;"),
@@ -316,6 +370,15 @@ fn a_planted_way_out_is_found() {
         (
             "store/mod.rs",
             "#[cfg(debug_assertions)]\nfn unsafe_or_windows() {}",
+        ),
+        ("engine/mod.rs", "fn p() -> bool { cfg!(feature = \"x\") }"),
+        (
+            "store/mod.rs",
+            "const X: &str = env!(\"CARGO_PKG_VERSION\");",
+        ),
+        (
+            "store/mod.rs",
+            "const X: Option<&str> = option_env!(\"CARGO_PKG_VERSION\");",
         ),
         (
             "platform/mod.rs",

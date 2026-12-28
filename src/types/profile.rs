@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 use super::{
     chain::ChainId,
     common::{
-        Can, Date, Day, Harness, Id, Money, Named, Right, SaysUnknown, Time, Unknown, YesNoUnknown,
-        actions, events, id, shapes, tables,
+        Can, Date, Day, Harness, Id, Money, Named, Right, SaysUnknown, Secret, Time, Unknown,
+        YesNoUnknown, actions, events, id, shapes, tables,
     },
     preset::PresetId,
     service::ServiceId,
@@ -205,7 +205,7 @@ actions! {
         service?: Option<ServiceId>,
         preset?: Option<PresetId>,
         endpoint?: Option<String>,
-        secret?: Option<String>,
+        secret?: Option<Secret>,
         model?: Option<String>,
     }
     gives ProfileAddResult { profile: ProfileId }
@@ -221,7 +221,7 @@ actions! {
     action ProfileLogin = "profile.login" (on Profile, right Profiles) {}
     with ProfileLoginInput {
         how: ProfileLoginHow,
-        secret?: Option<String>,
+        secret?: Option<Secret>,
     }
     asks ProfileLoginAsk {
         ReplacesALogin = "replaces_a_login", StillUsed = "still_used",

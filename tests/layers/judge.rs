@@ -494,6 +494,17 @@ fn asks_the_system(tokens: TokenStream) -> Vec<(usize, String)> {
                     found.push((word.span().start().line, format!("asks `{word}({asked})`")));
                 }
             }
+            TokenTree::Ident(word)
+                if ["env", "option_env"].iter().any(|name| word == name)
+                    && tokens.get(at + 1).is_some_and(|sign| is_sign(sign, '!'))
+                    && let Some(TokenTree::Group(group)) = tokens.get(at + 2)
+                    && !is_package_env(group.stream()) =>
+            {
+                found.push((
+                    word.span().start().line,
+                    format!("asks `{word}!` of the build's environment"),
+                ));
+            }
             TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
         at += 1;
@@ -504,6 +515,19 @@ fn asks_the_system(tokens: TokenStream) -> Vec<(usize, String)> {
 fn is_test_attribute(tokens: &[TokenTree]) -> bool {
     matches!(tokens, [TokenTree::Punct(sign), TokenTree::Group(group), ..]
         if sign.as_char() == '#' && group.stream().to_string().replace(' ', "") == "cfg(test)")
+}
+
+/// Whether the macro's argument is one of the package's own `CARGO_PKG_…` variables.
+fn is_package_env(tokens: TokenStream) -> bool {
+    let Some(TokenTree::Literal(literal)) = tokens.into_iter().next() else {
+        return false;
+    };
+    syn::parse_str::<syn::LitStr>(&literal.to_string())
+        .is_ok_and(|name| name.value().starts_with("CARGO_PKG_"))
+}
+
+fn is_sign(token: &TokenTree, sign: char) -> bool {
+    matches!(token, TokenTree::Punct(punct) if punct.as_char() == sign)
 }
 
 fn ends_an_item(token: &TokenTree) -> bool {

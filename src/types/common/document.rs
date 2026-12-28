@@ -2,12 +2,15 @@
 
 use std::collections::BTreeMap;
 
-use schemars::{SchemaGenerator, generate::SchemaSettings};
+use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use super::{ActionRow, Body, CommonRefusal, EventRow, Kind, Object, OpenEnum, Right, Word, Words};
+use super::{
+    ActionDef, ActionRow, Body, CommonRefusal, EventRow, Kind, Object, OpenEnum, Right, Word, Words,
+};
 use crate::types;
+use crate::types::setting::SettingRow;
 
 const DEFS: &str = "#/$defs/";
 
@@ -84,6 +87,7 @@ pub struct Document {
     parts: BTreeMap<&'static str, Part>,
     lives: BTreeMap<(String, String), Lives>,
     open: Vec<String>,
+    shapes: Vec<(String, String)>,
 }
 
 /// Collects what every domain declares.
@@ -94,6 +98,7 @@ pub fn document() -> Document {
     let mut parts = BTreeMap::new();
     let mut open = Vec::new();
     let mut lives = BTreeMap::new();
+    let mut shapes = Vec::new();
     Object::define(&mut generator);
     for (domain, tables) in types::tables() {
         let mut part = Part::new();
@@ -104,6 +109,7 @@ pub fn document() -> Document {
             part.actions.push(action);
         }
         for row in &tables.settings {
+            open.extend(open_in_setting(domain, row));
             let mut row = json!(row);
             // Only Rust knows what the entries are: the contract has no column for it.
             row.as_object_mut().and_then(|row| row.remove("entries"));
@@ -147,12 +153,18 @@ pub fn document() -> Document {
 
     for (name, mut shape) in generator.take_definitions(false) {
         lives.extend(lives_of(&name, &shape));
+        let declared = shape
+            .get("x-name")
+            .and_then(Value::as_str)
+            .unwrap_or(&name)
+            .to_owned();
         let domain = domain_of(&name, &shape);
         tidy(&mut shape);
         let part = parts
             .get_mut(domain.as_str())
             .unwrap_or_else(|| panic!("{name}: {domain} is no domain"));
         part.shapes.insert(name, shape);
+        shapes.push((declared, domain));
     }
     for part in parts.values_mut() {
         for action in &mut part.actions {
@@ -164,7 +176,12 @@ pub fn document() -> Document {
         }
     }
     open.sort_unstable();
-    Document { parts, lives, open }
+    Document {
+        parts,
+        lives,
+        open,
+        shapes,
+    }
 }
 
 impl Document {
@@ -221,11 +238,46 @@ impl Document {
     pub fn open(&self) -> &[String] {
         &self.open
     }
+
+    /// Every shape's declared name, with the domain that declares it.
+    pub fn declared_shapes(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.shapes
+            .iter()
+            .map(|(name, domain)| (name.as_str(), domain.as_str()))
+    }
 }
 
 /// JSON with two spaces and a line end.
 pub fn pretty(value: &Value) -> String {
     format!("{value:#}\n")
+}
+
+/// The published schema of an action's input, with the definitions it refers to.
+pub(crate) fn input_schema_for<A: ActionDef>() -> Value {
+    let mut generator = SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator();
+    let mut root = <A::Input as JsonSchema>::json_schema(&mut generator);
+    let mut properties = root.remove("properties").unwrap_or_else(|| json!({}));
+    if let Some(fields) = properties.as_object_mut() {
+        fields.values_mut().for_each(tidy);
+    }
+    let mut defs = Map::new();
+    for (name, mut shape) in generator.take_definitions(false) {
+        tidy(&mut shape);
+        defs.insert(name, shape);
+    }
+    let mut schema = Map::new();
+    if !defs.is_empty() {
+        schema.insert("$defs".to_owned(), Value::Object(defs));
+    }
+    schema.insert("type".to_owned(), json!("object"));
+    schema.insert("properties".to_owned(), properties);
+    schema.insert(
+        "required".to_owned(),
+        root.remove("required").unwrap_or_else(|| json!([])),
+    );
+    Value::Object(schema)
 }
 
 fn action_json(row: &ActionRow, generator: &mut SchemaGenerator) -> Value {
@@ -393,6 +445,12 @@ fn no_sentence(domain: &str, what: &str, id: &str, says: Option<&str>) -> Option
     says.is_none().then(|| format!("{domain} {what} {id} says"))
 }
 
+fn open_in_setting(domain: &str, row: &SettingRow) -> Option<String> {
+    row.says
+        .is_empty()
+        .then(|| format!("{domain} setting {} says", row.key))
+}
+
 /// The domain of a shape: the module below `types` that declares it.
 fn domain_of(name: &str, shape: &Value) -> String {
     shape["x-domain"]
@@ -485,5 +543,24 @@ fn point_into_files(value: &mut Value, domain: &str, home: &BTreeMap<&str, &str>
             }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::types::setting::settings;
+
+    #[test]
+    fn a_setting_may_go_without_a_sentence() {
+        settings! {
+            "test.without" (Host, Number, "Without") {}
+        }
+        let rows = settings();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].says, "");
+        assert_eq!(
+            super::open_in_setting("test", &rows[0]).as_deref(),
+            Some("test setting test.without says")
+        );
     }
 }

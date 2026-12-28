@@ -1,12 +1,11 @@
 //! `clauth api`: the public files of the contract.
 
-use std::{
-    fs,
-    io::{self, Write},
-    path::Path,
-};
+use std::{fs, path::Path};
 
-use crate::types::common::{document, pretty};
+use crate::{
+    platform::{out, outln},
+    types::common::{document, pretty},
+};
 
 /// Where the public files lie in a checkout.
 const FOLDER: &str = "api/v1";
@@ -22,31 +21,34 @@ pub(super) struct Args {
     open: bool,
 }
 
-pub(super) fn run(args: &Args) -> io::Result<()> {
+pub(super) fn run(args: &Args) -> std::io::Result<()> {
     let document = document();
     if args.write_schema {
         return write_files(Path::new(FOLDER), &document.files());
     }
-    let mut out = io::stdout().lock();
     if args.schema {
-        out.write_all(pretty(&document.whole()).as_bytes())?;
+        out!("{}", pretty(&document.whole()));
     } else {
         for line in document.open() {
-            writeln!(out, "{line}")?;
+            outln!("{line}");
         }
     }
-    out.flush()
+    Ok(())
 }
 
 /// Writes each file into `folder`, which has to exist: the command belongs into a checkout.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the schema writer is cli's one file writer"
+)]
 fn write_files(
     folder: &Path,
     files: &std::collections::BTreeMap<String, String>,
-) -> io::Result<()> {
+) -> std::io::Result<()> {
     for (name, text) in files {
         let path = folder.join(name);
         fs::write(&path, text).map_err(|error| {
-            io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+            std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
         })?;
     }
     Ok(())

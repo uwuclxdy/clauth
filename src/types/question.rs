@@ -1,7 +1,7 @@
 use super::{
     action::ActionId,
     common::{
-        FileChange, FileRef, Id, Json, Kind, Ref, Right, Sender, Time, Verb, actions, id,
+        FileChange, FileRef, Id, Json, Kind, Ref, Right, Secret, Sender, Time, Verb, actions, id,
         open_union, shapes, tables,
     },
     item::ItemId,
@@ -195,7 +195,7 @@ shapes! {
         /// The page ends in a code that has to come back here.
         code_wanted: bool,
         /// A code to type into the page.
-        show_code?: Option<String>,
+        show_code?: Option<Secret>,
         expires_at?: Option<Time>,
         /// Its place among the sign-ins of one `profile.login_all`.
         series?: Option<WantsSignInSeries>,
@@ -208,7 +208,7 @@ shapes! {
 
     WantsConfirm {
         body?: Option<String>,
-        /// Reason id, as `asks` in actions.yaml: still_used, delete_for_good.
+        /// Reason id, one of the action's `asks`: still_used, delete_for_good.
         why?: String,
         #[schemars(length(min = 1))]
         options: Vec<ConfirmOption>,
@@ -243,7 +243,7 @@ shapes! {
         /// What the option needs.
         with?: Option<Json>,
         /// What a sign-in page ended in: the code, or the whole address of its last page.
-        code?: Option<String>,
+        code?: Option<Secret>,
     }
 
     enum Decision { Allow = "allow", Deny = "deny", Keep = "keep" }

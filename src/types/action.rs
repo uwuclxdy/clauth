@@ -1,7 +1,6 @@
 use super::{
     common::{
-        Cause, Error, Id, Json, Outcome, Sender, Time, WaitingFor, actions, id, reads, shapes,
-        tables,
+        Cause, Error, Json, Outcome, Sender, Time, WaitingFor, actions, id, reads, shapes, tables,
     },
     question::QuestionId,
     run::RunId,
@@ -22,13 +21,13 @@ shapes! {
         /// The open question it waits for.
         question?: Option<QuestionId>,
         made_at: Time,
-        /// The fields that `gives` in actions.yaml names for this action, a secret shown once.
+        /// The fields that the action's `gives` names, a secret shown once.
         result?: Option<Json>,
         error?: Option<Error>,
     }
 
     NewAction {
-        id: Id,
+        id: ActionId,
         action: String,
         /// Id of the object. `$<action id>` names what an earlier action of the same list made.
         on?: Option<String>,

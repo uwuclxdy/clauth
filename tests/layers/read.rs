@@ -377,13 +377,14 @@ impl<'ast> Visit<'ast> for Reader {
             syn::Item::Union(item) => self.own(&item.ident),
             syn::Item::Type(item) => {
                 self.own(&item.ident);
-                if let syn::Type::Path(to) = &*item.ty {
-                    let to = segments(&to.path);
+                let mut paths = TypePaths::default();
+                paths.visit_type(&item.ty);
+                for path in paths.found {
                     self.here()
                         .links
                         .entry(plain(&item.ident))
                         .or_default()
-                        .insert(to);
+                        .insert(path);
                 }
             }
             syn::Item::Macro(item) => {
@@ -481,6 +482,20 @@ impl<'ast> Visit<'ast> for Reader {
 
     /// `pub(in path)` opens an item and uses nothing.
     fn visit_vis_restricted(&mut self, _: &'ast syn::VisRestricted) {}
+}
+
+/// Every path in a type: the bare one, and those in generic arguments, tuples, references,
+/// arrays and function types.
+#[derive(Default)]
+struct TypePaths {
+    found: Vec<Path>,
+}
+
+impl<'ast> Visit<'ast> for TypePaths {
+    fn visit_type_path(&mut self, i: &'ast syn::TypePath) {
+        self.found.push(segments(&i.path));
+        syn::visit::visit_type_path(self, i);
+    }
 }
 
 /// The tokens as if all of them stood in one place: those of a string know no line.

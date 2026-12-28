@@ -6,3 +6,7 @@
     clippy::allow_attributes,
     reason = "the one layer that touches the operating system: its clock, files, environment and processes"
 )]
+
+mod out;
+
+pub(crate) use out::{emit, emit_err, errln, out, outln};

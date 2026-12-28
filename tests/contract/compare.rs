@@ -1,9 +1,9 @@
 //! Compares two documents of the contract, each in the form that `clauth api --schema` prints.
 //!
-//! What may differ without a word: titles, number formats, `minimum: 0` of a whole number, the
-//! spelling of a discriminator, where an inline shape is named, how a null is spelled, whether a
-//! base shape is spread into its heir, and the order of a list that has none ([`normal`]).
-//! Everything else is listed.
+//! What may differ without a word: titles, number formats, `minimum: 0` of an unsigned integer
+//! that the left side leaves out, the spelling of a discriminator, where an inline shape is
+//! named, how a null is spelled, whether a base shape is spread into its heir, and the order of
+//! a list that has none ([`normal`]). Everything else is listed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,11 +44,21 @@ pub(crate) fn differences(left: &Value, right: &Value) -> Vec<String> {
     }
     for (table, id) in TABLES {
         let (a, b) = (rows(&left[table], id), rows(&right[table], id));
-        let ids: BTreeSet<_> = a.keys().chain(b.keys()).collect();
+        let ids: BTreeSet<&str> = a.keys().chain(b.keys()).copied().collect();
         for row in ids {
             let at = format!("{} {row}", table.trim_end_matches('s'));
             match (a.get(row), b.get(row)) {
-                (Some(a), Some(b)) => both.rows(&at, a, b, &mut found),
+                (Some(a), Some(b)) => {
+                    if a.len() > 1 {
+                        found.push(format!("{at}: stands {} times on the left", a.len()));
+                    }
+                    if b.len() > 1 {
+                        found.push(format!("{at}: stands {} times on the right", b.len()));
+                    }
+                    if a.len() == 1 && b.len() == 1 {
+                        both.rows(&at, a[0], b[0], &mut found);
+                    }
+                }
                 (Some(_), None) => found.push(format!("{at}: only on the left")),
                 (None, _) => found.push(format!("{at}: only on the right")),
             }
@@ -146,6 +156,8 @@ impl Both<'_> {
                         self.nodes(&format!("{at}|{i}"), x, y, found);
                     }
                 }
+                ("minimum", None, Some(value))
+                    if value.as_f64() == Some(0.0) && is_integer_node(&b) => {}
                 (key, x, y) => values(&format!("{at}: {key}"), x, y, found),
             }
         }
@@ -231,10 +243,9 @@ fn normal(schema: &Value, defs: &Map<String, Value>) -> Map<String, Value> {
         node.get("type").and_then(Value::as_str),
         Some("integer" | "number")
     );
-    node.retain(|key, value| match key.as_str() {
+    node.retain(|key, _| match key.as_str() {
         "title" | "discriminator" => false,
         "format" => !is_number,
-        "minimum" => !(is_number && value.as_f64() == Some(0.0)) || node_is_float(schema),
         _ => true,
     });
     if nullable {
@@ -243,11 +254,13 @@ fn normal(schema: &Value, defs: &Map<String, Value>) -> Map<String, Value> {
     node
 }
 
-/// `minimum: 0` says nothing new of a whole number that has no sign, but it bounds a `number`.
-fn node_is_float(schema: &Value) -> bool {
-    match &schema["type"] {
-        Value::Array(types) => types.contains(&json!("number")),
-        name => name == "number",
+/// Whether the node is an integer. `minimum: 0` says nothing new of one that has no sign, which
+/// is the only integer with a `minimum: 0` of its own: a signed one is written without it.
+fn is_integer_node(node: &Map<String, Value>) -> bool {
+    match node.get("type") {
+        Some(Value::String(name)) => name == "integer",
+        Some(Value::Array(names)) => names.iter().any(|name| name == "integer"),
+        _ => false,
     }
 }
 
@@ -298,8 +311,11 @@ fn keys(a: &Value, b: &Value) -> BTreeSet<String> {
     of(a).chain(of(b)).map(|(key, _)| key).collect()
 }
 
-fn rows<'a>(table: &'a Value, id: &str) -> BTreeMap<&'a str, &'a Value> {
-    let rows = table.as_array().into_iter().flatten();
-    rows.map(|row| (row[id].as_str().expect("a row has its id"), row))
-        .collect()
+fn rows<'a>(table: &'a Value, id: &str) -> BTreeMap<&'a str, Vec<&'a Value>> {
+    let mut map: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+    for row in table.as_array().into_iter().flatten() {
+        let key = row[id].as_str().expect("a row has its id");
+        map.entry(key).or_default().push(row);
+    }
+    map
 }

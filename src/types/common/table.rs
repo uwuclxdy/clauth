@@ -139,6 +139,9 @@ pub trait ActionDef: fmt::Debug + 'static {
     /// The reasons why it may ask a person first.
     type Ask: Words + fmt::Debug;
 
+    /// The published schema of its input, with the definitions it refers to, built once.
+    fn input_schema() -> &'static Value;
+
     /// Its row in the table.
     fn row() -> ActionRow;
 }
@@ -250,20 +253,22 @@ impl<A: ActionDef> From<CommonRefusal> for Refused<A> {
 /// An input that its action cannot take: refused with [`CommonRefusal::Invalid`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BadInput {
-    /// JSON pointer into `with` to the first word this build does not know. `None` when the input
-    /// has the wrong shape; `why` says where.
+    /// JSON pointer into `with` to the first place that refused it; empty for the whole input.
     pub field: Option<String>,
     /// For the log, not for a person.
     pub why: String,
 }
 
-/// Reads what stands in `with`. This is the one closed door of the contract: a word that no list
-/// of this build holds is refused here, while every object keeps it.
+/// Reads what stands in `with`. This is the one closed door of the contract: the input is judged
+/// against its published schema first, then read; a word that no list of this build holds is
+/// refused here, while every object keeps unknown fields.
 pub fn read_input<A: ActionDef>(with: Value) -> Result<A::Input, BadInput> {
-    let input = serde_json::from_value(with).map_err(|error| BadInput {
-        field: None,
-        why: error.to_string(),
-    })?;
+    let refused = |refusal: super::door::Refusal| BadInput {
+        field: Some(refusal.field),
+        why: refusal.why,
+    };
+    let checked = super::door::check(A::input_schema(), with).map_err(refused)?;
+    let input = super::door::from_value::<A::Input>(checked).map_err(refused)?;
     match first_unlisted(&input) {
         None => Ok(input),
         field => Err(BadInput {
@@ -407,6 +412,12 @@ macro_rules! actions {
                             &$crate::types::common::Right::$right,
                         )
                     }
+                }
+
+                fn input_schema() -> &'static serde_json::Value {
+                    static SCHEMA: $crate::types::common::OnceLock<serde_json::Value> =
+                        $crate::types::common::OnceLock::new();
+                    SCHEMA.get_or_init(|| $crate::types::common::input_schema_for::<Self>())
                 }
             }
         )+

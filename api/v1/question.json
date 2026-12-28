@@ -714,7 +714,7 @@
           "type": "array"
         },
         "why": {
-          "description": "Reason id, as `asks` in actions.yaml: still_used, delete_for_good.",
+          "description": "Reason id, one of the action's `asks`: still_used, delete_for_good.",
           "type": "string"
         }
       },

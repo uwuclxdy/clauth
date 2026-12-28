@@ -117,7 +117,7 @@ fn an_action_refuses_a_word_it_does_not_know() {
     assert_eq!(refused.field.as_deref(), Some("/thresholds/0/type"));
 
     let refused = read_input::<away::AwayStart>(json!({ "in_s": 5 })).unwrap_err();
-    assert_eq!(refused.field, None);
+    assert_eq!(refused.field.as_deref(), Some("/level"));
 }
 
 /// Protects a person whose action met a full disk: sent again with the same id it has to run. One
@@ -243,4 +243,119 @@ fn an_invitation_is_stored_without_its_secrets() {
         );
     }
     assert_eq!(document.lives("device.invite", "device"), Lives::Recorded);
+}
+
+/// Protects a log or a terminal that prints an input or a result: a secret shows that it is
+/// there and never what it is.
+#[test]
+fn a_debug_print_never_shows_a_secret() {
+    let shows = |value: &dyn std::fmt::Debug, secret: &str, what: &str| {
+        let printed = format!("{value:?}");
+        assert!(
+            printed.contains("Secret"),
+            "{what}: shows nothing: {printed}"
+        );
+        assert!(
+            !printed.contains(secret),
+            "{what}: shows the secret: {printed}"
+        );
+    };
+    let invite: clauth::types::device::DeviceInviteResult = serde_json::from_value(json!({
+        "link": "clauth://pair#code=invite_link_sentinel",
+        "code": "invite_code_sentinel",
+        "until": "2026-12-27T10:00:00.000Z",
+        "device": "dev_1",
+        "token": "invite_token_sentinel",
+    }))
+    .unwrap();
+    let shown = serde_json::to_value(&invite).unwrap();
+    assert_eq!(shown["code"], json!("invite_code_sentinel"));
+    assert_eq!(shown["token"], json!("invite_token_sentinel"));
+    assert_eq!(
+        shown["link"],
+        json!("clauth://pair#code=invite_link_sentinel")
+    );
+    shows(&invite, "invite_code_sentinel", "device.invite code");
+    shows(&invite, "invite_token_sentinel", "device.invite token");
+    shows(&invite, "invite_link_sentinel", "device.invite link");
+
+    let add: clauth::types::profile::ProfileAddInput = serde_json::from_value(json!({
+        "name": "work",
+        "how": "token",
+        "secret": "profile_add_secret_sentinel",
+    }))
+    .unwrap();
+    shows(&add, "profile_add_secret_sentinel", "profile.add secret");
+    assert_eq!(
+        serde_json::to_value(&add).unwrap()["secret"],
+        json!("profile_add_secret_sentinel")
+    );
+
+    let login: clauth::types::profile::ProfileLoginInput = serde_json::from_value(json!({
+        "how": "token",
+        "secret": "profile_login_secret_sentinel",
+    }))
+    .unwrap();
+    shows(
+        &login,
+        "profile_login_secret_sentinel",
+        "profile.login secret",
+    );
+
+    let sign_in: clauth::types::question::WantsSignIn = serde_json::from_value(json!({
+        "url": "https://example.test/sign-in",
+        "code_wanted": true,
+        "show_code": "sign_in_show_code_sentinel",
+    }))
+    .unwrap();
+    shows(
+        &sign_in,
+        "sign_in_show_code_sentinel",
+        "wants_sign_in show_code",
+    );
+
+    let answer: clauth::types::question::AnswerBody = serde_json::from_value(json!({
+        "code": "answer_code_sentinel",
+    }))
+    .unwrap();
+    shows(&answer, "answer_code_sentinel", "answer_body code");
+
+    let subscription: clauth::types::device::Subscription = serde_json::from_value(json!({
+        "endpoint": "https://push.example.test/sub",
+        "p256dh": "p256dh-public-key",
+        "auth": "subscription_auth_sentinel",
+    }))
+    .unwrap();
+    shows(
+        &subscription,
+        "subscription_auth_sentinel",
+        "subscription auth",
+    );
+}
+
+/// Protects the engine: an input that becomes an action or a message holds that object's kind of id.
+#[test]
+fn an_input_holds_the_id_of_the_object_it_makes() {
+    for id in ["a@b", "a[b", &"a".repeat(129)] {
+        let new_action = serde_json::from_value::<clauth::types::action::NewAction>(json!({
+            "id": id,
+            "action": "chain.save",
+        }));
+        assert!(new_action.is_err(), "NewAction took id {id:?}");
+        let message = serde_json::from_value::<clauth::types::session::FirstMessage>(json!({
+            "id": id,
+            "text": "hello",
+        }));
+        assert!(message.is_err(), "FirstMessage took id {id:?}");
+    }
+    serde_json::from_value::<clauth::types::action::NewAction>(json!({
+        "id": "act_1",
+        "action": "chain.save",
+    }))
+    .unwrap();
+    serde_json::from_value::<clauth::types::session::FirstMessage>(json!({
+        "id": "msg_1",
+        "text": "hello",
+    }))
+    .unwrap();
 }

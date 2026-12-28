@@ -1,11 +1,17 @@
 //! The contract: the examples against the types, the tracked files against the declarations.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::allow_attributes,
+    reason = "the contract tests read the public files"
+)]
 
 mod base;
 mod check;
 mod compare;
+mod door;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -329,7 +335,9 @@ fn the_public_files_are_what_the_build_declares() {
         .collect();
     if !changed.is_empty() {
         let found = differences(&put_together(&tracked), &document.whole());
-        panic!("{changed:?} differ from the declarations: {found:#?}");
+        panic!(
+            "{changed:?} differ from the declarations: {found:#?}\nrun `cargo run -- api --write-schema`"
+        );
     }
 }
 
@@ -482,14 +490,105 @@ fn the_comparison_finds_each_sort_of_change() {
     }
 }
 
+/// A hand-written contract that writes `minimum: 0` on a signed integer differs from the
+/// declaration; on an unsigned one it agrees whether the hand side writes it or not.
+#[test]
+fn an_unsigned_integer_may_leave_out_its_zero_minimum() {
+    let generated = document().whole();
+    let mut hand = generated.clone();
+    hand["$defs"]["Command"]["properties"]["exit_code"]["minimum"] = json!(0);
+    let found = differences(&hand, &generated);
+    assert!(
+        found
+            .iter()
+            .any(|line| line.contains("shape Command.exit_code: minimum: 0 != nothing")),
+        "{found:#?}"
+    );
+
+    let mut hand = generated.clone();
+    hand["$defs"]["Ref"]["properties"]["bytes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("minimum");
+    assert_eq!(differences(&hand, &generated), Vec::<String>::new());
+
+    let mut hand = generated.clone();
+    hand["$defs"]["Ref"]["properties"]["bytes"]["minimum"] = json!(0);
+    assert_eq!(differences(&hand, &generated), Vec::<String>::new());
+}
+
+/// Protects the comparison: a table where two rows share an id names the id instead of folding
+/// one away.
+#[test]
+fn a_duplicate_row_is_named_not_lost() {
+    let mut left = document().whole();
+    let mut right = left.clone();
+    let row = right["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["action"] == "model.refresh")
+        .unwrap()
+        .clone();
+    right["actions"].as_array_mut().unwrap().push(row);
+    let found = differences(&left, &right);
+    assert!(
+        found
+            .iter()
+            .any(|line| line.contains("action model.refresh: stands 2 times on the right")),
+        "{found:#?}"
+    );
+    let first = left["settings"][0].clone();
+    left["settings"].as_array_mut().unwrap().push(first);
+    let found = differences(&left, &right);
+    assert!(
+        found
+            .iter()
+            .any(|line| line.contains("stands 2 times on the left")),
+        "{found:#?}"
+    );
+}
+
+/// Protects the builders of neighboring domains: one id, or one shape name, stands in one place.
+#[test]
+fn no_id_stands_twice_and_no_shape_in_two_domains() {
+    let document = document();
+    let whole = document.whole();
+    let mut duplicated = Vec::new();
+    for (table, column) in [
+        ("actions", "action"),
+        ("settings", "key"),
+        ("events", "event"),
+        ("routes", "route"),
+    ] {
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        for row in whole[table].as_array().unwrap() {
+            let id = row[column].as_str().unwrap();
+            *seen.entry(id).or_default() += 1;
+        }
+        for (id, times) in seen {
+            if times > 1 {
+                duplicated.push(format!("{table} {id}: stands {times} times"));
+            }
+        }
+    }
+    let mut homes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (name, domain) in document.declared_shapes() {
+        homes.entry(name).or_default().push(domain);
+    }
+    for (name, mut domains) in homes {
+        if domains.len() > 1 {
+            domains.sort_unstable();
+            duplicated.push(format!("shape {name}: declared in {}", domains.join(", ")));
+        }
+    }
+    assert_eq!(duplicated, Vec::<String>::new());
+}
+
 /// Compares the declarations with another document, named by `CLAUTH_OTHER_CONTRACT`: the output
 /// of another build's `clauth api --schema`, or the hand-written contract in that form.
 #[test]
 #[ignore = "needs CLAUTH_OTHER_CONTRACT, the path of the document to compare with"]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a test run by hand takes its argument from there"
-)]
 fn the_declarations_equal_another_document() {
     let path = std::env::var_os("CLAUTH_OTHER_CONTRACT").expect("CLAUTH_OTHER_CONTRACT is set");
     let found = differences(&read(Path::new(&path)), &document().whole());

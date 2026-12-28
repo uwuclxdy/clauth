@@ -2,6 +2,7 @@
 
 mod closed;
 mod document;
+mod door;
 mod kind;
 mod open;
 mod shape;
@@ -24,14 +25,14 @@ pub use table::{
     NoResult, NoWords, ReadError, ReadRight, ReadRow, Refused, Tables, Word, Words, read_input,
 };
 pub use unread::{Builder, Field, MayBeUnread, SaysUnknown, Unknown};
-pub use value::{ClockTime, Date, Extra, Given, Id, Json, NotA, Number, Time};
+pub use value::{ClockTime, Date, Extra, Given, Id, Json, NotA, Number, Secret, Time};
 
 #[allow(
     unused_imports,
     clippy::allow_attributes,
     reason = "the first caller is the first domain that is built"
 )]
-pub(crate) use unread::field;
+pub(crate) use {document::input_schema_for, std::sync::OnceLock, unread::field};
 pub(crate) use {
     open::{open_enum, open_union},
     shape::{shape, shapes},

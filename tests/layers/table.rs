@@ -65,6 +65,7 @@ pub(crate) const PURE_STD: &[&str] = &[
     "mem",
     "error",
     "sync::Arc",
+    "sync::OnceLock",
     "time::Duration",
 ];
 
@@ -105,7 +106,8 @@ pub(crate) const PURE_MACROS: &[&str] = &[
 ];
 
 /// What of std only [`PLATFORM`] may name: each asks which system this is.
-pub(crate) const SYSTEM_STD: &[&str] = &["std::env::consts", "std::cfg", "std::cfg_select"];
+pub(crate) const SYSTEM_STD: &[&str] =
+    &["std::env::consts", "std::cfg", "std::cfg_select", "std::os"];
 
 /// The words in a `cfg` that ask which system this is.
 pub(crate) const SYSTEM_CFG: &[&str] = &[
@@ -116,4 +118,9 @@ pub(crate) const SYSTEM_CFG: &[&str] = &[
     "target_vendor",
     "target_env",
     "target_abi",
+    "target_arch",
+    "target_pointer_width",
+    "target_endian",
+    "target_feature",
+    "target_has_atomic",
 ];

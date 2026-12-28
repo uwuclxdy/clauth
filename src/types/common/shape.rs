@@ -79,6 +79,7 @@ macro_rules! shape {
         #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
         $($head)*
         #[schemars(extend("x-domain" = module_path!()))]
+        #[schemars(extend("x-name" = stringify!($name)))]
         pub struct $name {
             $($done)*
             #[serde(flatten)]

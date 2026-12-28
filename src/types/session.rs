@@ -313,7 +313,7 @@ shapes! {
     }
 
     FirstMessage {
-        id?: Id,
+        id?: MessageId,
         text: String,
         #[schemars(with = "Vec<String>")]
         files?: Vec<Id>,

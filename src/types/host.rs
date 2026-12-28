@@ -128,7 +128,7 @@ shapes! {
     }
 
     SchemaRoute {
-        /// As in routes.yaml: `GET /sessions/{id}`.
+        /// Method and path, with its placeholders: `GET /sessions/{id}`.
         route: String,
         right: String,
     }

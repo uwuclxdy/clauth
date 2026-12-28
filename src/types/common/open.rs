@@ -130,11 +130,12 @@ pub(in crate::types) fn read_word<'de, D: Deserializer<'de>, T: OpenEnum>(
 /// The schema of an [`OpenEnum`]: the list this build knows. `list` is `enum`, or `examples` where
 /// the contract itself has no list.
 pub(in crate::types) fn words_schema<T: OpenEnum>(
+    name: &str,
     list: &str,
     domain: &str,
     says: Option<&str>,
 ) -> Schema {
-    let mut schema = json_schema!({"type": "string", "x-domain": domain});
+    let mut schema = json_schema!({"type": "string", "x-domain": domain, "x-name": name});
     schema.insert(list.to_owned(), json!(T::WORDS));
     if let Some(says) = says {
         schema.insert("description".to_owned(), says.trim().into());
@@ -241,6 +242,7 @@ macro_rules! open_enum {
 
             fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
                 $crate::types::common::words_schema::<Self>(
+                    stringify!($name),
                     $list,
                     module_path!(),
                     $crate::types::common::open_enum!(@says $($says)?),
@@ -365,6 +367,7 @@ macro_rules! open_union {
             fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
                 $crate::types::common::union_schema(
                     &[$($crate::types::common::variant_schema::<$type>(generator, $tag, $word)),+],
+                    stringify!($name),
                     $tag,
                     module_path!(),
                     $crate::types::common::open_enum!(@says $($says)?),
@@ -377,6 +380,7 @@ macro_rules! open_union {
 /// The schema of a union whose variants say by `tag` what they are.
 pub(in crate::types) fn union_schema(
     variants: &[Schema],
+    name: &str,
     tag: &str,
     domain: &str,
     says: Option<&str>,
@@ -385,6 +389,7 @@ pub(in crate::types) fn union_schema(
         "oneOf": variants,
         "discriminator": { "propertyName": tag },
         "x-domain": domain,
+        "x-name": name,
     });
     if let Some(says) = says {
         schema.insert("description".to_owned(), says.trim().into());

@@ -501,7 +501,7 @@
           "type": "string"
         },
         "route": {
-          "description": "As in routes.yaml: `GET /sessions/{id}`.",
+          "description": "Method and path, with its placeholders: `GET /sessions/{id}`.",
           "type": "string"
         }
       },

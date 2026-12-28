@@ -227,11 +227,14 @@ impl SettingRow {
 /// }
 /// ```
 ///
-/// The doc comment is what the setting `says`. The parentheses hold what it is of, its type and
-/// its name. Every column that differs from [`SettingRow::new`] is a call in the braces.
+/// The doc comment is what the setting `says`; without one it is empty and `clauth api --open`
+/// lists it. The parentheses hold what it is of, its type and its name. Every column that
+/// differs from [`SettingRow::new`] is a call in the braces.
 macro_rules! settings {
+    (@says) => { "" };
+    (@says $says:literal) => { $says };
     ($(
-        #[doc = $says:literal]
+        $(#[doc = $says:literal])?
         $key:literal ($of:ident, $type:ident, $name:literal) { $($column:ident($($value:tt)*)),* $(,)? }
     )+) => {
         fn settings() -> Vec<$crate::types::setting::SettingRow> {
@@ -241,7 +244,7 @@ macro_rules! settings {
                     $crate::types::setting::SettingOfKind::$of,
                     $crate::types::setting::SettingType::$type,
                     $name,
-                    $says,
+                    $crate::types::setting::settings!(@says $($says)?),
                 )$(.$column($($value)*))*
             ),+]
         }

@@ -1,5 +1,5 @@
 use super::{
-    common::{Can, Right, Time, actions, events, id, reads, shapes, tables},
+    common::{Can, Right, Secret, Time, actions, events, id, reads, shapes, tables},
     notification::NotificationType,
     setting::settings,
 };
@@ -28,7 +28,7 @@ shapes! {
     Subscription {
         endpoint: String,
         p256dh: String,
-        auth: String,
+        auth: Secret,
     }
 }
 
@@ -43,13 +43,13 @@ actions! {
     }
     gives DeviceInviteResult {
         #[schemars(extend("x-lives" = "live"))]
-        link: Option<String>,
+        link: Option<Secret>,
         #[schemars(extend("x-lives" = "live"))]
-        code: Option<String>,
+        code: Option<Secret>,
         until: Option<Time>,
         device: Option<DeviceId>,
         #[schemars(extend("x-lives" = "live"))]
-        token: Option<String>,
+        token: Option<Secret>,
     }
     refuses DeviceInviteRefusal {
         TooMany = "too_many", RightNotHeld = "right_not_held", NoListener = "no_listener",
