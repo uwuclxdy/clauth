@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use super::{
-    common::{Can, FileRef, Id, Json, Kind, Number, Time, actions, id, shapes, tables},
+    common::{Can, FileRef, Id, Json, Kind, Number, Raw, Time, actions, id, shapes, tables},
     rule::RuleAction,
     service::ServiceId,
     usage::Usage,
@@ -127,7 +127,7 @@ shapes! {
         /// `[time or label, number]`.
         #[schemars(with = "Vec<[Value; 2]>")]
         #[schemars(length(max = 400))]
-        points: Vec<(Value, Number)>,
+        points: Vec<(Raw, Number)>,
     }
 
     enum BlockChartShape { Line = "line", Bars = "bars" }

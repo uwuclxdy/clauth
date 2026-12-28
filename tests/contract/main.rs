@@ -396,6 +396,24 @@ fn the_comparison_finds_each_sort_of_change() {
     }
     type Change = (&'static str, fn(&mut Value));
 
+    // The hand-written side spells a nullable shape once and refers to it plainly.
+    fn plain_mood(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                if fields.get("oneOf")
+                    == Some(&json!([{ "$ref": "#/$defs/Mood" }, { "type": "null" }]))
+                {
+                    fields.remove("oneOf");
+                    fields.insert("$ref".to_owned(), json!("#/$defs/Mood"));
+                } else {
+                    fields.values_mut().for_each(plain_mood);
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(plain_mood),
+            _ => {}
+        }
+    }
+
     // `ItemNote` as a base and its own fields, and `Slot.off` and `Slot.next` in other forms.
     let mut left = document().whole();
     let base = json!({
@@ -424,8 +442,19 @@ fn the_comparison_finds_each_sort_of_change() {
     slot["off"]["description"] = says;
     slot["next"] = json!({ "$ref": "#/$defs/Next" });
     shape(&mut left, "Next")["type"] = json!(["object", "null"]);
+    shape(&mut left, "Mood")["type"] = json!(["string", "null"]);
+    shape(&mut left, "Mood")["enum"]
+        .as_array_mut()
+        .unwrap()
+        .push(Value::Null);
+    plain_mood(&mut left);
+    // A discriminator's mapping is not part of the schema.
+    shape(&mut left, "Item")["discriminator"]["mapping"] =
+        json!({ "message": "#/$defs/ItemMessage" });
     let mut right = document().whole();
     right["$defs"]["Base"] = left["$defs"]["Base"].clone();
+    shape(&mut right, "Item")["discriminator"]["mapping"] =
+        json!({ "answer": "#/$defs/ItemAnswer" });
     assert_eq!(differences(&left, &right), Vec::<String>::new());
 
     let changes: &[Change] = &[
@@ -476,6 +505,41 @@ fn the_comparison_finds_each_sort_of_change() {
                 .as_array_mut()
                 .unwrap()
                 .retain(|name| name != "id");
+        }),
+        ("route GET /sessions: gives", |right| {
+            row(right, "routes", "route", "GET /sessions")["gives"] = json!("ProjectPage");
+        }),
+        ("route POST /actions: takes", |right| {
+            row(right, "routes", "route", "POST /actions")["takes"] = json!("Command");
+        }),
+        ("route GET /stream: gives", |right| {
+            row(right, "routes", "route", "GET /stream")["gives"] = json!("the frames, in order");
+        }),
+        ("route POST /pair: takes.code", |right| {
+            row(right, "routes", "route", "POST /pair")["takes"]["code"] = json!("integer");
+        }),
+        ("route POST /pair gives.token", |right| {
+            row(right, "routes", "route", "POST /pair")["gives"]["token"] = json!("integer");
+        }),
+        ("shape ItemNote.say: maxLength: nothing != 4", |right| {
+            shape(right, "ItemNote")["properties"]["say"]["maxLength"] = json!(7);
+            shape(right, "ItemNote")["allOf"] = json!([
+                { "$ref": "#/$defs/Base", "properties": { "say": { "maxLength": 4 } } }
+            ]);
+        }),
+        ("shape View.state: null", |right| {
+            shape(right, "Mood")["type"] = json!(["string", "null"]);
+            shape(right, "View")["properties"]["state"] = json!({ "$ref": "#/$defs/Mood" });
+        }),
+        ("shape View.state: null", |right| {
+            shape(right, "Mood")["enum"]
+                .as_array_mut()
+                .unwrap()
+                .push(Value::Null);
+            shape(right, "View")["properties"]["state"] = json!({ "$ref": "#/$defs/Mood" });
+        }),
+        ("shape Frame: discriminator.propertyName", |right| {
+            shape(right, "Frame")["discriminator"]["propertyName"] = json!("kind");
         }),
     ];
     for (says, change) in changes {

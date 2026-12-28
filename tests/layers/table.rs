@@ -39,6 +39,13 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
 /// The crate's root, `lib.rs` and `main.rs`, belongs to this layer.
 pub(crate) const ROOT: &str = "app";
 
+/// The parts of a layer with a row of their own. A cell with two parts opens that part and no
+/// other; the rest of the row is what that part may use.
+pub(crate) const PARTS: &[(&str, &[&str])] = &[
+    ("login::door", &["wire", "platform", "types", "login"]),
+    ("login::take_back", &["platform", "types"]),
+];
+
 /// The layer that may ask which system it runs on, and be unsafe.
 pub(crate) const PLATFORM: &str = "platform";
 
@@ -65,9 +72,12 @@ pub(crate) const PURE_STD: &[&str] = &[
     "mem",
     "error",
     "sync::Arc",
-    "sync::OnceLock",
     "time::Duration",
 ];
+
+/// What of std only [`PURE_STD`]'s `types` may use beside that list: the schema of an input,
+/// kept once.
+pub(crate) const TYPES_STD: &[&str] = &["sync::OnceLock"];
 
 /// The other crates a pure layer may use.
 pub(crate) const PURE_CRATES: [&str; 4] = ["serde", "serde_json", "schemars", "jiff"];
@@ -78,8 +88,23 @@ pub(crate) const PURE_REFUSED: &[&str] = &[
     "jiff::ZonedDateTime::now",
     "jiff::tz::TimeZone::system",
     "jiff::tz::TimeZone::try_system",
+    "jiff::tz::TimeZone::try_system_with_tz_env",
     "jiff::tz::TimeZone::get",
+    "jiff::tz::TimeZoneDatabase::from_env",
+    "jiff::tz::TimeZoneDatabase::from_dir",
+    "jiff::tz::TimeZoneDatabase::from_concatenated_path",
     "jiff::tz::db",
+    "jiff::tz::include",
+    "jiff::Timestamp::in_tz",
+    "jiff::ZonedDateTime::in_tz",
+    "jiff::Zoned::in_tz",
+    "jiff::civil::Date::in_tz",
+    "jiff::civil::DateTime::in_tz",
+    "jiff::fmt::temporal::DateTimeParser::parse_zoned_datetime",
+    "jiff::fmt::temporal::DateTimeParser::parse_time_zone",
+    "jiff::fmt::temporal::Pieces::to_time_zone",
+    "jiff::fmt::temporal::TimeZoneAnnotation::to_time_zone",
+    "jiff::fmt::strtime::BrokenDownTime::to_zoned_datetime",
 ];
 
 /// The macros of std that a pure layer may call. The others print, read files or the environment

@@ -66,6 +66,21 @@ jobs:
       - name: test
         run: cargo test --locked --all-features --no-fail-fast
 
+  # The import test's compiler proof: one small crate per layer's reach, too slow for the
+  # three-system check matrix.
+  layers:
+    name: layers (compiler proof)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/v1' }}
+      - name: compiler proof
+        run: cargo test --locked --test layers -- --ignored
+
   deny:
     runs-on: ubuntu-latest
     steps:

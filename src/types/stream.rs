@@ -248,7 +248,9 @@ impl JsonSchema for Topic {
         let plain = PLAIN_TOPICS.map(|(word, _)| word).join("|");
         json_schema!({
             "type": "string",
-            "pattern": format!("^({plain}|chat:[^@,]+|text:[^@,]+|project:[^@,]+)$"),
+            "pattern": format!(
+                "^({plain}|chat:[^@,\\[\\]]{{1,128}}|text:[^@,\\[\\]]{{1,128}}|project:[^@,\\[\\]]{{1,128}})$"
+            ),
             "x-domain": module_path!(),
         })
     }

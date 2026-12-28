@@ -7,8 +7,8 @@ use clauth::{
     types::{
         self, away, chain,
         common::{
-            Allowed, Can, CommonRefusal, Id, Lives, Number, OpenEnum, Refused, Right, Time,
-            document, grants, read_input,
+            Allowed, Can, ClockTime, CommonRefusal, Id, Lives, Number, OpenEnum, Refused, Right,
+            Time, document, grants, read_input,
         },
         item::Item,
         message::MessageEdit,
@@ -58,6 +58,8 @@ fn an_id_holds_no_sign_that_ends_it() {
         "look.theme@host"
     );
     Id::new("look.theme@host").unwrap();
+    assert_eq!(SessionId::new("a".repeat(128)).unwrap().as_str().len(), 128);
+    assert_eq!(Id::new("a".repeat(128)).unwrap().as_str().len(), 128);
     for refused in ["", "a,b", "a@b", "a[b", "a]b", &"a".repeat(129)] {
         SessionId::new(refused).unwrap_err();
     }
@@ -228,6 +230,15 @@ fn a_field_says_how_it_lives() {
     assert_eq!(document.lives("Usage", "pace"), Lives::Sampled);
     assert_eq!(document.lives("ItemMark", "say"), Lives::Rebuilt);
     assert_eq!(document.lives("Money", "amount"), Lives::Recorded);
+    assert_eq!(document.lives("WantsSignIn", "show_code"), Lives::Secret);
+    assert_eq!(document.lives("AnswerBody", "code"), Lives::Secret);
+    assert_eq!(document.lives("Subscription", "auth"), Lives::Secret);
+    assert_eq!(document.lives("profile.add", "secret"), Lives::Secret);
+    assert_eq!(document.lives("ProfileAddInput", "secret"), Lives::Secret);
+    assert_eq!(document.lives("profile.login", "secret"), Lives::Secret);
+    assert_eq!(document.lives("ProfileLoginInput", "secret"), Lives::Secret);
+    assert_eq!(document.lives("device.invite", "token"), Lives::Secret);
+    assert_eq!(document.lives("DeviceInviteResult", "token"), Lives::Secret);
 }
 
 /// Protects a person's computer from whoever reads the database or a backup of it: with one of
@@ -238,11 +249,116 @@ fn an_invitation_is_stored_without_its_secrets() {
     for secret in ["link", "code", "token"] {
         assert_eq!(
             document.lives("device.invite", secret),
-            Lives::Live,
+            Lives::Secret,
+            "{secret}"
+        );
+        assert_eq!(
+            document.lives("DeviceInviteResult", secret),
+            Lives::Secret,
             "{secret}"
         );
     }
     assert_eq!(document.lives("device.invite", "device"), Lives::Recorded);
+}
+
+/// Protects the backup, the log and the error text: a field that holds a secret is typed
+/// [`clauth::types::common::Secret`], and every text field named for one is accounted for.
+#[test]
+fn every_secret_field_is_listed() {
+    const NAMES: [&str; 6] = ["secret", "token", "auth", "password", "show_code", "code"];
+    // A route's body is words, not a type: there is no `Secret` to give it.
+    const EXCEPTIONS: [(&str, &str); 2] = [
+        (
+            "route POST /pair takes.code",
+            "the pairing code the device sends, checked once and dropped",
+        ),
+        (
+            "route POST /pair gives.token",
+            "the device's own token, shown once to the device that sends it",
+        ),
+    ];
+    fn text(schema: &Value) -> bool {
+        match schema.get("type") {
+            Some(Value::String(name)) => name == "string",
+            Some(Value::Array(names)) => names.iter().any(|name| name == "string"),
+            _ => schema
+                .get("oneOf")
+                .and_then(Value::as_array)
+                .is_some_and(|choices| choices.iter().any(text)),
+        }
+    }
+    let document = document();
+    let mut secrets: Vec<String> = document
+        .marks()
+        .filter(|(_, _, lives)| *lives == Lives::Secret)
+        .map(|(shape, field, _)| format!("{shape}.{field}"))
+        .collect();
+    secrets.sort();
+    assert_eq!(
+        secrets,
+        [
+            "AnswerBody.code",
+            "DeviceInviteResult.code",
+            "DeviceInviteResult.link",
+            "DeviceInviteResult.token",
+            "ProfileAddInput.secret",
+            "ProfileLoginInput.secret",
+            "Subscription.auth",
+            "WantsSignIn.show_code",
+            "device.invite.code",
+            "device.invite.link",
+            "device.invite.token",
+            "profile.add.secret",
+            "profile.login.secret"
+        ]
+    );
+
+    let mut exceptions = Vec::new();
+    let whole = document.whole();
+    for (name, shape) in whole["$defs"].as_object().unwrap() {
+        let fields = shape["properties"].as_object().into_iter().flatten();
+        for (field, schema) in fields {
+            if NAMES.contains(&field.as_str())
+                && text(schema)
+                && document.lives(name, field) != Lives::Secret
+            {
+                exceptions.push(format!("shape {name}.{field}"));
+            }
+        }
+    }
+    for row in whole["actions"].as_array().unwrap() {
+        let id = row["action"].as_str().unwrap();
+        for column in ["with", "gives"] {
+            let fields = row[column].as_object().into_iter().flatten();
+            for (field, schema) in fields {
+                if NAMES.contains(&field.as_str())
+                    && text(schema)
+                    && document.lives(id, field) != Lives::Secret
+                {
+                    exceptions.push(format!("action {id} {column}.{field}"));
+                }
+            }
+        }
+    }
+    for row in whole["routes"].as_array().unwrap() {
+        let route = row["route"].as_str().unwrap();
+        for column in ["takes", "gives"] {
+            let fields = row[column].as_object().into_iter().flatten();
+            for (field, schema) in fields {
+                let is_text = schema.as_str() == Some("string") || text(schema);
+                if NAMES.contains(&field.as_str()) && is_text {
+                    exceptions.push(format!("route {route} {column}.{field}"));
+                }
+            }
+        }
+    }
+    exceptions.sort();
+    for (_, why) in EXCEPTIONS {
+        assert_ne!(why.len(), 0);
+    }
+    let mut expected: Vec<String> = EXCEPTIONS.iter().map(|(at, _)| (*at).to_owned()).collect();
+    expected.sort();
+    assert_eq!(exceptions, expected);
 }
 
 /// Protects a log or a terminal that prints an input or a result: a secret shows that it is
@@ -331,6 +447,97 @@ fn a_debug_print_never_shows_a_secret() {
         "subscription_auth_sentinel",
         "subscription auth",
     );
+
+    // Free JSON hides its values too: the keys show, the text does not.
+    let hides = |value: &dyn std::fmt::Debug, secret: &str, key: &str, what: &str| {
+        let printed = format!("{value:?}");
+        assert!(
+            !printed.contains(secret),
+            "{what}: shows the value: {printed}"
+        );
+        assert!(
+            printed.contains(key),
+            "{what}: hides the key {key}: {printed}"
+        );
+    };
+    let new_action: clauth::types::action::NewAction = serde_json::from_value(json!({
+        "id": "act_1",
+        "action": "profile.login",
+        "with": { "secret": "new_action_secret_sentinel", "how": "token" },
+    }))
+    .unwrap();
+    hides(
+        &new_action,
+        "new_action_secret_sentinel",
+        "secret",
+        "NewAction.with",
+    );
+    let action: clauth::types::action::Action = serde_json::from_value(json!({
+        "id": "act_2",
+        "rev": 1,
+        "action": "device.invite",
+        "outcome": "done",
+        "made_at": "2026-12-27T10:00:00.000Z",
+        "result": {
+            "token": "action_result_token_sentinel",
+            "code": "action_result_code_sentinel",
+            "device": "dev_1",
+        },
+    }))
+    .unwrap();
+    hides(
+        &action,
+        "action_result_token_sentinel",
+        "token",
+        "Action.result",
+    );
+    hides(
+        &action,
+        "action_result_code_sentinel",
+        "code",
+        "Action.result",
+    );
+    let money: clauth::types::common::Money = serde_json::from_value(json!({
+        "amount": 7,
+        "currency": "USD",
+        "estimate": true,
+        "extra_sentinel": "extra_value_sentinel",
+    }))
+    .unwrap();
+    hides(&money, "extra_value_sentinel", "extra_sentinel", "Extra");
+    let condition: clauth::types::rule::Condition = serde_json::from_value(json!({
+        "of": { "kind": "session" },
+        "field": "state.is",
+        "is": "equal",
+        "value": "condition_value_sentinel",
+    }))
+    .unwrap();
+    assert!(!format!("{condition:?}").contains("condition_value_sentinel"));
+    let setting: clauth::types::setting::Setting = serde_json::from_value(json!({
+        "id": "look.theme@host",
+        "rev": 1,
+        "key": "look.theme",
+        "of": { "kind": "host" },
+        "says": "Theme",
+        "value": "setting_value_sentinel",
+        "default": "setting_default_sentinel",
+        "from": "default",
+        "type": "text",
+        "right": "settings",
+        "applies": "now",
+    }))
+    .unwrap();
+    let printed = format!("{setting:?}");
+    assert!(!printed.contains("setting_value_sentinel"), "{printed}");
+    assert!(!printed.contains("setting_default_sentinel"), "{printed}");
+    let unlisted: clauth::types::item::Item = serde_json::from_value(json!({
+        "type": "drawing",
+        "token": "unlisted_body_sentinel",
+    }))
+    .unwrap();
+    let printed = format!("{unlisted:?}");
+    assert!(!printed.contains("unlisted_body_sentinel"), "{printed}");
+    assert!(printed.contains("drawing"), "{printed}");
 }
 
 /// Protects the engine: an input that becomes an action or a message holds that object's kind of id.
@@ -358,4 +565,85 @@ fn an_input_holds_the_id_of_the_object_it_makes() {
         "text": "hello",
     }))
     .unwrap();
+}
+
+/// Protects a client that checks the published patterns: each is held against the parser of
+/// its type, good and bad, so the two cannot differ.
+#[test]
+fn each_published_pattern_is_what_its_parser_takes() {
+    let document = document().whole();
+    let check = |schema: &Value,
+                 parses: &dyn Fn(&str) -> bool,
+                 good: &[String],
+                 bad: &[String],
+                 what: &str| {
+        for value in good {
+            assert!(
+                jsonschema::is_valid(schema, &json!(value)),
+                "{what}: {value:?} fits Rust and not the schema"
+            );
+            assert!(
+                parses(value),
+                "{what}: {value:?} fits the schema and not Rust"
+            );
+        }
+        for value in bad {
+            assert!(
+                !jsonschema::is_valid(schema, &json!(value)),
+                "{what}: {value:?} refused by Rust and fits the schema"
+            );
+            assert!(
+                !parses(value),
+                "{what}: {value:?} refused by the schema and fits Rust"
+            );
+        }
+    };
+    let strings = |values: &[&str]| {
+        values
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let long = |prefix: &str, count: usize| format!("{prefix}{}", "a".repeat(count));
+
+    let id = &document["$defs"]["Id"];
+    let mut id_good = strings(&["a", "a@b", "look.theme@host", "a:b", ""]);
+    id_good.pop();
+    id_good.push(long("", 128));
+    let mut id_bad = strings(&["", "a,b", "a[b", "a]b"]);
+    id_bad.push(long("", 129));
+    check(id, &|value| Id::new(value).is_ok(), &id_good, &id_bad, "Id");
+
+    let clocks = [
+        &document["$defs"]["NextTime"]["properties"]["at"],
+        &document["$defs"]["RuleWhenRepeat"]["properties"]["at"],
+    ];
+    let clock_good = strings(&["00:00", "09:30", "12:00", "23:59"]);
+    let clock_bad = strings(&["24:00", "12:60", "9:30", "12:5", "ab:cd", ""]);
+    for clock in clocks {
+        check(
+            clock,
+            &|value| value.parse::<ClockTime>().is_ok(),
+            &clock_good,
+            &clock_bad,
+            "ClockTime",
+        );
+    }
+
+    let topic = &document["$defs"]["Topic"];
+    let pattern = topic["pattern"].as_str().unwrap();
+    assert_eq!(pattern.matches("[^@,\\[\\]]{1,128}").count(), 3);
+    let mut topic_good = strings(&["inbox", "sessions", "chat:s_1", "text:abc", "project:p-1"]);
+    topic_good.push(long("chat:", 128));
+    let mut topic_bad = strings(&[
+        "weather", "chat:", "chat:a@b", "chat:a,b", "chat:a[b", "chat:a]b",
+    ]);
+    topic_bad.push(long("chat:", 129));
+    check(
+        topic,
+        &|value| !matches!(Topic::read(value), Topic::Unlisted(_)),
+        &topic_good,
+        &topic_bad,
+        "Topic",
+    );
 }

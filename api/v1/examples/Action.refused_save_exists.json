@@ -1,0 +1,26 @@
+{
+  "id": "action_fx_save_exists",
+  "rev": 1,
+  "action": "chain.save",
+  "on": null,
+  "by": {
+    "type": "device",
+    "id": "dev_s23",
+    "name": "S23+",
+    "this": true
+  },
+  "outcome": "refused",
+  "cause": null,
+  "waiting_for": null,
+  "question": null,
+  "made_at": "2026-12-27T18:29:50.000Z",
+  "result": null,
+  "error": {
+    "error": "moved",
+    "say": "There is a chain with this id already.",
+    "retry": "when_changed",
+    "ran": "no",
+    "fix": null,
+    "field": null
+  }
+}

@@ -39,6 +39,32 @@ pub(crate) enum Form {
     Other,
 }
 
+/// A declaration inside a function, which hides a glob import for that function alone.
+#[derive(Debug, Clone)]
+pub(crate) struct Local {
+    pub(crate) module: Path,
+    pub(crate) name: String,
+    pub(crate) from: usize,
+    pub(crate) to: usize,
+}
+
+/// A `macro_rules!` definition: its arms as they stand, to read where it is called.
+#[derive(Debug, Clone)]
+pub(crate) struct MacroDef {
+    pub(crate) name: String,
+    pub(crate) arms: Vec<(TokenStream, TokenStream)>,
+}
+
+/// A call of a macro, with the arguments it passes.
+#[derive(Debug, Clone)]
+pub(crate) struct MacroCall {
+    pub(crate) name: String,
+    pub(crate) module: Path,
+    pub(crate) file: String,
+    pub(crate) line: usize,
+    pub(crate) args: TokenStream,
+}
+
 /// What a file holds.
 #[derive(Debug, Default)]
 pub(crate) struct Read {
@@ -48,6 +74,12 @@ pub(crate) struct Read {
     pub(crate) tests: BTreeSet<Path>,
     /// Lines that no rule can judge, with the reason.
     pub(crate) refused: Vec<(usize, &'static str)>,
+    /// Declarations inside functions.
+    pub(crate) locals: Vec<Local>,
+    /// `macro_rules!` definitions.
+    pub(crate) macros: Vec<MacroDef>,
+    /// Calls of macros.
+    pub(crate) calls: Vec<MacroCall>,
 }
 
 /// Reads a file whose own module is `module`.
@@ -56,6 +88,7 @@ pub(crate) fn read(text: &str, module: Path) -> syn::Result<Read> {
     let mut reader = Reader {
         module: module.clone(),
         read: Read::default(),
+        functions: Vec::new(),
     };
     if file.attrs.iter().any(is_test) {
         reader.read.tests.insert(module.clone());
@@ -76,6 +109,8 @@ pub(crate) fn is_test(attribute: &syn::Attribute) -> bool {
 struct Reader {
     module: Path,
     read: Read,
+    /// The lines of the functions whose bodies we are inside, outermost first.
+    functions: Vec<(usize, usize)>,
 }
 
 impl Reader {
@@ -94,6 +129,19 @@ impl Reader {
 
     fn own(&mut self, name: &syn::Ident) {
         self.here().own.insert(plain(name));
+    }
+
+    /// A declaration: of the module at its top, or of one function's scope inside a body.
+    fn declare(&mut self, name: &syn::Ident) {
+        match self.functions.last() {
+            Some(&(from, to)) => self.read.locals.push(Local {
+                module: self.module.clone(),
+                name: plain(name),
+                from,
+                to,
+            }),
+            None => self.own(name),
+        }
     }
 
     fn enter(&mut self, name: String, inside: impl FnOnce(&mut Self)) {
@@ -145,6 +193,60 @@ impl Reader {
             .or_default()
             .insert(path.clone());
         self.name(line, path, Form::Import);
+    }
+
+    /// A `use` inside a function: its paths are judged, its names hide a glob there alone.
+    fn local_import(&mut self, before: &Path, tree: &syn::UseTree) {
+        let line = tree.span().start().line;
+        match tree {
+            syn::UseTree::Path(part) => {
+                let mut path = before.clone();
+                path.push(plain(&part.ident));
+                self.local_import(&path, &part.tree);
+            }
+            syn::UseTree::Group(group) => {
+                for tree in &group.items {
+                    self.local_import(before, tree);
+                }
+            }
+            syn::UseTree::Glob(_) => {
+                let mut path = before.clone();
+                path.push("*".to_owned());
+                self.name(line, path, Form::Import);
+            }
+            syn::UseTree::Name(syn::UseName { ident }) => {
+                let mut path = before.clone();
+                if ident != "self" || path.is_empty() {
+                    path.push(plain(ident));
+                }
+                let name = if ident == "self" {
+                    path.last().cloned().unwrap_or_default()
+                } else {
+                    plain(ident)
+                };
+                self.local_name(name);
+                self.name(line, path, Form::Import);
+            }
+            syn::UseTree::Rename(rename) => {
+                let mut path = before.clone();
+                if rename.ident != "self" || path.is_empty() {
+                    path.push(plain(&rename.ident));
+                }
+                self.local_name(plain(&rename.rename));
+                self.name(line, path, Form::Import);
+            }
+        }
+    }
+
+    fn local_name(&mut self, name: String) {
+        if let Some(&(from, to)) = self.functions.last() {
+            self.read.locals.push(Local {
+                module: self.module.clone(),
+                name,
+                from,
+                to,
+            });
+        }
     }
 
     /// Finds the paths in tokens that syn leaves alone: the arguments of a macro, an attribute,
@@ -204,12 +306,16 @@ impl Reader {
                     }
                     return end;
                 }
-                // `pub(in path)` opens an item and uses nothing.
-                if tokens[at].to_string() == "pub"
-                    && matches!(tokens.get(at + 1), Some(TokenTree::Group(group))
-                        if group.delimiter() == Delimiter::Parenthesis)
-                {
-                    return at + 2;
+                // `pub(in path)` and `pub(crate)` open an item and use nothing; `pub (T, u8)` is
+                // a tuple field whose type is read.
+                if tokens[at].to_string() == "pub" {
+                    if let Some(TokenTree::Group(group)) = tokens.get(at + 1)
+                        && group.delimiter() == Delimiter::Parenthesis
+                        && is_visibility_group(group)
+                    {
+                        return at + 2;
+                    }
+                    return at + 1;
                 }
                 // `::name` starts at the root, `<T>::name` does not.
                 let from_root = at >= 2
@@ -252,6 +358,12 @@ impl Reader {
             match tokens.get(at + 2) {
                 Some(TokenTree::Ident(_)) => at += 2,
                 Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => {
+                    if has_dollar(group.stream()) {
+                        self.read
+                            .refused
+                            .push((line, "a macro puts a layer together from parts"));
+                        return at + 3;
+                    }
                     self.group_in(group, &path, place);
                     return at + 3;
                 }
@@ -368,29 +480,45 @@ impl Place {
 impl<'ast> Visit<'ast> for Reader {
     fn visit_item(&mut self, item: &'ast syn::Item) {
         match item {
-            syn::Item::Const(item) => self.own(&item.ident),
-            syn::Item::Enum(item) => self.own(&item.ident),
-            syn::Item::Fn(item) => self.own(&item.sig.ident),
-            syn::Item::Static(item) => self.own(&item.ident),
-            syn::Item::Struct(item) => self.own(&item.ident),
-            syn::Item::Trait(item) => self.own(&item.ident),
-            syn::Item::Union(item) => self.own(&item.ident),
+            syn::Item::Const(item) => self.declare(&item.ident),
+            syn::Item::Enum(item) => self.declare(&item.ident),
+            syn::Item::Fn(item) => {
+                self.declare(&item.sig.ident);
+                let from = item.span().start().line;
+                let to = item.span().end().line;
+                self.functions.push((from, to));
+                syn::visit::visit_item_fn(self, item);
+                self.functions.pop();
+                return;
+            }
+            syn::Item::Static(item) => self.declare(&item.ident),
+            syn::Item::Struct(item) => self.declare(&item.ident),
+            syn::Item::Trait(item) => self.declare(&item.ident),
+            syn::Item::Union(item) => self.declare(&item.ident),
             syn::Item::Type(item) => {
-                self.own(&item.ident);
+                self.declare(&item.ident);
                 let mut paths = TypePaths::default();
                 paths.visit_type(&item.ty);
-                for path in paths.found {
-                    self.here()
-                        .links
-                        .entry(plain(&item.ident))
-                        .or_default()
-                        .insert(path);
+                if self.functions.is_empty() {
+                    for path in paths.found {
+                        self.here()
+                            .links
+                            .entry(plain(&item.ident))
+                            .or_default()
+                            .insert(path);
+                    }
                 }
             }
             syn::Item::Macro(item) => {
                 if let Some(name) = &item.ident {
-                    self.own(name);
-                    self.here().macros.insert(plain(name));
+                    self.declare(name);
+                    if self.functions.is_empty() {
+                        self.here().macros.insert(plain(name));
+                    }
+                    self.read.macros.push(MacroDef {
+                        name: plain(name),
+                        arms: macro_arms(item.mac.tokens.clone()),
+                    });
                     self.tokens(item.mac.tokens.clone(), Place::Rules);
                     return;
                 }
@@ -422,16 +550,22 @@ impl<'ast> Visit<'ast> for Reader {
         } else {
             Vec::new()
         };
-        self.import(&before, &item.tree);
+        if self.functions.is_empty() {
+            self.import(&before, &item.tree);
+        } else {
+            self.local_import(&before, &item.tree);
+        }
     }
 
     fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
         let name = plain(&item.ident);
-        let path = if name == "self" {
-            vec!["crate".to_owned()]
-        } else {
-            vec![String::new(), name.clone()]
-        };
+        if name == "self" {
+            self.read
+                .refused
+                .push((item.span().start().line, "writes `extern crate self`"));
+            return;
+        }
+        let path = vec![String::new(), name.clone()];
         let here = item.rename.as_ref().map_or(name, |(_, name)| plain(name));
         self.here()
             .links
@@ -441,12 +575,40 @@ impl<'ast> Visit<'ast> for Reader {
         self.name(item.span().start().line, path, Form::Import);
     }
 
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if let Some(&(from, to)) = self.functions.last() {
+            let mut names = BTreeSet::new();
+            pat_names(&local.pat, &mut names);
+            for name in names {
+                self.read.locals.push(Local {
+                    module: self.module.clone(),
+                    name,
+                    from,
+                    to,
+                });
+            }
+        }
+        syn::visit::visit_local(self, local);
+    }
+
     fn visit_path(&mut self, path: &'ast syn::Path) {
         self.name(path.span().start().line, segments(path), Form::Other);
         syn::visit::visit_path(self, path);
     }
 
     fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        if call.path.leading_colon.is_none()
+            && call.path.segments.len() == 1
+            && call.path.segments[0].arguments.is_empty()
+        {
+            self.read.calls.push(MacroCall {
+                name: plain(&call.path.segments[0].ident),
+                module: self.module.clone(),
+                file: String::new(),
+                line: call.path.span().start().line,
+                args: call.tokens.clone(),
+            });
+        }
         self.name(
             call.path.span().start().line,
             segments(&call.path),
@@ -545,4 +707,102 @@ fn is_colons(tokens: &[TokenTree], at: usize) -> bool {
     let first = matches!(tokens.get(at), Some(TokenTree::Punct(sign))
         if sign.as_char() == ':' && sign.spacing() == Spacing::Joint);
     first && tokens.get(at + 1).is_some_and(|sign| is_sign(sign, ':'))
+}
+
+/// Whether a parenthesized group after `pub` is a visibility: `pub(in path)`, `pub(crate)`,
+/// `pub(self)` or `pub(super)`.
+fn is_visibility_group(group: &proc_macro2::Group) -> bool {
+    let parts: Vec<_> = group.stream().into_iter().collect();
+    match parts.as_slice() {
+        [TokenTree::Ident(word)] => {
+            matches!(word.to_string().as_str(), "crate" | "self" | "super")
+        }
+        [TokenTree::Ident(word), ..] => word == "in",
+        _ => false,
+    }
+}
+
+/// Whether any token in the stream is `$`, at any depth.
+pub(crate) fn has_dollar(tokens: TokenStream) -> bool {
+    tokens.into_iter().any(|token| match token {
+        TokenTree::Punct(sign) => sign.as_char() == '$',
+        TokenTree::Group(group) => has_dollar(group.stream()),
+        _ => false,
+    })
+}
+
+/// The arms of a `macro_rules!` body: each pattern and body, as tokens.
+fn macro_arms(tokens: TokenStream) -> Vec<(TokenStream, TokenStream)> {
+    let tokens: Vec<_> = tokens.into_iter().collect();
+    let mut arms = Vec::new();
+    let mut at = 0;
+    while at + 3 < tokens.len() {
+        if let TokenTree::Group(pattern) = &tokens[at]
+            && is_sign(&tokens[at + 1], '=')
+            && is_sign(&tokens[at + 2], '>')
+            && let TokenTree::Group(body) = &tokens[at + 3]
+        {
+            arms.push((pattern.stream(), body.stream()));
+            at += 4;
+            if tokens.get(at).is_some_and(|sign| is_sign(sign, ';')) {
+                at += 1;
+            }
+            continue;
+        }
+        at += 1;
+    }
+    arms
+}
+
+/// The names a pattern binds.
+fn pat_names(pattern: &syn::Pat, names: &mut BTreeSet<String>) {
+    match pattern {
+        syn::Pat::Ident(ident) => {
+            names.insert(plain(&ident.ident));
+            if let Some((_, inside)) = &ident.subpat {
+                pat_names(inside, names);
+            }
+        }
+        syn::Pat::Tuple(tuple) => tuple.elems.iter().for_each(|p| pat_names(p, names)),
+        syn::Pat::TupleStruct(tuple) => tuple.elems.iter().for_each(|p| pat_names(p, names)),
+        syn::Pat::Struct(record) => record
+            .fields
+            .iter()
+            .for_each(|field| pat_names(&field.pat, names)),
+        syn::Pat::Slice(slice) => slice.elems.iter().for_each(|p| pat_names(p, names)),
+        syn::Pat::Reference(reference) => pat_names(&reference.pat, names),
+        syn::Pat::Type(typed) => pat_names(&typed.pat, names),
+        syn::Pat::Or(or) => or.cases.iter().for_each(|p| pat_names(p, names)),
+        syn::Pat::Paren(paren) => pat_names(&paren.pat, names),
+        _ => {}
+    }
+}
+
+/// Reads one item from text as if it stood in `module` at `line`: what a macro body writes out
+/// where the macro is called.
+pub(crate) fn read_synthetic(
+    module: &Path,
+    code: &str,
+    line: usize,
+) -> Option<(Vec<Named>, Module)> {
+    let text = format!("{code}\n");
+    let file = syn::parse_file(&text).ok()?;
+    let mut reader = Reader {
+        module: module.clone(),
+        read: Read::default(),
+        functions: Vec::new(),
+    };
+    reader
+        .read
+        .modules
+        .insert(module.clone(), Module::default());
+    for item in &file.items {
+        reader.visit_item(item);
+    }
+    let mut named = std::mem::take(&mut reader.read.named);
+    for named in &mut named {
+        named.line = line;
+    }
+    let module_data = reader.read.modules.remove(module).unwrap_or_default();
+    Some((named, module_data))
 }

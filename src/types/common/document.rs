@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
+use schemars::{JsonSchema, Schema, SchemaGenerator, generate::SchemaSettings};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -15,8 +15,9 @@ use crate::types::setting::SettingRow;
 const DEFS: &str = "#/$defs/";
 
 /// How long a field's value lives. A field says it with
-/// `#[schemars(extend("x-lives" = "sampled"))]`, a shape for all its fields. The public files
-/// leave it out.
+/// `#[schemars(extend("x-lives" = "sampled"))]`, a shape for all its fields; a field of type
+/// [`Secret`](super::Secret) lives as [`Self::Secret`] by its type and cannot be marked
+/// otherwise. The public files leave it out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Lives {
     /// Written before anybody is told, and kept in the backup. A field that says nothing is
@@ -28,6 +29,9 @@ pub enum Lives {
     Rebuilt,
     /// Never written.
     Live,
+    /// A key, a token or a code: goes into no database, backup, log or error; whoever needs it
+    /// later keeps it with the logins. Follows from the type `Secret`.
+    Secret,
 }
 
 impl Lives {
@@ -37,7 +41,8 @@ impl Lives {
             Some("sampled") => Self::Sampled,
             Some("rebuilt") => Self::Rebuilt,
             Some("live") => Self::Live,
-            _ => panic!("x-lives = {word} is none of recorded, sampled, rebuilt and live"),
+            Some("secret") => Self::Secret,
+            _ => panic!("x-lives = {word} is none of recorded, sampled, rebuilt, live and secret"),
         }
     }
 }
@@ -104,8 +109,16 @@ pub fn document() -> Document {
         let mut part = Part::new();
         for row in &tables.actions {
             open.extend(open_in_action(domain, row));
-            let action = action_json(row, &mut generator);
-            lives.extend(lives_of(row.id, &json!({ "properties": action["gives"] })));
+            let (action, input_name, gives_name) = action_json(row, &mut generator);
+            for (column, name) in [("with", input_name), ("gives", gives_name)] {
+                if action.get(column).is_some() {
+                    let fields = json!({ "properties": action[column] });
+                    if let Some(name) = name {
+                        lives.extend(lives_of(&name, &fields));
+                    }
+                    lives.extend(lives_of(row.id, &fields));
+                }
+            }
             part.actions.push(action);
         }
         for row in &tables.settings {
@@ -218,8 +231,8 @@ impl Document {
             .collect()
     }
 
-    /// How a field lives: of a shape by its name, of what an action gives by the action's id. A
-    /// field nobody marked is [`Lives::Recorded`].
+    /// How a field lives: of a shape by its name, of an action's input or result by the action's
+    /// id or the name of the shape it is. A field nobody marked is [`Lives::Recorded`].
     pub fn lives(&self, shape: &str, field: &str) -> Lives {
         self.lives
             .get(&(shape.to_owned(), field.to_owned()))
@@ -280,9 +293,13 @@ pub(crate) fn input_schema_for<A: ActionDef>() -> Value {
     Value::Object(schema)
 }
 
-fn action_json(row: &ActionRow, generator: &mut SchemaGenerator) -> Value {
+fn action_json(
+    row: &ActionRow,
+    generator: &mut SchemaGenerator,
+) -> (Value, Option<String>, Option<String>) {
     let words = |list: &[Word]| list.iter().map(|word| word.word).collect::<Vec<_>>();
     let mut input = (row.input)(generator);
+    let input_name = shape_name(&input);
     let mut json = json!({
         "action": row.id,
         "on": row.on.map_or("-", OpenEnum::as_str),
@@ -292,7 +309,9 @@ fn action_json(row: &ActionRow, generator: &mut SchemaGenerator) -> Value {
         json["with"] = fields;
         json["needs"] = input.remove("required").unwrap_or_else(|| json!([]));
     }
-    if let Some(mut fields) = (row.gives)(generator).remove("properties") {
+    let mut gives = (row.gives)(generator);
+    let gives_name = shape_name(&gives);
+    if let Some(mut fields) = gives.remove("properties") {
         name_kinds(&mut fields);
         json["gives"] = fields;
     }
@@ -321,7 +340,15 @@ fn action_json(row: &ActionRow, generator: &mut SchemaGenerator) -> Value {
             json[column] = json!(list);
         }
     }
-    json
+    (json, input_name, gives_name)
+}
+
+/// The shape's declared name, when it is a shape of `shapes!`.
+fn shape_name(schema: &Schema) -> Option<String> {
+    schema
+        .get("x-name")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 /// Writes the id of a kind as the contract does in `gives`: a string that says of what `kind` it is.
@@ -465,10 +492,51 @@ fn lives_of(name: &str, shape: &Value) -> Vec<((String, String), Lives)> {
     let fields = shape["properties"].as_object().into_iter().flatten();
     fields
         .filter_map(|(field, schema)| {
-            let word = schema.get("x-lives").or(whole)?;
-            Some(((name.to_owned(), field.clone()), Lives::read(word)))
+            let mark = schema.get("x-lives").or(whole);
+            let lives =
+                field_lives(name, field, schema, mark).unwrap_or_else(|error| panic!("{error}"));
+            (is_secret(schema) || mark.is_some()).then(|| ((name.to_owned(), field.clone()), lives))
         })
         .collect()
+}
+
+/// Whether the schema is of a [`Secret`](super::Secret), at its top or behind an optional,
+/// repeated or branched wrapper the schema generator adds around it.
+fn is_secret(schema: &Value) -> bool {
+    let Value::Object(fields) = schema else {
+        return false;
+    };
+    fields.get("x-secret") == Some(&json!(true))
+        || fields.get("items").is_some_and(is_secret)
+        || ["anyOf", "oneOf"].iter().any(|choice| {
+            fields
+                .get(*choice)
+                .and_then(Value::as_array)
+                .is_some_and(|choices| choices.iter().any(is_secret))
+        })
+}
+
+/// How a field lives: `secret` follows from the type [`Secret`](super::Secret), and no other mark
+/// may say it.
+fn field_lives(
+    name: &str,
+    field: &str,
+    schema: &Value,
+    mark: Option<&Value>,
+) -> Result<Lives, String> {
+    let secret = is_secret(schema);
+    let word = mark.and_then(Value::as_str);
+    match (secret, word) {
+        (true, None | Some("secret")) => Ok(Lives::Secret),
+        (true, Some(other)) => Err(format!(
+            "shape {name}.{field} is a Secret and lives as secret, not {other}"
+        )),
+        (false, Some("secret")) => Err(format!(
+            "shape {name}.{field} is no Secret and cannot live as secret"
+        )),
+        (false, Some(other)) => Ok(Lives::read(&json!(other))),
+        (false, None) => Ok(Lives::Recorded),
+    }
 }
 
 /// Brings a schema into the form of the contract: no marks for Rust alone, no width of a number,
@@ -510,7 +578,7 @@ fn is_width(format: &str) -> bool {
 }
 
 /// `[<Id or Time>, null]` as the contract writes it.
-fn plain_or_null(choice: &Value) -> Option<super::Json> {
+fn plain_or_null(choice: &Value) -> Option<Map<String, Value>> {
     if choice[1] != json!({ "type": "null" }) {
         return None;
     }
@@ -562,5 +630,40 @@ mod tests {
             super::open_in_setting("test", &rows[0]).as_deref(),
             Some("test setting test.without says")
         );
+    }
+
+    #[test]
+    fn a_secret_lives_as_secret_by_its_type() {
+        use super::{Lives, field_lives};
+        use serde_json::json;
+
+        let secret = json!({ "type": "string", "x-secret": true });
+        let nullable = json!({ "type": ["string", "null"], "x-secret": true });
+        let list = json!({ "type": "array", "items": secret });
+        let text = json!({ "type": "string" });
+        assert_eq!(field_lives("S", "a", &secret, None).unwrap(), Lives::Secret);
+        assert_eq!(
+            field_lives("S", "a", &nullable, None).unwrap(),
+            Lives::Secret
+        );
+        assert_eq!(field_lives("S", "a", &list, None).unwrap(), Lives::Secret);
+        assert_eq!(
+            field_lives("S", "a", &secret, Some(&json!("secret"))).unwrap(),
+            Lives::Secret
+        );
+        assert_eq!(
+            field_lives("S", "a", &text, Some(&json!("live"))).unwrap(),
+            Lives::Live
+        );
+        for (schema, mark) in [
+            (&secret, json!("live")),
+            (&secret, json!("recorded")),
+            (&text, json!("secret")),
+        ] {
+            assert!(
+                field_lives("S", "a", schema, Some(&mark)).is_err(),
+                "{mark} on {schema}"
+            );
+        }
     }
 }

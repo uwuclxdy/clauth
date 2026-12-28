@@ -48,10 +48,19 @@ impl Serialize for UnlistedWord {
 }
 
 /// A variant of a union that this build does not know, as it came.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct UnlistedVariant {
     word: UnlistedWord,
     body: Value,
+}
+
+impl fmt::Debug for UnlistedVariant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UnlistedVariant")
+            .field("word", &self.word)
+            .field("body", &super::value::Seen(&self.body))
+            .finish()
+    }
 }
 
 impl UnlistedVariant {

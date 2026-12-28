@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::common::{Extra, Id, Number, Right, actions, id, shapes, tables};
+use super::common::{Extra, Id, Number, Raw, Right, actions, id, shapes, tables};
 
 id!(SettingId, Id::new);
 
@@ -16,12 +16,12 @@ shapes! {
         name?: String,
         says: String,
         /// By `type`. For a secret: null, with `stored`.
-        value: Value,
+        value: Raw,
         /// For a secret: whether one is stored. The value itself never comes back.
         stored?: Option<bool>,
         /// For a map: the entries that are secret. Their value reads null.
         secret_keys?: Vec<String>,
-        default: Value,
+        default: Raw,
         from: SettingFrom,
         r#type: SettingType,
         unit?: Option<String>,
@@ -64,7 +64,7 @@ shapes! {
     }
 
     SettingChoice {
-        value: Value,
+        value: Raw,
         name: String,
         says?: Option<String>,
     }
@@ -177,7 +177,7 @@ impl SettingRow {
 
     pub(in crate::types) fn choice(mut self, value: &str, name: &str, says: Option<&str>) -> Self {
         self.choices.push(SettingChoice {
-            value: value.into(),
+            value: Raw::new(value.into()),
             name: name.to_owned(),
             says: says.map(str::to_owned),
             extra: Extra::default(),
@@ -257,7 +257,7 @@ actions! {
     /// A setting names its own right where another one is needed.
     action SettingSet = "setting.set" (on Setting, right Settings) {}
     with SettingSetInput {
-        value: Value,
+        value: Raw,
     }
     asks SettingSetAsk { Risk = "risk" }
     refuses SettingSetRefusal {

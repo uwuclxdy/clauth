@@ -509,3 +509,59 @@ impl fmt::Display for Refusal {
         write!(f, "{}: {}", self.field, self.why)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::check;
+
+    /// Every bound of the door takes a value exactly at it and refuses the nearest past it.
+    #[test]
+    fn every_bound_takes_its_own_edge() {
+        let cases = [
+            (
+                json!({ "type": "string", "minLength": 2 }),
+                json!("ab"),
+                json!("a"),
+            ),
+            (
+                json!({ "type": "string", "maxLength": 3 }),
+                json!("abc"),
+                json!("abcd"),
+            ),
+            (
+                json!({ "type": "integer", "minimum": 5 }),
+                json!(5),
+                json!(4),
+            ),
+            (
+                json!({ "type": "integer", "maximum": 5 }),
+                json!(5),
+                json!(6),
+            ),
+            (
+                json!({
+                    "type": "array",
+                    "minItems": 2,
+                    "items": { "type": "string" },
+                }),
+                json!(["a", "b"]),
+                json!(["a"]),
+            ),
+            (
+                json!({
+                    "type": "array",
+                    "maxItems": 2,
+                    "items": { "type": "string" },
+                }),
+                json!(["a", "b"]),
+                json!(["a", "b", "c"]),
+            ),
+        ];
+        for (schema, good, bad) in cases {
+            check(&schema, good).unwrap();
+            check(&schema, bad).unwrap_err();
+        }
+    }
+}

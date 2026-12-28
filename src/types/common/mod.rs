@@ -11,6 +11,9 @@ mod unread;
 mod value;
 
 use std::collections::BTreeMap;
+use std::fmt;
+
+use self::value::Seen;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize, Serializer};
@@ -25,7 +28,7 @@ pub use table::{
     NoResult, NoWords, ReadError, ReadRight, ReadRow, Refused, Tables, Word, Words, read_input,
 };
 pub use unread::{Builder, Field, MayBeUnread, SaysUnknown, Unknown};
-pub use value::{ClockTime, Date, Extra, Given, Id, Json, NotA, Number, Secret, Time};
+pub use value::{ClockTime, Date, Extra, Given, Id, Json, NotA, Number, Raw, Secret, Time};
 
 #[allow(
     unused_imports,
@@ -73,12 +76,22 @@ impl JsonSchema for Can {
 
 /// Whether an object takes an action. Only [`Allowed::Yes`] opens it: what this build does not
 /// know is kept and stays closed.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(from = "Value")]
 pub enum Allowed {
     Yes,
     No(Box<Closed>),
     Unlisted(Value),
+}
+
+impl fmt::Debug for Allowed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Yes => f.write_str("Yes"),
+            Self::No(closed) => f.debug_tuple("No").field(closed).finish(),
+            Self::Unlisted(value) => f.debug_tuple("Unlisted").field(&Seen(value)).finish(),
+        }
+    }
 }
 
 impl From<Value> for Allowed {
@@ -104,7 +117,7 @@ impl Serialize for Allowed {
 }
 
 // When a refused request may be sent again. A doc comment would go into the public files.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 #[schemars(inline)]
 pub enum Retry {
@@ -112,6 +125,16 @@ pub enum Retry {
     After(RetryAfter),
     #[schemars(skip)]
     Unlisted(Value),
+}
+
+impl fmt::Debug for Retry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Word(word) => f.debug_tuple("Word").field(word).finish(),
+            Self::After(after) => f.debug_tuple("After").field(after).finish(),
+            Self::Unlisted(value) => f.debug_tuple("Unlisted").field(&Seen(value)).finish(),
+        }
+    }
 }
 
 /// Whether a caller with these rights has the one it needs. A right that this build does not know

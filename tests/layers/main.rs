@@ -9,6 +9,7 @@
     reason = "the import test reads the source files"
 )]
 
+mod compile;
 mod judge;
 mod read;
 mod table;
@@ -188,8 +189,13 @@ fn nobody_reaches_a_third_layer_through_another() {
     assert_eq!((calls("engine"), calls("store")), (0, 0));
     assert_eq!((calls("tui"), calls("core")), (1, 1));
 
-    // What the open part of a layer lends of the same layer is open with it.
-    let files = with(&small, "login/door.rs", "pub use super::Thing as Whole;");
+    // What the open part of a layer lends is its own; what it takes from the rest of `login`
+    // is not open with it.
+    let files = with(
+        &small,
+        "login/door.rs",
+        "pub struct Own;\npub use super::Thing as Whole;",
+    );
     let uses = |layer: &str, path: &str| {
         breaches(&with(
             &files,
@@ -198,10 +204,11 @@ fn nobody_reaches_a_third_layer_through_another() {
         ))
         .len()
     };
-    assert_eq!(uses("cli", "crate::login::door::Whole"), 0);
+    assert_eq!(uses("cli", "crate::login::door::Own"), 0);
+    assert_eq!(uses("cli", "crate::login::door::Whole"), 1);
     assert_eq!(uses("cli", "crate::login::Thing"), 1);
     assert_eq!(uses("cli", "crate::login"), 1);
-    assert_eq!(uses("runner", "crate::login::door::Whole"), 1);
+    assert_eq!(uses("runner", "crate::login::door::Own"), 1);
 }
 
 /// Protects the core from the clock, files and the environment, and every layer but `platform`
@@ -218,6 +225,98 @@ fn a_planted_way_out_is_found() {
         ("core/mod.rs", "use std::{self as s};"),
         ("core/mod.rs", "extern crate std as s;"),
         ("core/mod.rs", "extern crate self as me;\nuse me::store;"),
+        ("core/mod.rs", "extern crate self as me;"),
+        ("lib.rs", "extern crate self as clauth;"),
+        ("core/chain.rs", "use self::super::super::store::Thing;"),
+        (
+            "core/chain.rs",
+            "fn planted() { self::super::super::platform::thing(); }",
+        ),
+        (
+            "api/sub.rs",
+            "use self::super::super::store::Thing as Used;\nfn p(_: Used) {}",
+        ),
+        (
+            "core/mod.rs",
+            "static X: std::sync::OnceLock<u8> = std::sync::OnceLock::new();",
+        ),
+        ("core/mod.rs", "pub use std::sync::OnceLock;"),
+        (
+            "core/mod.rs",
+            "fn p() { jiff::tz::TimeZoneDatabase::from_env(); }",
+        ),
+        (
+            "core/mod.rs",
+            "fn p() { jiff::tz::TimeZoneDatabase::from_dir(\"/x\"); }",
+        ),
+        (
+            "core/mod.rs",
+            "fn p() { jiff::tz::TimeZoneDatabase::from_concatenated_path(\"/x\"); }",
+        ),
+        (
+            "core/mod.rs",
+            "fn p() { let _ = jiff::tz::TimeZone::try_system_with_tz_env(None); }",
+        ),
+        (
+            "core/mod.rs",
+            "fn p(t: jiff::Timestamp) { let _ = jiff::Timestamp::in_tz(t, \"x\"); }",
+        ),
+        (
+            "core/mod.rs",
+            "fn p() { let _ = jiff::ZonedDateTime::in_tz; }",
+        ),
+        (
+            "core/mod.rs",
+            "fn p(t: jiff::civil::DateTime) { let _ = jiff::civil::DateTime::in_tz(t, \"x\"); }",
+        ),
+        (
+            "core/mod.rs",
+            "fn p(t: jiff::civil::Date) { let _ = jiff::civil::Date::in_tz(t, \"x\"); }",
+        ),
+        (
+            "core/mod.rs",
+            "fn p() { let _ = jiff::fmt::temporal::DateTimeParser::parse_zoned_datetime; }",
+        ),
+        (
+            "core/mod.rs",
+            "fn p() { let _ = jiff::fmt::temporal::Pieces::to_time_zone; }",
+        ),
+        (
+            "core/mod.rs",
+            "fn p() { let _ = jiff::fmt::strtime::BrokenDownTime::to_zoned_datetime; }",
+        ),
+        (
+            "core/mod.rs",
+            "fn p() { let _ = jiff::tz::include!(\"/x\"); }",
+        ),
+        (
+            "engine/mod.rs",
+            "pub struct S {\n    #[cfg(test)]\n    pub a: u8,\n    #[cfg(unix)]\n    pub b: u8,\n}",
+        ),
+        (
+            "engine/mod.rs",
+            "pub enum E {\n    #[cfg(test)]\n    Fake,\n    #[cfg(windows)]\n    Pipe,\n}",
+        ),
+        (
+            "store/mod.rs",
+            "fn p(x: u8) -> u8 { match x { #[cfg(test)] 0 => 1, 1 => unsafe { q() }, _ => 0 } }",
+        ),
+        (
+            "engine/mod.rs",
+            "fn p() { q(#[cfg(test)] 1, cfg!(windows)); }",
+        ),
+        (
+            "engine/mod.rs",
+            "pub fn os() -> bool { r#cfg!(any(unix, windows)) }",
+        ),
+        (
+            "engine/mod.rs",
+            "macro_rules! enabled { ($which:ident) => { cfg!($which) }; }\npub fn os() -> bool { enabled!(unix) }",
+        ),
+        (
+            "engine/mod.rs",
+            "use std::env as e;\nconst X: &str = e!(\"HOME\");",
+        ),
         ("core/mod.rs", "fn p() { jiff::Timestamp::now(); }"),
         (
             "core/mod.rs",
@@ -347,6 +446,10 @@ fn a_planted_way_out_is_found() {
             "fn p() { let time = 1; assert_eq!(time, vec![1][0], \"std::time\"); }",
         ),
         (
+            "api/sub.rs",
+            "use self::super::Thing as Own;\nfn p(_: Own) {}",
+        ),
+        (
             "core/mod.rs",
             "use serde_json::json;\nfn p() { json!({ \"a\": 1 }); }",
         ),
@@ -365,6 +468,32 @@ fn a_planted_way_out_is_found() {
         (
             "store/mod.rs",
             "#[cfg(test)]\nuse std::env::args;\nfn p() {}",
+        ),
+        (
+            "store/mod.rs",
+            "#[cfg(test)]\nfn f<A, B>() { unsafe { q() }; }",
+        ),
+        (
+            "store/mod.rs",
+            "fn p() { #[cfg(test)] let _ = 1; cfg!(feature = \"x\"); }",
+        ),
+        ("engine/mod.rs", "use std::env as e;\nfn p() {}"),
+        ("types/mod.rs", "use std::sync::OnceLock;"),
+        (
+            "api/mod.rs",
+            "macro_rules! a { () => { pub struct A(pub(crate) u8, pub u8); }; }\na!();",
+        ),
+        (
+            "engine/mod.rs",
+            "macro_rules! own { () => { pub type Mine = $crate::engine::Thing; }; }\nown!();",
+        ),
+        (
+            "api/mod.rs",
+            "macro_rules! m { () => { use $crate::engine::Thing as T; }; }\nm!();",
+        ),
+        (
+            "core/mod.rs",
+            "fn p(t: jiff::Timestamp) -> jiff::ZonedDateTime { t.to_zoned_datetime(jiff::tz::TimeZone::UTC) }",
         ),
         ("store/mod.rs", "#[cfg(feature = \"x\")]\nfn p() {}"),
         (
@@ -390,4 +519,195 @@ fn a_planted_way_out_is_found() {
         let found = breaches(&with(&files, file, planted));
         assert!(found.is_empty(), "{planted}{}", show(&found));
     }
+}
+
+/// Protects `runner` and `cli` from the other part of `login`: a part lends only its own, and
+/// `take_back` uses `platform` and `types` alone.
+#[test]
+fn the_parts_of_login_have_rows_of_their_own() {
+    let small = small_crate();
+    let found = |file: &str, plant: &str| {
+        let hits: Vec<_> = breaches(&with(&small, file, plant))
+            .into_iter()
+            .filter(|breach| breach.file == file)
+            .collect();
+        hits
+    };
+    let take_back = found("login/take_back.rs", "use crate::wire::Thing as Used;");
+    assert_eq!(take_back.len(), 1, "{take_back:?}");
+    assert_eq!(take_back[0].layer, "login::take_back");
+    assert_eq!(
+        take_back[0].row,
+        "`login::take_back` may use: platform, types."
+    );
+    let rest = found("login/take_back.rs", "use super::Thing as Used;");
+    assert_eq!(rest.len(), 1, "{rest:?}");
+    assert_eq!(rest[0].layer, "login::take_back");
+    assert_eq!(
+        found(
+            "login/take_back.rs",
+            "use crate::platform::Thing as P;\nuse crate::types::Thing as T;"
+        ),
+        []
+    );
+    assert_eq!(found("login/door.rs", "use crate::wire::Thing as W;"), []);
+    assert_eq!(found("login/door.rs", "use super::Thing as T;"), []);
+    let borrowed = found("login/door.rs", "pub use super::take_back::Thing as Mark;");
+    assert_eq!(borrowed.len(), 1, "{borrowed:?}");
+    assert_eq!(borrowed[0].layer, "login::door");
+    // A re-export through `door` reaches nothing of `take_back`.
+    let files = with(
+        &with(&small, "login/take_back.rs", "pub fn marker() {}"),
+        "login/door.rs",
+        "pub use super::take_back::marker;",
+    );
+    let found = breaches(&with(
+        &files,
+        "cli/mod.rs",
+        "pub use crate::login::door::marker;",
+    ));
+    let in_cli: Vec<_> = found
+        .iter()
+        .filter(|breach| breach.file == "cli/mod.rs")
+        .collect();
+    assert_eq!(in_cli.len(), 1, "{found:?}");
+    assert_eq!(
+        in_cli[0].row,
+        "`cli` may use: client, platform, types, login::door."
+    );
+    let in_runner: Vec<_> = breaches(&with(
+        &files,
+        "runner/mod.rs",
+        "use crate::login::door::marker;",
+    ));
+    assert!(!in_runner.is_empty(), "runner may not use door");
+}
+
+/// Protects the layers from an item a macro writes out only when it is called.
+#[test]
+fn a_macro_body_writes_its_items_where_it_is_called() {
+    let small = small_crate();
+    let lender = "macro_rules! lend { () => { pub use $crate::store::Thing as Lent; }; }\nlend!();";
+    let files = with(&small, "engine/mod.rs", lender);
+    let found = breaches(&with(&files, "api/mod.rs", "use crate::engine::Lent;"));
+    let in_api: Vec<_> = found
+        .iter()
+        .filter(|breach| breach.file == "api/mod.rs")
+        .collect();
+    assert_eq!(in_api.len(), 1, "{found:?}");
+    assert_eq!(in_api[0].row, "`api` may use: engine, platform, types.");
+
+    let typed = "macro_rules! lend { ($n:ident) => { pub type $n = $crate::store::Thing; }; }\nlend!(Lent);";
+    let files = with(&small, "engine/mod.rs", typed);
+    let found = breaches(&with(
+        &files,
+        "api/mod.rs",
+        "fn p(_: crate::engine::Lent) {}",
+    ));
+    let in_api: Vec<_> = found
+        .iter()
+        .filter(|breach| breach.file == "api/mod.rs")
+        .collect();
+    assert_eq!(in_api.len(), 1, "{found:?}");
+    assert_eq!(in_api[0].row, "`api` may use: engine, platform, types.");
+
+    // The same written out in the macro's arguments is read at the caller too.
+    let args = "macro_rules! items { ($($i:item)*) => { $($i)* }; }\nitems! { pub use crate::store::Thing as Lent; }";
+    let files = with(&small, "engine/mod.rs", args);
+    let found = breaches(&with(&files, "api/mod.rs", "use crate::engine::Lent;"));
+    assert!(
+        found.iter().any(|breach| breach.file == "api/mod.rs"),
+        "{found:?}"
+    );
+
+    // What the macro cannot follow is refused where the body stands; a readable one stays open.
+    let hidden = "macro_rules! m { ($l:tt) => { use $crate::{$l::thing}; }; }\nm!(store);";
+    let found = breaches(&with(&small, "api/mod.rs", hidden));
+    assert!(
+        found.iter().any(|breach| breach.file == "api/mod.rs"),
+        "{found:?}"
+    );
+    let readable = "macro_rules! m { () => { use $crate::engine::Thing as T; }; }\nm!();";
+    assert_eq!(breaches(&with(&small, "api/mod.rs", readable)), []);
+
+    // A tuple field after `pub` is a type, not a visibility restriction.
+    let tuple = "macro_rules! m { () => { pub struct A(pub (crate::store::Thing, u8)); }; }\nm!();";
+    let found = breaches(&with(&small, "api/mod.rs", tuple));
+    assert!(
+        found.iter().any(|breach| breach.file == "api/mod.rs"),
+        "{found:?}"
+    );
+}
+
+/// Protects a function that calls through a glob from a local declaration of the same name in a
+/// different function.
+#[test]
+fn a_declaration_in_a_function_hides_a_glob_there_alone() {
+    let small = small_crate();
+    let files = with(
+        &with(&small, "store/mod.rs", "pub fn target() {}"),
+        "engine/mod.rs",
+        "pub use crate::store::*;",
+    );
+    let api = "use crate::engine::*;\npub fn probe() {\n    target();\n}\npub fn other() {\n    fn target() {}\n    target();\n}";
+    let found = breaches(&with(&files, "api/mod.rs", api));
+    let in_api: Vec<_> = found
+        .iter()
+        .filter(|breach| breach.file == "api/mod.rs")
+        .collect();
+    assert_eq!(in_api.len(), 1, "{found:?}");
+    assert!(in_api[0].what.contains("target"), "{:?}", in_api[0]);
+    let line = in_api[0].line;
+    assert!(
+        (4..=6).contains(&line),
+        "the breach is at probe's call: {}",
+        in_api[0]
+    );
+
+    // A declaration alone in its function hides the glob there.
+    let hidden = "use crate::engine::*;\npub fn other() {\n    fn target() {}\n    target();\n}";
+    assert_eq!(breaches(&with(&files, "api/mod.rs", hidden)), []);
+    let local =
+        "use crate::engine::*;\npub fn other() {\n    let target = 1;\n    let _ = target;\n}";
+    assert_eq!(breaches(&with(&files, "api/mod.rs", local)), []);
+}
+
+/// Protects the gate from a build script that would compile a question about the system into
+/// every layer.
+#[test]
+fn no_build_script_stands_beside_the_layers() {
+    fn manifest_names_a_build_script(manifest: &str) -> bool {
+        let Ok(document) = manifest.parse::<toml_edit::DocumentMut>() else {
+            return true;
+        };
+        document
+            .get("package")
+            .and_then(|package| package.get("build"))
+            .is_some()
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        !root.join("build.rs").exists(),
+        "a build.rs stands at the root"
+    );
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(
+        !manifest_names_a_build_script(&manifest),
+        "Cargo.toml names a build script"
+    );
+    assert!(manifest_names_a_build_script(
+        "[package]\nname = \"x\"\nbuild = \"build.rs\"\n"
+    ));
+    assert!(!manifest_names_a_build_script(
+        "[package]\nname = \"x\"\n[build-dependencies]\nfoo = \"1\"\n"
+    ));
+    assert!(!manifest_names_a_build_script(
+        "[package]\nname = \"x\"\n[package.metadata]\nbuild = 1\n"
+    ));
+    let scratch = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("layers-build-check");
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::write(scratch.join("build.rs"), "fn main() {}\n").unwrap();
+    assert!(scratch.join("build.rs").exists());
+    std::fs::remove_file(scratch.join("build.rs")).unwrap();
+    std::fs::remove_dir(&scratch).unwrap();
 }

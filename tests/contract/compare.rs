@@ -1,9 +1,9 @@
 //! Compares two documents of the contract, each in the form that `clauth api --schema` prints.
 //!
 //! What may differ without a word: titles, number formats, `minimum: 0` of an unsigned integer
-//! that the left side leaves out, the spelling of a discriminator, where an inline shape is
-//! named, how a null is spelled, whether a base shape is spread into its heir, and the order of
-//! a list that has none ([`normal`]). Everything else is listed.
+//! that the left side leaves out, a discriminator's mapping, where an inline shape is named, how
+//! a null is spelled, `allOf` spread out, and the order inside `enum` and `required` ([`normal`]).
+//! Everything else is listed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -101,19 +101,30 @@ impl<'a> Side<'a> {
         }
     }
 
-    /// The shape behind a reference, with what stands beside the reference.
+    /// The shape behind a reference, joined with what stands beside the reference.
     fn resolved(&self, node: &Map<String, Value>) -> Map<String, Value> {
         let Some(target) = reference(node) else {
             return node.clone();
         };
         let shape = self.defs.get(target);
-        let mut whole = normal(
+        let mut base = normal(
             shape.unwrap_or_else(|| panic!("no shape {target}")),
             self.defs,
         );
-        whole.remove(NULL);
-        whole.extend(node.clone().into_iter().filter(|(key, _)| key != "$ref"));
-        self.resolved(&whole)
+        base.remove(NULL);
+        let nullable = node.contains_key(NULL);
+        let mut siblings = node.clone();
+        siblings.remove("$ref");
+        siblings.remove(NULL);
+        let mut whole = join_constraints(siblings, base, self.defs);
+        if nullable {
+            whole.insert(NULL.to_owned(), json!(true));
+        }
+        if reference(&whole).is_some() {
+            self.resolved(&whole)
+        } else {
+            whole
+        }
     }
 }
 
@@ -164,6 +175,11 @@ impl Both<'_> {
     }
 
     fn nodes(&self, at: &str, a: &Value, b: &Value, found: &mut Vec<String>) {
+        // A route's field may be a word for its type (`"string"`, `"Id"`) and not a schema.
+        if !a.is_object() || !b.is_object() {
+            values(at, Some(a), Some(b), found);
+            return;
+        }
         let (a, b) = (normal(a, self.left.defs), normal(b, self.right.defs));
         self.shapes(at, &a, &b, found);
     }
@@ -172,9 +188,14 @@ impl Both<'_> {
         let shape = |fields: &Value| Map::from_iter([("properties".to_owned(), fields.clone())]);
         for column in keys(a, b) {
             match (column.as_str(), a.get(&column), b.get(&column)) {
-                ("with", Some(x), Some(y)) => self.shapes(at, &shape(x), &shape(y), found),
-                ("gives", Some(x), Some(y)) => {
+                ("with", Some(x @ Value::Object(_)), Some(y @ Value::Object(_))) => {
+                    self.shapes(at, &shape(x), &shape(y), found);
+                }
+                ("gives", Some(x @ Value::Object(_)), Some(y @ Value::Object(_))) => {
                     self.shapes(&format!("{at} gives"), &shape(x), &shape(y), found);
+                }
+                ("takes", Some(x @ Value::Object(_)), Some(y @ Value::Object(_))) => {
+                    self.shapes(&format!("{at}: takes"), &shape(x), &shape(y), found);
                 }
                 (column, x, y) => values(&format!("{at}: {column}"), x, y, found),
             }
@@ -185,73 +206,337 @@ impl Both<'_> {
 /// The key under which [`normal`] says that a node may be null.
 const NULL: &str = "null";
 
-/// One form for each meaning. A null among the types, in the `enum`, or as a choice beside one
-/// other schema becomes the mark [`NULL`]; a base shape under `allOf` is spread into its heir; the
-/// lists `enum` and `required`, which have no order, are sorted.
+/// One form for each meaning. A null among the types, in the `enum`, in a `const` or as a choice
+/// beside another schema says whether the node admits null; it is a value only when all of them
+/// let it through. A base under `allOf` is spread into its heir and joined as a constraint; what
+/// stands beside a `$ref` counts; the lists `enum` and `required`, which have no order, are
+/// sorted; a discriminator keeps only its `propertyName`; titles, number formats and the zero
+/// minimum of an unsigned integer are left out.
 fn normal(schema: &Value, defs: &Map<String, Value>) -> Map<String, Value> {
     let mut node = schema.as_object().cloned().unwrap_or_default();
-    let mut nullable = false;
-
-    if let Some(Value::Array(bases)) = node.remove("allOf") {
-        for base in bases {
-            let base = match base["$ref"].as_str().and_then(|to| to.strip_prefix(DEFS)) {
-                Some(name) => normal(&defs[name], defs),
-                None => normal(&base, defs),
-            };
-            spread(&mut node, base);
-        }
-    }
+    let prior_null = node.remove(NULL).is_some();
+    let bases = match node.remove("allOf") {
+        Some(Value::Array(bases)) => bases,
+        _ => Vec::new(),
+    };
+    let type_ok = type_allows_null(node.get("type"));
+    let enum_ok = enum_allows_null(node.get("enum"));
+    let const_ok = node.get("const").is_none_or(Value::is_null);
+    let mut explicit = false;
     for key in ["anyOf", "oneOf"] {
         let is_null = |choice: &Value| *choice == json!({ "type": "null" });
         let Some(Value::Array(choices)) = node.get_mut(key) else {
             continue;
         };
-        if !choices.iter().any(is_null) {
-            continue;
-        }
-        nullable = true;
-        choices.retain(|choice| !is_null(choice));
-        if let [only] = choices.as_slice() {
-            let only = normal(only, defs);
-            node.remove(key);
-            for (key, value) in only.into_iter().filter(|(key, _)| key != NULL) {
-                node.entry(key).or_insert(value);
+        if choices.iter().any(is_null) {
+            explicit = true;
+            choices.retain(|choice| !is_null(choice));
+            if choices.is_empty() {
+                node.remove(key);
             }
         }
     }
+    let choices_present = node.contains_key("anyOf") || node.contains_key("oneOf");
+    let ref_ok = reference(&node).is_none_or(|name| {
+        defs.get(name)
+            .is_some_and(|shape| normal(shape, defs).contains_key(NULL))
+    });
+    let mut nullable = if explicit {
+        type_ok && enum_ok && const_ok
+    } else if choices_present {
+        false
+    } else {
+        type_ok && enum_ok && const_ok && ref_ok
+    };
+    if explicit {
+        for key in ["anyOf", "oneOf"] {
+            let single = match node.get(key) {
+                Some(Value::Array(choices)) if choices.len() == 1 => choices[0].clone(),
+                _ => continue,
+            };
+            node.remove(key);
+            let branch = normal(&single, defs);
+            let outer = std::mem::take(&mut node);
+            node = join_constraints(outer, without_null(branch), defs);
+        }
+    }
     if let Some(Value::Array(types)) = node.get_mut("type") {
-        nullable |= types.iter().any(|name| name == "null");
         types.retain(|name| name != "null");
         if types.len() == 1 {
             let only = types.remove(0);
             node.insert("type".to_owned(), only);
+        } else if types.is_empty() {
+            node.remove("type");
         }
     }
     if let Some(Value::Array(words)) = node.get_mut("enum") {
-        nullable |= words.iter().any(Value::is_null);
         words.retain(|word| !word.is_null());
         words.sort_by_key(Value::to_string);
     }
     if let Some(Value::Array(fields)) = node.get_mut("required") {
         fields.sort_by_key(Value::to_string);
     }
-    if let Some(name) = reference(&node) {
-        nullable |= normal(&defs[name], defs).contains_key(NULL);
+    for base in bases {
+        let entry = match base
+            .get("$ref")
+            .and_then(Value::as_str)
+            .and_then(|to| to.strip_prefix(DEFS))
+        {
+            Some(name) => {
+                let shape = defs.get(name).unwrap_or_else(|| panic!("no shape {name}"));
+                let base_map = normal(shape, defs);
+                let siblings: Map<String, Value> = base
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|(key, _)| key != "$ref")
+                    .collect();
+                if siblings.is_empty() {
+                    base_map
+                } else {
+                    let siblings = normal(&Value::Object(siblings), defs);
+                    conjunction(base_map, siblings, defs)
+                }
+            }
+            None => normal(&base, defs),
+        };
+        nullable = nullable && entry.contains_key(NULL);
+        node = join_constraints(std::mem::take(&mut node), without_null(entry), defs);
     }
-
+    let drop_discriminator =
+        if let Some(Value::Object(discriminator)) = node.get_mut("discriminator") {
+            discriminator.remove("mapping");
+            discriminator.is_empty()
+        } else {
+            false
+        };
+    if drop_discriminator {
+        node.remove("discriminator");
+    }
     let is_number = matches!(
         node.get("type").and_then(Value::as_str),
         Some("integer" | "number")
     );
     node.retain(|key, _| match key.as_str() {
-        "title" | "discriminator" => false,
+        "title" => false,
         "format" => !is_number,
         _ => true,
     });
-    if nullable {
+    if nullable || prior_null {
         node.insert(NULL.to_owned(), json!(true));
     }
     node
+}
+
+/// Two schemas that both hold: constraints are joined, not overwritten, and a value is null
+/// only when both admit it.
+fn conjunction(
+    a: Map<String, Value>,
+    b: Map<String, Value>,
+    defs: &Map<String, Value>,
+) -> Map<String, Value> {
+    let nullable = a.contains_key(NULL) && b.contains_key(NULL);
+    let mut joined = join_constraints(without_null(a), without_null(b), defs);
+    if nullable {
+        joined.insert(NULL.to_owned(), json!(true));
+    }
+    joined
+}
+
+fn join_value(a: &Value, b: &Value, defs: &Map<String, Value>) -> Value {
+    let (a, b) = (normal(a, defs), normal(b, defs));
+    Value::Object(conjunction(a, b, defs))
+}
+
+/// `a`'s metadata wins; every constraint is joined with `b`'s.
+fn join_constraints(
+    mut a: Map<String, Value>,
+    b: Map<String, Value>,
+    defs: &Map<String, Value>,
+) -> Map<String, Value> {
+    for (key, value) in b {
+        match key.as_str() {
+            "properties" => {
+                let Value::Object(fields) = value else {
+                    continue;
+                };
+                let slot = a
+                    .entry("properties".to_owned())
+                    .or_insert_with(|| json!({}));
+                if let Value::Object(own) = slot {
+                    for (name, schema) in fields {
+                        match own.get(&name).cloned() {
+                            Some(existing) => {
+                                own.insert(name, join_value(&existing, &schema, defs));
+                            }
+                            None => {
+                                own.insert(name, schema);
+                            }
+                        }
+                    }
+                }
+            }
+            "required" => {
+                let Value::Array(more) = value else { continue };
+                let slot = a.entry("required".to_owned()).or_insert_with(|| json!([]));
+                if let Value::Array(own) = slot {
+                    for field in more {
+                        if !own.contains(&field) {
+                            own.push(field);
+                        }
+                    }
+                }
+            }
+            "minimum" | "minLength" | "minItems" => {
+                let tighter = match a.get(&key).and_then(Value::as_f64) {
+                    Some(existing) => value.as_f64().is_some_and(|v| v > existing),
+                    None => true,
+                };
+                if tighter {
+                    a.insert(key, value);
+                }
+            }
+            "maximum" | "maxLength" | "maxItems" => {
+                let tighter = match a.get(&key).and_then(Value::as_f64) {
+                    Some(existing) => value.as_f64().is_some_and(|v| v < existing),
+                    None => true,
+                };
+                if tighter {
+                    a.insert(key, value);
+                }
+            }
+            "type" => {
+                let joined = match a.get("type").cloned() {
+                    Some(existing) => merge_type(&existing, &value),
+                    None => value,
+                };
+                a.insert("type".to_owned(), joined);
+            }
+            "enum" => {
+                let joined = match a.get("enum").cloned() {
+                    Some(existing) => merge_enum(&existing, &value),
+                    None => value,
+                };
+                a.insert("enum".to_owned(), joined);
+            }
+            "const" => {
+                if let Some(existing) = a.get("const").cloned() {
+                    if existing != value {
+                        a.insert("const".to_owned(), json!([existing, value]));
+                    }
+                } else {
+                    a.insert("const".to_owned(), value);
+                }
+            }
+            "items" | "additionalProperties" => {
+                let joined = match (a.get(&key).cloned(), &value) {
+                    (Some(existing @ Value::Object(_)), Value::Object(_)) => {
+                        join_value(&existing, &value, defs)
+                    }
+                    (Some(existing), _) => existing,
+                    (None, _) => value,
+                };
+                a.insert(key, joined);
+            }
+            _ => {
+                if !a.contains_key(&key) {
+                    a.insert(key, value);
+                }
+            }
+        }
+    }
+    if let Some(Value::Array(fields)) = a.get_mut("required") {
+        fields.sort_by_key(Value::to_string);
+    }
+    // A type that a const already forces says nothing more.
+    if let Some(constant) = a.get("const").cloned()
+        && let Some(name) = a.get("type").and_then(Value::as_str).map(str::to_owned)
+    {
+        let kind = const_kind(&constant);
+        if kind == name || (kind == "integer" && name == "number") {
+            a.remove("type");
+        }
+    }
+    a
+}
+
+fn const_kind(constant: &Value) -> &'static str {
+    match constant {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(number) if number.is_i64() || number.is_u64() => "integer",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn merge_type(a: &Value, b: &Value) -> Value {
+    let names = |value: &Value| -> Vec<String> {
+        match value {
+            Value::String(name) => vec![name.clone()],
+            Value::Array(names) => names
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let (x, y) = (names(a), names(b));
+    let mut both: Vec<String> = x
+        .iter()
+        .filter(|name| {
+            y.contains(name)
+                || (name.as_str() == "number" && y.iter().any(|other| other == "integer"))
+                || (name.as_str() == "integer" && y.iter().any(|other| other == "number"))
+        })
+        .cloned()
+        .collect();
+    if both.len() == 2
+        && both.contains(&"number".to_owned())
+        && both.contains(&"integer".to_owned())
+    {
+        both.retain(|name| name == "integer");
+    }
+    let values: Vec<Value> = if both.is_empty() {
+        x.into_iter().chain(y).map(Value::String).collect()
+    } else {
+        both.into_iter().map(Value::String).collect()
+    };
+    match values.as_slice() {
+        [only] => only.clone(),
+        _ => Value::Array(values),
+    }
+}
+
+fn merge_enum(a: &Value, b: &Value) -> Value {
+    let (Value::Array(x), Value::Array(y)) = (a, b) else {
+        return a.clone();
+    };
+    Value::Array(x.iter().filter(|word| y.contains(word)).cloned().collect())
+}
+
+fn without_null(mut node: Map<String, Value>) -> Map<String, Value> {
+    node.remove(NULL);
+    node
+}
+
+fn type_allows_null(kind: Option<&Value>) -> bool {
+    match kind {
+        Some(Value::String(name)) => name == "null",
+        Some(Value::Array(names)) => names.iter().any(|name| name == "null"),
+        None | Some(_) => true,
+    }
+}
+
+fn enum_allows_null(words: Option<&Value>) -> bool {
+    match words {
+        Some(Value::Array(words)) => words.iter().any(Value::is_null),
+        None | Some(_) => true,
+    }
 }
 
 /// Whether the node is an integer. `minimum: 0` says nothing new of one that has no sign, which
@@ -261,27 +546,6 @@ fn is_integer_node(node: &Map<String, Value>) -> bool {
         Some(Value::String(name)) => name == "integer",
         Some(Value::Array(names)) => names.iter().any(|name| name == "integer"),
         _ => false,
-    }
-}
-
-fn spread(heir: &mut Map<String, Value>, base: Map<String, Value>) {
-    for (key, value) in base {
-        match (key.as_str(), heir.get_mut(&key), value) {
-            ("properties", Some(Value::Object(own)), Value::Object(fields)) => {
-                for (name, field) in fields {
-                    own.entry(name).or_insert(field);
-                }
-            }
-            ("required", Some(Value::Array(own)), Value::Array(fields)) => {
-                let more = fields.into_iter().filter(|field| !own.contains(field));
-                let more: Vec<_> = more.collect();
-                own.extend(more);
-            }
-            (_, None, value) => {
-                heir.insert(key, value);
-            }
-            _ => {}
-        }
     }
 }
 

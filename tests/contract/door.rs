@@ -6,7 +6,7 @@ use clauth::types::common::{BadInput, Given, document, read_input};
 use serde_json::{Map, Value, json};
 
 const GOOD_TIME: &str = "2026-01-01T00:00:00.000Z";
-const CLOCK_PATTERN: &str = "^[0-2][0-9]:[0-5][0-9]$";
+const CLOCK_PATTERN: &str = "^([01][0-9]|2[0-3]):[0-5][0-9]$";
 
 type Check = fn(Value) -> Result<(), BadInput>;
 
@@ -401,6 +401,75 @@ fn bound_values(schema: &Value, base: &Value) -> Vec<(&'static str, Value)> {
     cases
 }
 
+fn whole_number(value: f64) -> Value {
+    if value.fract() == 0.0 {
+        json!(whole_to_i64(value))
+    } else {
+        json!(value)
+    }
+}
+
+/// An array of exactly `len` valid items of the array schema.
+fn array_of_len(
+    schema: &Value,
+    base: &Value,
+    at: &[String],
+    len: usize,
+    defs: &Map<String, Value>,
+    choices: &BTreeMap<String, usize>,
+) -> Value {
+    let items = schema.get("items").filter(|items| items.is_object());
+    let existing = base.as_array().and_then(|items| items.first()).cloned();
+    let mut values = Vec::with_capacity(len);
+    for i in 0..len {
+        let mut child_at = at.to_vec();
+        child_at.push(i.to_string());
+        let value = match (items, &existing) {
+            (Some(items), _) => synth_valid(items, defs, &child_at, choices),
+            (None, Some(first)) => first.clone(),
+            (None, None) => Value::Null,
+        };
+        values.push(value);
+    }
+    Value::Array(values)
+}
+
+/// One value for each bound, exactly at it.
+fn bound_at(
+    schema: &Value,
+    base: &Value,
+    at: &[String],
+    defs: &Map<String, Value>,
+    choices: &BTreeMap<String, usize>,
+) -> Vec<(&'static str, Value)> {
+    let mut cases = Vec::new();
+    if let Some(min) = schema.get("minimum").and_then(Value::as_f64) {
+        cases.push(("minimum", whole_number(min)));
+    }
+    if let Some(max) = schema.get("maximum").and_then(Value::as_f64) {
+        cases.push(("maximum", whole_number(max)));
+    }
+    if let Some(min) = schema.get("minLength").and_then(Value::as_u64) {
+        cases.push(("minLength", Value::String("x".repeat(min as usize))));
+    }
+    if let Some(max) = schema.get("maxLength").and_then(Value::as_u64) {
+        cases.push(("maxLength", Value::String("x".repeat(max as usize))));
+    }
+    if let Some(min) = schema.get("minItems").and_then(Value::as_u64) {
+        cases.push((
+            "minItems",
+            array_of_len(schema, base, at, min as usize, defs, choices),
+        ));
+    }
+    if let Some(max) = schema.get("maxItems").and_then(Value::as_u64) {
+        cases.push((
+            "maxItems",
+            array_of_len(schema, base, at, max as usize, defs, choices),
+        ));
+    }
+    cases
+}
+
 struct BoundCase {
     path: Vec<String>,
     schema: Value,
@@ -680,6 +749,18 @@ fn every_action_refuses_what_its_declaration_refuses() {
         for bound in &bounds {
             let expected = pointer(&bound.path);
             let base = synth_at(&root, defs, &[], &bound.path, &bound.choices);
+            for (which, value) in bound_at(&bound.schema, &base, &bound.path, defs, &bound.choices)
+            {
+                total += 1;
+                let mut input = base.clone();
+                *get_mut(&mut input, &bound.path).unwrap() = value;
+                if let Err(refusal) = check(input) {
+                    wrong.push(format!(
+                        "{id}: {which} at its bound at {expected}: refused at {:?} ({})",
+                        refusal.field, refusal.why
+                    ));
+                }
+            }
             for (which, value) in bound_values(&bound.schema, &base) {
                 total += 1;
                 let mut input = base.clone();

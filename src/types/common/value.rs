@@ -7,8 +7,167 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::{Map, Value};
 
-/// A JSON object nobody here looks into.
-pub type Json = Map<String, Value>;
+/// A JSON object nobody here looks into. Its `Debug` shows its keys and never a value.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Json(Map<String, Value>);
+
+impl Json {
+    /// An empty object.
+    pub fn new() -> Self {
+        Self(Map::new())
+    }
+
+    /// The fields it holds, by name.
+    pub fn fields(&self) -> &Map<String, Value> {
+        &self.0
+    }
+
+    /// The fields it holds, by name.
+    pub fn fields_mut(&mut self) -> &mut Map<String, Value> {
+        &mut self.0
+    }
+
+    /// The fields it holds, by name.
+    pub fn into_fields(self) -> Map<String, Value> {
+        self.0
+    }
+}
+
+impl std::ops::Deref for Json {
+    type Target = Map<String, Value>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Json {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl From<Map<String, Value>> for Json {
+    fn from(fields: Map<String, Value>) -> Self {
+        Self(fields)
+    }
+}
+
+impl From<Json> for Map<String, Value> {
+    fn from(json: Json) -> Self {
+        json.0
+    }
+}
+
+impl FromIterator<(String, Value)> for Json {
+    fn from_iter<I: IntoIterator<Item = (String, Value)>>(iter: I) -> Self {
+        Self(Map::from_iter(iter))
+    }
+}
+
+impl fmt::Debug for Json {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let keys: Vec<_> = self.0.keys().collect();
+        write!(f, "Json(keys {keys:?})")
+    }
+}
+
+impl JsonSchema for Json {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        "Json".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({ "type": "object", "additionalProperties": true })
+    }
+}
+
+/// A JSON value nobody here looks into. Its `Debug` shows its keys or its size and never a
+/// value.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Raw(Value);
+
+impl Raw {
+    /// Takes the value as it came.
+    pub fn new(value: Value) -> Self {
+        Self(value)
+    }
+
+    /// The value.
+    pub fn value(&self) -> &Value {
+        &self.0
+    }
+
+    /// The value.
+    pub fn into_value(self) -> Value {
+        self.0
+    }
+}
+
+impl From<Value> for Raw {
+    fn from(value: Value) -> Self {
+        Self(value)
+    }
+}
+
+impl std::ops::Deref for Raw {
+    type Target = Value;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Raw {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+/// A free JSON value as `Debug` shows it: its keys or its size, and no value.
+pub(crate) struct Seen<'a>(pub(crate) &'a Value);
+
+impl fmt::Debug for Seen<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Value::Object(fields) => {
+                let keys: Vec<_> = fields.keys().collect();
+                write!(f, "keys {keys:?}")
+            }
+            Value::Array(items) => write!(f, "array of {}", items.len()),
+            Value::String(text) => write!(f, "text of {} chars", text.chars().count()),
+            Value::Number(_) => f.write_str("number"),
+            Value::Bool(_) => f.write_str("bool"),
+            Value::Null => f.write_str("null"),
+        }
+    }
+}
+
+impl fmt::Debug for Raw {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Raw({:?})", Seen(&self.0))
+    }
+}
+
+impl JsonSchema for Raw {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        "Raw".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        true.into()
+    }
+}
 
 /// A text that is none of the kind it was read as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +207,7 @@ impl JsonSchema for Secret {
     }
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({ "type": "string" })
+        json_schema!({ "type": "string", "x-secret": true })
     }
 }
 
@@ -119,7 +278,8 @@ impl JsonSchema for Id {
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "description": "Permanent. A name is a field beside it, never the id.",
+            "pattern": "^[^,\\[\\]]+$",
+            "description": "Permanent. A name is a field beside it, never the id. An `@` stands only in the id of a setting.",
             "x-domain": module_path!(),
         })
     }
@@ -359,7 +519,7 @@ impl JsonSchema for ClockTime {
     }
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({ "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$" })
+        json_schema!({ "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" })
     }
 }
 
@@ -454,7 +614,7 @@ impl JsonSchema for Number {
 }
 
 /// The fields of an object that this build does not know. They are written back as they came.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Extra(Json);
 
@@ -462,6 +622,13 @@ impl Extra {
     /// What came along, by name.
     pub fn fields(&self) -> &Json {
         &self.0
+    }
+}
+
+impl fmt::Debug for Extra {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let keys: Vec<_> = self.0.keys().collect();
+        write!(f, "Extra(keys {keys:?})")
     }
 }
 

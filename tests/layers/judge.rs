@@ -5,13 +5,16 @@ use std::{
     fmt,
 };
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 use crate::{
-    read::{Form, Module, Named, Path, Read, read},
+    read::{
+        Form, Local, MacroCall, MacroDef, Module, Named, Path, Read, has_dollar, read,
+        read_synthetic,
+    },
     table::{
-        LAYERS, PLATFORM, PURE, PURE_CRATES, PURE_MACROS, PURE_REFUSED, PURE_STD, ROOT, SYSTEM_CFG,
-        SYSTEM_STD,
+        LAYERS, PARTS, PLATFORM, PURE, PURE_CRATES, PURE_MACROS, PURE_REFUSED, PURE_STD, ROOT,
+        SYSTEM_CFG, SYSTEM_STD, TYPES_STD,
     },
 };
 
@@ -59,6 +62,9 @@ pub(crate) fn breaches(files: &[(String, String)]) -> Vec<Breach> {
         let module = module_of(file);
         match read(text, module.clone()) {
             Ok(mut read) => {
+                for call in &mut read.calls {
+                    call.file.clone_from(file);
+                }
                 whole.add(&mut read);
                 read_files.push((file, text, module, read));
             }
@@ -71,6 +77,7 @@ pub(crate) fn breaches(files: &[(String, String)]) -> Vec<Breach> {
             }),
         }
     }
+    let written = whole.apply_macros();
     for (file, text, module, read) in read_files {
         let layer = layer_of(&module).to_owned();
         let mut add = |line, (what, row)| {
@@ -82,7 +89,7 @@ pub(crate) fn breaches(files: &[(String, String)]) -> Vec<Breach> {
                 row,
             });
         };
-        if !LAYERS.iter().any(|(name, _)| *name == layer) {
+        if cells_of(&layer).is_none() {
             add(
                 1,
                 (
@@ -113,6 +120,18 @@ pub(crate) fn breaches(files: &[(String, String)]) -> Vec<Breach> {
             }
         }
     }
+    for (file, named) in written {
+        let layer = layer_of(&named.module).to_owned();
+        if let Some((what, row)) = whole.judge(&layer, &named) {
+            found.push(Breach {
+                file,
+                line: named.line,
+                layer,
+                what,
+                row,
+            });
+        }
+    }
     found.sort();
     found.dedup();
     found
@@ -128,7 +147,27 @@ fn module_of(file: &str) -> Path {
 }
 
 fn layer_of(module: &[String]) -> &str {
+    for (name, _) in PARTS {
+        let parts: Vec<&str> = name.split("::").collect();
+        if module.len() >= parts.len()
+            && parts
+                .iter()
+                .zip(module)
+                .all(|(part, segment)| *part == segment.as_str())
+        {
+            return name;
+        }
+    }
     module.first().map_or(ROOT, String::as_str)
+}
+
+/// The cells of a layer's row, its own or a part's.
+fn cells_of(layer: &str) -> Option<&'static [&'static str]> {
+    LAYERS
+        .iter()
+        .chain(PARTS.iter())
+        .find(|(name, _)| *name == layer)
+        .map(|(_, cells)| *cells)
 }
 
 /// The paths that are being followed, each with the module it stands in: two imports that lead to
@@ -139,11 +178,17 @@ type Seen = BTreeSet<(Path, Path)>;
 struct Whole {
     modules: BTreeMap<Path, Module>,
     tests: BTreeSet<Path>,
+    locals: Vec<Local>,
+    macros: Vec<MacroDef>,
+    calls: Vec<MacroCall>,
 }
 
 impl Whole {
     fn add(&mut self, read: &mut Read) {
         self.tests.append(&mut read.tests);
+        self.locals.append(&mut read.locals);
+        self.macros.append(&mut read.macros);
+        self.calls.append(&mut read.calls);
         for (path, mut module) in std::mem::take(&mut read.modules) {
             let whole = self.modules.entry(path).or_default();
             whole.globs.append(&mut module.globs);
@@ -159,10 +204,27 @@ impl Whole {
         self.tests.iter().any(|test| module.starts_with(test))
     }
 
+    /// Whether a declaration inside a function hides the path's first name at its line.
+    fn shadowed(&self, named: &Named) -> bool {
+        let Some(first) = named.path.first() else {
+            return false;
+        };
+        if ["crate", "self", "super", ""].contains(&first.as_str()) {
+            return false;
+        }
+        self.locals.iter().any(|local| {
+            local.module == named.module
+                && local.name == *first
+                && (local.from..=local.to).contains(&named.line)
+        })
+    }
+
     /// The first thing wrong with a path: what, and the row it breaks.
     fn judge(&self, layer: &str, named: &Named) -> Option<(String, String)> {
+        if self.shadowed(named) {
+            return None;
+        }
         let written = named.path.join("::");
-        let mut before: Option<String> = None;
         let places = self.follow(&named.module, &named.path, named.form, &mut BTreeSet::new());
         for place in &places {
             let wrong = match place {
@@ -170,11 +232,8 @@ impl Whole {
                 Place::Outside(path) => refused_outside(layer, path),
                 Place::Inside(path) => {
                     let to = self.layer_at(path);
-                    // Behind the open part of a layer lies the rest of that layer.
-                    let through_the_part = before.as_deref() == Some(to);
-                    let wrong = !through_the_part && !may_use(layer, to, path);
-                    before = Some(to.to_owned());
-                    wrong.then(|| row_of(layer))
+                    // Behind an open part of a layer lies only what that part itself may lend.
+                    (!may_use(layer, to, path)).then(|| row_of(layer))
                 }
             };
             if let Some(row) = wrong {
@@ -188,6 +247,22 @@ impl Whole {
                     format!("uses `{written}`, which is `{to}`")
                 };
                 return Some((what, row));
+            }
+        }
+        if named.form == Form::Macro && layer != PLATFORM && !self.is_test(&named.module) {
+            for place in &places {
+                if let Place::Outside(path) = place {
+                    let mut path = path.clone();
+                    if ["core", "alloc"].contains(&path[0].as_str()) {
+                        "std".clone_into(&mut path[0]);
+                    }
+                    if path == ["std", "env"] || path == ["std", "option_env"] {
+                        return Some((
+                            format!("calls `{written}`, which asks the build's environment"),
+                            format!("Only `{PLATFORM}` and tests may."),
+                        ));
+                    }
+                }
             }
         }
         if named.form != Form::Macro {
@@ -226,10 +301,56 @@ impl Whole {
 
     /// The layer of a place in the crate. What stands in the root itself belongs to [`ROOT`].
     fn layer_at<'a>(&self, path: &'a [String]) -> &'a str {
+        if path.len() >= 2 {
+            let joined = format!("{}::{}", path[0], path[1]);
+            if let Some((name, _)) = PARTS.iter().find(|(name, _)| *name == joined)
+                && self.modules.contains_key(&path[..2])
+            {
+                return name;
+            }
+        }
         match path.first() {
             Some(first) if self.modules.contains_key(&path[..1]) => first,
             _ => ROOT,
         }
+    }
+
+    /// Reads what a macro body writes out where the macro is called: a `use` or a `type` lends
+    /// there, as if it stood in the caller.
+    fn apply_macros(&mut self) -> Vec<(String, Named)> {
+        let mut written = Vec::new();
+        let calls = std::mem::take(&mut self.calls);
+        let macros = std::mem::take(&mut self.macros);
+        for call in &calls {
+            for def in macros.iter().filter(|def| def.name == call.name) {
+                for (pattern, body) in &def.arms {
+                    let Some(binds) = bind(pattern.clone(), call.args.clone()) else {
+                        continue;
+                    };
+                    for item in body_items(body.clone()) {
+                        let Some(code) = substitute(&item, &binds) else {
+                            continue;
+                        };
+                        let Some((named, module)) = read_synthetic(&call.module, &code, call.line)
+                        else {
+                            continue;
+                        };
+                        let whole = self.modules.entry(call.module.clone()).or_default();
+                        whole.own.extend(module.own.iter().cloned());
+                        for (name, paths) in &module.links {
+                            whole
+                                .links
+                                .entry(name.clone())
+                                .or_default()
+                                .extend(paths.iter().cloned());
+                        }
+                        whole.globs.extend(module.globs.iter().cloned());
+                        written.extend(named.into_iter().map(|named| (call.file.clone(), named)));
+                    }
+                }
+            }
+        }
+        written
     }
 
     /// Where `path` leads from inside `module`: the place it names, then the place behind each
@@ -250,7 +371,16 @@ impl Whole {
         };
         match first.as_str() {
             "crate" => return self.walk(Vec::new(), rest, seen),
-            "self" => return self.walk(module.to_vec(), rest, seen),
+            "self" => {
+                // `self::super::x` is `super::x`, and `self::crate::x` is `crate::x`.
+                if rest
+                    .first()
+                    .is_some_and(|name| matches!(name.as_str(), "super" | "self" | "crate"))
+                {
+                    return self.follow(module, rest, form, seen);
+                }
+                return self.walk(module.to_vec(), rest, seen);
+            }
             "super" => {
                 let mut from = module.to_vec();
                 let mut rest = path;
@@ -397,23 +527,39 @@ fn may_use(layer: &str, to: &str, path: &[String]) -> bool {
         // The root itself, as a name for everything in it.
         return layer == ROOT;
     }
-    let cells = LAYERS.iter().find(|(name, _)| *name == layer);
-    layer == to
-        || cells.is_some_and(|(_, cells)| {
-            cells.iter().any(|cell| {
-                let mut parts = cell.split("::").zip(path);
-                match cell.split_once("::") {
-                    None => *cell == to,
-                    Some(_) => path.len() >= 2 && parts.all(|(cell, part)| cell == part),
-                }
-            })
-        })
+    if layer == to {
+        return true;
+    }
+    let Some(cells) = cells_of(layer) else {
+        return false;
+    };
+    let layer_is_part = layer.contains("::");
+    cells.iter().any(|cell| {
+        if cell.contains("::") {
+            if to != *cell {
+                return false;
+            }
+            let segments: Vec<&str> = cell.split("::").collect();
+            path.len() >= segments.len()
+                && segments
+                    .iter()
+                    .zip(path)
+                    .all(|(cell, part)| *cell == part.as_str())
+        } else if *cell == to {
+            true
+        } else if let Some(rest) = to.strip_prefix(*cell)
+            && rest.starts_with("::")
+        {
+            !(layer_is_part && to.contains("::"))
+        } else {
+            false
+        }
+    })
 }
 
-fn row_of(layer: &str) -> String {
-    let cells = LAYERS.iter().find(|(name, _)| *name == layer);
-    match cells.map(|(_, cells)| cells.join(", ")) {
-        Some(cells) if !cells.is_empty() => format!("`{layer}` may use: {cells}."),
+pub(crate) fn row_of(layer: &str) -> String {
+    match cells_of(layer) {
+        Some(cells) if !cells.is_empty() => format!("`{layer}` may use: {}.", cells.join(", ")),
         _ => format!("`{layer}` may use nothing."),
     }
 }
@@ -441,11 +587,16 @@ fn refused_outside(layer: &str, path: &[String]) -> Option<String> {
     if path[0] == "std" {
         let below = whole.strip_prefix("std::").unwrap_or_default();
         let is_macro = PURE_MACROS.contains(&below);
+        let extra: &[&str] = if layer == "types" { TYPES_STD } else { &[] };
         let is_open = PURE_STD
             .iter()
+            .chain(extra)
             .any(|open| below == *open || below.starts_with(&format!("{open}::")));
-        return (!is_macro && !is_open)
-            .then(|| format!("Of std, `{layer}` may use: {}.", PURE_STD.join(", ")));
+        if is_macro || is_open {
+            return None;
+        }
+        let open: Vec<&str> = PURE_STD.iter().chain(extra).copied().collect();
+        return Some(format!("Of std, `{layer}` may use: {}.", open.join(", ")));
     }
     if !PURE_CRATES.contains(&path[0].as_str()) {
         return Some(format!(
@@ -467,45 +618,74 @@ fn asks_the_system(tokens: TokenStream) -> Vec<(usize, String)> {
     let mut at = 0;
     while at < tokens.len() {
         if is_test_attribute(&tokens[at..]) {
-            // The item under it ends with a body or a semicolon.
-            let end = tokens[at + 2..].iter().position(ends_an_item);
-            at = end.map_or(tokens.len(), |end| at + 2 + end + 1);
+            // Skip the one node the attribute stands on: a body, or a list entry ending in `;`
+            // or `,`; angle brackets hide the commas of generic parameters.
+            let mut end = at + 2;
+            let mut angle = 0usize;
+            while end < tokens.len() {
+                match &tokens[end] {
+                    TokenTree::Group(group)
+                        if group.delimiter() == Delimiter::Brace && angle == 0 =>
+                    {
+                        end += 1;
+                        break;
+                    }
+                    TokenTree::Punct(sign) if angle == 0 && matches!(sign.as_char(), ';' | ',') => {
+                        end += 1;
+                        break;
+                    }
+                    TokenTree::Punct(sign) if sign.as_char() == '<' => angle += 1,
+                    TokenTree::Punct(sign) if sign.as_char() == '>' => {
+                        angle = angle.saturating_sub(1);
+                    }
+                    _ => {}
+                }
+                end += 1;
+            }
+            at = end;
             continue;
         }
         match &tokens[at] {
             TokenTree::Group(group) => found.extend(asks_the_system(group.stream())),
-            TokenTree::Ident(word) if word == "unsafe" => {
-                found.push((word.span().start().line, "is unsafe".to_owned()));
-            }
-            TokenTree::Ident(word)
-                if ["cfg", "cfg_attr", "cfg_select"]
-                    .iter()
-                    .any(|name| word == name) =>
-            {
-                // `cfg(..)` in an attribute, `cfg!(..)` in code.
-                let asked = tokens[at + 1..]
-                    .iter()
-                    .take(2)
-                    .find_map(|token| match token {
-                        TokenTree::Group(group) => system_word(group.stream()),
-                        _ => None,
-                    });
-                if let Some(asked) = asked {
-                    found.push((word.span().start().line, format!("asks `{word}({asked})`")));
-                }
-            }
-            TokenTree::Ident(word)
-                if ["env", "option_env"].iter().any(|name| word == name)
+            TokenTree::Ident(word) => {
+                let text = word.to_string();
+                let name = text.trim_start_matches("r#");
+                if name == "unsafe" {
+                    found.push((word.span().start().line, "is unsafe".to_owned()));
+                } else if matches!(name, "cfg" | "cfg_attr" | "cfg_select") {
+                    // `cfg(..)` in an attribute, `cfg!(..)` in code.
+                    let asked = tokens[at + 1..]
+                        .iter()
+                        .take(2)
+                        .find_map(|token| match token {
+                            TokenTree::Group(group) => Some(group.stream()),
+                            _ => None,
+                        });
+                    if let Some(asked) = asked {
+                        if let Some(asked_word) = system_word(asked.clone()) {
+                            found.push((
+                                word.span().start().line,
+                                format!("asks `{name}({asked_word})`"),
+                            ));
+                        } else if has_dollar(asked) {
+                            found.push((
+                                word.span().start().line,
+                                format!("asks `{name}(..)` of a word from a macro argument"),
+                            ));
+                        }
+                    }
+                } else if matches!(name, "env" | "option_env")
                     && tokens.get(at + 1).is_some_and(|sign| is_sign(sign, '!'))
                     && let Some(TokenTree::Group(group)) = tokens.get(at + 2)
-                    && !is_package_env(group.stream()) =>
-            {
-                found.push((
-                    word.span().start().line,
-                    format!("asks `{word}!` of the build's environment"),
-                ));
+                    && !is_package_env(group.stream())
+                {
+                    found.push((
+                        word.span().start().line,
+                        format!("asks `{name}!` of the build's environment"),
+                    ));
+                }
             }
-            TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+            TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
         at += 1;
     }
@@ -530,12 +710,170 @@ fn is_sign(token: &TokenTree, sign: char) -> bool {
     matches!(token, TokenTree::Punct(punct) if punct.as_char() == sign)
 }
 
-fn ends_an_item(token: &TokenTree) -> bool {
-    match token {
-        TokenTree::Group(group) => group.delimiter() == proc_macro2::Delimiter::Brace,
-        TokenTree::Punct(sign) => sign.as_char() == ';',
-        _ => false,
+/// A `use` or a `type` item written in a macro body.
+#[derive(Debug, Clone, Copy)]
+enum ItemKind {
+    Use,
+    Type,
+}
+
+/// The `use` and `type` items a body holds, each as the tokens between its keyword and `;`.
+fn body_items(tokens: TokenStream) -> Vec<(ItemKind, Vec<TokenTree>)> {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut items = Vec::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        if let TokenTree::Ident(word) = &tokens[at] {
+            let name = word.to_string();
+            let after_path =
+                at >= 2 && is_sign(&tokens[at - 1], ':') && is_sign(&tokens[at - 2], ':');
+            let after_dot = at >= 1 && is_sign(&tokens[at - 1], '.');
+            if (name == "use" || name == "type") && !after_path && !after_dot {
+                let kind = if name == "use" {
+                    ItemKind::Use
+                } else {
+                    ItemKind::Type
+                };
+                let mut end = at + 1;
+                while end < tokens.len() && !is_sign(&tokens[end], ';') {
+                    end += 1;
+                }
+                items.push((kind, tokens[at + 1..end.min(tokens.len())].to_vec()));
+                at = end + 1;
+                continue;
+            }
+        }
+        // An item's own body holds associated types and local imports, not module items.
+        at += 1;
     }
+    items
+}
+
+/// What a macro arm's pattern binds, when it binds anything this reader follows: no repetition,
+/// metavariables of one token, and literal tokens matched as they stand.
+fn bind(pattern: TokenStream, args: TokenStream) -> Option<BTreeMap<String, Vec<TokenTree>>> {
+    let pattern: Vec<TokenTree> = pattern.into_iter().collect();
+    let args: Vec<TokenTree> = args.into_iter().collect();
+    if pattern.iter().enumerate().any(|(at, token)| {
+        is_sign(token, '$') && matches!(pattern.get(at + 1), Some(TokenTree::Group(_)))
+    }) {
+        return None;
+    }
+    let mut binds = BTreeMap::new();
+    let mut bi = 0;
+    let mut pi = 0;
+    while pi < pattern.len() {
+        if is_sign(&pattern[pi], '$') {
+            let name = match pattern.get(pi + 1) {
+                Some(TokenTree::Ident(id)) => id.to_string(),
+                _ => return None,
+            };
+            if !pattern.get(pi + 2).is_some_and(|t| is_sign(t, ':')) {
+                return None;
+            }
+            let frag = match pattern.get(pi + 3) {
+                Some(TokenTree::Ident(frag)) => frag.to_string(),
+                _ => return None,
+            };
+            pi += 4;
+            let captured = match frag.as_str() {
+                "ident" | "tt" | "lifetime" | "literal" => {
+                    let token = args.get(bi)?.clone();
+                    if frag == "ident" && !matches!(token, TokenTree::Ident(_)) {
+                        return None;
+                    }
+                    bi += 1;
+                    vec![token]
+                }
+                _ if pi == pattern.len() => {
+                    let rest = args[bi..].to_vec();
+                    bi = args.len();
+                    rest
+                }
+                _ => return None,
+            };
+            binds.insert(name, captured);
+            continue;
+        }
+        if pattern[pi].to_string() != args.get(bi)?.to_string() {
+            return None;
+        }
+        pi += 1;
+        bi += 1;
+    }
+    (bi == args.len()).then_some(binds)
+}
+
+/// A body item's text with `$crate` and the bound variables filled in; `None` when a path
+/// cannot be read, as a group that holds a variable.
+fn substitute(
+    item: &(ItemKind, Vec<TokenTree>),
+    binds: &BTreeMap<String, Vec<TokenTree>>,
+) -> Option<String> {
+    let (kind, tokens) = item;
+    let body = tokens_text(tokens, binds)?;
+    Some(match kind {
+        ItemKind::Use => format!("use {body};"),
+        ItemKind::Type => format!("type {body};"),
+    })
+}
+
+fn tokens_text(tokens: &[TokenTree], binds: &BTreeMap<String, Vec<TokenTree>>) -> Option<String> {
+    let mut out = String::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        match &tokens[at] {
+            TokenTree::Punct(sign) if sign.as_char() == '$' => {
+                let TokenTree::Ident(name) = tokens.get(at + 1)? else {
+                    return None;
+                };
+                let name = name.to_string();
+                if name == "crate" {
+                    out.push_str("crate ");
+                } else {
+                    let value = binds.get(&name)?;
+                    if value.len() == 1 && matches!(value[0], TokenTree::Ident(_)) {
+                        out.push_str(&value[0].to_string());
+                        out.push(' ');
+                    } else {
+                        return None;
+                    }
+                }
+                at += 2;
+            }
+            TokenTree::Group(group) => {
+                if has_dollar(group.stream()) {
+                    return None;
+                }
+                let inside: Vec<TokenTree> = group.stream().into_iter().collect();
+                let inside = tokens_text(&inside, binds)?;
+                let (open, close) = match group.delimiter() {
+                    Delimiter::Parenthesis => ("(", ")"),
+                    Delimiter::Brace => ("{", "}"),
+                    Delimiter::Bracket => ("[", "]"),
+                    Delimiter::None => ("", ""),
+                };
+                out.push_str(open);
+                out.push_str(&inside);
+                out.push_str(close);
+                out.push(' ');
+                at += 1;
+            }
+            TokenTree::Punct(sign) => {
+                out.push(sign.as_char());
+                if sign.spacing() != proc_macro2::Spacing::Joint {
+                    out.push(' ');
+                }
+                at += 1;
+            }
+            other => {
+                out.push_str(&other.to_string());
+                out.push(' ');
+                at += 1;
+            }
+        }
+    }
+    Some(out)
 }
 
 fn system_word(tokens: TokenStream) -> Option<String> {

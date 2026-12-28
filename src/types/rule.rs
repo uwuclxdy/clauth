@@ -4,8 +4,8 @@ use serde_json::Value;
 
 use super::{
     common::{
-        Can, ClockTime, Day, Id, Json, Kind, Money, Number, Outcome, Sender, Time, actions, id,
-        shapes, tables,
+        Can, ClockTime, Day, Id, Json, Kind, Money, Number, Outcome, Raw, Sender, Time, actions,
+        id, shapes, tables,
     },
     slot::SlotId,
 };
@@ -116,7 +116,7 @@ shapes! {
         /// Path into the object, `state.is`.
         field: String,
         is: ConditionIs,
-        value: Value,
+        value: Raw,
     }
 
     ConditionOf {

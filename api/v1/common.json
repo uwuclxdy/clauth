@@ -391,9 +391,10 @@
       "type": "string"
     },
     "Id": {
-      "description": "Permanent. A name is a field beside it, never the id.",
+      "description": "Permanent. A name is a field beside it, never the id. An `@` stands only in the id of a setting.",
       "maxLength": 128,
       "minLength": 1,
+      "pattern": "^[^,\\[\\]]+$",
       "type": "string"
     },
     "Kind": {

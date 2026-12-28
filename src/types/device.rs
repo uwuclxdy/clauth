@@ -42,13 +42,10 @@ actions! {
         local?: bool,
     }
     gives DeviceInviteResult {
-        #[schemars(extend("x-lives" = "live"))]
         link: Option<Secret>,
-        #[schemars(extend("x-lives" = "live"))]
         code: Option<Secret>,
         until: Option<Time>,
         device: Option<DeviceId>,
-        #[schemars(extend("x-lives" = "live"))]
         token: Option<Secret>,
     }
     refuses DeviceInviteRefusal {

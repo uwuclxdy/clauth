@@ -455,7 +455,7 @@
       "type": "string"
     },
     "Topic": {
-      "pattern": "^(inbox|sessions|agents|terminals|profiles|speed|automations|services|jobs|devices|settings|actions|chat:[^@,]+|text:[^@,]+|project:[^@,]+)$",
+      "pattern": "^(inbox|sessions|agents|terminals|profiles|speed|automations|services|jobs|devices|settings|actions|chat:[^@,\\[\\]]{1,128}|text:[^@,\\[\\]]{1,128}|project:[^@,\\[\\]]{1,128})$",
       "type": "string"
     },
     "TopicFrom": {
