@@ -1,8 +1,8 @@
 # The clauth v1 API contract
 
-Version 1.1. The kinds `job`, `job_kind`, `claim`, `capacity` and `away` are marked `preview` and may still change within 1.x; everything else only grows until 2.0.
+Version 1.2. The kinds `job`, `job_kind`, `claim`, `capacity` and `away` are marked `preview` and may still change within 1.x; everything else only grows until 2.0.
 
-The JSON files here are written from clauth's own types by `clauth api --write-schema`, one per part, and a test keeps them equal. `clauth api --schema` prints all of it as one document. `GET /schema` answers with the actions, settings, events and rights of the running build; the shapes and routes come from these files or from that document.
+The JSON files here are written from clauth's own types by `clauth api --write-schema`, one per part, and a test keeps them equal. `clauth api --schema` prints all of it as one document. `GET /schema` answers with the actions, routes, settings, events and rights of the running build; the shapes come from these files or from that document.
 
 | file | holds |
 |---|---|
@@ -17,21 +17,22 @@ The JSON files here are written from clauth's own types by `clauth api --write-s
 | action | `on` | the kind whose id goes into `on`; `-` for none |
 | | `right` | what the device needs, on top of `control` unless it is `read` |
 | | `with`, `needs` | the input, JSON Schema per field; the fields that have to be there |
-| | `gives` | the fields of `Action.result` |
+| | `gives` | the fields of `Action.result`, JSON Schema per field; on `done` every one is there, null where its type allows it. `kind` names the kind that an id is of |
 | | `asks` | why it may open a question of type `confirm` and wait for the answer |
 | | `refuses` | its own refusals, beside those that every action has |
+| | `expect` | the paths of the object that a client sends in `expect`, those of what it changes. `a.b` walks into objects and reads null past a null, `a[].b` is that field of every entry in order, `a[<id>].b` one entry by its id, `$<field>` in the brackets one of the inputs. For an action on `-` the object is the one with the given `id`, for `host.*` the host. The engine compares whatever path it is sent and refuses one that the object lacks with `invalid` |
 | | `kept` | false for one that nobody needs a record of: it is not written down and never stands on `actions` |
-| | `now` | true for one that is worth nothing later: it carries `until` or a turn |
+| | `now` | true for one that is worth nothing later: it carries `until`, or a `turn` in `with` |
 | | `agents` | true for what a model in a session may do before a person grants more: to its own children, one level deep, and to its own messages |
 | | `own` | true for one that takes only what belongs to the session that calls it; anybody else is refused with `not_a_session` |
 | | `desk` | true for what only a person at the computer may do: no device and no session, whatever its rights |
 | setting | `of` | the kind of object it belongs to |
 | | `right` | a right it needs on top of `control` and `settings` |
 | | `applies` | `now`, `next_session` or `restart` |
-| | `needs` | the key of a setting that has to be on first |
+| | `needs` | the key of a setting that has to be on first; on is any value but false, null and `off` |
 | event | `about` | the kind whose id `$event.id` holds; `-` for none |
 | | `fields` | what it carries beside that id |
-| route | `right`, `query`, `takes`, `gives` | as named; every one takes `Authorization: Bearer <device token>` but `/pair`, and answers a failure with `Error` |
+| route | `right`, `query`, `takes`, `gives` | as named; every one takes `Authorization: Bearer <device token>` but `/pair`, and answers a failure with `Error`; `GET /hello` without one, over TLS, answers `401` with an `Error`, on the local socket a `Hello` |
 
 ## Words
 
@@ -80,10 +81,23 @@ One public API: the phone, the browser, scripts, extensions and clauth's own pro
 
 - Nothing listens on the network until the setting `serve.listen` names an address; there is no default one.
 - TLS, prefix `/v1`. HTTP/2 where both sides have it. Bodies and streams are compressed with what the request's `Accept-Encoding` offers (`zstd`, `gzip`), flushed after each frame.
-- Ids stand percent-encoded in paths. No id holds `,` or `@`, a setting's aside. Every time is UTC and ends in `Z`.
+- Ids stand percent-encoded in paths. No id holds `,`, `@`, `[` or `]`, a setting's `@` aside. Every time is UTC and ends in `Z`.
 - Pairing: the QR code's text is a link, `<app address>#clauth=1&at=<host:port>&code=<code>&key=<fingerprint>`, each value percent-encoded; without an app address it starts with `clauth://pair`. A client reads what stands after the `#`. `device.invite` gives the same text as `link`, and `key` equals the hello's `fingerprint`, which is null on the local socket alone: a client over TLS that finds none stops there. It carries the address, a one-use code and the fingerprint of the certificate's public key. A client that got one pins it, and then needs no public certificate; the key stays when the certificate is renewed. A browser cannot pin and needs a public certificate.
 - A device that was paired with clauth 0.20 pairs again; the old pairings are deleted.
-- First request: `GET /hello`. A `404` there, or before pairing a `401` without the shape of `Error`, means a clauth older than v1: the client says that clauth needs the update.
+- First request: `GET /hello`. Over TLS without a token, or with one that is no longer valid, it answers `401` with an `Error`: a client that has a token forgets it, one that has none pairs. The key was held against the fingerprint in the handshake, before anything was sent. A `404` there, or before pairing a `401` without the shape of `Error`, means a clauth older than v1: the client says that clauth needs the update.
+- `features` in the hello names what this build and system have; `off` names those of them that are switched off, with the setting that switches them on, also where no object exists whose `can` could say it. A client shows `off` and never works from it. One it finds in neither, this computer lacks:
+
+| feature | when it is there, a client may offer |
+|---|---|
+| `files` | folders, files and diffs |
+| `terminal` | watching and using terminals |
+| `herdr` | opening a project in herdr |
+| `rex` | opening a project in Rex |
+| `speech` | sending a recording to be written down |
+| `push` | pushes to a device that is not connected |
+| `worktree` | a worktree of its own for a session |
+| `services` | the page of services and their logs |
+
 - Every path of the old API answers `403` with `{"error": "app_too_old", "reason": "<sentence>"}` in the old form.
 - A browser uses the event stream for `/stream`, because its WebSocket cannot carry the token. A terminal it opens with a ticket.
 
@@ -102,7 +116,7 @@ GET /v1/stream?topics=inbox@90000,sessions@48211,profiles&epoch=e7&beat=25
 3. For each topic with a number the engine still knows: one whole `put` for every object that changed since, the `drop`s, `ready`. Never an old `patch`.
 4. Then changes as they happen, each with the topic's next number `n`. Numbers go out rising and may leave gaps.
 5. **A number counts only once `ready` came.** Until then the client keeps the number it had before, or none. A snapshot that broke off is asked for again without one.
-6. `beat` after silence of `beat` seconds; its `last` has each topic's last number. Two missed beats: the client reconnects.
+6. `beat` after silence of `beat` seconds, 25 when the query names none; its `last` has each topic's last number. Two missed beats: the client reconnects.
 
 ### Changes
 
@@ -110,26 +124,31 @@ GET /v1/stream?topics=inbox@90000,sessions@48211,profiles&epoch=e7&beat=25
 - `base` is the revision of the object that **this topic last sent to this client**, `rev` the one the patch leads to. A client that has `base` applies it; one that has `rev` or a newer one drops it; one that has neither asks for the topic again from its last good number. A patch for an `item` it does not have is ignored; within a list `upsert` appends an id that is not there, `remove` and `order` pass over it.
 - An object can stand on two topics (a session on `sessions` as a card, on `chat:` whole), each with its own `base`. A client keeps one per topic. A card leaves out `plan.items`, `modes`, `context.parts` and `launch`.
 - For a slow client the engine merges the waiting changes of one object into one patch, at the place of the latest. A client that takes nothing for 10 s gets `bye: too_slow`.
-- `text` frames carry words as they are written, only on `text:<session>`. Joining the topic starts with one frame `from: 0` with all so far. They have no number and no `ready`, and are never repeated; the item's `put` when the answer ends holds the truth, and one comes at least every 5 s before.
+- After `bye` with `stopping` or `updating` a client comes back in `back_in_s`, after `too_slow` at once with its numbers, after `removed` never: it deletes what it keeps of this computer. A stream that ends without `bye` is a lost line.
+- `text` frames carry words as they are written, only on `text:<session>`. Joining the topic starts with one frame `from: 0` with all so far. `part` says whether they are `thinking` or `text` (when it is missing), each with offsets of its own. They have no number and no `ready`, and are never repeated; the item's `put` when the answer ends holds the truth, and one comes at least every 5 s before.
 
 ### Topics
 
 | topic | holds | asked for by |
 |---|---|---|
-| `inbox` | `question` (open ones), `notification`, `away` | a phone in a pocket: this one alone |
+| `inbox` | `question` (open ones), `notification`, `away` | every client; a phone in a pocket: this one alone |
 | `sessions` | `host`, `session` cards (live, pinned, waiting, unread, and the newest 50 others), `project`, `message`s that wait, `view`s that sit on them | the list, projects, home |
+| `agents` | `session` cards of every agent (`role` other than `main`) that is live, waits or ended within the last day, and the `message`s between two sessions of the last day, `observed` ones too | the list of agents |
+| `terminals` | every `terminal` | the page of terminals |
 | `profiles` | `host`, `profile`, `slot`, `chain`, `preset`, `view`s that sit on them | home, profiles |
 | `speed` | `speed`, at most every `pace` ms | only while drawn |
-| `chat:<session>` | that `session` whole, its `run`s, its newest 40 `item`s, their `question`s, its `message`s, `command`s and helper sessions | an open chat |
+| `chat:<session>` | that `session` whole, its `run`s, its newest 40 `item`s, their `question`s, its `message`s, `command`s and the cards of its agents | an open chat |
 | `text:<session>` | `text` frames | a chat whose end is in sight |
-| `project:<id>` | that `project`, its `terminal`s, the sessions that ran there | an open project |
+| `project:<id>` | that `project`, its `terminal`s, the cards of the sessions that ran there | an open project |
 | `automations` | `rule`, `chain` | the automations page |
 | `services` | `service`, `view` | their page |
 | `jobs` | `job`, `job_kind`, `claim`, `capacity` (at most once in 5 s), `away` | the page of jobs |
 | `devices`, `settings` | as named | their pages |
-| `actions` | this device's own actions that are not settled, and the settled ones of 7 days, at most 200; the questions they wait for | every client; `actions@<n>` like any topic |
+| `actions` | this device's own actions that are not settled, and the settled ones of 7 days, at most 200; the questions they wait for | every client in front; one that comes back from the pocket asks with `actions@<n>`, like any topic |
 
-- Helpers (`role` other than `main`) stand on their parent's `chat:`, on `sessions` only while they wait for a person.
+- An agent (`role` other than `main`) stands on `agents` and on its parent's `chat:`, on `sessions` only while it waits for a person. On `agents` one that ended is dropped after a day; one that works or waits never is.
+- A session is whole on `chat:` alone; everywhere else it is a card.
+- A `notification` leaves `inbox` with a `drop`: when this device dismissed it, when its cause is over (the login works again, the limit reset), or when it falls out of the newest 100. After a restart none of these comes back.
 - A closed question leaves `inbox` with a `patch` that sets `closed`, then a `drop`.
 - `unread` starts when the device was paired: what was there before is read.
 
@@ -160,6 +179,7 @@ GET /v1/stream?topics=inbox@90000,sessions@48211,profiles&epoch=e7&beat=25
 - `answerable: false`: only the desk can answer. Show it, offer nothing. `right` says what a device needs to answer. Questions of type `sign_in` go only to the device whose action they belong to and to those with `profiles`.
 - **What an Allow allows must have been seen whole.** `wants.input` has every field of the call. `FileChange.exact: false`: offer no Allow. With `full` set, Allow opens once `full` was shown to its end. `short.whole` alone decides whether Allow may stand in a row or a notification.
 - An answer goes to `question.answer` with the **question's** id and the `basis` that was on the screen. `basis` grows when `wants`, `ref` or `answerable` changes and with nothing else, so a late `risk` disturbs nobody. A closed question refuses with `closed`, one that changed with `moved`; `closed` is looked at first.
+- `risk` is written by a model that `question.explain` names, null while that is off. It never answers, holds no question, and stays null when that profile has no room, its login is refused or no answer comes in time.
 - A question keeps its id and its `basis` goes on over a restart. A question whose earlier `basis` is not known gets a new id.
 
 | type | an answer has |
@@ -191,10 +211,10 @@ GET /v1/stream?topics=inbox@90000,sessions@48211,profiles&epoch=e7&beat=25
 | `refused` | it did not happen; `error` | takes the change back, says why |
 | `unknown` | nobody knows | says so and offers no repeat; settles by itself when the facts arrive |
 
-- The engine writes an action down before it begins and keeps it for 7 days, unless its row says `kept: false`. The same id with another body is refused with `id_reused`.
+- The engine writes an action down before it begins and keeps it for 7 days, unless its row says `kept: false`. The same id with another body is refused with `id_reused`. A secret in a result (`link`, `code` and `token` of `device.invite`) stands in the first answer alone: sent again, on `/actions/{id}` and on the topic `actions` it reads null, and a client whose first answer was lost invites once more.
 - A refusal is kept like any outcome, so the same id answers the same again. Three leave nothing behind, because nothing began: `service_down`, `not_saved` (clauth could not write the action down) and `not_run`. They always say `ran: no`; the same id is free and runs when it is sent again. When a way into a session breaks after the action went out, the outcome is `unknown`, never `service_down`.
-- A client that gets no answer sends the **same** action again, with the same id, for at most 6 days. An action that means "now" (`now: true` in its row: an interrupt, an end, an answer, keys) carries `until`, at most a minute ahead, or the `turn` it is meant for: not begun by then it is refused with `too_late`.
-- `expect` names what the object showed, by path (`model.live`). Another value refuses with `moved`, and the object's current state is on its topic already.
+- A client that gets no answer sends the **same** action again, with the same id, for at most 6 days from the moment it made the action. An action that means "now" (`now: true` in its row: an interrupt, an end, an answer, keys) carries `until`, at most a minute ahead, or in `with` the `turn` it is meant for: not begun by then it is refused with `too_late`.
+- `expect` names what the object showed, by path (`model.live`, `members[].id`; the notation stands in the table above, at `expect`). The row of an action lists the paths that a client sends, those of what it changes. Another value refuses with `moved`, and the object's current state is on its topic already; a path the object lacks refuses with `invalid`. Order counts in a list.
 - An action goes to one way into a session. It goes to another only after the first said that it did not run.
 - Each action names its own refusals in `refuses`; the ones that every action has are `no_object`, `no_right`, `switched_off`, `wrong_state`, `not_supported`, `service_down`, `not_saved`, `moved` (with `expect`), `too_late` (with `until`), `id_reused`, `not_run` and `invalid`.
 - Every action that starts or goes on with a session in a mode that never asks opens a question first (`mode_skips_all_questions`), a rule's when it is written.
@@ -263,14 +283,16 @@ Two marks on an action's row narrow a caller further: `own` takes only what belo
 
 ## Bounds
 
-A topic, a list and a page never grow past these; what is left out is reached by a route.
+A topic, a list and a page never grow past these. Sessions, items and projects that are left out are reached by a route; of commands and agents the newest stand there. What a person adds is refused with `too_many` where its kind is full; what is there can still be changed, and a home that brought more than the bound keeps all of it, on the topic too, so a client draws what it gets. Of projects the topic leaves out first the longest unused without a live, pinned, waiting or unread session. An extension that would pass a bound is not switched on, and its service says so.
 
 | what | at most |
 |---|---|
 | `inbox` | 200 questions, 100 notifications (the newest) |
 | `sessions` | every live, pinned, waiting and unread session, up to 200, and 50 others; 200 projects |
+| `agents` | 200 cards, waiting first, then working; 200 messages |
+| `terminals` | 100 |
 | `profiles` | 500 profiles, 50 slots, 50 chains with 500 members each |
-| `chat:` after a reset | 40 items, 100 commands, 100 helper sessions |
+| `chat:` after a reset | 40 items, 100 commands, 100 agents |
 | `automations`, `services`, `settings`, `devices`, `actions` | 200, 100, 2000, 100, 200 |
 | `jobs` | 100 jobs, 40 kinds of work, 200 claims |
 | a brief | read up to 256 KB, its older versions kept up to 40 KB each |
@@ -326,3 +348,4 @@ A request that could not be read or is not allowed answers with a status from 40
 | 404 | no such object |
 | 413 | too large; the limits stand in the hello |
 | 429, 503 | later; `retry.after_s` |
+| 503 `unavailable`, `retry: no` | this build does not have the route; `GET /schema` lists those it has |

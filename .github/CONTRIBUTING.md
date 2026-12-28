@@ -4,6 +4,8 @@ Issues are welcome: file one through the [chooser](https://github.com/uwuclxdy/c
 
 Found a security issue? Report it privately through the [security policy](https://github.com/uwuclxdy/clauth/security/policy). Don't file a public issue.
 
+By contributing, you agree that your contribution is licensed under both of clauth's licenses: AGPL-3.0-only and PolyForm Internal Use 1.0.0.
+
 ## Redact secrets
 
 clauth handles live credentials. Before you paste any log, config, or output into an issue or PR, strip OAuth tokens, API keys, and the contents of `~/.claude/.credentials.json` or any `~/.clauth/profiles/*` file. An `sk-ant-*` string is a live credential, not an ID.
