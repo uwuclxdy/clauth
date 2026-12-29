@@ -869,11 +869,14 @@ pub(crate) struct UsageInfo {
     /// The account's plan carries no 5h limit at all: a live `/usage` body sent
     /// neither a `session` limit nor a top-level `five_hour` object while it did
     /// carry a weekly window (the aggregate one or a per-model `weekly_scoped`
-    /// one). Absence alone is ordinary (an unread body, a header reading, a cold
-    /// cache), so this is a verdict about the PLAN, not about a reading. The
+    /// one) on a plan that is not `PlanTier::Team` (an idle Team account sends
+    /// `five_hour: null` beside a weekly window and holds 5h windows at other
+    /// times). Absence alone is ordinary (an unread body, a header reading, a
+    /// cold cache), so this is a verdict about the PLAN, not about a reading. The
     /// `/usage` body assembly ([`body_plan_verdict`]) sets it from the body's own
-    /// windows — `true` with no 5h window but a weekly one, `false` with a 5h
-    /// window — and the landing keeps the stored value for a body that states
+    /// windows and the plan the landing stores — `true` with no 5h window but a
+    /// weekly one unless the plan is Team, `false` with a 5h window or a Team
+    /// plan — and the landing keeps the stored value for a body that states
     /// none; a header reading never moves it, and every other writer carries the
     /// stored value forward.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1314,11 +1317,17 @@ fn windows_from_raw(raw: &RawUsage) -> DerivedWindows {
     }
 }
 
-/// The plan verdict a `/usage` body states, read off the windows it carries:
-/// `Some(true)` when it has no 5h window while it does carry a weekly one —
-/// the aggregate `weekly_all` entry or any per-model `weekly_scoped` one —
-/// `Some(false)` when it carries a 5h window, and `None` when it carries no
-/// window at all, which states nothing about the plan.
+/// The plan verdict a `/usage` body states, read off the windows it carries and
+/// the plan the landing stores: `Some(true)` when it has no 5h window while it
+/// does carry a weekly one — the aggregate `weekly_all` entry or any per-model
+/// `weekly_scoped` one — on any plan but Team, `Some(false)` when it carries a
+/// 5h window or when the plan is `PlanTier::Team`, and `None` when it carries
+/// no window at all, which states nothing about the plan.
+///
+/// An idle Team account sends `five_hour: null` beside a weekly window while it
+/// holds 5h windows at other times (GH #192), so that body never marks a Team
+/// plan and clears a stored mark; on every other plan, the unknown one included,
+/// it marks the account as one without a 5h limit.
 ///
 /// One predicate for both readers, so they cannot disagree: [`assemble_usage`]
 /// stores it as [`UsageInfo::no_five_hour_limit`], and the scheduler's landing
@@ -1327,11 +1336,12 @@ pub(crate) fn body_plan_verdict(
     five_hour: Option<&UsageWindow>,
     seven_day: Option<&UsageWindow>,
     weekly_scoped: &[ScopedWindow],
+    plan: Option<&PlanInfo>,
 ) -> Option<bool> {
     if five_hour.is_some() {
         Some(false)
     } else if seven_day.is_some() || !weekly_scoped.is_empty() {
-        Some(true)
+        Some(plan.is_none_or(|p| p.tier != PlanTier::Team))
     } else {
         None
     }
@@ -2018,7 +2028,8 @@ fn assemble_usage(
             let windows = windows_from_raw(&raw);
             let spend = raw.spend.as_ref().map(SpendInfo::from_raw);
             // The body's own plan verdict: no 5h window while a weekly one is
-            // present is a plan without a 5h limit, not an unread 5h window. A
+            // present is a plan without a 5h limit, not an unread 5h window,
+            // except on a Team plan whose idle body carries the same shape. A
             // body carrying neither window states nothing about the plan; the
             // landing keeps the stored mark for it.
             let no_five_hour_limit = matches!(
@@ -2026,6 +2037,7 @@ fn assemble_usage(
                     windows.five_hour.as_ref(),
                     windows.seven_day.as_ref(),
                     &windows.weekly_scoped,
+                    plan.as_ref(),
                 ),
                 Some(true)
             );

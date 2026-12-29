@@ -3453,6 +3453,148 @@ fn a_usage_body_with_a_five_hour_window_clears_the_mark_through_the_landing() {
     );
 }
 
+/// The Team exception is the landing's own verdict too: a weekly-only body
+/// clears a stored mark on a Team plan, while a body with no window at all and
+/// a reading off headers keep it, as for every plan. A plan known only on the
+/// next body corrects a stored mark once it lands.
+#[test]
+fn a_team_plan_clears_the_stored_mark_only_on_a_weekly_only_body() {
+    use super::{UsageStore, probe_outcome};
+    use crate::profile::ProfileName;
+    use crate::usage::inference::anthropic::ProbeAnswer;
+    use crate::usage::{PlanInfo, PlanTier, UsageInfo, UsageWindow};
+
+    let _home = crate::testutil::HomeSandbox::new();
+    crate::testutil::register_names(&["a"]);
+    let name = ProfileName::from("a");
+    let team = || PlanInfo {
+        tier: PlanTier::Team,
+        ..Default::default()
+    };
+    let weekly = || UsageWindow {
+        utilization: 1.0,
+        resets_at: Some("2999-01-01T00:00:00+00:00".to_string()),
+    };
+    let marked_team = |plan: PlanInfo| UsageInfo {
+        plan: Some(plan),
+        seven_day: Some(weekly()),
+        no_five_hour_limit: true,
+        ..Default::default()
+    };
+
+    // A weekly-only body clears the stored mark on Team.
+    let store: UsageStore = Arc::new(RankedMutex::new(HashMap::from([(
+        "a".to_string(),
+        marked_team(team()),
+    )])));
+    land_outcome(
+        &store,
+        fresh_outcome(
+            "a",
+            UsageInfo {
+                plan: Some(team()),
+                seven_day: Some(weekly()),
+                ..Default::default()
+            },
+        ),
+    );
+    {
+        let stored = store.lock().unwrap();
+        let info = stored.get("a").expect("the landing stored the body");
+        assert!(
+            !info.no_five_hour_limit,
+            "a Team weekly-only body clears the stored mark"
+        );
+        assert!(
+            info.five_hour.is_none(),
+            "no 5h window is invented for the Team body"
+        );
+    }
+
+    // A body carrying no window at all keeps the stored mark.
+    let store: UsageStore = Arc::new(RankedMutex::new(HashMap::from([(
+        "a".to_string(),
+        marked_team(team()),
+    )])));
+    land_outcome(
+        &store,
+        fresh_outcome(
+            "a",
+            UsageInfo {
+                plan: Some(team()),
+                ..Default::default()
+            },
+        ),
+    );
+    assert!(
+        store
+            .lock()
+            .unwrap()
+            .get("a")
+            .is_some_and(|info| info.no_five_hour_limit),
+        "a Team body with no window at all keeps the stored mark"
+    );
+
+    // A reading off headers keeps the stored mark even with a 5h window in it.
+    let store: UsageStore = Arc::new(RankedMutex::new(HashMap::from([(
+        "a".to_string(),
+        marked_team(team()),
+    )])));
+    let header_info = UsageInfo {
+        plan: Some(team()),
+        five_hour: Some(UsageWindow {
+            utilization: 12.0,
+            resets_at: Some("2999-01-01T00:00:00+00:00".to_string()),
+        }),
+        seven_day: Some(weekly()),
+        ..Default::default()
+    };
+    let mut outcome = probe_outcome(
+        &name,
+        ProbeAnswer::Reading {
+            info: Box::new(header_info),
+            retry_after: None,
+            limited: None,
+        },
+    );
+    outcome.epoch_at_spawn = crate::usage::epoch_value(&name, crate::usage::Half::OAuth);
+    land_outcome(&store, outcome);
+    assert!(
+        store
+            .lock()
+            .unwrap()
+            .get("a")
+            .is_some_and(|info| info.no_five_hour_limit),
+        "a header reading never clears a Team plan's stored mark"
+    );
+
+    // An unknown plan keeps today's mark; the Team body that lands once the
+    // plan is known corrects it.
+    let store: UsageStore = Arc::new(RankedMutex::new(HashMap::from([(
+        "a".to_string(),
+        marked_team(PlanInfo::default()),
+    )])));
+    land_outcome(
+        &store,
+        fresh_outcome(
+            "a",
+            UsageInfo {
+                plan: Some(team()),
+                seven_day: Some(weekly()),
+                ..Default::default()
+            },
+        ),
+    );
+    assert!(
+        !store
+            .lock()
+            .unwrap()
+            .get("a")
+            .is_some_and(|info| info.no_five_hour_limit),
+        "the Team body that lands once the plan is known corrects the stored mark"
+    );
+}
+
 /// A landing that marks the plan as having no 5h limit never stores a
 /// just-kicked synthetic window from `prev`: the plan has no window to show, so
 /// the kick's optimistic window must not resurface on the store-backed surfaces.
@@ -3502,6 +3644,451 @@ fn a_marked_body_never_stores_a_just_kicked_synthetic_window() {
             .get("a")
             .is_some_and(|info| info.five_hour.is_none()),
         "a marked body never stores a just-kicked synthetic 5h window"
+    );
+}
+
+/// GH #192: an idle Team account marked as having no 5h limit that reads
+/// `five_hour: null` beside a weekly window loses the mark on the landing, and
+/// the next auto-start tick sends one ping. Must take ~5 s: the kick and the
+/// tick's own `/usage` fetch share the per-host request slot.
+#[test]
+fn a_team_idle_body_clears_the_mark_and_lets_auto_start_ping() {
+    use crate::profile::{AppConfig, AppState, ProfileName};
+    use crate::usage::{PlanInfo, PlanTier, UsageInfo, UsageWindow, epoch_secs_to_iso};
+
+    let home = crate::testutil::HomeSandbox::new();
+    let name = ProfileName::from("a");
+    crate::testutil::register_names(&["a"]);
+    let now = crate::usage::now_epoch_secs();
+    let weekly_reset = epoch_secs_to_iso(now + 7 * 24 * 3600);
+    let usage_body = format!(
+        concat!(
+            r#"{{"five_hour":null,"#,
+            r#""seven_day":{{"utilization":1.0,"resets_at":"{}"}},"#,
+            r#""limits":[{{"kind":"weekly_all","group":"weekly","percent":1,"resets_at":"{}"}}]}}"#
+        ),
+        weekly_reset, weekly_reset,
+    );
+    let (base, server) = crate::testutil::serve_endpoints(3, move |path, _| {
+        if path.starts_with("/v1/messages") {
+            (200, "{}".to_string())
+        } else if path.starts_with("/api/oauth/usage") {
+            (200, usage_body.clone())
+        } else if path.starts_with("/api/oauth/profile") {
+            (
+                200,
+                r#"{"organization":{"organization_type":"claude_team"}}"#.to_string(),
+            )
+        } else {
+            (404, "{}".to_string())
+        }
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let app_config = AppConfig {
+        state: AppState {
+            fallback_chain: vec!["a".into()],
+            auto_start_queue: true,
+            ..AppState::default()
+        },
+        profiles: vec![auto_start_queue_profile("a")],
+    };
+    crate::profile::save_profile(&app_config.profiles[0]).expect("save profile");
+    let entry = collect_one_token_for_landing(&app_config);
+    // The hourly `/profile` memo keeps the leg from re-pulling, so the plan
+    // the landing stores is the cached Team one.
+    crate::usage::note_profile_memo(&name, crate::usage::now_ms(), false);
+    let store: super::UsageStore = Arc::new(RankedMutex::new(HashMap::from([(
+        "a".to_string(),
+        UsageInfo {
+            plan: Some(PlanInfo {
+                tier: PlanTier::Team,
+                ..Default::default()
+            }),
+            seven_day: Some(UsageWindow {
+                utilization: 1.0,
+                resets_at: Some(weekly_reset),
+            }),
+            no_five_hour_limit: true,
+            ..UsageInfo::default()
+        },
+    )])));
+    let config = Arc::new(RankedMutex::new(app_config));
+    let refetch = Arc::new(RankedMutex::new(HashSet::new()));
+    let activity = crate::testutil::fresh_activity();
+    let streaks = Arc::new(RankedMutex::new(HashMap::new()));
+    let blocks: super::KickBlocks = Arc::new(RankedMutex::new(HashMap::new()));
+    let weekly_reset_kicks: super::WeeklyResetKicks = Arc::new(RankedMutex::new(HashSet::new()));
+    let queue = crate::usage::new_auto_start_queue_state();
+    let tick = |entry: TokenEntry| {
+        let sent_access_token = entry.access_token.clone();
+        let oauth_identity = entry.oauth_identity.clone();
+        let epoch_at_spawn = entry.epoch_at_spawn;
+        let mut outcome = super::run_fetch(
+            &config,
+            entry,
+            &store,
+            &refetch,
+            &activity,
+            &streaks,
+            &blocks,
+            &weekly_reset_kicks,
+            &HashSet::new(),
+            &queue,
+            REFRESH_INTERVAL_MS,
+        );
+        // The real drain stamps the entry's identity on the outcome before it
+        // lands; the direct `run_fetch` test seam does its own landing.
+        outcome.sent_access_token = sent_access_token;
+        outcome.oauth_identity = oauth_identity;
+        outcome.epoch_at_spawn = epoch_at_spawn;
+        land_outcome(&store, outcome);
+    };
+
+    tick(entry.clone());
+    {
+        let stored = store.lock().unwrap();
+        let info = stored.get("a").expect("the landing stored the body");
+        assert!(
+            !info.no_five_hour_limit,
+            "the Team weekly-only body clears the stored mark"
+        );
+        assert!(
+            info.five_hour.is_none(),
+            "no 5h window is invented for the idle Team account"
+        );
+        assert!(
+            info.plan.as_ref().is_some_and(|p| p.tier == PlanTier::Team),
+            "the Team plan the landing stores survives"
+        );
+    }
+
+    crate::usage::reset_request_slots(); // don't sleep out the 5s host spacing
+    tick(entry);
+    assert!(
+        !store
+            .lock()
+            .unwrap()
+            .get("a")
+            .is_some_and(|info| info.no_five_hour_limit),
+        "the Team account stays unmarked after the kick's own /usage reading"
+    );
+
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|path| path.starts_with("/v1/messages"))
+            .count(),
+        1,
+        "auto-start sends one ping once the mark is gone: {seen:?}"
+    );
+    assert_eq!(
+        seen.len(),
+        3,
+        "two /usage readings and the one ping, no /profile leg: {seen:?}"
+    );
+}
+
+/// GH #192: a Team plan's stored mark is not cleared by a `/usage` body that
+/// carries no window at all, so the account stays marked and no ping is sent.
+#[test]
+fn a_team_body_with_no_windows_keeps_the_stored_mark_and_never_pings() {
+    use crate::profile::{AppConfig, AppState, ProfileName};
+    use crate::usage::{PlanInfo, PlanTier, UsageInfo, UsageWindow, epoch_secs_to_iso};
+
+    let home = crate::testutil::HomeSandbox::new();
+    let name = ProfileName::from("a");
+    crate::testutil::register_names(&["a"]);
+    let now = crate::usage::now_epoch_secs();
+    let (base, server) = crate::testutil::serve_endpoints(2, move |path, _| {
+        if path.starts_with("/api/oauth/usage") || path.starts_with("/v1/messages") {
+            (200, "{}".to_string())
+        } else if path.starts_with("/api/oauth/profile") {
+            (
+                200,
+                r#"{"organization":{"organization_type":"claude_team"}}"#.to_string(),
+            )
+        } else {
+            (404, "{}".to_string())
+        }
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let app_config = AppConfig {
+        state: AppState {
+            fallback_chain: vec!["a".into()],
+            auto_start_queue: true,
+            ..AppState::default()
+        },
+        profiles: vec![auto_start_queue_profile("a")],
+    };
+    crate::profile::save_profile(&app_config.profiles[0]).expect("save profile");
+    let entry = collect_one_token_for_landing(&app_config);
+    crate::usage::note_profile_memo(&name, crate::usage::now_ms(), false);
+    let store: super::UsageStore = Arc::new(RankedMutex::new(HashMap::from([(
+        "a".to_string(),
+        UsageInfo {
+            plan: Some(PlanInfo {
+                tier: PlanTier::Team,
+                ..Default::default()
+            }),
+            seven_day: Some(UsageWindow {
+                utilization: 1.0,
+                resets_at: Some(epoch_secs_to_iso(now + 7 * 24 * 3600)),
+            }),
+            no_five_hour_limit: true,
+            ..UsageInfo::default()
+        },
+    )])));
+    let config = Arc::new(RankedMutex::new(app_config));
+    let refetch = Arc::new(RankedMutex::new(HashSet::new()));
+    let activity = crate::testutil::fresh_activity();
+    let streaks = Arc::new(RankedMutex::new(HashMap::new()));
+    let blocks: super::KickBlocks = Arc::new(RankedMutex::new(HashMap::new()));
+    let weekly_reset_kicks: super::WeeklyResetKicks = Arc::new(RankedMutex::new(HashSet::new()));
+    let queue = crate::usage::new_auto_start_queue_state();
+    let tick = |entry: TokenEntry| {
+        let sent_access_token = entry.access_token.clone();
+        let oauth_identity = entry.oauth_identity.clone();
+        let epoch_at_spawn = entry.epoch_at_spawn;
+        let mut outcome = super::run_fetch(
+            &config,
+            entry,
+            &store,
+            &refetch,
+            &activity,
+            &streaks,
+            &blocks,
+            &weekly_reset_kicks,
+            &HashSet::new(),
+            &queue,
+            REFRESH_INTERVAL_MS,
+        );
+        // The real drain stamps the entry's identity on the outcome before it
+        // lands; the direct `run_fetch` test seam does its own landing.
+        outcome.sent_access_token = sent_access_token;
+        outcome.oauth_identity = oauth_identity;
+        outcome.epoch_at_spawn = epoch_at_spawn;
+        land_outcome(&store, outcome);
+    };
+
+    tick(entry.clone());
+    assert!(
+        store
+            .lock()
+            .unwrap()
+            .get("a")
+            .is_some_and(|info| info.no_five_hour_limit),
+        "a Team body carrying no window keeps the stored mark"
+    );
+    crate::usage::reset_request_slots(); // don't sleep out the 5s host spacing
+    tick(entry);
+    assert!(
+        store
+            .lock()
+            .unwrap()
+            .get("a")
+            .is_some_and(|info| info.no_five_hour_limit),
+        "the mark survives the next no-window body"
+    );
+
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|path| path.starts_with("/v1/messages"))
+            .count(),
+        0,
+        "a marked Team plan never pings: {seen:?}"
+    );
+    assert_eq!(
+        seen.len(),
+        2,
+        "one /usage reading per tick and no /profile leg: {seen:?}"
+    );
+}
+
+/// Every other plan keeps today's verdict on the same idle body: the body marks
+/// the plan, and because the plan is marked no auto-start ping is sent. The
+/// rule reads the landing's stored plan (`PlanTier::Team`), not the token's
+/// `subscriptionType`: a token claiming `team` over a Max plan stays marked.
+#[test]
+fn every_other_plan_is_marked_by_the_idle_body_and_never_pings() {
+    use crate::profile::{AppConfig, AppState, ProfileName};
+    use crate::usage::{PlanInfo, PlanTier, UsageInfo, UsageWindow, epoch_secs_to_iso};
+
+    let home = crate::testutil::HomeSandbox::new();
+    let names = ["ultra", "max", "pro", "enterprise", "token-team"];
+    crate::testutil::register_names(&names);
+    let now = crate::usage::now_epoch_secs();
+    let weekly_reset = epoch_secs_to_iso(now + 7 * 24 * 3600);
+    let usage_body = format!(
+        concat!(
+            r#"{{"five_hour":null,"#,
+            r#""seven_day":{{"utilization":1.0,"resets_at":"{}"}},"#,
+            r#""limits":[{{"kind":"weekly_all","group":"weekly","percent":1,"resets_at":"{}"}}]}}"#
+        ),
+        weekly_reset, weekly_reset,
+    );
+    let (base, server) = crate::testutil::serve_endpoints(10, move |path, _| {
+        if path.starts_with("/api/oauth/usage") {
+            (200, usage_body.clone())
+        } else if path.starts_with("/v1/messages") || path.starts_with("/api/oauth/profile") {
+            (200, "{}".to_string())
+        } else {
+            (404, "{}".to_string())
+        }
+    });
+    let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+
+    let cases = [
+        (
+            "ultra",
+            PlanInfo {
+                tier: PlanTier::Max(Some(20)),
+                plan_display_name: Some("Ultra".to_string()),
+                ..Default::default()
+            },
+            None,
+        ),
+        (
+            "max",
+            PlanInfo {
+                tier: PlanTier::Max(Some(5)),
+                ..Default::default()
+            },
+            None,
+        ),
+        (
+            "pro",
+            PlanInfo {
+                tier: PlanTier::Pro,
+                ..Default::default()
+            },
+            None,
+        ),
+        (
+            "enterprise",
+            PlanInfo {
+                tier: PlanTier::Enterprise,
+                ..Default::default()
+            },
+            None,
+        ),
+        (
+            "token-team",
+            PlanInfo {
+                tier: PlanTier::Max(None),
+                ..Default::default()
+            },
+            Some("team"),
+        ),
+    ];
+    for (name, plan, subscription_type) in cases {
+        let mut profile = auto_start_queue_profile(name);
+        if let Some(token) = profile
+            .credentials
+            .as_mut()
+            .and_then(|c| c.claude_ai_oauth.as_mut())
+        {
+            token.subscription_type = subscription_type.map(str::to_string);
+        }
+        crate::profile::save_profile(&profile).expect("save profile");
+        let app_config = AppConfig {
+            state: AppState {
+                fallback_chain: vec![name.into()],
+                auto_start_queue: true,
+                ..AppState::default()
+            },
+            profiles: vec![profile],
+        };
+        let entry = collect_one_token_for_landing(&app_config);
+        let pn = ProfileName::from(name);
+        crate::usage::note_profile_memo(&pn, crate::usage::now_ms(), false);
+        // The cached reading is unmarked with a live 5h window, so the first
+        // tick's kick decision is no kick; the idle body lands the mark, and
+        // the second tick would ping if that mark were missing.
+        let store: super::UsageStore = Arc::new(RankedMutex::new(HashMap::from([(
+            name.to_string(),
+            UsageInfo {
+                plan: Some(plan),
+                five_hour: Some(UsageWindow {
+                    utilization: 4.0,
+                    resets_at: Some(epoch_secs_to_iso(now + 3600)),
+                }),
+                seven_day: Some(UsageWindow {
+                    utilization: 1.0,
+                    resets_at: Some(weekly_reset.clone()),
+                }),
+                ..UsageInfo::default()
+            },
+        )])));
+        let config = Arc::new(RankedMutex::new(app_config));
+        let refetch = Arc::new(RankedMutex::new(HashSet::new()));
+        let activity = crate::testutil::fresh_activity();
+        let streaks = Arc::new(RankedMutex::new(HashMap::new()));
+        let blocks: super::KickBlocks = Arc::new(RankedMutex::new(HashMap::new()));
+        let weekly_reset_kicks: super::WeeklyResetKicks =
+            Arc::new(RankedMutex::new(HashSet::new()));
+        let queue = crate::usage::new_auto_start_queue_state();
+        let tick = |entry: TokenEntry| {
+            let sent_access_token = entry.access_token.clone();
+            let oauth_identity = entry.oauth_identity.clone();
+            let epoch_at_spawn = entry.epoch_at_spawn;
+            let mut outcome = super::run_fetch(
+                &config,
+                entry,
+                &store,
+                &refetch,
+                &activity,
+                &streaks,
+                &blocks,
+                &weekly_reset_kicks,
+                &HashSet::new(),
+                &queue,
+                REFRESH_INTERVAL_MS,
+            );
+            // The real drain stamps the entry's identity on the outcome before
+            // it lands; the direct `run_fetch` test seam does its own landing.
+            outcome.sent_access_token = sent_access_token;
+            outcome.oauth_identity = oauth_identity;
+            outcome.epoch_at_spawn = epoch_at_spawn;
+            land_outcome(&store, outcome);
+        };
+
+        crate::usage::reset_request_slots(); // don't sleep out the 5s host spacing
+        tick(entry.clone());
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .get(name)
+                .is_some_and(|info| info.no_five_hour_limit),
+            "{name}: the idle body marks a non-Team plan"
+        );
+        crate::usage::reset_request_slots(); // don't sleep out the 5s host spacing
+        tick(entry);
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .get(name)
+                .is_some_and(|info| info.no_five_hour_limit),
+            "{name}: the mark survives the next landing"
+        );
+    }
+
+    let seen = server.join().expect("listener");
+    assert_eq!(
+        seen.iter()
+            .filter(|path| path.starts_with("/v1/messages"))
+            .count(),
+        0,
+        "a marked plan never pings: {seen:?}"
+    );
+    assert_eq!(
+        seen.len(),
+        10,
+        "two /usage readings per account and nothing else: {seen:?}"
     );
 }
 

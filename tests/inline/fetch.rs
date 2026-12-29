@@ -1318,6 +1318,48 @@ fn a_body_with_only_a_scoped_weekly_window_marks_the_plan_as_having_no_five_hour
     );
 }
 
+/// GH #192: an idle Team account sends `five_hour: null` beside a weekly window
+/// while it holds 5h windows at other times, so that body never marks a Team
+/// plan — whether the plan is the one `/profile` just fetched or the previous
+/// landing's — and no 5h window is invented for it.
+#[test]
+fn a_team_idle_body_never_marks_the_plan_and_invents_no_window() {
+    let team = || PlanInfo {
+        tier: PlanTier::Team,
+        ..Default::default()
+    };
+    for (label, assembled) in [
+        (
+            "fresh profile plan",
+            assemble_usage(Ok(NO_FIVE_HOUR_BODY.to_string()), None, || Some(team())),
+        ),
+        (
+            "previous plan",
+            assemble_usage(Ok(NO_FIVE_HOUR_BODY.to_string()), Some(team()), || None),
+        ),
+    ] {
+        let info = assembled.unwrap_or_else(|_| panic!("{label}: the body parses"));
+        assert!(
+            !info.no_five_hour_limit,
+            "{label}: an idle Team body never marks the plan"
+        );
+        assert!(
+            info.five_hour.is_none(),
+            "{label}: no 5h window is invented for the idle Team account"
+        );
+        assert_eq!(
+            info.seven_day.as_ref().map(|w| w.utilization),
+            Some(1.0),
+            "{label}: the weekly window still reads"
+        );
+        assert_eq!(
+            info.plan.as_ref().map(|p| &p.tier),
+            Some(&PlanTier::Team),
+            "{label}: the landing keeps the Team plan"
+        );
+    }
+}
+
 /// The mark is a field of the stored body, so it rides `usage_cache.json`'s
 /// serde: a marked entry round-trips marked, and an unmarked one writes no key
 /// at all (a cold cache file never grows a false verdict).

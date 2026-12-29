@@ -3768,11 +3768,13 @@ fn apply_outcome_flagged(
             return info;
         }
         // The body's own window set, read before the kick-lag carry adds a
-        // window back: only what the wire sent is a reading of the plan.
+        // window back: only what the wire sent is a reading of the plan, judged
+        // against the plan the landing stores.
         let body_verdict = body_plan_verdict(
             info.five_hour.as_ref(),
             info.seven_day.as_ref(),
             &info.weekly_scoped,
+            info.plan.as_ref(),
         );
         // The drop gate reads the same verdict, so the two cannot disagree.
         let body_five_hour = matches!(body_verdict, Some(false));
