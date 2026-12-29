@@ -18,7 +18,7 @@ The JSON files here are written from clauth's own types by `clauth api --write-s
 | | `right` | what the device needs, on top of `control` unless it is `read` |
 | | `with`, `needs` | the input, JSON Schema per field; the fields that have to be there |
 | | `gives` | the fields of `Action.result`, JSON Schema per field; on `done` every one is there, null where its type allows it. `kind` names the kind that an id is of |
-| | `asks` | why it may open a question of type `confirm` and wait for the answer |
+| | `asks` | why it may open a question of type `confirm` and wait for the answer. For `still_used` an action on record is no use |
 | | `refuses` | its own refusals, beside those that every action has |
 | | `expect` | the paths of the object that a client sends in `expect`, those of what it changes. `a.b` walks into objects and reads null past a null, `a[].b` is that field of every entry in order, `a[<id>].b` one entry by its id, `$<field>` in the brackets one of the inputs. For an action on `-` the object is the one with the given `id`, for `host.*` the host. The engine compares whatever path it is sent, before the action's own refusals. A path that the shape of the object has and this object leaves out reads as null, on both sides. An entry of a list that is not there any more is refused with `moved`; `invalid` is only for a path that the shape lacks |
 | | `kept` | false for one that nobody needs a record of: it is not written down and never stands on `actions` |
@@ -33,6 +33,8 @@ The JSON files here are written from clauth's own types by `clauth api --write-s
 | event | `about` | the kind whose id `$event.id` holds; `-` for none |
 | | `fields` | what it carries beside that id |
 | route | `right`, `query`, `takes`, `gives` | as named; every one takes `Authorization: Bearer <device token>` but `/pair`, and answers a failure with `Error`; `GET /hello` without one, over TLS, answers `401` with an `Error`, on the local socket a `Hello` |
+
+A list's cursor (`next`, `older`, `newer`) is opaque: a client hands it back as it came.
 
 ## Words
 
@@ -122,6 +124,7 @@ GET /v1/stream?topics=inbox@90000,sessions@48211,profiles&epoch=e7&beat=25
 
 - `put` holds the whole object. `patch` names what changed: `set` replaces a top-level field whole (null is a value), `upsert` and `remove` change a list of things with ids, `order` gives a list's full order. A key of the last three may be a path (`plan.items`). They apply in this order: set, remove, upsert, order.
 - `base` is the revision of the object that **this topic last sent to this client**, `rev` the one the patch leads to. A client that has `base` applies it; one that has `rev` or a newer one drops it; one that has neither asks for the topic again from its last good number. A patch for an `item` it does not have is ignored; within a list `upsert` appends an id that is not there, `remove` and `order` pass over it.
+- The `rev` of an action and of a message never goes back while it keeps its id, over a restart too. For every other kind it may start again with a new epoch; a client compares revisions only within one.
 - An object can stand on two topics (a session on `sessions` as a card, on `chat:` whole), each with its own `base`. A client keeps one per topic. A card leaves out `plan.items`, `modes`, `context.parts` and `launch`.
 - For a slow client the engine merges the waiting changes of one object into one patch, at the place of the latest. A client that takes nothing for 10 s gets `bye: too_slow`.
 - After `bye` with `stopping` or `updating` a client comes back in `back_in_s`, after `too_slow` at once with its numbers, after `removed` never: it deletes what it keeps of this computer. A stream that ends without `bye` is a lost line.
@@ -148,7 +151,7 @@ GET /v1/stream?topics=inbox@90000,sessions@48211,profiles&epoch=e7&beat=25
 
 - An agent (`role` other than `main`) stands on `agents` and on its parent's `chat:`, on `sessions` only while it waits for a person. On `agents` one that ended is dropped after a day; one that works or waits never is.
 - A session is whole on `chat:` alone; everywhere else it is a card.
-- A `notification` leaves `inbox` with a `drop`: when this device dismissed it, when its cause is over (the login works again, the limit reset), or when it falls out of the newest 100. After a restart none of these comes back.
+- A `notification` leaves `inbox` with a `drop`: when this device dismissed it, on every device when its cause is over (the login works again, the limit reset), or when it falls out of the newest 100. After a restart none of these comes back.
 - A closed question leaves `inbox` with a `patch` that sets `closed`, then a `drop`.
 - `unread` starts when the device was paired: what was there before is read.
 
@@ -182,10 +185,12 @@ GET /v1/stream?topics=inbox@90000,sessions@48211,profiles&epoch=e7&beat=25
 - `risk` is written by a model that `question.explain` names, null while that is off. It never answers, holds no question, and stays null when that profile has no room, its login is refused or no answer comes in time.
 - A question keeps its id and its `basis` goes on over a restart. A question whose earlier `basis` is not known gets a new id.
 
+`decision` deny closes a question of every type as `denied`.
+
 | type | an answer has |
 |---|---|
 | `permission` | `decision` allow or deny; with allow `rule` for "always", an id of `rules`, shown word for word first; with deny `say` |
-| `choice` | `answers`, one per question: `of` its id, `options`, `words`, `note` |
+| `choice` | `answers`, one per question: `of` its id, `options`, `words`, `note`; or `decision` deny |
 | `plan` | `decision`; with allow `mode`; with deny `say`, what to change |
 | `form` | `decision` allow with `fields`, or deny |
 | `sign_in` | `code` where `code_wanted`: the code or the whole address the page ended on; or `decision` deny to call it off |
@@ -211,13 +216,14 @@ GET /v1/stream?topics=inbox@90000,sessions@48211,profiles&epoch=e7&beat=25
 | `refused` | it did not happen; `error` | takes the change back, says why |
 | `unknown` | nobody knows | says so and offers no repeat; settles by itself when the facts arrive |
 
-- The engine writes an action down before it begins and keeps it for 7 days, unless its row says `kept: false`. The same id with another body is refused with `id_reused`. A secret in a result (`link`, `code` and `token` of `device.invite`) stands in the first answer alone: sent again, on `/actions/{id}` and on the topic `actions` it reads null, and a client whose first answer was lost invites once more.
+- The engine writes an action down before it begins and keeps it for 7 days, unless its row says `kept: false`. The same id with another body is refused with `id_reused`. A secret in a result (`link`, `code` and `token` of `device.invite`) stands in the first answer alone: sent again, on `/actions/{id}` and on the topic `actions` it reads null, and a client whose first answer was lost invites once more. The answer and the copy on `actions` come in either order: a client takes a secret from the answer whatever came before.
 - A refusal is kept like any outcome, so the same id answers the same again. Three leave nothing behind, because nothing began: `service_down`, `not_saved` (clauth could not write the action down) and `not_run`. They always say `ran: no`; the same id is free and runs when it is sent again. When a way into a session breaks after the action went out, the outcome is `unknown`, never `service_down`.
 - An action that asked a `confirm` or a `sign_in` and got a no, whose question was withdrawn or ran out of time, and one that `action.cancel` took back, ends `refused` with `called_off`, `ran: no`, `retry: no`. An option of a `confirm` that leaves everything as it is ends it the same way. Two differ: `profile.login_all` passes over that one sign-in and goes on; for `question.add` a no is an answer like any other, and it is called off only when its question closed without one.
 - A client that gets no answer sends the **same** action again, with the same id, for at most 6 days from the moment it made the action. An action that means "now" (`now: true` in its row: an interrupt, an end, an answer, keys) carries `until`, at most a minute ahead, or in `with` the `turn` it is meant for: not begun by then it is refused with `too_late`.
 - `expect` names what the object showed, by path (`model.live`, `members[].id`; the notation stands in the table above, at `expect`). The row of an action lists the paths that a client sends, those of what it changes. Another value refuses with `moved`, and the object's current state is on its topic already. A path that the shape of the object has and this object leaves out reads as null, on both sides. An entry of a list that is not there any more is refused with `moved`; `invalid` is only for a path that the shape lacks. Order counts in a list. A `save` under an id that nobody uses yet sends no `expect`; one that changes an existing object sends it as any other action does, and a `save` without `expect` on an object that exists is refused with `moved`.
+- An action on `-` that acts on a kind with one object (`capacity`, `away`) goes by that object's `can`, every other one by the host's.
 - An action goes to one way into a session. It goes to another only after the first said that it did not run.
-- Each action names its own refusals in `refuses`; the ones that every action has are `no_object`, `no_right`, `switched_off`, `wrong_state`, `not_supported`, `service_down`, `not_saved`, `moved` (with `expect`), `too_late` (with `until`), `id_reused`, `not_run`, `called_off` (a no to its question, or taken back by `action.cancel`) and `invalid`.
+- Each action names its own refusals in `refuses`; the ones that every action has are `no_object` (for every id inside `with` too, unless the action has a word of its own for it, as `profile_missing`; one unknown id in a list refuses the whole action, and `field` points at it), `no_right`, `switched_off`, `wrong_state`, `not_supported`, `service_down`, `not_saved`, `moved` (with `expect`), `too_late` (with `until`), `id_reused`, `not_run`, `called_off` (a no to its question, or taken back by `action.cancel`) and `invalid`.
 - Every action that starts or goes on with a session in a mode that never asks opens a question first (`mode_skips_all_questions`), a rule's when it is written.
 
 ## Messages
@@ -243,7 +249,7 @@ GET /v1/stream?topics=inbox@90000,sessions@48211,profiles&epoch=e7&beat=25
 
 - `GET /schema` lists the events. An event fires once per change of the fact it names, never per poll, and a restart repeats none.
 - **An event never fires a rule that its own chain of causes names**; the run is logged as left out.
-- Some rules are ready made (`built_in`). `session.set_on_limit`, `session.set_goal` and `host.keep_awake` switch such rules; the field names its `rule`, whose `log` says when it ran.
+- Some rules are ready made (`built_in`). `session.set_on_limit`, `session.set_goal` and `host.keep_awake` switch such rules; the field names its `rule`, whose `log` says when it ran. The first two have one rule per session each, off for `stay` and for a goal that ended.
 - A rule acts with `automation` as its sender. It may do nothing that the device which wrote it could not do when it wrote it. It belongs to the computer: when that device is removed it keeps running, and `Rule.by` still names the writer.
 - `rule.try` says what it would do now and does nothing. `params` are words a rule takes, `$param.<name>` in its texts; `rule.run` may give others.
 - A rule that starts or writes to a session needs `limits.spend`, else `rule.save` refuses with `no_cap`. A ready-made one brings its own.
@@ -256,6 +262,7 @@ These kinds are marked `preview`.
 - A **job** belongs to no session. Its tasks and notes stand in its brief, a file that clauth reads and writes only for `job.add` and `job.restore`; `goal` and `decisions` are a person's own words, given through clauth. One session at a time holds it: `job.take`, `job.wrap_up`, `job.release`. The next one starts as `policy.next` says: after a question, by itself, or only by hand.
 - A **kind of work** (`job_kind`) picks who does it. `Launch.job_kind` stands in the place of `profile`, `chain` and `auto`, and `Session.taken` says who it was and why. A model sees the kind's name and sentence, and no profile.
 - A **claim** says what a session or a program holds, so that another sees it before it starts. It ends with the process that took it, or stays as `left_behind`.
+- `claim.break`, `job.wrap_up` and `job.unassign` tell the holder by a `message`, with `by` the sender and `cause` the action.
 - **Capacity** is one object: what this computer can still take. While a measure is over its `limit`, or a person has reserved the computer, new starts wait in `waiting`; `capacity.admit` starts one all the same.
 - **Away** is one object: whether the person is there. While they are not, a session that asks is told the setting `away.say`; `digest` says at the return what finished, died and waits.
 
@@ -292,13 +299,13 @@ A topic, a list and a page never grow past these. Sessions, items and projects t
 | `sessions` | every live, pinned, waiting and unread session, up to 200, and 50 others; 200 projects |
 | `agents` | 200 cards, waiting first, then working; 200 messages |
 | `terminals` | 100 |
-| `profiles` | 500 profiles, 50 slots, 50 chains with 500 members each |
+| `profiles` | 500 profiles, 50 slots, 50 chains with 500 members each, 50 presets beside the built-in ones |
 | `chat:` after a reset | 40 items, 100 commands, 100 agents |
 | `automations`, `services`, `settings`, `devices`, `actions` | 200, 100, 2000, 100, 200 |
 | `jobs` | 100 jobs, 40 kinds of work, 200 claims |
 | a brief | read up to 256 KB, its older versions kept up to 40 KB each |
 | views | 50 per extension, 16 KB each |
-| a page (`limit`) | 100, 40 when none is given |
+| a page of any list by route (`limit`) | 100, a higher one is cut to it without an error; 40 when none is given |
 | `Session.plan.items`, `modes`, `context.parts` | 200, 20, 30 |
 | a text in a frame | 64 KB, the rest behind `rest` |
 | a frame | 256 KB |
@@ -309,7 +316,7 @@ Budgets the server is tested against, as sent (compressed): 8 KB a second for a 
 
 - A **slot** is a place that uses a profile by itself. A `home` (what a plain `claude`, `codex` or `agy` signs in with) uses one, a `pool` (a gateway's or a proxy's profiles for one provider) uses several at once, and `resting` names its members that serve nothing now. A profile in no slot is spent only by sessions that name it.
 - A **chain** says who takes over; a slot, a project or a session points at one. `next` says who it would be now and why, for the models at work there. A member that is ready but cannot serve some models names them in `cannot_serve`.
-- Every number with a limit, a reset or a rest is one shape, `Usage`. Profiles with the same `account.id` spend one account: their usage is the same and is shown once.
+- Every number with a limit, a reset or a rest is one shape, `Usage`. Profiles with the same `account.id` spend one account: their usage is the same and is shown once. Where a figure of theirs differs, the one read last (`Usage.read_at`) is the account's, each figure by itself.
 - **Thresholds** belong to a profile's place in a chain, not to the profile: in two chains it has two sets. With `early` on, `early_margin` says per member how far under its own thresholds the pace may already move it on; `rest_s` is one session's rest between two moves.
 - **`buys`** says what a plan gives: tokens per window and the price of a million, worked out from the person's own use. No vendor says it, so a client always marks it as an estimate. Every other number of a profile was read.
 - Two profiles that share an account the vendor does not name are joined with `profile.set_account`.
@@ -347,7 +354,7 @@ A request that could not be read or is not allowed answers with a status from 40
 | 400 | the request itself is wrong; `field` points at it |
 | 401 | no such device: the client forgets its token |
 | 403 | the device lacks a right for a route, or a setting is off; `fix` names it |
-| 404 | no such object |
+| 404 `no_object` | no such object |
 | 413 | too large; the limits stand in the hello |
 | 429, 503 | later; `retry.after_s` |
 | 503 `unavailable`, `retry: no` | this build does not have the route; `GET /schema` lists those it has |
