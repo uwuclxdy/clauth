@@ -949,7 +949,7 @@ pub(crate) fn is_newer(tag: &str, current: &str) -> bool {
 /// updater never installs. Only the leading major is read, so a tag whose full
 /// version does not parse (`v1.0.0-rc.1`, `1.0`) still counts; a side whose
 /// major does not parse never is.
-fn is_higher_major(tag: &str, current: &str) -> bool {
+pub(crate) fn is_higher_major(tag: &str, current: &str) -> bool {
     match (leading_major(tag), leading_major(current)) {
         (Some(latest), Some(cur)) => latest > cur,
         _ => false,

@@ -538,9 +538,36 @@ fn pick_release_prefers_the_numeric_maximum_version() {
         "aaaaaaaaaaaaaaaa\trefs/tags/v0.14.5\n",
     );
     assert_eq!(
-        pick_release(text),
+        pick_release(text, "0.20.0"),
         Some(("v0.15.10".to_string(), "bbbbbbbbbbbbbbbb".to_string()))
     );
+}
+
+/// Tags above the running clauth's major are ignored, so a 0.x clauth never
+/// installs or heals the plugin to 1.x's code: it takes the newest tag at or
+/// below its major, and a 1.x clauth still takes the newest 1.x tag. A remote
+/// whose conforming tags are all higher majors has no target at all.
+#[test]
+fn pick_release_ignores_tags_of_a_higher_major() {
+    let text = concat!(
+        "cccccccccccccccc\trefs/tags/v0.20.1\n",
+        "bbbbbbbbbbbbbbbb\trefs/tags/v0.21.0\n",
+        "aaaaaaaaaaaaaaaa\trefs/tags/v1.0.0\n",
+        "dddddddddddddddd\trefs/tags/v1.2.3\n",
+    );
+    assert_eq!(
+        pick_release(text, "0.20.0"),
+        Some(("v0.21.0".to_string(), "bbbbbbbbbbbbbbbb".to_string()))
+    );
+    assert_eq!(
+        pick_release(text, "1.0.0"),
+        Some(("v1.2.3".to_string(), "dddddddddddddddd".to_string()))
+    );
+    let only_one_x = concat!(
+        "aaaaaaaaaaaaaaaa\trefs/tags/v1.0.0\n",
+        "dddddddddddddddd\trefs/tags/v1.2.3\n",
+    );
+    assert_eq!(pick_release(only_one_x, "0.20.0"), None);
 }
 
 /// An annotated tag prints both lines: the tag object and its peeled `^{}`
@@ -553,7 +580,7 @@ fn pick_release_prefers_the_peeled_commit_of_an_annotated_tag() {
         "bbbbbbbbbbbbbbbb\trefs/tags/v0.15.1^{}\n",
     );
     assert_eq!(
-        pick_release(text),
+        pick_release(text, "0.20.0"),
         Some(("v0.15.1".to_string(), "bbbbbbbbbbbbbbbb".to_string()))
     );
 }
@@ -563,7 +590,7 @@ fn pick_release_prefers_the_peeled_commit_of_an_annotated_tag() {
 fn pick_release_accepts_a_lightweight_tag_line() {
     let text = "bbbbbbbbbbbbbbbb\trefs/tags/v0.15.1\n";
     assert_eq!(
-        pick_release(text),
+        pick_release(text, "0.20.0"),
         Some(("v0.15.1".to_string(), "bbbbbbbbbbbbbbbb".to_string()))
     );
 }
@@ -582,8 +609,10 @@ fn pick_release_skips_unparseable_lines_and_non_release_tags() {
         "eeeeeeeeeeeeeeee\trefs/tags/v1.2.3^{}extra\n",
         "zzzzzzzzzzzzzzzz\trefs/tags/v9.9.9\n",
     );
-    assert_eq!(pick_release(text), None);
-    assert_eq!(pick_release(""), None);
+    // Current major 9 so `v9.9.9` is not skipped as a higher major: its
+    // non-hex sha is what rejects it.
+    assert_eq!(pick_release(text, "9.0.0"), None);
+    assert_eq!(pick_release("", "0.20.0"), None);
 }
 
 /// One annotated release tag's `ls-remote --tags` pair, the real git's shape:

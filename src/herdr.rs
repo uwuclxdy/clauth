@@ -71,10 +71,11 @@ pub(crate) fn install(
         refuse_over_local_link(entry.as_ref())?;
     }
 
-    // The install lands at the newest release tag, so an install is
-    // reproducible and matches the commit the heal compares against. The
-    // probe failure never fails the install: a manual `clauth herdr install`
-    // is the user's own act, and the heal re-pins a stale install later.
+    // The install lands at the newest release tag within the running clauth's
+    // major, so an install is reproducible and matches the commit the heal
+    // compares against. The probe failure never fails the install: a manual
+    // `clauth herdr install` is the user's own act, and the heal re-pins a
+    // stale install later.
     let release = match latest_release_target() {
         Ok(release) => release,
         Err(error) => {
@@ -789,12 +790,12 @@ static HEAL_THROTTLE: crate::plugin_host::HealThrottle = crate::plugin_host::Hea
 /// The throttled detached heal for the herdr plugin. herdr has no `plugin
 /// update`, so an install over an existing github source IS the update: herdr
 /// replaces the managed checkout and re-registers. Staleness is the installed
-/// checkout's `resolved_commit` against the newest release tag's commit — an
-/// install lands at that tag, so a matching commit means current — never the
-/// manifest version number, which is display metadata and would make the
-/// installed entry lie. Callers: the daemon tick and `clauth mcp` startup,
-/// mirroring the claude plugin's detached heal. Success and failure both log
-/// through `logline!`, never stdout.
+/// checkout's `resolved_commit` against the newest release tag's commit at or
+/// below the running major — an install lands at that tag, so a matching
+/// commit means current — never the manifest version number, which is display
+/// metadata and would make the installed entry lie. Callers: the daemon tick
+/// and `clauth mcp` startup, mirroring the claude plugin's detached heal.
+/// Success and failure both log through `logline!`, never stdout.
 ///
 /// `saved_auto_update` is the persisted `[update]` table's `auto_update`,
 /// supplied by the caller from the config it just loaded.
@@ -892,8 +893,9 @@ pub(crate) fn plugin_heal_line_with(timeout: Duration) -> anyhow::Result<Option<
     let Some(installed) = entry.resolved_commit.clone() else {
         return Ok(None);
     };
-    // No conforming release tag on the remote: nothing names a target, so
-    // the heal stays a no-op rather than install an unpinned HEAD.
+    // No conforming release tag at or below the running major on the remote:
+    // nothing names a target, so the heal stays a no-op rather than install an
+    // unpinned HEAD.
     let Some((tag, target)) = latest_release_target()? else {
         return Ok(None);
     };
@@ -949,12 +951,13 @@ pub(crate) fn plugin_heal_line_with(timeout: Duration) -> anyhow::Result<Option<
     )))
 }
 
-/// The newest release tag on `GITHUB_REMOTE` and the commit it resolves to,
-/// read with `git ls-remote --tags`: one network round trip and no checkout,
-/// which is all the staleness check and the pinned install need. Bounded like
-/// a probe, so a stalled remote costs one failed attempt rather than a wedged
-/// claim. `Ok(None)` when the remote carries no conforming
-/// `v<digits>.<digits>.<digits>` tag.
+/// The newest release tag on `GITHUB_REMOTE` at or below the running clauth's
+/// major, and the commit it resolves to, read with `git ls-remote --tags`: one
+/// network round trip and no checkout, which is all the staleness check and the
+/// pinned install need. Bounded like a probe, so a stalled remote costs one
+/// failed attempt rather than a wedged claim. `Ok(None)` when the remote
+/// carries no conforming `v<digits>.<digits>.<digits>` tag at or below the
+/// running major.
 fn latest_release_target() -> Result<Option<(String, String)>> {
     let mut cmd = Command::new("git");
     cmd.args(["ls-remote", "--tags", GITHUB_REMOTE])
@@ -974,14 +977,16 @@ fn latest_release_target() -> Result<Option<(String, String)>> {
         );
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    Ok(pick_release(&text))
+    Ok(pick_release(&text, crate::update::CURRENT_VERSION))
 }
 
 /// The pure half of the release probe, split out so tests feed it the real
 /// `ls-remote --tags` bytes with no subprocess. An annotated tag prints two
 /// lines — the tag object and its peeled `^{}` commit — and the peeled commit
 /// is what an install at the tag resolves to, so it is the compare target.
-fn pick_release(text: &str) -> Option<(String, String)> {
+/// Tags above `current`'s major are skipped, the way the updater never
+/// installs a higher major over the running clauth.
+fn pick_release(text: &str, current: &str) -> Option<(String, String)> {
     // Plain refs first, then peeled refs, so a tag's peeled commit outranks
     // its tag-object sha wherever both lines exist: among equal versions the
     // max-by-key pick returns the last entry, which is then the peeled one.
@@ -1000,6 +1005,9 @@ fn pick_release(text: &str) -> Option<(String, String)> {
                 return None;
             }
             let version = parse_release_version(tag)?;
+            if crate::update::is_higher_major(tag, current) {
+                return None;
+            }
             Some((version, tag.to_string(), sha.to_string()))
         }));
     }
