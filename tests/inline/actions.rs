@@ -24666,26 +24666,206 @@ fn a_peer_switch_during_the_prompt_re_asks_under_the_new_account() {
     assert_b_relogin_left_unsaved();
 }
 
-/// A closed stdin answers no re-ask: the re-ask about `b` captures nothing.
+/// A closed stdin answers no re-ask: the re-ask about `b`, whose live login
+/// nothing proves its own, captures nothing and fails naming `b`.
 #[test]
 fn a_closed_stdin_on_the_re_ask_captures_nothing() {
-    let _home = HomeSandbox::new();
+    let home = HomeSandbox::new();
+    let _lookups = answer_account_lookups(&home, "uuid-b");
     let (a, b, c) = three_accounts_a_relogged();
     let stale = crate::profile::load_config().expect("stale read");
     let stdin = ScriptedStdin::new(vec![
         (peer_saves_a_switches_to_b_and_b_relogs(&a, &b), "y\n"),
         (Box::new(|| {}), ""),
     ]);
-    let out = crate::out::OutCapture::new();
-    {
-        let _capture = out.capture_here();
-        switch_profile_cli(stale, &c, stdin).expect("an abort is no failure");
-    }
-    assert_eq!(
-        String::from_utf8(out.snapshot()).expect("utf8"),
-        format!("{E5_PROMPTS}clauth: aborted, no changes made\n")
-    );
+    let (code, out, err) = run_cli_switch(stale, &c, stdin);
+    assert_eq!((code, out.as_str()), (1, E5_PROMPTS));
+    assert!(err.starts_with("clauth: 'b' "), "{err}");
     assert_b_relogin_left_unsaved();
+}
+
+/// `clauth switch <target>`'s exit code, stdout and stderr.
+fn run_cli_switch(
+    config: AppConfig,
+    target: &ProfileName,
+    stdin: impl std::io::BufRead,
+) -> (i32, String, String) {
+    let out = crate::out::OutCapture::new();
+    let err = crate::out::ErrCapture::new();
+    let code = {
+        let _out = out.capture_here();
+        let _err = err.capture_here();
+        crate::exit_code(switch_profile_cli(config, target, stdin))
+    };
+    (
+        code,
+        String::from_utf8(out.snapshot()).expect("utf-8 stdout"),
+        String::from_utf8(err.snapshot()).expect("utf-8 stderr"),
+    )
+}
+
+/// The refresh tokens `a` and `b` store and the live file holds (`None` for
+/// clauth's link), and the account disk names active.
+fn stores_live_and_active() -> [Option<String>; 4] {
+    [
+        store_refresh("a"),
+        store_refresh("b"),
+        live_regular_refresh(),
+        crate::profile::load_app_state()
+            .expect("state")
+            .active_profile
+            .map(|name| name.to_string()),
+    ]
+}
+
+/// Input that ends before any answer, over a live login whose own token
+/// authenticates as the account `a` alone is anchored to: saved into `a` and
+/// switched, saying what a `y` says.
+#[test]
+fn an_unanswered_switch_saves_the_accounts_own_login() {
+    let home = HomeSandbox::new();
+    let (a, b) = seed_two_captured();
+    crate::usage::seed_login_anchor(&a, Some(&crate::profile::AccountId::from("uuid-a")));
+    crate::usage::seed_login_anchor(&b, Some(&crate::profile::AccountId::from("uuid-b")));
+    relogin_live("a-new");
+    let _lookups = answer_account_lookups(&home, "uuid-a");
+    let stale = crate::profile::load_config().expect("stale read");
+    let (code, out, err) = run_cli_switch(stale, &b, std::io::empty());
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (
+            0,
+            "clauth: 'a' has a newer login in ~/.claude. save it into 'a' and switch to 'b'? \
+             [Y/n] clauth: switched to 'b'\n",
+            ""
+        )
+    );
+    assert_eq!(
+        stores_live_and_active(),
+        [Some("refresh-a-new"), Some("b"), None, Some("b")].map(|v| v.map(str::to_string))
+    );
+}
+
+/// Input that ends before any answer, over a live login not proven to be the
+/// asked account's own, or moved while it was looked up: nothing is saved,
+/// nothing is switched and the run fails.
+#[test]
+fn an_unanswered_switch_changes_nothing_without_that_proof() {
+    type Row = (
+        &'static str,
+        Option<&'static str>,
+        u16,
+        fn(),
+        &'static str,
+        &'static str,
+    );
+    // The account's stored id, `/profile`'s status, what a peer does during
+    // the lookup, then the live login and the active account left standing.
+    let rows: [Row; 7] = [
+        (
+            "two blank ids",
+            None,
+            200,
+            || {
+                crate::profile_cache::write_profile_cache(
+                    &ProfileName::from("a"),
+                    crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+                    &" ",
+                );
+            },
+            "refresh-a-new",
+            "a",
+        ),
+        (
+            "another account",
+            Some("uuid-other"),
+            200,
+            || {},
+            "refresh-a-new",
+            "a",
+        ),
+        ("no stored id", None, 200, || {}, "refresh-a-new", "a"),
+        (
+            "a refused lookup",
+            Some("uuid-a"),
+            401,
+            || {},
+            "refresh-a-new",
+            "a",
+        ),
+        (
+            "an id b stores too",
+            Some("uuid-a"),
+            200,
+            || {
+                crate::usage::seed_login_anchor(
+                    &ProfileName::from("b"),
+                    Some(&crate::profile::AccountId::from("uuid-a")),
+                );
+            },
+            "refresh-a-new",
+            "a",
+        ),
+        (
+            "a live login moved",
+            Some("uuid-a"),
+            200,
+            || relogin_live("other"),
+            "refresh-other",
+            "a",
+        ),
+        (
+            "an active account moved",
+            Some("uuid-a"),
+            200,
+            peer_moves_disk_active_to_b,
+            "refresh-a-new",
+            "b",
+        ),
+    ];
+    for (label, stored, status, peer, live, active) in rows {
+        let home = HomeSandbox::new();
+        let (a, b) = seed_two_captured();
+        let stored = stored.map(crate::profile::AccountId::from);
+        crate::usage::seed_login_anchor(&a, stored.as_ref());
+        relogin_live("a-new");
+        let answered = if label == "two blank ids" {
+            " "
+        } else {
+            "uuid-a"
+        };
+        let (base, _server) = crate::testutil::serve_endpoints(4, move |_, _| {
+            peer();
+            (status, format!(r#"{{"account":{{"uuid":"{answered}"}}}}"#))
+        });
+        let _endpoints = crate::testutil::EndpointSandbox::new(&home, &base);
+        let stale = crate::profile::load_config().expect("stale read");
+        let (code, _, err) = run_cli_switch(stale, &b, std::io::empty());
+        assert_eq!(code, 1, "{label}");
+        assert!(err.starts_with("clauth: 'a' "), "{label}: {err}");
+        assert_eq!(
+            stores_live_and_active(),
+            [Some("a"), Some("b"), Some(live), Some(active)].map(|v| v.map(str::to_string)),
+            "{label}"
+        );
+    }
+}
+
+/// A `y` the input ends on, with no newline (`printf y | clauth switch b`), is
+/// an answer: it saves a login nothing proves the account's own.
+#[test]
+fn an_answer_without_a_newline_still_counts() {
+    let home = HomeSandbox::new();
+    let (_a, b) = seed_two_captured();
+    relogin_live("a-new");
+    let _lookups = answer_account_lookups(&home, "uuid-other");
+    let stale = crate::profile::load_config().expect("stale read");
+    let (code, _, _) = run_cli_switch(stale, &b, b"y".as_slice());
+    assert_eq!(code, 0);
+    assert_eq!(
+        stores_live_and_active(),
+        [Some("refresh-a-new"), Some("b"), None, Some("b")].map(|v| v.map(str::to_string))
+    );
 }
 
 /// `clauth <active>` over that account's own unsaved login asks to save it

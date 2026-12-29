@@ -1524,6 +1524,32 @@ pub(crate) fn save_bare_item_as_profile(
         .with_context(saving)
 }
 
+/// Whether `login` is `name`'s own: its access token authenticates as the
+/// account `name`, and no other profile, is anchored to. One account can sit
+/// in several orgs, so an id two profiles share cannot tell them apart.
+/// Anything short of that proof is `false`. Sends a request: call it under no
+/// lock.
+fn login_is_own(name: &ProfileName, login: &ClaudeCredentials) -> bool {
+    let Some(Ok(account)) = lookup_login_account(login) else {
+        return false;
+    };
+    // Two blanks matching each other prove nothing.
+    if account.trim().is_empty() {
+        return false;
+    }
+    let Ok(roster) = crate::profile::claude_roster_names() else {
+        return false;
+    };
+    let mut anchored = roster.iter().filter(|profile| {
+        crate::profile_cache::load_profile_cache::<AccountId>(
+            profile,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+        .is_some_and(|anchor| anchor == account)
+    });
+    anchored.next() == Some(name) && anchored.next().is_none()
+}
+
 /// CLI switch: relink (reconciling diverged live file via `[Y/n]` prompt read
 /// off `input`, the locked stdin in production), then prime the 5h window. No
 /// token rotation — stale chains rotate lazily on first use. A diverged live
@@ -1554,9 +1580,9 @@ pub(crate) fn switch_profile_cli(
     // changed. The prompt is an unbounded wait a peer's switch or another
     // re-login can land in, so the answer counts only for the account disk
     // still names active after it, and only while the live login is still the
-    // one asked about; otherwise the prompt asks again. A closed stdin answers
-    // none of those re-asks.
-    let mut asked = false;
+    // one asked about; otherwise the prompt asks again. Input that ends with
+    // no answer saves only a login proven to be the asked account's own, and
+    // refuses any other.
     // The login the answered prompt read, when one was answered.
     let answered_login = loop {
         let diverged = match outgoing.as_ref() {
@@ -1574,7 +1600,8 @@ pub(crate) fn switch_profile_cli(
         {
             break (outgoing.as_ref() != Some(canonical)).then_some(AnsweredLogin::Live);
         }
-        let seen = crate::claude::live_creds_fingerprint();
+        let live = read_claude_credentials().ok().flatten();
+        let seen = crate::claude::creds_fingerprint(live.as_ref());
         let active = outgoing.as_deref().unwrap_or("");
         if outgoing
             .as_ref()
@@ -1594,20 +1621,34 @@ pub(crate) fn switch_profile_cli(
                  and switch to '{canonical}'? [Y/n] "
             );
         }
-        let mut answer = String::new();
-        let read = input.read_line(&mut answer)?;
-        let answer = answer.trim().to_ascii_lowercase();
-        if (asked && read == 0) || !(answer.is_empty() || answer == "y" || answer == "yes") {
+        let mut line = String::new();
+        input.read_line(&mut line)?;
+        let answer = line.trim().to_ascii_lowercase();
+        if !(answer.is_empty() || answer == "y" || answer == "yes") {
             outln!("clauth: aborted, no changes made");
             return Ok(());
         }
-        asked = true;
+        // An empty line is an answer; the end of the input is none.
+        let unanswered = answer.is_empty() && !line.ends_with('\n');
+        let saves = !unanswered
+            || outgoing
+                .as_ref()
+                .zip(live.as_ref())
+                .is_some_and(|(out, live)| login_is_own(out, live));
         let (fresh, login) = with_state_lock(|held| {
             let fresh = mirror_active_on_disk(&mut config, held)?;
             Ok((fresh, crate::claude::live_creds_fingerprint()))
         })?;
-        if fresh == outgoing && login == seen {
+        if saves && fresh == outgoing && login == seen {
             break Some(AnsweredLogin::Seen(seen));
+        }
+        if unanswered {
+            crate::out::errln!(
+                "clauth: '{active}' has a newer login in ~/.claude, and nobody answered whether \
+                 to save it. nothing changed; run 'clauth switch {canonical}' in a terminal to \
+                 answer."
+            );
+            return Err(anyhow::Error::new(crate::FailureReported));
         }
         outgoing = fresh;
     };

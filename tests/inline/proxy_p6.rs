@@ -7500,7 +7500,7 @@ fn a_refresh_after_the_account_block_lands_late_raises_no_second_line() {
 }
 
 /// A CLI switch away from a plain account whose live login diverged still asks
-/// its question, and Enter (stdin at EOF) saves the login into it: the proxy
+/// its question, and Enter (an empty line) saves the login into it: the proxy
 /// arm leaves a non-proxy account byte-for-byte.
 #[test]
 fn a_cli_switch_away_from_a_plain_account_still_asks() {
@@ -7533,7 +7533,7 @@ fn a_cli_switch_away_from_a_plain_account_still_asks() {
     let _capture = out.capture_here();
 
     let switched =
-        crate::actions::switch_profile_cli(config, &ProfileName::from("other"), std::io::empty())
+        crate::actions::switch_profile_cli(config, &ProfileName::from("other"), b"\n".as_slice())
             .map_err(|e| e.to_string());
     let acc_store = std::fs::read_to_string(
         crate::profile::profile_dir(&ProfileName::from("acc"))
@@ -9874,7 +9874,7 @@ fn work_store_refresh() -> Option<String> {
 
 /// A plain account whose `config.toml` reads (and mentions `proxy` only
 /// outside any key) switches away over a login clauth has not saved as it
-/// always did: `clauth switch` asks and, on a closed stdin's default, saves a
+/// always did: `clauth switch` asks and, on an empty line's default, saves a
 /// diverged login into work before switching, and adopts a first login; the
 /// headless switch refuses a diverged login under no default, saves it under
 /// overwrite and drops it under discard, and adopts a first login under each;
@@ -9903,7 +9903,7 @@ fn a_plain_readable_account_switches_and_deletes_over_an_unsaved_login() {
                 crate::actions::switch_profile_cli(
                     config,
                     &ProfileName::from("other"),
-                    std::io::empty(),
+                    b"\n".as_slice(),
                 ),
                 &mut stderr,
             );
