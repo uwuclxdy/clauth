@@ -121,6 +121,7 @@ shapes! {
         kept: bool,
         now?: bool,
         says?: Option<String>,
+        needs?: Vec<String>,
         with?: Json,
         gives?: Json,
         expect?: Vec<String>,

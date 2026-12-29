@@ -228,7 +228,7 @@ impl ser::SerializeMap for Members {
             Ok(other) => other.to_string(),
             Err(error) => return Err(ser::Error::custom(error)),
         };
-        Ok(())
+        Self::field(&self.key, key)
     }
 
     fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Found> {

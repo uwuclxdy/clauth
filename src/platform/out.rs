@@ -3,8 +3,7 @@
 //! Rust ignores `SIGPIPE`, so a write into a pipe whose reader is gone comes back `EPIPE` and
 //! `println!` panics on it. The handling lives at the emitter instead: [`outln!`] and [`out!`]
 //! end the run at exit 0 on stdout, [`errln!`] drops the line on stderr, and neither panics.
-//! A bare `println!` or `eprintln!` under `src/` is the bug this module exists to stop, and a
-//! guard test fails on one.
+//! A bare `println!` or `eprintln!` is the bug this module exists to stop: clippy denies both.
 
 use std::fmt::Arguments;
 use std::io::{ErrorKind, Write};
@@ -96,97 +95,33 @@ pub(crate) use errln;
 
 #[cfg(test)]
 mod tests {
-    use super::{Wrote, write_chunk};
-    use std::io::{Error, ErrorKind, Write};
+    use super::{Wrote, write_chunk_result};
+    use std::io::{ErrorKind, Result, Write};
 
-    /// A writer that fails every write with `kind`, the way a pipe whose reader has exited fails.
-    struct Failing(ErrorKind);
+    /// A writer whose write and whose flush fail as given.
+    struct Fails(Option<ErrorKind>, Option<ErrorKind>);
 
-    impl Write for Failing {
-        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-            Err(Error::from(self.0))
+    impl Write for Fails {
+        fn write(&mut self, buf: &[u8]) -> Result<usize> {
+            self.0.map_or(Ok(buf.len()), |kind| Err(kind.into()))
         }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Err(Error::from(self.0))
-        }
-    }
 
-    /// A writer that takes the bytes but fails the flush, where a prompt's `EPIPE` surfaces.
-    struct FlushFails(ErrorKind);
-
-    impl Write for FlushFails {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Err(Error::from(self.0))
+        fn flush(&mut self) -> Result<()> {
+            self.1.map_or(Ok(()), |kind| Err(kind.into()))
         }
     }
 
-    /// The regression: a reader leaving comes back as an outcome, not a panic.
+    /// Protects a script that pipes clauth into `head`, which a panic would fail, and a person
+    /// whose disk is full: taken for a reader that left, their file is cut short at exit 0.
     #[test]
-    fn a_closed_reader_is_an_outcome_not_a_panic() {
-        let mut failing = Failing(ErrorKind::BrokenPipe);
-        assert_eq!(
-            write_chunk(&mut failing, format_args!("a line"), true, "stdout"),
-            Wrote::ReaderGone
-        );
-        assert_eq!(
-            write_chunk(&mut failing, format_args!("prompt: "), false, "stdout"),
-            Wrote::ReaderGone,
-            "the prompt form reports it too"
-        );
-        assert_eq!(
-            write_chunk(
-                &mut FlushFails(ErrorKind::BrokenPipe),
-                format_args!("p: "),
-                false,
-                "stdout"
-            ),
-            Wrote::ReaderGone,
-            "including when only the flush hits the closed pipe"
-        );
-        assert_eq!(
-            write_chunk(&mut failing, format_args!("a line"), true, "stderr"),
-            Wrote::ReaderGone,
-            "the stderr half classifies it the same"
-        );
-    }
-
-    /// Only `EPIPE` is the reader leaving; a full disk behind a redirect is this run failing.
-    #[test]
-    #[should_panic(expected = "failed printing to stdout")]
-    fn any_other_write_failure_still_panics() {
-        write_chunk(
-            &mut Failing(ErrorKind::StorageFull),
-            format_args!("a line"),
-            true,
-            "stdout",
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "failed printing to stderr")]
-    fn a_full_disk_behind_a_stderr_redirect_still_panics() {
-        write_chunk(
-            &mut Failing(ErrorKind::StorageFull),
-            format_args!("a line"),
-            true,
-            "stderr",
-        );
-    }
-
-    #[test]
-    fn a_reachable_reader_gets_the_bytes() {
-        let mut buf: Vec<u8> = Vec::new();
-        assert_eq!(
-            write_chunk(&mut buf, format_args!("hi {}", 1), true, "stdout"),
-            Wrote::Yes
-        );
-        assert_eq!(
-            write_chunk(&mut buf, format_args!("p: "), false, "stdout"),
-            Wrote::Yes
-        );
-        assert_eq!(String::from_utf8(buf).unwrap(), "hi 1\np: ");
+    fn a_reader_that_left_is_told_from_a_full_disk() {
+        let ends = |mut writer: Fails, newline| {
+            write_chunk_result(&mut writer, format_args!("a"), newline).map_err(|e| e.kind())
+        };
+        let gone = Some(ErrorKind::BrokenPipe);
+        let full = ErrorKind::StorageFull;
+        assert_eq!(ends(Fails(gone, None), true), Ok(Wrote::ReaderGone));
+        assert_eq!(ends(Fails(None, gone), false), Ok(Wrote::ReaderGone));
+        assert_eq!(ends(Fails(Some(full), None), true), Err(full));
     }
 }

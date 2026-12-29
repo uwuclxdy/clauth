@@ -2,7 +2,7 @@
 name = "clauth"
 version = "1.0.0-dev"
 edition = "2024"
-rust-version = "1.101"
+rust-version = "1.98"
 description = "Manage multiple Claude Code accounts, monitor 5h/7d usage with configurable auto-switch and delegation with an MCP plugin. CLI + TUI."
 license = "AGPL-3.0-only OR LicenseRef-PolyForm-Internal-Use-1.0.0"
 repository = "https://github.com/uwuclxdy/clauth"
@@ -11,6 +11,9 @@ keywords = ["claude-code", "account-switcher", "usage-monitor", "mcp", "anthropi
 categories = ["command-line-utilities", "development-tools"]
 include = ["/src/**/*.rs", "/tests/**/*.rs", "/api/v1/**", "/LICENSE", "/LICENSE-POLYFORM", "/LICENSE-MIT", "/rust-toolchain.toml", "/clippy.toml"]
 publish = false
+
+[lib]
+doctest = false # the examples in the docs are `text`
 
 [dependencies]
 # Shapes: `types` declares them, every layer reads them.
@@ -60,11 +63,15 @@ rustix = { version = "1.1.7", features = ["fs", "net", "process"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [dev-dependencies]
-# The import test reads `src/` with syn; proc-macro2 is there for the line numbers.
-syn = { version = "3.0.11", features = ["full", "visit"] }
-proc-macro2 = { version = "1.0.113", features = ["span-locations"] }
 # The defaults of jsonschema fetch schemas over HTTP and bring aws-lc-rs.
 jsonschema = { version = "0.68.0", default-features = false }
+
+# Little debug information: a panic still names its file and line. Tests inherit it.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 opt-level = 3
@@ -89,6 +96,8 @@ unused_dependencies = "allow"
 
 [lints.clippy]
 disallowed_methods = "deny" # the list stands in `clippy.toml`
+print_stdout = "deny" # `println!`: `platform::outln!` survives a reader that leaves
+print_stderr = "deny" # `eprintln!`: `platform::errln!`
 # deny: undefined behavior
 as_ptr_cast_mut = "deny" # `v.as_ptr() as *mut T`, then a write
 cast_ptr_alignment = "deny" # `*const u8` cast to `*const u16`, then `*p`

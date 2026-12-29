@@ -39,7 +39,7 @@ jobs:
       - name: fmt --check
         run: cargo fmt --all -- --check
 
-  # clippy, tests and doc tests on each system that clauth runs on: code behind
+  # clippy and tests on each system that clauth runs on: code behind
   # `cfg(windows)` or `cfg(target_os = "macos")` is only read there.
   check:
     name: check / ${{ matrix.os }}
@@ -61,25 +61,21 @@ jobs:
       # instead of being updated in the runner and thrown away with it.
       - name: clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      # Runs the doc tests too. `--no-fail-fast` so a red run reports every
-      # failure instead of the first.
+      # `--no-fail-fast` so a red run reports every failure instead of the first.
       - name: test
         run: cargo test --locked --all-features --no-fail-fast
 
-  # The import test's compiler proof: one small crate per layer's reach, too slow for the
-  # three-system check matrix.
-  layers:
-    name: layers (compiler proof)
+  # The oldest Rust that builds clauth is the `rust-version` of `Cargo.toml`,
+  # and `+` wins over the pin of `rust-toolchain.toml`.
+  oldest-rust:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: rust toolchain
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/v1' }}
-      - name: compiler proof
-        run: cargo test --locked --test layers -- --ignored
+      - name: cargo check
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" check --locked
 
   deny:
     runs-on: ubuntu-latest

@@ -512,56 +512,46 @@ impl fmt::Display for Refusal {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::check;
 
-    /// Every bound of the door takes a value exactly at it and refuses the nearest past it.
+    /// Protects this computer: each rule of the door takes the input at its edge and refuses the
+    /// nearest past it.
     #[test]
-    fn every_bound_takes_its_own_edge() {
-        let cases = [
+    fn every_rule_takes_its_own_edge() {
+        for (schema, takes, refuses) in [
+            (r#"{"type":"integer"}"#, "7.0", "7.5"),
+            (r#"{"type":"string"}"#, r#""""#, "null"),
+            (r#"{"const":true}"#, "true", "false"),
+            (r#"{"enum":["a","b"]}"#, r#""b""#, r#""c""#),
+            (r#"{"minLength":2}"#, r#""ab""#, r#""a""#),
+            (r#"{"maxLength":3}"#, r#""abc""#, r#""abcd""#),
+            (r#"{"minimum":5}"#, "5", "4"),
+            (r#"{"maximum":5}"#, "5", "6"),
+            (r#"{"minItems":2}"#, "[1,2]", "[1]"),
+            (r#"{"maxItems":2}"#, "[1,2]", "[1,2,3]"),
+            (r#"{"items":{"type":"null"}}"#, "[null]", "[1]"),
+            (r#"{"required":["a"]}"#, r#"{"a":null}"#, r#"{"b":1}"#),
             (
-                json!({ "type": "string", "minLength": 2 }),
-                json!("ab"),
-                json!("a"),
+                r#"{"properties":{"a":{"const":1}}}"#,
+                r#"{"a":1}"#,
+                r#"{"a":2}"#,
             ),
             (
-                json!({ "type": "string", "maxLength": 3 }),
-                json!("abc"),
-                json!("abcd"),
+                r#"{"additionalProperties":{"const":1}}"#,
+                r#"{"k":1}"#,
+                r#"{"k":2}"#,
             ),
+            (r#"{"oneOf":[{"const":1},{"type":"null"}]}"#, "null", "2"),
             (
-                json!({ "type": "integer", "minimum": 5 }),
-                json!(5),
-                json!(4),
+                r#"{"discriminator":{"propertyName":"is"},
+                    "oneOf":[{"properties":{"is":{"const":"at"}}}]}"#,
+                r#"{"is":"at"}"#,
+                r#"{"is":"on"}"#,
             ),
-            (
-                json!({ "type": "integer", "maximum": 5 }),
-                json!(5),
-                json!(6),
-            ),
-            (
-                json!({
-                    "type": "array",
-                    "minItems": 2,
-                    "items": { "type": "string" },
-                }),
-                json!(["a", "b"]),
-                json!(["a"]),
-            ),
-            (
-                json!({
-                    "type": "array",
-                    "maxItems": 2,
-                    "items": { "type": "string" },
-                }),
-                json!(["a", "b"]),
-                json!(["a", "b", "c"]),
-            ),
-        ];
-        for (schema, good, bad) in cases {
-            check(&schema, good).unwrap();
-            check(&schema, bad).unwrap_err();
+        ] {
+            let read = |text| serde_json::from_str(text).unwrap();
+            check(&read(schema), read(takes)).unwrap();
+            check(&read(schema), read(refuses)).expect_err(schema);
         }
     }
 }

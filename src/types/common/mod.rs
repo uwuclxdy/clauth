@@ -321,7 +321,8 @@ shapes! {
         /// Passed to the harness as they are. One that names a program or a settings file needs the right `programs`.
         #[schemars(length(max = 64))]
         args?: Vec<String>,
-        env?: Option<BTreeMap<String, String>>,
+        /// Variables for this session. A value goes in and never comes out: in every object it reads null, under its name.
+        env?: Option<BTreeMap<String, Option<Secret>>>,
         isolated?: bool,
         r#where?: LaunchWhere,
         title?: Option<String>,

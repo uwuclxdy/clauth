@@ -458,8 +458,12 @@
         },
         "env": {
           "additionalProperties": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
+          "description": "Variables for this session. A value goes in and never comes out: in every object it reads null, under its name.",
           "type": [
             "object",
             "null"

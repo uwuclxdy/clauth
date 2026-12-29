@@ -1,7 +1,6 @@
 //! clauth: one engine knows and decides, every window, command and program is a client of it.
 //!
-//! Each module below is a layer. What a layer may use stands in its first line and, as data, in
-//! `tests/layers/`, which reads every import and refuses any other.
+//! Each module below is a layer: its first line says what it holds and what it may use.
 
 pub mod api;
 pub mod app;

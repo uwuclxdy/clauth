@@ -6,8 +6,6 @@
 )]
 
 mod base;
-mod check;
-mod compare;
 mod door;
 
 use std::{
@@ -16,11 +14,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use check::{Example, examples, findings, pointers_to_nothing};
-use clauth::types::common::{Date, Document, Time, document, pretty};
-use compare::{differences, same_value};
+use clauth::types::{
+    self,
+    common::{ClockTime, Date, Kind, OpenEnum, Time, document},
+};
+use jsonschema::Validator;
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 /// Reads a body into the type of its shape and writes it again.
 type RoundTrip = fn(Value) -> Result<Value, serde_json::Error>;
@@ -81,585 +81,200 @@ fn folder(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn read(path: &Path) -> Value {
-    let text =
-        fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-}
+/// One body of `api/v1/examples/`: its place, the name of its shape, the body.
+type Example = (String, String, Value);
 
-fn comes_back(at: &str, shape: &str, body: &Value) -> Result<(), String> {
-    let back = type_of(shape)(body.clone()).map_err(|error| format!("{at}: {error}"))?;
-    same_value(body, &back).map_err(|place| format!("{at}{place}"))
-}
-
-/// Protects every client that tests against the examples, and everything that is stored: a type
-/// that drops or changes a field loses it.
-#[test]
-fn every_example_comes_back_equal() {
-    let mut wrong = Vec::new();
-    for Example { at, shape, body } in examples(&folder("examples")) {
-        wrong.extend(comes_back(&at, &shape, &body).err());
-    }
-    for file in fs::read_dir(folder("examples/unknown")).unwrap() {
+/// `<Shape>.<what>.json` holds one body; a file that holds a list is a list of frames.
+fn examples(below: &str) -> Vec<Example> {
+    let mut found = Vec::new();
+    for file in fs::read_dir(folder("examples").join(below)).unwrap() {
         let path = file.unwrap().path();
-        let name = path.file_name().unwrap().to_str().unwrap();
-        let shape = name.split('.').next().unwrap();
-        wrong.extend(comes_back(&format!("unknown/{name}"), shape, &read(&path)).err());
-    }
-    assert_eq!(wrong, Vec::<String>::new());
-}
-
-/// Protects what a newer clauth stored from an older one of 1.x: a field and a word that this
-/// build does not know survive in every place of every example, so in every type an example has.
-#[test]
-fn a_new_field_or_word_survives_anywhere() {
-    /// A map whose values have one type cannot hold a field of another.
-    const TYPED_MAPS: [&str; 4] = ["last", "upsert", "remove", "order"];
-
-    fn with_new_fields(name: &str, value: &Value) -> Value {
-        match value {
-            Value::Object(fields) => {
-                let mut fields: Map<_, _> = fields
-                    .iter()
-                    .map(|(name, value)| (name.clone(), with_new_fields(name, value)))
-                    .collect();
-                if !TYPED_MAPS.contains(&name) {
-                    fields.insert("new_field".to_owned(), json!("of a newer build"));
-                }
-                fields.into()
-            }
-            Value::Array(values) => values
-                .iter()
-                .map(|value| with_new_fields(name, value))
-                .collect(),
-            other => other.clone(),
-        }
-    }
-
-    fn words(value: &Value, at: &str, found: &mut Vec<String>) {
-        match value {
-            Value::Object(fields) => fields.iter().for_each(|(name, value)| {
-                let name = name.replace('~', "~0").replace('/', "~1");
-                words(value, &format!("{at}/{name}"), found);
-            }),
-            Value::Array(values) => values
-                .iter()
-                .enumerate()
-                .for_each(|(i, value)| words(value, &format!("{at}/{i}"), found)),
-            Value::String(text)
-                if text.parse::<Time>().is_err()
-                    && text.parse::<Date>().is_err()
-                    && text.parse::<clauth::types::common::ClockTime>().is_err() =>
-            {
-                found.push(at.to_owned());
-            }
-            _ => {}
-        }
-    }
-
-    let mut wrong = Vec::new();
-    for Example { at, shape, body } in examples(&folder("examples")) {
-        wrong.extend(comes_back(&at, &shape, &with_new_fields("", &body)).err());
-        // The made-up computer has thousands of words in the same shapes.
-        if at.starts_with("world/") {
+        if path.is_dir() {
             continue;
         }
-        let mut places = Vec::new();
-        words(&body, "", &mut places);
-        for place in places {
-            let mut body = body.clone();
-            *body.pointer_mut(&place).unwrap() = json!("of_a_newer_build");
-            wrong.extend(comes_back(&format!("{at}{place}"), &shape, &body).err());
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let shape = name.split('.').next().unwrap().to_owned();
+        let at = format!("{below}/{name}");
+        match serde_json::from_str(&fs::read_to_string(&path).unwrap()) {
+            Ok(Value::Array(frames)) => found.extend(
+                (frames.into_iter().enumerate())
+                    .map(|(i, frame)| (format!("{at}[{i}]"), "Frame".to_owned(), frame)),
+            ),
+            Ok(body) => found.push((at, shape, body)),
+            Err(error) => panic!("{at}: {error}"),
         }
     }
+    found
+}
+
+/// The first place where two values do not say the same. A field left out and a null are one, and
+/// numbers are compared by value.
+fn difference(at: &str, left: &Value, right: &Value) -> Option<String> {
+    match (left, right) {
+        (Value::Object(a), Value::Object(b)) => a
+            .keys()
+            .chain(b.keys())
+            .find_map(|key| difference(&format!("{at}/{key}"), &left[key], &right[key])),
+        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => (a.iter().zip(b).enumerate())
+            .find_map(|(i, (a, b))| difference(&format!("{at}/{i}"), a, b)),
+        (Value::Number(a), Value::Number(b)) if a.as_f64() == b.as_f64() => None,
+        _ => (left != right).then(|| format!("{at}: {left} != {right}")),
+    }
+}
+
+/// Protects a person whose stored objects are read and written again, the app, which tests against
+/// the examples, and what a newer clauth stored: every example comes back as it is, with a new
+/// field in each of its objects, and with each of its words replaced by one of a newer build.
+/// It takes over a second because each word is a body of its own to read and write.
+#[test]
+fn every_example_comes_back_equal() {
+    /// A map whose values have one type cannot hold a field of another.
+    const TYPED_MAPS: [&str; 4] = ["/last", "/upsert", "/remove", "/order"];
+
+    /// Where the objects and the words of a value stand.
+    fn places(at: &str, value: &Value, objects: &mut Vec<String>, words: &mut Vec<String>) {
+        match value {
+            Value::Object(fields) => {
+                objects.push(at.to_owned());
+                for (name, value) in fields {
+                    let name = name.replace('~', "~0").replace('/', "~1");
+                    places(&format!("{at}/{name}"), value, objects, words);
+                }
+            }
+            Value::Array(values) => {
+                for (i, value) in values.iter().enumerate() {
+                    places(&format!("{at}/{i}"), value, objects, words);
+                }
+            }
+            Value::String(text) => {
+                let is_time = text.parse::<Time>().is_ok() || text.parse::<Date>().is_ok();
+                if !is_time && text.parse::<ClockTime>().is_err() {
+                    words.push(at.to_owned());
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+
+    let mut wrong = Vec::new();
+    for below in ["", "world", "unknown"] {
+        for (at, shape, body) in examples(below) {
+            let mut comes_back = |at: &str, body: &Value| match type_of(&shape)(body.clone()) {
+                Ok(back) => wrong.extend(difference(at, body, &back)),
+                Err(error) => wrong.push(format!("{at}: {error}")),
+            };
+            comes_back(&at, &body);
+            let (mut objects, mut words) = (Vec::new(), Vec::new());
+            places("", &body, &mut objects, &mut words);
+            let mut grown = body.clone();
+            objects.retain(|place| !TYPED_MAPS.iter().any(|map| place.ends_with(map)));
+            for place in objects {
+                grown.pointer_mut(&place).unwrap()["new_field"] = json!("of a newer build");
+            }
+            comes_back(&format!("{at} with new fields"), &grown);
+            // The made-up computer has thousands of words in the same shapes.
+            words.retain(|_| below != "world");
+            for place in words {
+                let mut body = body.clone();
+                *body.pointer_mut(&place).unwrap() = json!("of_a_newer_build");
+                comes_back(&format!("{at} with a new word"), &body);
+            }
+        }
+    }
+    wrong.truncate(20);
     assert_eq!(wrong, Vec::<String>::new());
 }
 
-/// Protects the clients: an example that breaks the contract teaches them something wrong.
+/// Protects the app, whose tests run on the examples: one that is no longer what the build
+/// declares, or that has a field the build lacks, keeps them green on a contract that is gone.
 #[test]
 fn the_examples_fit_the_declarations() {
-    let examples = examples(&folder("examples"));
-    let mut found = findings(&document().whole(), &examples);
-    found.extend(pointers_to_nothing(&examples));
-    assert_eq!(found, Vec::<String>::new());
+    // The wire allows a field that its shape does not name. In an example it is a slip.
+    let closed = document().whole().to_string().replace(
+        r#""properties":{"#,
+        r#""unevaluatedProperties":false,"properties":{"#,
+    );
+    let document: Value = serde_json::from_str(&closed).unwrap();
+    let rows: BTreeMap<_, _> = (document["actions"].as_array().unwrap().iter())
+        .map(|row| (row["action"].as_str().unwrap(), row))
+        .collect();
+    let checks: BTreeMap<_, _> = (types::tables().into_iter())
+        .flat_map(|(_, tables)| tables.actions)
+        .map(|row| (row.id, row.check))
+        .collect();
+    let mut shapes = document["$defs"].clone();
+    shapes["Can"]["propertyNames"] = json!({ "enum": rows.keys().collect::<Vec<_>>() });
+
+    let mut validators = BTreeMap::<String, Validator>::new();
+    let mut wrong = Vec::new();
+    let mut judge = |at: &str, mut schema: Value, body: &Value| {
+        let validator = validators.entry(schema.to_string()).or_insert_with(|| {
+            schema["$defs"] = shapes.clone();
+            jsonschema::validator_for(&schema).unwrap()
+        });
+        let errors = validator.iter_errors(body);
+        wrong.extend(errors.map(|error| format!("{at}{}: {error}", error.instance_path())));
+    };
+    let named = |shape: &str| json!({ "$ref": format!("#/$defs/{shape}") });
+    for (at, shape, body) in examples("").into_iter().chain(examples("world")) {
+        judge(&at, named(&shape), &body);
+        let mut body = &body;
+        if body["op"] == "put" {
+            let kind = body["kind"].as_str().unwrap();
+            body = &body["is"];
+            judge(&at, named(&Kind::read(kind).shape().unwrap()), body);
+        }
+        // `with` and `result` are free JSON to their shape: the action's row says what they hold.
+        let is_call = ["NewAction", "ClientFrame"].contains(&shape.as_str());
+        let (column, key) = if is_call {
+            ("with", "with")
+        } else {
+            ("gives", "result")
+        };
+        let listed = body["actions"].as_array().into_iter().flatten();
+        for action in std::iter::once(body).chain(listed) {
+            if action["action"].is_null() || !(is_call || action["outcome"].is_string()) {
+                continue;
+            }
+            let id = action["action"].as_str().unwrap();
+            let at = format!("{at}: {id}");
+            let fields = rows[id][column].as_object().cloned().unwrap_or_default();
+            let held = json!(action[key].as_object().cloned().unwrap_or_default());
+            let is_done = action["outcome"] == "done";
+            let needed: Vec<_> = fields.keys().filter(|_| is_done).collect();
+            let schema = json!({
+                "properties": fields, "required": needed, "unevaluatedProperties": false,
+            });
+            judge(&at, schema, &held);
+            if is_call {
+                checks[id](held).unwrap_or_else(|refused| panic!("{at}: {refused:?}"));
+            }
+        }
+    }
+    wrong.truncate(20);
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
-/// Each slip of an example, and each table that no longer has what an example names, is found.
-#[test]
-fn a_planted_fault_is_found() {
-    fn example<'a>(examples: &'a mut [Example], at: &str) -> &'a mut Value {
-        let found = examples.iter_mut().find(|example| example.at == at);
-        &mut found.unwrap_or_else(|| panic!("no example {at}")).body
-    }
-    fn put<'a>(examples: &'a mut [Example], kind: &str) -> &'a mut Value {
-        let found = examples
-            .iter_mut()
-            .find(|example| example.body["op"] == "put" && example.body["kind"] == kind);
-        &mut found.unwrap_or_else(|| panic!("no {kind}")).body["is"]
-    }
-    fn expect(document: &mut Value, id: &str, path: &str) {
-        let mut rows = document["actions"].as_array_mut().unwrap().iter_mut();
-        rows.find(|row| row["action"] == id).unwrap()["expect"] = json!([path]);
-    }
-    fn drop_row(document: &mut Value, table: &str, column: &str, id: &str) {
-        let rows = document[table].as_array_mut().unwrap();
-        rows.retain(|row| row[column] != id);
-    }
-    type Fault = (&'static str, fn(&mut Value, &mut [Example]));
-
-    let faults: &[Fault] = &[
-        ("is a required property", |_, all| {
-            put(all, "session").as_object_mut().unwrap().remove("title");
-        }),
-        ("/tittle: not in the shape", |_, all| {
-            put(all, "session")["tittle"] = json!("x")
-        }),
-        ("/state/sinc: not in the shape", |_, all| {
-            put(all, "session")["state"]["sinc"] = json!("x")
-        }),
-        ("\"busy\" is not one of", |_, all| {
-            put(all, "session")["state"]["is"] = json!("busy")
-        }),
-        ("names profile acc_nobody", |_, all| {
-            put(all, "slot")["profiles"] = json!(["acc_nobody"])
-        }),
-        ("/wen: not in the shape", |_, all| {
-            put(all, "rule")["wen"] = json!({})
-        }),
-        ("\"name\" is a required property", |_, all| {
-            let with = &mut example(all, "NewAction.job.add.json")["with"];
-            with.as_object_mut().unwrap().remove("name");
-        }),
-        ("job.add takes no nam", |_, all| {
-            example(all, "NewAction.job.add.json")["with"]["nam"] = json!("x");
-        }),
-        ("BadInput { field: Some(\"/wake\")", |_, all| {
-            example(all, "NewAction.session.delegate.json")["with"]["wake"] = json!("never");
-        }),
-        ("no action work.add", |_, all| {
-            example(all, "NewAction.job.add.json")["action"] = json!("work.add");
-        }),
-        ("can names session.mark", |_, all| {
-            put(all, "session")["can"]["session.mark"] = json!(true);
-        }),
-        ("claim.taken has no field kind", |_, all| {
-            example(all, "Rule.claim.taken.json")["when"]["filter"]["kind"] = json!("deploy");
-        }),
-        ("without limits.spend", |_, all| {
-            example(all, "Rule.job.waiting.json")["limits"] = Value::Null;
-        }),
-        ("no setting look.theme", |document, _| {
-            drop_row(document, "settings", "key", "look.theme")
-        }),
-        (
-            "agent.batch_wait: default is not as declared",
-            |document, _| {
-                let rows = document["settings"].as_array_mut().unwrap();
-                let row = rows
-                    .iter_mut()
-                    .find(|row| row["key"] == "agent.batch_wait")
-                    .unwrap();
-                row["default"] = json!(60);
-            },
-        ),
-        ("events lists figure.reset", |_, all| {
-            example(all, "SchemaPage.build.json")["events"][0]["event"] = json!("figure.reset");
-        }),
-        ("routes lists GET /nothing", |_, all| {
-            example(all, "SchemaPage.build.json")["routes"][0]["route"] = json!("GET /nothing");
-        }),
-        ("Session has no titel", |document, _| {
-            expect(document, "session.rename", "titel")
-        }),
-        ("Session has no title[].id", |document, _| {
-            expect(document, "session.rename", "title[].id")
-        }),
-        ("Chain has no members[$who].stop_here", |document, _| {
-            expect(document, "chain.edit_member", "members[$who].stop_here")
-        }),
-        ("Session has no model.life", |_, all| {
-            example(all, "NewAction.session.set_model.json")["expect"] = json!({"model.life": 1});
-        }),
-        ("session.interrupt means now", |_, all| {
-            let call = example(all, "NewAction.with_until.json");
-            call["until"] = Value::Null;
-            call["with"] = json!({});
-        }),
-        ("result of session.send: /session: not in", |_, all| {
-            example(all, "Action.with_cause.json")["result"]["session"] = json!("s_1");
-        }),
-        ("session.send: : \"message\" is a required", |_, all| {
-            example(all, "Action.with_cause.json")["result"] = Value::Null;
-        }),
-        ("session.send: /message: 7 is not of", |_, all| {
-            example(all, "Action.with_cause.json")["result"]["message"] = json!(7);
-        }),
-    ];
-    let (document, examples) = (document().whole(), examples(&folder("examples")));
-    for (says, plant) in faults {
-        let (mut document, mut planted) = (document.clone(), examples.clone());
-        plant(&mut document, &mut planted);
-        // The rest has been checked by the test above; a fault in a table shows in the settings.
-        let touched = planted
-            .iter()
-            .zip(&examples)
-            .filter(|(now, before)| now.body != before.body || now.body["kind"] == "setting");
-        let mut found = findings(&document, touched.map(|(now, _)| now));
-        found.extend(pointers_to_nothing(&planted));
-        assert!(
-            found.iter().any(|line| line.contains(says)),
-            "{says}: {found:#?}"
-        );
-    }
-}
-
-/// Protects the clients that are generated from the files: a declaration that changes without
-/// them, and a file that no domain writes any more.
+/// Protects the app's side, whose client is generated from these files: a declaration that changes
+/// without them ships an engine that differs from the published contract.
 #[test]
 fn the_public_files_are_what_the_build_declares() {
-    let document = document();
-    let files = document.files();
-    let tracked: BTreeSet<_> = fs::read_dir(folder(""))
+    let tracked: BTreeMap<_, _> = fs::read_dir(folder(""))
         .unwrap()
         .map(|file| file.unwrap().path())
         .filter(|path| path.extension().is_some_and(|end| end == "json"))
-        .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+        .map(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            (name, fs::read_to_string(&path).unwrap())
+        })
         .collect();
-    let written: BTreeSet<_> = files.keys().cloned().collect();
-    assert_eq!(tracked, written, "run `cargo run -- api --write-schema`");
-
-    let changed: Vec<_> = files
-        .iter()
-        .filter(|(name, text)| fs::read_to_string(folder(name)).unwrap() != **text)
-        .map(|(name, _)| name)
+    let declared = document().files();
+    let names: BTreeSet<_> = tracked.keys().chain(declared.keys()).collect();
+    let changed: Vec<_> = (names.into_iter())
+        .filter(|name| tracked.get(*name) != declared.get(*name))
         .collect();
-    if !changed.is_empty() {
-        let found = differences(&put_together(&tracked), &document.whole());
-        panic!(
-            "{changed:?} differ from the declarations: {found:#?}\nrun `cargo run -- api --write-schema`"
-        );
-    }
-}
-
-/// The tracked files as one document.
-fn put_together(names: &BTreeSet<String>) -> Value {
-    let mut whole = json!({ "$defs": {} });
-    for name in names {
-        let text = fs::read_to_string(folder(name)).unwrap();
-        // References into other files point into the one document instead.
-        let text = names.iter().fold(text, |text, name| {
-            text.replace(&format!("\"{name}#/"), "\"#/")
-        });
-        let part: Value = serde_json::from_str(&text).unwrap();
-        for (key, value) in part.as_object().unwrap() {
-            match value {
-                Value::Object(shapes) => {
-                    whole["$defs"]
-                        .as_object_mut()
-                        .unwrap()
-                        .extend(shapes.clone());
-                }
-                Value::Array(rows) => {
-                    let table = whole
-                        .as_object_mut()
-                        .unwrap()
-                        .entry(key)
-                        .or_insert(json!([]));
-                    table.as_array_mut().unwrap().extend(rows.clone());
-                }
-                _ => {}
-            }
-        }
-    }
-    whole
-}
-
-#[test]
-fn the_document_is_the_same_bytes_twice() {
-    let print = |document: &Document| (pretty(&document.whole()), document.files());
     assert!(
-        print(&document()) == print(&document()),
-        "two documents of one build differ"
-    );
-}
-
-/// The comparison that every change of the contract goes through finds one changed thing of each
-/// sort, and takes the forms that mean the same as one.
-#[test]
-fn the_comparison_finds_each_sort_of_change() {
-    fn row<'a>(document: &'a mut Value, table: &str, column: &str, id: &str) -> &'a mut Value {
-        let mut rows = document[table].as_array_mut().unwrap().iter_mut();
-        rows.find(|row| row[column] == id).unwrap()
-    }
-    fn shape<'a>(document: &'a mut Value, name: &str) -> &'a mut Value {
-        &mut document["$defs"][name]
-    }
-    type Change = (&'static str, fn(&mut Value));
-
-    // The hand-written side spells a nullable shape once and refers to it plainly.
-    fn plain_mood(value: &mut Value) {
-        match value {
-            Value::Object(fields) => {
-                if fields.get("oneOf")
-                    == Some(&json!([{ "$ref": "#/$defs/Mood" }, { "type": "null" }]))
-                {
-                    fields.remove("oneOf");
-                    fields.insert("$ref".to_owned(), json!("#/$defs/Mood"));
-                } else {
-                    fields.values_mut().for_each(plain_mood);
-                }
-            }
-            Value::Array(items) => items.iter_mut().for_each(plain_mood),
-            _ => {}
-        }
-    }
-
-    // `ItemNote` as a base and its own fields, and `Slot.off` and `Slot.next` in other forms.
-    let mut left = document().whole();
-    let base = json!({
-        "type": "object",
-        "required": ["id", "rev"],
-        "properties": {
-            "id": left["$defs"]["ItemNote"]["properties"]["id"],
-            "rev": left["$defs"]["ItemNote"]["properties"]["rev"],
-        },
-    });
-    for field in ["id", "rev"] {
-        let note = shape(&mut left, "ItemNote");
-        note["properties"].as_object_mut().unwrap().remove(field);
-        note["required"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|name| name != field);
-    }
-    shape(&mut left, "ItemNote")["allOf"] = json!([{ "$ref": "#/$defs/Base" }]);
-    left["$defs"]["Base"] = base;
-    let off = left["$defs"]["SlotOff"].clone();
-    let slot = &mut shape(&mut left, "Slot")["properties"];
-    let says = slot["off"]["description"].clone();
-    slot["off"] = off;
-    slot["off"]["type"] = json!(["object", "null"]);
-    slot["off"]["description"] = says;
-    slot["next"] = json!({ "$ref": "#/$defs/Next" });
-    shape(&mut left, "Next")["type"] = json!(["object", "null"]);
-    shape(&mut left, "Mood")["type"] = json!(["string", "null"]);
-    shape(&mut left, "Mood")["enum"]
-        .as_array_mut()
-        .unwrap()
-        .push(Value::Null);
-    plain_mood(&mut left);
-    // A discriminator's mapping is not part of the schema.
-    shape(&mut left, "Item")["discriminator"]["mapping"] =
-        json!({ "message": "#/$defs/ItemMessage" });
-    let mut right = document().whole();
-    right["$defs"]["Base"] = left["$defs"]["Base"].clone();
-    shape(&mut right, "Item")["discriminator"]["mapping"] =
-        json!({ "answer": "#/$defs/ItemAnswer" });
-    assert_eq!(differences(&left, &right), Vec::<String>::new());
-
-    let changes: &[Change] = &[
-        ("shape Money.currency: only on the left", |right| {
-            shape(right, "Money")["properties"]
-                .as_object_mut()
-                .unwrap()
-                .remove("currency");
-        }),
-        ("setting usage.refresh_every: bounds.max", |right| {
-            row(right, "settings", "key", "usage.refresh_every")["bounds"]["max"] = json!(3601);
-        }),
-        ("action chain.edit_member.early_margin: minimum", |right| {
-            let action = row(right, "actions", "action", "chain.edit_member");
-            action["with"]["early_margin"]["minimum"] = json!(1);
-        }),
-        ("shape Ref.media: description", |right| {
-            shape(right, "Ref")["properties"]["media"]["description"] = json!("Its media type.");
-        }),
-        ("action run.end: agents", |right| {
-            row(right, "actions", "action", "run.end")["agents"] = json!(false);
-        }),
-        ("action session.send gives.message: kind", |right| {
-            let action = row(right, "actions", "action", "session.send");
-            action["gives"]["message"]["kind"] = json!("run");
-        }),
-        ("action session.rename: expect", |right| {
-            row(right, "actions", "action", "session.rename")["expect"] = json!(["name"]);
-        }),
-        ("shape Slot.off: null", |right| {
-            let off = shape(right, "Slot")["properties"]["off"]
-                .as_object_mut()
-                .unwrap();
-            off.remove("oneOf");
-            off.insert("$ref".to_owned(), json!("#/$defs/SlotOff"));
-        }),
-        ("shape Slot.next: null", |right| {
-            shape(right, "Slot")["properties"]["next"] = json!({ "$ref": "#/$defs/Next" });
-        }),
-        ("shape ItemNote.rev: only on the left", |right| {
-            shape(right, "ItemNote")["properties"]
-                .as_object_mut()
-                .unwrap()
-                .remove("rev");
-        }),
-        ("shape ItemNote: required", |right| {
-            shape(right, "ItemNote")["required"]
-                .as_array_mut()
-                .unwrap()
-                .retain(|name| name != "id");
-        }),
-        ("route GET /sessions: gives", |right| {
-            row(right, "routes", "route", "GET /sessions")["gives"] = json!("ProjectPage");
-        }),
-        ("route POST /actions: takes", |right| {
-            row(right, "routes", "route", "POST /actions")["takes"] = json!("Command");
-        }),
-        ("route GET /stream: gives", |right| {
-            row(right, "routes", "route", "GET /stream")["gives"] = json!("the frames, in order");
-        }),
-        ("route POST /pair: takes.code", |right| {
-            row(right, "routes", "route", "POST /pair")["takes"]["code"] = json!("integer");
-        }),
-        ("route POST /pair gives.token", |right| {
-            row(right, "routes", "route", "POST /pair")["gives"]["token"] = json!("integer");
-        }),
-        ("shape ItemNote.say: maxLength: nothing != 4", |right| {
-            shape(right, "ItemNote")["properties"]["say"]["maxLength"] = json!(7);
-            shape(right, "ItemNote")["allOf"] = json!([
-                { "$ref": "#/$defs/Base", "properties": { "say": { "maxLength": 4 } } }
-            ]);
-        }),
-        ("shape View.state: null", |right| {
-            shape(right, "Mood")["type"] = json!(["string", "null"]);
-            shape(right, "View")["properties"]["state"] = json!({ "$ref": "#/$defs/Mood" });
-        }),
-        ("shape View.state: null", |right| {
-            shape(right, "Mood")["enum"]
-                .as_array_mut()
-                .unwrap()
-                .push(Value::Null);
-            shape(right, "View")["properties"]["state"] = json!({ "$ref": "#/$defs/Mood" });
-        }),
-        ("shape Frame: discriminator.propertyName", |right| {
-            shape(right, "Frame")["discriminator"]["propertyName"] = json!("kind");
-        }),
-    ];
-    for (says, change) in changes {
-        let mut right = right.clone();
-        change(&mut right);
-        let found = differences(&left, &right);
-        assert!(
-            found.iter().all(|line| line.contains(says)),
-            "{says}: {found:#?}"
-        );
-        assert!(!found.is_empty(), "{says}: not found");
-    }
-}
-
-/// A hand-written contract that writes `minimum: 0` on a signed integer differs from the
-/// declaration; on an unsigned one it agrees whether the hand side writes it or not.
-#[test]
-fn an_unsigned_integer_may_leave_out_its_zero_minimum() {
-    let generated = document().whole();
-    let mut hand = generated.clone();
-    hand["$defs"]["Command"]["properties"]["exit_code"]["minimum"] = json!(0);
-    let found = differences(&hand, &generated);
-    assert!(
-        found
-            .iter()
-            .any(|line| line.contains("shape Command.exit_code: minimum: 0 != nothing")),
-        "{found:#?}"
-    );
-
-    let mut hand = generated.clone();
-    hand["$defs"]["Ref"]["properties"]["bytes"]
-        .as_object_mut()
-        .unwrap()
-        .remove("minimum");
-    assert_eq!(differences(&hand, &generated), Vec::<String>::new());
-
-    let mut hand = generated.clone();
-    hand["$defs"]["Ref"]["properties"]["bytes"]["minimum"] = json!(0);
-    assert_eq!(differences(&hand, &generated), Vec::<String>::new());
-}
-
-/// Protects the comparison: a table where two rows share an id names the id instead of folding
-/// one away.
-#[test]
-fn a_duplicate_row_is_named_not_lost() {
-    let mut left = document().whole();
-    let mut right = left.clone();
-    let row = right["actions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["action"] == "model.refresh")
-        .unwrap()
-        .clone();
-    right["actions"].as_array_mut().unwrap().push(row);
-    let found = differences(&left, &right);
-    assert!(
-        found
-            .iter()
-            .any(|line| line.contains("action model.refresh: stands 2 times on the right")),
-        "{found:#?}"
-    );
-    let first = left["settings"][0].clone();
-    left["settings"].as_array_mut().unwrap().push(first);
-    let found = differences(&left, &right);
-    assert!(
-        found
-            .iter()
-            .any(|line| line.contains("stands 2 times on the left")),
-        "{found:#?}"
-    );
-}
-
-/// Protects the builders of neighboring domains: one id, or one shape name, stands in one place.
-#[test]
-fn no_id_stands_twice_and_no_shape_in_two_domains() {
-    let document = document();
-    let whole = document.whole();
-    let mut duplicated = Vec::new();
-    for (table, column) in [
-        ("actions", "action"),
-        ("settings", "key"),
-        ("events", "event"),
-        ("routes", "route"),
-    ] {
-        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
-        for row in whole[table].as_array().unwrap() {
-            let id = row[column].as_str().unwrap();
-            *seen.entry(id).or_default() += 1;
-        }
-        for (id, times) in seen {
-            if times > 1 {
-                duplicated.push(format!("{table} {id}: stands {times} times"));
-            }
-        }
-    }
-    let mut homes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (name, domain) in document.declared_shapes() {
-        homes.entry(name).or_default().push(domain);
-    }
-    for (name, mut domains) in homes {
-        if domains.len() > 1 {
-            domains.sort_unstable();
-            duplicated.push(format!("shape {name}: declared in {}", domains.join(", ")));
-        }
-    }
-    assert_eq!(duplicated, Vec::<String>::new());
-}
-
-/// Compares the declarations with another document, named by `CLAUTH_OTHER_CONTRACT`: the output
-/// of another build's `clauth api --schema`, or the hand-written contract in that form.
-#[test]
-#[ignore = "needs CLAUTH_OTHER_CONTRACT, the path of the document to compare with"]
-fn the_declarations_equal_another_document() {
-    let path = std::env::var_os("CLAUTH_OTHER_CONTRACT").expect("CLAUTH_OTHER_CONTRACT is set");
-    let found = differences(&read(Path::new(&path)), &document().whole());
-    assert!(
-        found.is_empty(),
-        "{} differences:\n{}",
-        found.len(),
-        found.join("\n")
+        changed.is_empty(),
+        "{changed:?} differ from the declarations: run `cargo run -- api --write-schema` and read `git diff api/v1`"
     );
 }

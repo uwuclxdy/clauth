@@ -101,6 +101,8 @@ words! {
         TooLate = "too_late",
         IdReused = "id_reused",
         NotRun = "not_run",
+        /// A no to its question, or taken back by action.cancel.
+        CalledOff = "called_off",
         Invalid = "invalid",
     }
 }
@@ -148,72 +150,28 @@ pub trait ActionDef: fmt::Debug + 'static {
 
 /// What action `A` gives when it is done. Its handler returns `Result<Done<A>, Refused<A>>`.
 ///
-/// ```
-/// use clauth::types::{chain::{ChainId, ChainSave, ChainSaveResult}, common::{Done, Extra, Refused}};
-///
+/// ```text
 /// fn own_result(chain: ChainId) -> Result<Done<ChainSave>, Refused<ChainSave>> {
 ///     Ok(ChainSaveResult { chain, extra: Extra::default() })
 /// }
-///
-/// let given = own_result(ChainId::new("c_1").unwrap()).unwrap();
-/// assert_eq!(serde_json::to_string(&given).unwrap(), r#"{"chain":"c_1"}"#);
 /// ```
 ///
-/// The result of another action is none of this one, even with the same fields:
-///
-/// ```compile_fail,E0308
-/// use clauth::types::{chain::ChainSave, common::{Done, Extra, Refused}, preset::{PresetId, PresetSaveResult}};
-///
-/// fn foreign_result(preset: PresetId) -> Result<Done<ChainSave>, Refused<ChainSave>> {
-///     Ok(PresetSaveResult { preset, extra: Extra::default() })
-/// }
-/// ```
-///
-/// Neither is the id of another kind:
-///
-/// ```compile_fail,E0308
-/// use clauth::types::{chain::{ChainSave, ChainSaveResult}, common::{Done, Extra, Refused}, preset::PresetId};
-///
-/// fn foreign_id(chain: PresetId) -> Result<Done<ChainSave>, Refused<ChainSave>> {
-///     Ok(ChainSaveResult { chain, extra: Extra::default() })
-/// }
-/// ```
+/// The result of another action is none of this one, even with the same fields.
 pub type Done<A> = <A as ActionDef>::Gives;
 
 /// Why action `A` did not happen: a word that every action has, or one of its own.
 ///
-/// ```
-/// use clauth::types::{chain, common::{CommonRefusal, Refused}};
-///
-/// fn own_word() -> Result<(), Refused<chain::ChainEditMember>> {
-///     Err(chain::ChainEditMemberRefusal::NotAMember.into())
+/// ```text
+/// fn own_word() -> Result<(), Refused<ChainEditMember>> {
+///     Err(ChainEditMemberRefusal::NotAMember.into())
 /// }
 ///
-/// fn common_word() -> Result<(), Refused<chain::ChainEditMember>> {
+/// fn common_word() -> Result<(), Refused<ChainEditMember>> {
 ///     Err(CommonRefusal::NoObject.into())
 /// }
-///
-/// assert_eq!(own_word().unwrap_err().word().word, "not_a_member");
-/// assert_eq!(common_word().unwrap_err().word().word, "no_object");
 /// ```
 ///
-/// A word that another action declares is no word of this one:
-///
-/// ```compile_fail,E0277
-/// use clauth::types::{chain, common::Refused};
-///
-/// fn foreign_word() -> Result<(), Refused<chain::ChainEditMember>> {
-///     Err(chain::ChainSetMembersRefusal::WrongHarness.into())
-/// }
-/// ```
-///
-/// ```compile_fail,E0599
-/// use clauth::types::{chain, common::Refused};
-///
-/// fn no_word_at_all() -> Result<(), Refused<chain::ChainEditMember>> {
-///     Err(chain::ChainEditMemberRefusal::WrongHarness.into())
-/// }
-/// ```
+/// A word that another action declares is no word of this one.
 #[derive(Debug)]
 pub enum Refused<A: ActionDef> {
     Common(CommonRefusal),

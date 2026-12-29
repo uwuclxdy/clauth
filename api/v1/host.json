@@ -338,6 +338,12 @@
         "kept": {
           "type": "boolean"
         },
+        "needs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "now": {
           "type": "boolean"
         },

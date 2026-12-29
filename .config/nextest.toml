@@ -1,0 +1,3 @@
+# A test that hangs is ended after 120 s and named.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 2 }
