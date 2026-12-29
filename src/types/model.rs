@@ -94,6 +94,7 @@ shapes! {
 }
 
 actions! {
+    /// The profile's `rev` rises: whoever holds its offers loads them again.
     action ModelSetFavorite = "model.set_favorite" (on Profile, right Control) {}
     with ModelSetFavoriteInput {
         model: String,
@@ -106,7 +107,9 @@ actions! {
 
 reads! {
     "GET /profiles/{id}/offers" (Read)
-    query { q: "string", after: "string", marks: "favorite, recent", for: "session id" }
+    query {
+        q: "string", after: "string", marks: "favorite, recent", for: "session id", limit: "integer",
+    }
     gives OfferPage
     "GET /models/{id}" (Read) gives Model
 }

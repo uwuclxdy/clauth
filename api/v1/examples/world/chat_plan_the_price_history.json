@@ -268,11 +268,7 @@
         "where": "background",
         "title": "Plan the price history"
       },
-      "limits": {
-        "tokens": null,
-        "cost": null,
-        "seconds": null
-      },
+      "limits": null,
       "reach": {
         "by": [
           "mod"

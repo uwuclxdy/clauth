@@ -64,6 +64,8 @@ struct Part {
     routes: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     rights: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    refusals: Vec<Value>,
 }
 
 impl Part {
@@ -145,6 +147,7 @@ pub fn document() -> Document {
         }
         if domain == "common" {
             part.rights = rights(&mut open);
+            part.refusals = refusals();
             open.extend(words_without_sentence(
                 domain,
                 "refusal",
@@ -195,6 +198,7 @@ impl Document {
             whole.events.extend_from_slice(&part.events);
             whole.routes.extend_from_slice(&part.routes);
             whole.rights.extend_from_slice(&part.rights);
+            whole.refusals.extend_from_slice(&part.refusals);
         }
         whole.sort();
         json!(whole)
@@ -404,6 +408,20 @@ fn rights(open: &mut Vec<String>) -> Vec<Value> {
                 }
             };
             json!({ "right": word, "says": says, "risk": risk })
+        })
+        .collect()
+}
+
+/// The common refusals with their sentences, where the code has one.
+fn refusals() -> Vec<Value> {
+    CommonRefusal::LIST
+        .iter()
+        .map(|word| {
+            let mut row = json!({ "word": word.word });
+            if let Some(says) = word.says {
+                row["says"] = json!(says);
+            }
+            row
         })
         .collect()
 }

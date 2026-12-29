@@ -170,6 +170,7 @@
         "held_by_another"
       ],
       "right": "terminal",
+      "says": "A key is one Unicode character, or one of enter, tab, escape, backspace, delete, up, down, left, right, home, end, page_up, page_down, space, f1 to f12. `ctrl+`, `alt+`, `shift+` before it combine: written in that order, taken in any.",
       "with": {
         "keys": {
           "items": {
@@ -201,9 +202,10 @@
   ],
   "routes": [
     {
-      "gives": "WebSocket: herdr's frames, verbatim",
+      "gives": "WebSocket: bytes in, bytes out, resize, end",
       "right": "terminal",
-      "route": "GET /terminals/{id}/stream"
+      "route": "GET /terminals/{id}/stream",
+      "says": "The shape of its frames is still open."
     },
     {
       "gives": {
@@ -212,7 +214,7 @@
       },
       "right": "terminal",
       "route": "POST /terminals/{id}/ticket",
-      "says": "For a browser, whose WebSocket cannot carry a token: it opens the socket with the subprotocols `clauth.v1` and `clauth.ticket.<ticket>`. One use."
+      "says": "For a browser, whose WebSocket cannot carry a token: it opens the socket with the subprotocols `clauth.v1` and `clauth.ticket.<ticket>`. One use, within 60 s; with one that was used or is over the socket answers 404 `no_object`."
     }
   ]
 }

@@ -30,6 +30,7 @@ shapes! {
         r#type: NotificationType,
         at: Time,
         say: String,
+        /// Without one `say` stands alone.
         title?: Option<String>,
         session?: Option<SessionId>,
         profile?: Option<ProfileId>,
@@ -69,7 +70,7 @@ shapes! {
 }
 
 actions! {
-    /// For this device alone.
+    /// Out of this device's `inbox` alone.
     action NotificationDismiss = "notification.dismiss" (on Notification, right Read) { kept: false }
 }
 

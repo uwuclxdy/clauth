@@ -383,7 +383,10 @@
           "at": "2026-12-27T08:00:12.000Z",
           "outcome": "done",
           "why": null,
-          "gave": "s_over_logs"
+          "gave": {
+            "kind": "session",
+            "id": "s_over_logs"
+          }
         },
         {
           "at": "2026-12-25T06:30:10.000Z",
@@ -470,7 +473,10 @@
           "at": "2026-12-27T18:00:04.000Z",
           "outcome": "done",
           "why": null,
-          "gave": "s_merge_docs"
+          "gave": {
+            "kind": "session",
+            "id": "s_merge_docs"
+          }
         }
       ],
       "can": {

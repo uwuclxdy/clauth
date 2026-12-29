@@ -160,7 +160,7 @@
         },
         "can": {
           "$ref": "common.json#/$defs/Can",
-          "description": "The actions that are on no object."
+          "description": "The actions that are on no object, but for those of `capacity` and `away`."
         },
         "counts": {
           "$ref": "#/$defs/HostCounts"

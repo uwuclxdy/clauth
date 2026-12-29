@@ -89,6 +89,7 @@ actions! {
     refuses MessageEditRefusal { HandedOver = "handed_over", Observed = "observed" }
     expect ["text", "files[].id", "when"]
 
+    /// Every topic drops the message.
     action MessageCancel = "message.cancel" (on Message, right Control) { agents: true }
     refuses MessageCancelRefusal { HandedOver = "handed_over", Observed = "observed" }
 

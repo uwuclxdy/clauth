@@ -16,6 +16,7 @@
           ]
         },
         "whole": {
+          "description": "True when `parts` has every part.",
           "type": "boolean"
         }
       },
@@ -972,6 +973,7 @@
           ]
         },
         "rule": {
+          "description": "Null only once the goal ended.",
           "type": [
             "string",
             "null"
@@ -1788,7 +1790,7 @@
         "no_turn"
       ],
       "right": "control",
-      "says": "The same as run.interrupt when there is one live run. With `turn` it stops that turn and no later one.",
+      "says": "The same as run.interrupt when there is one live run. With `turn` it stops that turn and no later one. The turn gets an `ItemTurnEnd` with `how: interrupted`, its running steps are `stopped`.",
       "with": {
         "turn": {
           "type": [
@@ -1957,7 +1959,7 @@
         "not_said"
       ],
       "right": "control",
-      "says": "The action's id is the message's id. `to` names more sessions. `quotes`: the person's own words that a session passes on.",
+      "says": "The action's id is the message's id. `to` names more sessions. `files` are ids of `/uploads`; files_unsupported: the harness takes none. `quotes`: the person's own words that a session passes on. Where `can` closes it, it is refused with that `why`, before `ended`.",
       "with": {
         "files": {
           "items": {
@@ -2004,6 +2006,7 @@
         "not_live_here"
       ],
       "right": "control",
+      "says": "A level of its model, as for session.set_model.",
       "with": {
         "effort": {
           "type": "string"
@@ -2021,7 +2024,7 @@
       ],
       "on": "session",
       "right": "control",
-      "says": "null ends the goal.",
+      "says": "null as `text` makes `goal` null.",
       "with": {
         "limit": {
           "oneOf": [
@@ -2081,6 +2084,7 @@
         "not_live_here"
       ],
       "right": "control",
+      "says": "The models and their levels are those of `GET /profiles/{id}/offers`; `model` is a `model_id`, never an alias.",
       "with": {
         "effort": {
           "type": [
@@ -2158,6 +2162,7 @@
         "opens_dialog"
       ],
       "right": "control",
+      "says": "Makes a `Message` whose id is the action's. `name` is as `SlashCommandPage` gives it; opens_dialog: one that has `closed` there.",
       "with": {
         "args": {
           "type": [
@@ -2284,9 +2289,12 @@
       ],
       "on": "-",
       "refuses": [
+        "folder_missing",
         "profile_unusable",
         "login_dead",
         "model_not_offered",
+        "harness_missing",
+        "option_unknown",
         "cannot_follow_chain",
         "job_kind_missing",
         "nothing_fits"
@@ -2385,6 +2393,7 @@
       "query": {
         "before": "string",
         "in": "session or project id",
+        "limit": "integer",
         "q": "string"
       },
       "right": "read",
@@ -2417,13 +2426,14 @@
       "says": "Every part. The object has the 30 largest."
     },
     {
-      "gives": "the harness's own rows, verbatim",
+      "gives": "an array of the harness's own rows, verbatim",
       "query": {
         "before": "integer",
         "limit": "integer"
       },
       "right": "read",
-      "route": "GET /sessions/{id}/raw"
+      "route": "GET /sessions/{id}/raw",
+      "says": "`before` is a `place`: the rows below it, that one left out."
     },
     {
       "gives": "SlashCommandPage",
@@ -2437,7 +2447,7 @@
       },
       "right": "control",
       "route": "GET /sessions/{id}/summary",
-      "says": "Costs a model call."
+      "says": "Costs a model call. Without `since` it begins at the session's start."
     }
   ],
   "settings": [

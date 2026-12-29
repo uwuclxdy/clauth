@@ -154,9 +154,11 @@
       "refuses": [
         "no_repo",
         "conflict",
-        "no_remote"
+        "no_remote",
+        "no_upstream"
       ],
-      "right": "git"
+      "right": "git",
+      "says": "no_upstream as in git.push, but refused."
     },
     {
       "action": "git.push",
@@ -176,6 +178,7 @@
         "no_remote"
       ],
       "right": "git",
+      "says": "no_upstream: there is a remote, the branch has no upstream. rejected: the branch is behind its upstream, without `force_with_lease`. Where both hold, no_upstream comes first.",
       "with": {
         "force_with_lease": {
           "type": "boolean"

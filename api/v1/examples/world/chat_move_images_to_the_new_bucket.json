@@ -308,11 +308,7 @@
         "where": "terminal",
         "title": "Move images to the new bucket"
       },
-      "limits": {
-        "tokens": null,
-        "cost": null,
-        "seconds": null
-      },
+      "limits": null,
       "reach": {
         "by": [
           "mod",

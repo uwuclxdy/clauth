@@ -388,6 +388,7 @@
       ],
       "on": "profile",
       "right": "control",
+      "says": "The profile's `rev` rises: whoever holds its offers loads them again.",
       "with": {
         "favorite": {
           "type": "boolean"
@@ -409,6 +410,7 @@
       "query": {
         "after": "string",
         "for": "session id",
+        "limit": "integer",
         "marks": "favorite, recent",
         "q": "string"
       },

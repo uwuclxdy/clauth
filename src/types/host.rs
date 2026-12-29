@@ -64,7 +64,7 @@ shapes! {
         state: HostState,
         update?: Option<HostUpdateInfo>,
         awake: HostAwake,
-        /// The actions that are on no object.
+        /// The actions that are on no object, but for those of `capacity` and `away`.
         can?: Can,
         counts: HostCounts,
         up_since?: Option<Time>,

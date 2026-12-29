@@ -270,7 +270,7 @@
         "model_not_offered"
       ],
       "right": "control",
-      "says": "How it moves stands in the run's `moves`. One that needs a restart is `accepted` with `waiting_for: turn_end` until the turn is over.",
+      "says": "How it moves stands in the run's `moves`. One that needs a restart is `accepted` with `waiting_for: turn_end` until the turn is over. model_not_offered: refused where the model asked for is not there, asked where none was asked for and the live one is not there.",
       "with": {
         "model": {
           "type": [
@@ -295,6 +295,7 @@
         "key_unknown"
       ],
       "right": "terminal",
+      "says": "The keys of terminal.send_keys.",
       "with": {
         "keys": {
           "items": {

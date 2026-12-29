@@ -17,7 +17,7 @@
   "result": {
     "taken": {
       "profile": "prof_work",
-      "model": "opus",
+      "model": "opus-5.6",
       "why": "order",
       "say": "First in the chain Claude.",
       "left_out": [],
@@ -32,7 +32,7 @@
         "needs_yes": false
       }
     ],
-    "model": "opus",
+    "model": "opus-5.6",
     "effort": "high",
     "mode": "ask",
     "would_ask": [

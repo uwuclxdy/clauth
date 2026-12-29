@@ -7,6 +7,8 @@ use super::{
 shapes! {
     HistoryPage {
         by: HistoryPageBy,
+        /// The computer's time zone, an IANA name. Days, weeks and months are those of this zone.
+        zone: String,
         rows: Vec<HistoryRow>,
         /// Usage over time.
         usage?: Vec<UsageHistory>,
@@ -15,6 +17,7 @@ shapes! {
     enum HistoryPageBy { Hour = "hour", Day = "day", Week = "week", Month = "month" }
 
     HistoryRow {
+        /// By `by`: an hour is a `Time` (`2026-12-27T18:00:00.000Z`), a day `2026-12-27`, a week its Monday, a month `2026-12`.
         at: String,
         tokens: HistoryRowTokens,
         cost?: Option<Money>,
@@ -63,10 +66,10 @@ settings! {
 }
 
 reads! {
-    /// Every `of` takes `model:<id>` too
+    /// Every `of` takes `model:<id>` too. `from` and `to` are days of the page's `zone`, both count. Without `from`: the last 24 hours, 30 days, 12 weeks or 12 months, by `by`. A period without use has no row.
     "GET /history" (Read)
     query {
-        by: "hour, day, week, month", from: "date", to: "date",
+        by: "hour, day (default), week, month", from: "date", to: "date",
         of: "host, profile:<id>, project:<id>, session:<id>",
         split: "model, profile, harness, project",
     }

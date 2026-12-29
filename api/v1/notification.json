@@ -53,6 +53,7 @@
           ]
         },
         "title": {
+          "description": "Without one `say` stands alone.",
           "type": [
             "string",
             "null"
@@ -202,7 +203,7 @@
       "kept": false,
       "on": "notification",
       "right": "read",
-      "says": "For this device alone."
+      "says": "Out of this device's `inbox` alone."
     }
   ],
   "routes": [

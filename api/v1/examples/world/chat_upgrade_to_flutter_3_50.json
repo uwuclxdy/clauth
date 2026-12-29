@@ -364,11 +364,7 @@
         "where": "background",
         "title": "Upgrade to Flutter 3.50"
       },
-      "limits": {
-        "tokens": null,
-        "cost": null,
-        "seconds": null
-      },
+      "limits": null,
       "reach": {
         "by": [
           "mod"

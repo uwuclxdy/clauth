@@ -9,7 +9,7 @@
     "name": "S23+",
     "this": true
   },
-  "from": "2026-12-27T18:25:00.000Z",
+  "from": "2026-12-27T18:10:00.000Z",
   "until": "2026-12-28T07:00:00.000Z",
   "asked": [
     {
@@ -34,9 +34,6 @@
   "can": {
     "away.start": true,
     "away.try": true,
-    "away.end": {
-      "why": "wrong_state",
-      "fix": null
-    }
+    "away.end": true
   }
 }

@@ -323,11 +323,7 @@
         "where": "terminal",
         "title": "Fix the login loop"
       },
-      "limits": {
-        "tokens": null,
-        "cost": null,
-        "seconds": null
-      },
+      "limits": null,
       "reach": {
         "by": [
           "mod",

@@ -83,7 +83,7 @@ actions! {
     asks RunEndAsk { StillWorking = "still_working" }
     refuses RunEndRefusal { Ended = "ended" }
 
-    /// How it moves stands in the run's `moves`. One that needs a restart is `accepted` with `waiting_for: turn_end` until the turn is over.
+    /// How it moves stands in the run's `moves`. One that needs a restart is `accepted` with `waiting_for: turn_end` until the turn is over. model_not_offered: refused where the model asked for is not there, asked where none was asked for and the live one is not there.
     action RunMove = "run.move" (on Run, right Control) {}
     with RunMoveInput {
         #[schemars(with = "String")]
@@ -113,6 +113,7 @@ actions! {
     }
     expect ["limits"]
 
+    /// The keys of terminal.send_keys.
     action RunSendKeys = "run.send_keys" (on Run, right Terminal) { now: true }
     with RunSendKeysInput {
         #[schemars(length(min = 1, max = 32))]

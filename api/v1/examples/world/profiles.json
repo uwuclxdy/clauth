@@ -435,9 +435,7 @@
         }
       },
       "preset": null,
-      "in_slots": [
-        "home:claude"
-      ],
+      "in_slots": [],
       "in_chains": [
         "chn_claude"
       ],
@@ -761,7 +759,9 @@
       "account": null,
       "preset": null,
       "in_slots": [],
-      "in_chains": [],
+      "in_chains": [
+        "chn_claude"
+      ],
       "usage": [
         {
           "id": "balance",

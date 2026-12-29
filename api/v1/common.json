@@ -1016,6 +1016,48 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "refusals": [
+    {
+      "word": "no_object"
+    },
+    {
+      "word": "no_right"
+    },
+    {
+      "word": "switched_off"
+    },
+    {
+      "word": "wrong_state"
+    },
+    {
+      "word": "not_supported"
+    },
+    {
+      "word": "service_down"
+    },
+    {
+      "word": "not_saved"
+    },
+    {
+      "word": "moved"
+    },
+    {
+      "word": "too_late"
+    },
+    {
+      "word": "id_reused"
+    },
+    {
+      "word": "not_run"
+    },
+    {
+      "says": "A no to its question, or taken back by action.cancel.",
+      "word": "called_off"
+    },
+    {
+      "word": "invalid"
+    }
+  ],
   "rights": [
     {
       "right": "read",

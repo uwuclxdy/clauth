@@ -173,12 +173,14 @@
           "$ref": "common.json#/$defs/Id"
         },
         "in_chains": {
+          "description": "Every chain that has it as a member.",
           "items": {
             "$ref": "common.json#/$defs/Id"
           },
           "type": "array"
         },
         "in_slots": {
+          "description": "Every slot that names it in `profiles` or `resting`.",
           "items": {
             "$ref": "common.json#/$defs/Id"
           },
@@ -671,7 +673,7 @@
         "harness_missing"
       ],
       "right": "profiles",
-      "says": "browser and code open a question of type `sign_in`.",
+      "says": "browser and code open a question of type `sign_in`. name_taken: asked where the profile of that name has the same harness and provider, to sign in to that one instead (only its login is replaced, its settings and history stay, and `result.profile` is that profile); refused where it has another, because the login cannot go there.",
       "with": {
         "endpoint": {
           "type": [
@@ -866,7 +868,7 @@
         "harness_missing"
       ],
       "right": "profiles",
-      "says": "Signs in again to `profiles`, else to every one whose `login.state` is dead, missing or refused and that a sign-in can mend. One question of type `sign_in` at a time: the next opens when the one before closed, and deny skips that profile. A login lands on the one of them whose account it is. `result` holds their ids and grows with each.",
+      "says": "Signs in again to `profiles`, else to every one whose `login.state` is dead, missing or refused, bar those of type `pool_member`, which no sign-in can mend. One question of type `sign_in` at a time: the next opens when the one before closed, and deny skips that profile. A login lands on the one of them whose account it is. `result` holds their ids and grows with each.",
       "with": {
         "how": {
           "$ref": "#/$defs/ProfileLoginAllHow",
@@ -995,7 +997,7 @@
         "day_taken"
       ],
       "right": "control",
-      "says": "The profile a chain returns to, always or on these days.",
+      "says": "The profile a chain returns to, always or on these days. day_taken: refused where the other profile is preferred every day, asked where it gives up that day.",
       "with": {
         "days": {
           "items": {

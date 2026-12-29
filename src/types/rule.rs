@@ -106,9 +106,15 @@ shapes! {
     RuleLogEntry {
         at: Time,
         outcome: Outcome,
+        /// Why it did not run, a code of an open list: `off`, `needs_event`, `if`, `while`, `cooldown`, `own_cause`, `cap`.
         why?: Option<String>,
-        /// Id of what it made.
-        gave?: Option<Id>,
+        /// What it made.
+        gave?: Option<RuleLogGave>,
+    }
+
+    RuleLogGave {
+        kind: Kind,
+        id: Id,
     }
 
     Condition {
@@ -164,6 +170,7 @@ actions! {
         params?: Option<BTreeMap<String, String>>,
     }
     gives RuleSaveResult { rule: RuleId }
+    asks RuleSaveAsk { ModeSkipsAllQuestions = "mode_skips_all_questions" }
     refuses RuleSaveRefusal {
         TooMany = "too_many", EventUnknown = "event_unknown",
         ActionNotAllowed = "action_not_allowed", NoCap = "no_cap",
@@ -183,7 +190,7 @@ actions! {
     }
     refuses RuleRunRefusal { NeedsEvent = "needs_event" }
 
-    /// Says what it would do now and does nothing. `would` is empty when it would do nothing, and `why` says why.
+    /// Says what it would do now and does nothing. `would` is empty when it would do nothing, and `why` says why, by a code of `Rule.log[].why`.
     action RuleTry = "rule.try" (on Rule, right Read) { kept: false }
     gives RuleTryResult { would: Vec<RuleAction>, why: Option<String> }
 

@@ -244,6 +244,7 @@ shapes! {
         state: SessionGoalState,
         limit?: Option<GoalLimit>,
         used?: Option<GoalLimit>,
+        /// Null only once the goal ended.
         rule?: Option<RuleId>,
     }
 
@@ -356,6 +357,7 @@ shapes! {
 
     ContextPage {
         parts: Vec<ContextPart>,
+        /// True when `parts` has every part.
         whole: bool,
         read_at?: Option<Time>,
     }
@@ -475,12 +477,14 @@ actions! {
         would_ask: Option<Vec<String>>,
     }
     refuses SessionTryRefusal {
-        ProfileUnusable = "profile_unusable", LoginDead = "login_dead",
-        ModelNotOffered = "model_not_offered", CannotFollowChain = "cannot_follow_chain",
-        JobKindMissing = "job_kind_missing", NothingFits = "nothing_fits",
+        FolderMissing = "folder_missing", ProfileUnusable = "profile_unusable",
+        LoginDead = "login_dead", ModelNotOffered = "model_not_offered",
+        HarnessMissing = "harness_missing", OptionUnknown = "option_unknown",
+        CannotFollowChain = "cannot_follow_chain", JobKindMissing = "job_kind_missing",
+        NothingFits = "nothing_fits",
     }
 
-    /// The action's id is the message's id. `to` names more sessions. `quotes`: the person's own words that a session passes on.
+    /// The action's id is the message's id. `to` names more sessions. `files` are ids of `/uploads`; files_unsupported: the harness takes none. `quotes`: the person's own words that a session passes on. Where `can` closes it, it is refused with that `why`, before `ended`.
     action SessionSend = "session.send" (on Session, right Control) { agents: true }
     with SessionSendInput {
         #[schemars(with = "Vec<String>")]
@@ -497,6 +501,7 @@ actions! {
         TooLarge = "too_large", NotSaid = "not_said",
     }
 
+    /// Makes a `Message` whose id is the action's. `name` is as `SlashCommandPage` gives it; opens_dialog: one that has `closed` there.
     action SessionSlashCommand = "session.slash_command" (on Session, right Control) {}
     with SessionSlashCommandInput {
         name: String,
@@ -508,13 +513,14 @@ actions! {
         Ended = "ended", WentOn = "went_on", NoCommand = "no_command", OpensDialog = "opens_dialog",
     }
 
-    /// The same as run.interrupt when there is one live run. With `turn` it stops that turn and no later one.
+    /// The same as run.interrupt when there is one live run. With `turn` it stops that turn and no later one. The turn gets an `ItemTurnEnd` with `how: interrupted`, its running steps are `stopped`.
     action SessionInterrupt = "session.interrupt" (on Session, right Control) { now: true, agents: true }
     with SessionInterruptInput {
         turn?: Option<String>,
     }
     refuses SessionInterruptRefusal { NoTurn = "no_turn" }
 
+    /// The models and their levels are those of `GET /profiles/{id}/offers`; `model` is a `model_id`, never an alias.
     action SessionSetModel = "session.set_model" (on Session, right Control) {}
     with SessionSetModelInput {
         model: String,
@@ -525,6 +531,7 @@ actions! {
     }
     expect ["model.live", "model.picked", "effort.live", "effort.picked"]
 
+    /// A level of its model, as for session.set_model.
     action SessionSetEffort = "session.set_effort" (on Session, right Control) {}
     with SessionSetEffortInput {
         effort: String,
@@ -557,7 +564,7 @@ actions! {
     }
     expect ["on_limit.is"]
 
-    /// null ends the goal.
+    /// null as `text` makes `goal` null.
     action SessionSetGoal = "session.set_goal" (on Session, right Control) {}
     with SessionSetGoalInput {
         text: Option<String>,
@@ -741,16 +748,19 @@ reads! {
     }
     gives SessionPage
     "GET /sessions/{id}" (Read) gives Session
+    /// `before` is a `place`: the rows below it, that one left out.
     "GET /sessions/{id}/raw" (Read)
     query { before: "integer", limit: "integer" }
-    gives "the harness's own rows, verbatim"
+    gives "an array of the harness's own rows, verbatim"
     "GET /sessions/{id}/slash_commands" (Read) gives SlashCommandPage
-    /// Costs a model call.
+    /// Costs a model call. Without `since` it begins at the session's start.
     "GET /sessions/{id}/summary" (Control) query { since: "Time" } gives Summary
     /// Every part. The object has the 30 largest.
     "GET /sessions/{id}/context" (Read) gives ContextPage
     "GET /search" (Read)
-    query { q: "string", in: "session or project id", before: "string" }
+    query {
+        q: "string", in: "session or project id", before: "string", limit: "integer",
+    }
     gives SearchPage
 }
 

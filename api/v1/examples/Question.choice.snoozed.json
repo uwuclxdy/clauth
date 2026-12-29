@@ -11,7 +11,7 @@
   "title": "Example session",
   "type": "choice",
   "at": "2026-12-27T18:28:00.000Z",
-  "until": null,
+  "until": "2026-12-27T18:35:00.000Z",
   "step": "it_fx_question",
   "from": null,
   "answerable": true,
@@ -58,6 +58,8 @@
       "this": true
     },
     "at": "2026-12-27T18:29:00.000Z",
-    "answer": null
+    "answer": {
+      "say": "Back in five minutes."
+    }
   }
 }

@@ -1,5 +1,5 @@
 {
-  "error": "not_found",
+  "error": "no_object",
   "say": "There is no session with this id.",
   "retry": "no",
   "ran": "no",

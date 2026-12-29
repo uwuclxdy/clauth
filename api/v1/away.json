@@ -45,6 +45,7 @@
           ]
         },
         "from": {
+          "description": "While `state` is `off`: when away begins, for one set with `in_s`.",
           "format": "date-time",
           "type": [
             "string",
@@ -186,7 +187,7 @@
       "type": "string"
     },
     "NextTime": {
-      "description": "The next time that one of these days has this hour, also over a change of the clock.",
+      "description": "The next time that one of these days has this hour, also over a change of the clock. The object has the resolved time beside it (`Away.until`), so no client needs a table of time zones.",
       "properties": {
         "at": {
           "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
@@ -240,7 +241,7 @@
         "until_passed"
       ],
       "right": "control",
-      "says": "`until` or `until_next`; neither: until away.end. `ask_first`: `working` are sessions that work or hold a job. A rule may use it.",
+      "says": "Away begins at once, or `in_s` from now. With `ask_first` the `state` is `asking` before that, from now until each asked session has its answer, 15 minutes at the most; with `in_s` as well until that time, whoever has answered by then. Sent again without `ask_first` it begins at once. It lasts until `until` or `until_next`, both together are `invalid`; neither: until away.end. `ask_first`: `working` are sessions that work or hold a job, `none` is as if left out. A rule may use it.",
       "with": {
         "ask_first": {
           "$ref": "#/$defs/AwayAskFirst"

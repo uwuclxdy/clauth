@@ -46,6 +46,7 @@ actions! {
         TooMany = "too_many", NoTerminal = "no_terminal", FolderMissing = "folder_missing",
     }
 
+    /// A key is one Unicode character, or one of enter, tab, escape, backspace, delete, up, down, left, right, home, end, page_up, page_down, space, f1 to f12. `ctrl+`, `alt+`, `shift+` before it combine: written in that order, taken in any.
     action TerminalSendKeys = "terminal.send_keys" (on Terminal, right Terminal) { now: true }
     with TerminalSendKeysInput {
         #[schemars(length(min = 1, max = 32))]
@@ -66,8 +67,9 @@ actions! {
 }
 
 reads! {
-    "GET /terminals/{id}/stream" (Terminal) gives "WebSocket: herdr's frames, verbatim"
-    /// For a browser, whose WebSocket cannot carry a token: it opens the socket with the subprotocols `clauth.v1` and `clauth.ticket.<ticket>`. One use.
+    /// The shape of its frames is still open.
+    "GET /terminals/{id}/stream" (Terminal) gives "WebSocket: bytes in, bytes out, resize, end"
+    /// For a browser, whose WebSocket cannot carry a token: it opens the socket with the subprotocols `clauth.v1` and `clauth.ticket.<ticket>`. One use, within 60 s; with one that was used or is over the socket answers 404 `no_object`.
     "POST /terminals/{id}/ticket" (Terminal) gives { ticket: "string", expires_in: "integer" }
 }
 

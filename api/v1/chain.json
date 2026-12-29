@@ -340,6 +340,7 @@
         "not_a_member"
       ],
       "right": "control",
+      "says": "not_a_member: without `expect`; with it a profile that is no member is `moved`.",
       "with": {
         "early_margin": {
           "minimum": 0,

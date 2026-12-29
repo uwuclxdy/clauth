@@ -309,16 +309,21 @@
           "$ref": "common.json#/$defs/Time"
         },
         "gave": {
-          "description": "Id of what it made.",
-          "type": [
-            "string",
-            "null"
+          "description": "What it made.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/RuleLogGave"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "outcome": {
           "$ref": "common.json#/$defs/Outcome"
         },
         "why": {
+          "description": "Why it did not run, a code of an open list: `off`, `needs_event`, `if`, `while`, `cooldown`, `own_cause`, `cap`.",
           "type": [
             "string",
             "null"
@@ -328,6 +333,21 @@
       "required": [
         "at",
         "outcome"
+      ],
+      "type": "object"
+    },
+    "RuleLogGave": {
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/Id"
+        },
+        "kind": {
+          "$ref": "common.json#/$defs/Kind"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
       ],
       "type": "object"
     },
@@ -469,6 +489,9 @@
     },
     {
       "action": "rule.save",
+      "asks": [
+        "mode_skips_all_questions"
+      ],
       "expect": [
         "name",
         "on",
@@ -582,7 +605,7 @@
       "kept": false,
       "on": "rule",
       "right": "read",
-      "says": "Says what it would do now and does nothing. `would` is empty when it would do nothing, and `why` says why."
+      "says": "Says what it would do now and does nothing. `would` is empty when it would do nothing, and `why` says why, by a code of `Rule.log[].why`."
     }
   ]
 }

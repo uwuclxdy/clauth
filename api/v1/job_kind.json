@@ -213,6 +213,7 @@
           ]
         },
         "picks": {
+          "minItems": 1,
           "type": "array"
         },
         "says": {

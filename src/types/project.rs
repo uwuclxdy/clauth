@@ -155,6 +155,7 @@ impl SaysUnknown for Project {
 }
 
 actions! {
+    /// wrong_state: the folder is a project already.
     action ProjectAdd = "project.add" (on -, right Control) {}
     with ProjectAddInput {
         folder: String,
@@ -175,6 +176,7 @@ actions! {
 
     action ProjectRemove = "project.remove" (on Project, right Control) {}
 
+    /// service_down: no service of that type runs.
     action ProjectOpen = "project.open" (on Project, right Control) {}
     with ProjectOpenInput {
         r#in?: TerminalFrom,
@@ -210,10 +212,13 @@ reads! {
     "GET /projects/{id}/changes" (Files)
     query { of: "worktree (default), staged, branch, commit:<id>" }
     gives ChangesPage
+    /// A path without a change: `how: changed`, `added` and `removed` 0, `hunks` empty. One that exists neither now nor in what `of` compares with: 404 `no_object`.
     "GET /projects/{id}/diff" (Files) query { path: "string", of: "as above" } gives FileChange
-    /// Only what the session itself changed.
+    /// Only what the session itself changed. An unknown turn: 404 `no_object`.
     "GET /sessions/{id}/turns/{turn}/diff" (Read) gives ChangesPage
-    "GET /folder" (Files) query { path: "string", after: "string" } gives FolderPage
+    "GET /folder" (Files)
+    query { path: "string", after: "string", limit: "integer" }
+    gives FolderPage
     "GET /file" (Files) query { path: "string" } gives "the file, with ranges"
 }
 

@@ -587,6 +587,7 @@
         "folder_missing"
       ],
       "right": "control",
+      "says": "wrong_state: the folder is a project already.",
       "with": {
         "folder": {
           "type": "string"
@@ -671,6 +672,7 @@
         "service_down"
       ],
       "right": "control",
+      "says": "service_down: no service of that type runs.",
       "with": {
         "in": {
           "$ref": "terminal.json#/$defs/TerminalFrom"
@@ -725,6 +727,7 @@
       "gives": "FolderPage",
       "query": {
         "after": "string",
+        "limit": "integer",
         "path": "string"
       },
       "right": "files",
@@ -755,13 +758,14 @@
         "path": "string"
       },
       "right": "files",
-      "route": "GET /projects/{id}/diff"
+      "route": "GET /projects/{id}/diff",
+      "says": "A path without a change: `how: changed`, `added` and `removed` 0, `hunks` empty. One that exists neither now nor in what `of` compares with: 404 `no_object`."
     },
     {
       "gives": "ChangesPage",
       "right": "read",
       "route": "GET /sessions/{id}/turns/{turn}/diff",
-      "says": "Only what the session itself changed."
+      "says": "Only what the session itself changed. An unknown turn: 404 `no_object`."
     }
   ]
 }

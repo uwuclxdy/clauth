@@ -36,6 +36,7 @@ actions! {
     }
     expect ["git.branch", "git.head"]
 
+    /// no_upstream: there is a remote, the branch has no upstream. rejected: the branch is behind its upstream, without `force_with_lease`. Where both hold, no_upstream comes first.
     action GitPush = "git.push" (on Project, right Git) {}
     with GitPushInput {
         force_with_lease?: bool,
@@ -44,9 +45,13 @@ actions! {
     refuses GitPushRefusal { NoRepo = "no_repo", Rejected = "rejected", NoRemote = "no_remote" }
     expect ["git.branch", "git.head"]
 
+    /// no_upstream as in git.push, but refused.
     action GitPull = "git.pull" (on Project, right Git) {}
     asks GitPullAsk { WouldMerge = "would_merge" }
-    refuses GitPullRefusal { NoRepo = "no_repo", Conflict = "conflict", NoRemote = "no_remote" }
+    refuses GitPullRefusal {
+        NoRepo = "no_repo", Conflict = "conflict", NoRemote = "no_remote",
+        NoUpstream = "no_upstream",
+    }
     expect ["git.branch"]
 
     action GitSwitchBranch = "git.switch_branch" (on Project, right Git) {}

@@ -3,10 +3,10 @@
   "action": "session.set_model",
   "on": "s_login_loop",
   "with": {
-    "model": "haiku"
+    "model": "haiku-5"
   },
   "expect": {
-    "model.live": "opus",
+    "model.live": "opus-5.6",
     "model.picked": null
   }
 }

@@ -34,7 +34,9 @@ shapes! {
         /// What stands behind the login at the vendor. Two profiles with the same `account.id` spend one: their usage is the same and is shown once.
         account?: Option<ProfileAccount>,
         preset?: Option<ProfilePreset>,
+        /// Every slot that names it in `profiles` or `resting`.
         in_slots: Vec<SlotId>,
+        /// Every chain that has it as a member.
         in_chains?: Vec<ChainId>,
         usage: Vec<Usage>,
         /// For a narrow row, each an id out of `usage`: the short window, the long one, and what is there as an amount (a balance, tokens).
@@ -195,7 +197,7 @@ impl SaysUnknown for Profile {
 }
 
 actions! {
-    /// browser and code open a question of type `sign_in`.
+    /// browser and code open a question of type `sign_in`. name_taken: asked where the profile of that name has the same harness and provider, to sign in to that one instead (only its login is replaced, its settings and history stay, and `result.profile` is that profile); refused where it has another, because the login cannot go there.
     action ProfileAdd = "profile.add" (on -, right Profiles) {}
     with ProfileAddInput {
         name: String,
@@ -231,7 +233,7 @@ actions! {
         PoolMember = "pool_member", HarnessMissing = "harness_missing", KeyRefused = "key_refused",
     }
 
-    /// Signs in again to `profiles`, else to every one whose `login.state` is dead, missing or refused and that a sign-in can mend. One question of type `sign_in` at a time: the next opens when the one before closed, and deny skips that profile. A login lands on the one of them whose account it is. `result` holds their ids and grows with each.
+    /// Signs in again to `profiles`, else to every one whose `login.state` is dead, missing or refused, bar those of type `pool_member`, which no sign-in can mend. One question of type `sign_in` at a time: the next opens when the one before closed, and deny skips that profile. A login lands on the one of them whose account it is. `result` holds their ids and grows with each.
     action ProfileLoginAll = "profile.login_all" (on -, right Profiles) {}
     with ProfileLoginAllInput {
         #[schemars(with = "Option<Vec<String>>")]
@@ -282,7 +284,7 @@ actions! {
     }
     expect ["note"]
 
-    /// The profile a chain returns to, always or on these days.
+    /// The profile a chain returns to, always or on these days. day_taken: refused where the other profile is preferred every day, asked where it gives up that day.
     action ProfileSetPreferred = "profile.set_preferred" (on Profile, right Control) {}
     with ProfileSetPreferredInput {
         preferred?: bool,

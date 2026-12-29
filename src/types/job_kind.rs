@@ -58,6 +58,7 @@ actions! {
         #[schemars(with = "Option<Json>")]
         needs?: Option<JobKindNeeds>,
         #[schemars(with = "Vec<Value>")]
+        #[schemars(length(min = 1))]
         picks: Vec<JobKindPick>,
         when_full?: JobKindWhenFull,
         at_once?: Option<u64>,

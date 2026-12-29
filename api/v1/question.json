@@ -45,7 +45,7 @@
           ]
         },
         "say": {
-          "description": "Words that go with a refusal, or what to change in a plan.",
+          "description": "Words that go with a refusal or a snooze, or what to change in a plan.",
           "type": [
             "string",
             "null"
@@ -662,7 +662,7 @@
           "type": "string"
         },
         "whole": {
-          "description": "True when `text` is everything the question would allow, so Allow may stand beside it in a row or a notification.",
+          "description": "True when `text` is everything the question would allow, so Allow may stand beside it in a row or a notification. Missing: false.",
           "type": "boolean"
         }
       },
@@ -707,6 +707,7 @@
           ]
         },
         "options": {
+          "description": "A client shows `name` and `says`, marks `danger`, and reads no meaning out of an `id`.",
           "items": {
             "$ref": "#/$defs/ConfirmOption"
           },
@@ -1023,7 +1024,7 @@
         "nothing_open"
       ],
       "right": "control",
-      "says": "Closes every open question of type `choice` with that sentence, holds the others until `back_at`, and tells each of these sessions then to ask again. Pressed again it moves the time.",
+      "says": "Closes every open question of type `choice` with `say` in `closed.answer.say`, holds the others, and tells each of these sessions at `back_at` to ask again. `back_at` is the `until` of the held ones and of the closed ones; `sessions` has the session of each, once. Pressed again it moves the time.",
       "with": {
         "back_at": {
           "type": "string"

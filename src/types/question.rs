@@ -65,7 +65,7 @@ shapes! {
 
     QuestionShort {
         text: String,
-        /// True when `text` is everything the question would allow, so Allow may stand beside it in a row or a notification.
+        /// True when `text` is everything the question would allow, so Allow may stand beside it in a row or a notification. Missing: false.
         whole?: bool,
     }
 
@@ -210,6 +210,7 @@ shapes! {
         body?: Option<String>,
         /// Reason id, one of the action's `asks`: still_used, delete_for_good.
         why?: String,
+        /// A client shows `name` and `says`, marks `danger`, and reads no meaning out of an `id`.
         #[schemars(length(min = 1))]
         options: Vec<ConfirmOption>,
     }
@@ -234,7 +235,7 @@ shapes! {
         /// Id out of `rules`.
         rule?: Option<Id>,
         mode?: Option<String>,
-        /// Words that go with a refusal, or what to change in a plan.
+        /// Words that go with a refusal or a snooze, or what to change in a plan.
         say?: Option<String>,
         answers?: Vec<ChoiceAnswer>,
         fields?: Option<Json>,
@@ -324,7 +325,7 @@ actions! {
         TooLarge = "too_large",
     }
 
-    /// Closes every open question of type `choice` with that sentence, holds the others until `back_at`, and tells each of these sessions then to ask again. Pressed again it moves the time.
+    /// Closes every open question of type `choice` with `say` in `closed.answer.say`, holds the others, and tells each of these sessions at `back_at` to ask again. `back_at` is the `until` of the held ones and of the closed ones; `sessions` has the session of each, once. Pressed again it moves the time.
     action QuestionSnooze = "question.snooze" (on -, right Control) { now: true }
     with QuestionSnoozeInput {
         #[schemars(with = "String")]

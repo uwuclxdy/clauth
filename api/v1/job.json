@@ -774,6 +774,7 @@
         "profile_unusable"
       ],
       "right": "sessions",
+      "says": "`text` is the first message to the session it starts.",
       "with": {
         "text": {
           "type": [

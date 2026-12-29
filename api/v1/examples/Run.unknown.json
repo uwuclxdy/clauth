@@ -24,11 +24,7 @@
     "where": "terminal",
     "title": "Example session"
   },
-  "limits": {
-    "tokens": null,
-    "cost": null,
-    "seconds": null
-  },
+  "limits": null,
   "reach": {
     "by": [
       "mod"

@@ -118,6 +118,7 @@ actions! {
     }
     expect ["members[].id"]
 
+    /// not_a_member: without `expect`; with it a profile that is no member is `moved`.
     action ChainEditMember = "chain.edit_member" (on Chain, right Control) {}
     with ChainEditMemberInput {
         #[schemars(with = "String")]

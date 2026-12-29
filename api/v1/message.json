@@ -284,7 +284,8 @@
         "handed_over",
         "observed"
       ],
-      "right": "control"
+      "right": "control",
+      "says": "Every topic drops the message."
     },
     {
       "action": "message.edit",

@@ -18,6 +18,7 @@ shapes! {
         /// desk: the phone is on. quiet: nothing rings.
         level: Option<AwayLevel>,
         by?: Option<Sender>,
+        /// While `state` is `off`: when away begins, for one set with `in_s`.
         from?: Option<Time>,
         until?: Option<Time>,
         /// The sessions that were asked first what they need.
@@ -51,7 +52,7 @@ shapes! {
         spent?: Option<Money>,
     }
 
-    /// The next time that one of these days has this hour, also over a change of the clock.
+    /// The next time that one of these days has this hour, also over a change of the clock. The object has the resolved time beside it (`Away.until`), so no client needs a table of time zones.
     NextTime {
         #[schemars(length(min = 1))]
         days: Vec<Day>,
@@ -64,7 +65,7 @@ shapes! {
 }
 
 actions! {
-    /// `until` or `until_next`; neither: until away.end. `ask_first`: `working` are sessions that work or hold a job. A rule may use it.
+    /// Away begins at once, or `in_s` from now. With `ask_first` the `state` is `asking` before that, from now until each asked session has its answer, 15 minutes at the most; with `in_s` as well until that time, whoever has answered by then. Sent again without `ask_first` it begins at once. It lasts until `until` or `until_next`, both together are `invalid`; neither: until away.end. `ask_first`: `working` are sessions that work or hold a job, `none` is as if left out. A rule may use it.
     action AwayStart = "away.start" (on -, right Control) {}
     with AwayStartInput {
         in_s?: u64,

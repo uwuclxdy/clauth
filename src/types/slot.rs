@@ -48,7 +48,7 @@ shapes! {
 }
 
 actions! {
-    /// null signs a home out. A pool takes pool actions instead.
+    /// null signs a home out. A pool takes pool actions instead. The question of unsaved_login has the options `save`, `go_on` and `cancel`.
     action SlotSet = "slot.set" (on Slot, right Control) {}
     with SlotSetInput {
         profile: Option<ProfileId>,

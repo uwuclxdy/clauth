@@ -233,6 +233,7 @@ actions! {
     }
     gives JobAddDecisionResult { words: Option<Words> }
 
+    /// `text` is the first message to the session it starts.
     action JobStart = "job.start" (on Job, right Sessions) {}
     with JobStartInput {
         text?: Option<String>,
