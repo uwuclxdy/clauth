@@ -8,7 +8,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use serde::{Serialize, de::DeserializeOwned};
+
 use super::{random_hex, seam};
+use crate::types::common::Time;
 
 /// Between the point and these signs stands the name of the file that a staged one will become.
 const STAGED: &str = ".staged";
@@ -42,7 +45,7 @@ pub(crate) enum Replaced {
 }
 
 /// Makes a folder and those above it that are missing, for the user alone.
-pub(super) fn make_folder(path: &Path) -> io::Result<()> {
+pub(crate) fn make_folder(path: &Path) -> io::Result<()> {
     match fs::metadata(path) {
         Ok(found) if found.is_dir() => return Ok(()),
         Ok(_) => return Err(ErrorKind::NotADirectory.into()),
@@ -174,6 +177,136 @@ pub(crate) fn remove(path: &Path) -> io::Result<()> {
 /// Gives a file another name in the same folder.
 pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
+}
+
+/// Removes a folder with everything in it, no link in it followed. One that is gone is fine.
+pub(crate) fn remove_folder(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}
+
+/// Whether a folder stands there. Links are followed.
+pub(crate) fn is_folder(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|found| found.is_dir())
+}
+
+/// When the file was written last.
+pub(crate) fn written_at(path: &Path) -> io::Result<Time> {
+    let at = jiff::Timestamp::try_from(fs::metadata(path)?.modified()?);
+    at.map(Time::from).map_err(io::Error::other)
+}
+
+/// What a file system cannot do, for a test of what is done without it.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cannot {
+    Exchange,
+    /// Nor exchange.
+    Link,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CANNOT: std::cell::Cell<Option<Cannot>> = const { std::cell::Cell::new(None) };
+}
+
+/// What stands at a path, a link not followed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Stands {
+    Nothing,
+    Link,
+    File(Vec<u8>),
+}
+
+/// Looks at what stands at `path`. A folder or a pipe there is an error.
+pub(crate) fn what_stands_at(path: &Path) -> io::Result<Stands> {
+    match fs::symlink_metadata(path) {
+        Ok(found) if found.is_symlink() => Ok(Stands::Link),
+        Ok(found) if found.is_file() => {
+            Ok(contents_if_any(path)?.map_or(Stands::Nothing, Stands::File))
+        }
+        Ok(_) => Err(ErrorKind::InvalidData.into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Stands::Nothing),
+        Err(error) => Err(error),
+    }
+}
+
+/// Makes a link at `path`, where nothing may stand. The error may mean that this file system or
+/// this user can have none.
+pub(crate) fn make_link(path: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if CANNOT.get() == Some(Cannot::Link) {
+        return Err(ErrorKind::Unsupported.into());
+    }
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, path);
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_file(target, path);
+}
+
+/// Lets the two names change places in one step. An error means that nothing moved, or that the
+/// file system cannot do it.
+pub(crate) fn exchange_names(one: &Path, other: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if CANNOT.get().is_some() {
+        return Err(ErrorKind::Unsupported.into());
+    }
+    #[cfg(unix)]
+    return swap(one, other).map(drop);
+    #[cfg(windows)]
+    {
+        // The one call that would come near follows a link.
+        let _ = (one, other);
+        Err(ErrorKind::Unsupported.into())
+    }
+}
+
+/// Puts `bytes` at `path` where nothing stands yet, whole or not at all, and says whether it did:
+/// of several that try, one does.
+pub(crate) fn place_new(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    let placed = put_in_place(path, bytes, Durable::Yes, |staged| {
+        match fs::hard_link(staged, path) {
+            Ok(()) => Ok(Replaced::Yes),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                Ok(Replaced::ChangedMeanwhile)
+            }
+            Err(error) => Err(error),
+        }
+    });
+    placed.map(|placed| placed == Replaced::Yes)
+}
+
+/// Replaces a file whose loss cannot be made good: what was written is read back before it takes
+/// the place of the old one.
+pub(crate) fn replace_proved(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    put_in_place(path, bytes, Durable::Yes, |staged| {
+        if fs::read(staged)? != bytes {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        rename_over(staged, path).map(|()| Replaced::Yes)
+    })
+    .map(|_yes| ())
+}
+
+/// Reads a record that clauth keeps as TOML, `None` when there is none.
+pub(crate) fn read_record<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    contents_if_any(path)?
+        .map(|bytes| toml_edit::de::from_slice(&bytes))
+        .transpose()
+        // The error itself may quote the line, and that may be a secret.
+        .map_err(|_| ErrorKind::InvalidData.into())
+}
+
+/// Writes such a record, on the disk before the call returns.
+pub(crate) fn write_record(path: &Path, record: &impl Serialize) -> io::Result<()> {
+    replace(path, record_text(record)?.as_bytes(), Durable::Yes)
+}
+
+/// The record as it is written.
+pub(crate) fn record_text(record: &impl Serialize) -> io::Result<String> {
+    toml_edit::ser::to_string_pretty(record).map_err(|_| ErrorKind::InvalidInput.into())
 }
 
 /// Puts `bytes` in the place of whatever stands at `path`: whole, or not at all.

@@ -8,7 +8,7 @@ use crate::{
     harness,
     platform::{Chain, Peer, chain, seam},
     types::{
-        common::{Extra, Harness, Sender, SenderType},
+        common::{Extra, Harness, OpenEnum, Right, Sender, SenderType},
         device::DeviceId,
     },
 };
@@ -75,6 +75,15 @@ impl Caller {
             Rung::Session(_) | Rung::Nobody { .. } => "nobody",
         };
         DeviceId::new(id).expect("the literals are ids")
+    }
+
+    /// What it may do. Nobody but the person at the computer has a right that changes anything.
+    pub(super) fn rights(&self) -> Vec<Right> {
+        match self.rung {
+            Rung::Desk => Right::WORDS.iter().map(|word| Right::read(word)).collect(),
+            Rung::Session(_) => vec![Right::Read],
+            Rung::Nobody { .. } => Vec::new(),
+        }
     }
 
     /// The caller as the sender of what it asks for. Only the desk may ask for anything so far.

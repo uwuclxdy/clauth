@@ -136,7 +136,12 @@ fn about<T: Numbers>(pid: u32, flavor: i32) -> Option<T> {
 }
 
 pub(super) fn start_of(pid: u32) -> Option<u64> {
+    /// `SZOMB`: it ended, and nobody has waited for it yet.
+    const ENDED: u32 = 5;
     let info: BsdInfo = about(pid, PROC_PIDTBSDINFO)?;
+    if info.status == ENDED {
+        return None;
+    }
     info.start_seconds
         .checked_mul(1_000_000)?
         .checked_add(info.start_micros)

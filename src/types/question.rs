@@ -1,8 +1,8 @@
 use super::{
     action::ActionId,
     common::{
-        FileChange, FileRef, Id, Json, Kind, Ref, Right, Secret, Sender, Time, Verb, actions, id,
-        open_union, shapes, tables,
+        FileChange, FileRef, Form, Id, Json, Kind, Ref, Right, Secret, Sender, Time, Verb, actions,
+        id, open_union, shapes, tables,
     },
     item::ItemId,
     session::SessionId,
@@ -302,7 +302,9 @@ enum Wants {
 
 actions! {
     /// For every question, whoever raised it. `basis` is the question's `basis` that was on the screen. The device needs the question's `right`.
-    action QuestionAnswer = "question.answer" (on Question, right Control) { now: true }
+    action QuestionAnswer = "question.answer" (on Question, right Control) {
+        now: true, form: Some(Form::Apply),
+    }
     with QuestionAnswerInput {
         answer: AnswerBody,
         basis: u64,

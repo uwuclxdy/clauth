@@ -1,24 +1,86 @@
 //! What the core decides about actions: what was asked for, and what became of it.
 //!
 //! An action is known by its id for as long as its row is kept. Its row is written before its
-//! effect begins, and says whether that effect may be begun again.
+//! effect begins, and says whether that effect may be begun again. One that only reads has no row.
+//! One that asks a person first waits in its row, with its question beside it: `flow` has that.
 
 mod expect;
+mod flow;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 use serde_json::Value;
 
-use super::{Answer, Change, Step, World, host, profile};
+use super::{Answer, Change, Step, World, host, profile, question, run, session, setting};
 use crate::types::{
-    action::{Action, ActionId, NewAction},
+    action::{Action, ActionCancel, ActionId, NewAction},
     common::{
-        ActionDef, BadInput, CommonRefusal, Error, Extra, Kind, Outcome, Retry, RetryAfter,
-        RetryWord, Sender, Time, Word, Words, YesNoUnknown,
+        ActionDef, ActionRow, BadInput, CommonRefusal, Error, Extra, Form, Json, Kind, Outcome,
+        Retry, RetryAfter, RetryWord, Right, Sender, Time, Word, Words, YesNoUnknown, grants,
     },
-    private::{KeptAction, KeptEffect, MayRepeat, NoteWrite, Row},
-    profile::{ProfileId, ProfileSetNote},
+    private::{KeptAction, KeptEffect, KeyWrite, MayRepeat, Row},
+    profile::{ProfileDelete, ProfileRename, ProfileSetNote},
+    question::QuestionAnswer,
+    run::{RunEnd, RunId, RunInterrupt},
+    session::SessionTry,
+    setting::{SettingReset, SettingSet},
+    tables,
 };
+
+pub(super) use expect::check_of as expect_of;
+pub(super) use flow::{Asking, Plan, YES, open_rows, unsure_rows};
+
+/// An action that this build has.
+#[derive(Debug)]
+pub struct Built {
+    pub id: &'static str,
+    /// What it has to do, or why it does not happen. The refusals that every action has came
+    /// first; `expect` and its own are here.
+    plan: fn(&World, &Asked, Value, Time) -> Result<Plan, Refusal>,
+    asks: AsksFirst,
+}
+
+/// What an action asks a person before it begins.
+#[derive(Debug)]
+enum AsksFirst {
+    Nobody,
+    /// What it asked once, whatever happens meanwhile.
+    TheSame,
+    /// This, out of the state as it is now; `None` leaves the question as it stands. The question
+    /// on the screen follows the state, and an answer to an older one does not count.
+    Of(fn(&World, &Action) -> Option<Asking>),
+}
+
+/// Every action that this build has. One that asks a person says here how its question follows the
+/// state: without that it is refused.
+pub static BUILT: [Built; 11] = {
+    use AsksFirst::{Nobody, Of, TheSame};
+    const fn row(
+        id: &'static str,
+        asks: AsksFirst,
+        plan: fn(&World, &Asked, Value, Time) -> Result<Plan, Refusal>,
+    ) -> Built {
+        Built { id, plan, asks }
+    }
+    [
+        row(ProfileSetNote::ID, Nobody, profile::plan),
+        row(ProfileRename::ID, Nobody, profile::plan),
+        row(ProfileDelete::ID, Of(profile::asking), profile::plan),
+        row(SettingSet::ID, TheSame, setting::plan),
+        row(SettingReset::ID, Nobody, setting::plan),
+        row(SessionTry::ID, Nobody, session::try_out),
+        row(RunInterrupt::ID, Nobody, run::plan),
+        row(RunEnd::ID, TheSame, run::plan),
+        row(QuestionAnswer::ID, Nobody, flow::answer),
+        row(ActionCancel::ID, Nobody, flow::cancel),
+        row(run::START, Nobody, run::start),
+    ]
+};
+
+fn built(action: &str) -> Option<&'static Built> {
+    let built = BUILT.iter().find(|built| built.id == action);
+    built.filter(|built| cfg!(feature = "seams") || built.id != run::START)
+}
 
 /// How long a row is kept.
 const KEPT_MS: i64 = 7 * DAY_MS;
@@ -34,12 +96,32 @@ pub struct Part {
     next_seq: u64,
     /// When rows that are too old are taken away next. `None` in a host that does not stay.
     next_sweep: Option<Time>,
+    /// The flows of which a step failed.
+    put_off: BTreeMap<ActionId, PutOff>,
 }
+
+/// A flow that is begun again because one of its steps failed.
+#[derive(Debug, Clone, Copy)]
+struct PutOff {
+    /// `None` while it is under way once more.
+    until: Option<Time>,
+    /// How long it waited last.
+    pause_ms: i64,
+}
+
+/// The first and the longest wait before a flow is begun again.
+const FIRST_PAUSE_MS: i64 = 1_000;
+const LONGEST_PAUSE_MS: i64 = 60_000;
 
 impl Part {
     /// The row of this action, when it is one of those that the state holds.
     pub fn row(&self, id: &ActionId) -> Option<&KeptAction> {
         self.rows.get(id)
+    }
+
+    /// Whether a step of this action failed and it waits for the next try.
+    pub fn is_put_off(&self, id: &ActionId) -> bool {
+        self.put_off.get(id).is_some_and(|off| off.until.is_some())
     }
 }
 
@@ -48,6 +130,8 @@ impl Part {
 pub enum Event {
     /// Somebody asks for an action. Whether they may is settled.
     Asked(Box<Asked>),
+    /// A step of a flow failed. The log says why.
+    Failed { action: ActionId },
     /// A test asks for the made-up effect.
     #[cfg(feature = "seams")]
     MadeUp {
@@ -67,7 +151,16 @@ pub struct Asked {
     /// Under this number the caller waits for the [`Answer`].
     pub ticket: u64,
     pub by: Sender,
+    /// What the caller may do.
+    pub rights: Vec<Right>,
+    /// The run in which the caller stands.
+    pub inside: Option<RunId>,
+    /// What was asked for. A secret in it is a null here, and lies where the action brought it.
     pub new: NewAction,
+    /// The places of those secrets, `/value/A_KEY`: any other null came as one.
+    pub brought: Vec<String>,
+    /// Signs that nobody had before, for the id of whatever the action makes.
+    pub spare: String,
     pub digest: String,
     /// The row under this id, when it was settled long enough ago that only the database has it.
     pub earlier: Option<KeptAction>,
@@ -149,8 +242,23 @@ impl Refusal {
         }
     }
 
+    /// One that an action has for itself. `say` counts where the contract has no sentence for it.
+    pub(super) fn own(word: impl Words, say: &'static str) -> Self {
+        Self {
+            word: word.word(),
+            say,
+            retry: Retry::Word(RetryWord::WhenChanged),
+            field: None,
+        }
+    }
+
+    /// The same, in other words.
+    pub(super) fn saying(self, say: &'static str) -> Self {
+        Self { say, ..self }
+    }
+
     /// The same, with the place in the action that is at fault.
-    fn at(self, field: String) -> Self {
+    pub(super) fn at(self, field: String) -> Self {
         Self {
             field: Some(field),
             ..self
@@ -212,11 +320,16 @@ pub(super) fn step(world: &mut World, event: &super::Event, step: &mut Step) {
     match event {
         super::Event::Host(entered) => match &entered.event {
             host::Event::Started(started) => begin(world, started, now, step),
-            host::Event::Tick => sweep(world, now, step),
+            host::Event::Tick => {
+                sweep(world, now, step);
+                flow::run_out(world, now, step);
+                try_again(world, now, step);
+            }
             host::Event::LettingGo => {}
         },
         super::Event::Action(entered) => match &entered.event {
             Event::Asked(asked) => ask(world, asked, now, step),
+            Event::Failed { action } => settle(world, action, Came::Nothing, now, step),
             #[cfg(feature = "seams")]
             Event::MadeUp {
                 ticket,
@@ -225,32 +338,91 @@ pub(super) fn step(world: &mut World, event: &super::Event, step: &mut Step) {
                 seconds,
             } => make_up(world, (*ticket, by, id, *seconds), now, step),
             #[cfg(feature = "seams")]
-            Event::MadeUpDone { action } => settle(world, action, Outcome::Done, None, step),
+            Event::MadeUpDone { action } => settle(world, action, Came::Done(None), now, step),
         },
-        super::Event::Profile(entered) => match &entered.event {
-            profile::Event::NoteWritten {
-                action,
-                result: NoteWrite::NotSaved,
-                ..
-            } => forget(world, action, step),
-            profile::Event::NoteWritten { action, result, .. } => match profile::why_not(*result) {
-                None => settle(world, action, Outcome::Done, None, step),
-                Some(refusal) => {
-                    settle(world, action, Outcome::Refused, Some(refusal), step);
-                }
-            },
-            profile::Event::NoteLost { action } => {
-                settle(world, action, Outcome::Unknown, None, step);
+        super::Event::Setting(entered) => match &entered.event {
+            setting::Event::Read { .. } => {}
+            setting::Event::Written { action, result, .. } => {
+                let came = match (*result, setting::why_not(*result)) {
+                    (KeyWrite::NotSaved, _) => Came::Nothing,
+                    (_, None) => Came::Done(None),
+                    (_, Some(refusal)) => Came::Refused(refusal),
+                };
+                settle(world, action, came, now, step);
+            }
+            setting::Event::Lost { action } => {
+                settle(world, action, Came::Unknown(None), now, step);
             }
         },
-        _ => {}
+        super::Event::Profile(entered) => {
+            if let Some((action, came)) = profile::outcome_of(&entered.event) {
+                settle(world, &action, came, now, step);
+            }
+        }
+        super::Event::Run(entered) => {
+            for (action, came) in run::outcomes_of(world, &entered.event) {
+                settle(world, &action, came, now, step);
+            }
+        }
+        _ => return,
     }
+    flow::look_again(world, now, step);
     trim(&mut world.action.rows);
 }
 
-/// The next time at which rows are too old.
+/// What became of an action.
+#[derive(Debug)]
+pub(super) enum Came {
+    /// It happened, and gives this.
+    Done(Option<Json>),
+    Refused(Refusal),
+    /// Nobody can say. With the reason, where there is one.
+    Unknown(Option<Refusal>),
+    /// Something could not be done, a full disk for one. A flow, to which a person said yes, is
+    /// tried again. Of any other action nothing is left, its id is free, and its caller hears it.
+    Nothing,
+}
+
+/// The next time at which rows are too old, at which a person has not answered in time, or at which
+/// something is tried again.
 pub(super) fn next_deadline(world: &World) -> Option<Time> {
-    world.action.next_sweep
+    let rows = world.action.rows.values();
+    let waits = rows.filter_map(|row| row.waits.as_ref().map(|waits| waits.until));
+    let put_off = world.action.put_off.values().filter_map(|off| off.until);
+    waits.chain(put_off).chain(world.action.next_sweep).min()
+}
+
+/// Begins every flow again whose wait is over, with its first step: each may be done twice.
+fn try_again(world: &mut World, now: Time, step: &mut Step) {
+    let Part { rows, put_off, .. } = &mut world.action;
+    for (id, off) in put_off {
+        if off.until.is_some_and(|until| until <= now) {
+            off.until = None;
+            let effect = rows.get(id).and_then(|row| row.effect.as_ref());
+            step.effects
+                .extend(effect.and_then(|effect| start_effect(id, effect)));
+        }
+    }
+}
+
+/// Lets a flow wait before it is begun again, twice as long each time. `false` for an action that
+/// is none, or that nobody may begin twice.
+fn put_off(world: &mut World, id: &ActionId, now: Time) -> bool {
+    let Part { rows, put_off, .. } = &mut world.action;
+    let effect = rows
+        .get(id)
+        .filter(|row| row.action.outcome == Outcome::Running)
+        .and_then(|row| row.effect.as_ref());
+    if effect.is_none_or(|effect| effect.may_repeat == MayRepeat::No) {
+        return false;
+    }
+    let pause_ms = put_off.get(id).map_or(FIRST_PAUSE_MS, |off| {
+        off.pause_ms.saturating_mul(2).min(LONGEST_PAUSE_MS)
+    });
+    let until = Time::from_millis(now.as_millis().saturating_add(pause_ms)).unwrap_or(now);
+    let until = Some(until);
+    put_off.insert(id.clone(), PutOff { until, pause_ms });
+    true
 }
 
 /// Takes over the rows of the engine before. What it left open is begun again, in the order in
@@ -261,7 +433,7 @@ fn begin(world: &mut World, started: &host::Started, now: Time, step: &mut Step)
         let id = row.action.id.clone();
         world.action.rows.insert(id.clone(), row.clone());
         step.changes.push(Change::Shown(row.action.clone().into()));
-        if is_settled(&row.action) || started.under_way.contains(&id) {
+        if is_settled(&row.action) || row.waits.is_some() || started.under_way.contains(&id) {
             continue;
         }
         let again = row
@@ -271,9 +443,10 @@ fn begin(world: &mut World, started: &host::Started, now: Time, step: &mut Step)
             .and_then(|effect| start_effect(&id, effect));
         match again {
             Some(effect) => step.effects.push(effect),
-            None => settle(world, &id, Outcome::Unknown, None, step),
+            None => settle(world, &id, Came::Unknown(None), now, step),
         }
     }
+    question::show(world, step);
     if started.stays {
         sweep_at(world, now, step);
     }
@@ -302,6 +475,7 @@ fn sweep_at(world: &mut World, now: Time, step: &mut Step) {
         !old
     });
     step.rows.push(Row::ForgetActionsBefore(before));
+    question::forget_before(world, before, step);
 }
 
 fn action(new: &NewAction, by: Sender, now: Time) -> Action {
@@ -322,6 +496,30 @@ fn action(new: &NewAction, by: Sender, now: Time) -> Action {
     }
 }
 
+/// The row of this action in the contract.
+fn declared(action: &str) -> Option<&'static ActionRow> {
+    static ROWS: OnceLock<BTreeMap<&str, ActionRow>> = OnceLock::new();
+    let rows = ROWS.get_or_init(|| {
+        let every = tables().into_iter().flat_map(|(_, tables)| tables.actions);
+        every.map(|row| (row.id, row)).collect()
+    });
+    rows.get(action)
+}
+
+/// Whether the caller may ask for this at all. A question and a setting name a right of their own.
+fn may(world: &World, asked: &Asked) -> bool {
+    let row = declared(&asked.new.action);
+    let on = asked.new.on.as_deref().unwrap_or_default();
+    let own = match asked.new.action.as_str() {
+        QuestionAnswer::ID => question::right_of(world, on),
+        SettingSet::ID | SettingReset::ID => setting::right_of(world, on),
+        _ => None,
+    };
+    let right = own.unwrap_or_else(|| row.map_or(&Right::Control, |row| row.right));
+    let has = |right| grants(&asked.rights, right);
+    has(right) && (*right == Right::Read || has(&Right::Control))
+}
+
 fn ask(world: &mut World, asked: &Asked, now: Time, step: &mut Step) {
     let Asked {
         ticket,
@@ -329,8 +527,40 @@ fn ask(world: &mut World, asked: &Asked, now: Time, step: &mut Step) {
         new,
         digest,
         earlier,
+        ..
     } = asked;
     let ticket = *ticket;
+    let without_a_row = |action| Answer {
+        ticket,
+        action,
+        is_new: false,
+    };
+    if !may(world, asked) {
+        // It leaves no row: one who may not act could take ids away from those who may.
+        let refusal = Refusal::common(CommonRefusal::NoRight);
+        let answer = refused(new, by.clone(), now, refusal);
+        step.answers.push(without_a_row(answer));
+        return;
+    }
+    let is_read = declared(&new.action).is_some_and(|row| row.form == Some(Form::Read));
+    if is_read {
+        let answer = match plan(world, asked, now) {
+            Ok(Plan::Read(result)) => Action {
+                outcome: Outcome::Done,
+                result: Some(result),
+                ..action(new, by.clone(), now)
+            },
+            Ok(_) => refused(
+                new,
+                by.clone(),
+                now,
+                Refusal::common(CommonRefusal::NotSupported),
+            ),
+            Err(refusal) => refused(new, by.clone(), now, refusal),
+        };
+        step.answers.push(without_a_row(answer));
+        return;
+    }
     if let Some(row) = world.action.rows.get(&new.id).or(earlier.as_ref()) {
         step.answers.push(Answer {
             ticket,
@@ -339,20 +569,50 @@ fn ask(world: &mut World, asked: &Asked, now: Time, step: &mut Step) {
         });
         return;
     }
-    let mut action = action(new, by.clone(), now);
-    let effect = match plan(world, new, now) {
-        Ok(effect) => Some(effect),
-        Err(refusal) => {
-            action.outcome = Outcome::Refused;
-            action.error = Some(refusal.error());
-            None
-        }
+    let mut row = KeptAction {
+        seq: world.action.next_seq,
+        action: action(new, by.clone(), now),
+        digest: digest.clone(),
+        effect: None,
+        waits: None,
     };
-    write_down(world, action, digest.clone(), effect, ticket, step);
+    let mut goes_on = None;
+    let mut opens = None;
+    match plan(world, asked, now) {
+        Ok(Plan::Begin(effect)) => row.effect = Some(effect),
+        Ok(Plan::Ask(asking, effect)) => {
+            row.effect = Some(effect);
+            opens = Some(flow::open(&mut row, &asking, &asked.spare, now));
+        }
+        Ok(Plan::Read(result)) => {
+            row.action.outcome = Outcome::Done;
+            row.action.result = Some(result);
+        }
+        Ok(plan @ (Plan::Close(_) | Plan::CallOff(_))) => {
+            row.action.outcome = Outcome::Done;
+            goes_on = Some(plan);
+        }
+        Err(refusal) => {
+            row.action.outcome = Outcome::Refused;
+            row.action.error = Some(refusal.error());
+        }
+    }
+    write_down(world, row, ticket, step);
+    // Clients hear of an action before its question, because that decides who hears of the latter.
+    if let Some(question) = opens {
+        question::put(world, question, step);
+    }
+    if let Some(plan) = goes_on {
+        flow::go_on(world, plan, by, now, step);
+    }
 }
 
-/// What the action has to do, or why it does not happen.
-fn plan(world: &World, new: &NewAction, now: Time) -> Result<KeptEffect, Refusal> {
+/// What the action has to do, or why it does not happen. The refusals that every action has come
+/// first, then `expect`, then its own.
+fn plan(world: &World, asked: &Asked, now: Time) -> Result<Plan, Refusal> {
+    let new = &asked.new;
+    let not_supported = || Refusal::common(CommonRefusal::NotSupported);
+    let built = built(&new.action).ok_or_else(not_supported)?;
     if new.until.is_some_and(|until| until < now) {
         return Err(Refusal::common(CommonRefusal::TooLate));
     }
@@ -360,61 +620,39 @@ fn plan(world: &World, new: &NewAction, now: Time) -> Result<KeptEffect, Refusal
         || Value::Object(serde_json::Map::new()),
         |with| Value::Object(with.into_fields()),
     );
-    match new.action.as_str() {
-        ProfileSetNote::ID => {
-            let profile = new
-                .on
-                .as_ref()
-                .and_then(|id| ProfileId::new(id).ok())
-                .and_then(|id| world.profile.shown.get(&id))
-                .ok_or_else(|| Refusal::common(CommonRefusal::NoObject))?;
-            expect::check(profile, &Kind::Profile, new.expect.as_ref(), &with)?;
-            profile::set_note(&profile.id, with, new.expect.as_ref())
-        }
-        _ => Err(Refusal::common(CommonRefusal::NotSupported)),
+    let plan = (built.plan)(world, asked, with, now)?;
+    let is_unsaid = matches!((&plan, &built.asks), (Plan::Ask(..), AsksFirst::Nobody));
+    if is_unsaid {
+        Err(not_supported())
+    } else {
+        Ok(plan)
     }
 }
 
 /// The effect that a kept one stands for.
 fn start_effect(action: &ActionId, effect: &KeptEffect) -> Option<super::Effect> {
+    let id = action.clone();
     match effect.name.as_str() {
-        profile::WRITE_NOTE => {
-            profile::write_note(action, &effect.with).map(super::Effect::Profile)
-        }
+        setting::WRITE => setting::write_of(effect)
+            .map(|write| super::Effect::Setting(setting::Effect::Write { action: id, write })),
+        profile::DELETE => profile::delete_of(id, effect).map(super::Effect::Profile),
+        run::ADMIT | run::TELL => run::effect_of(id, effect).map(super::Effect::Run),
         _ => None,
     }
 }
 
-/// Writes a new action down, answers it, and begins its effect.
-fn write_down(
-    world: &mut World,
-    action: Action,
-    digest: String,
-    effect: Option<KeptEffect>,
-    ticket: u64,
-    step: &mut Step,
-) {
-    let begins = effect
-        .as_ref()
-        .and_then(|effect| start_effect(&action.id, effect));
+/// Writes a new action down, answers it, and begins its effect, unless a person comes first.
+fn write_down(world: &mut World, row: KeptAction, ticket: u64, step: &mut Step) {
+    let begins = row.effect.as_ref().filter(|_| row.waits.is_none());
+    let begins = begins.and_then(|effect| start_effect(&row.action.id, effect));
     step.effects.extend(begins);
     step.answers.push(Answer {
         ticket,
-        action: action.clone(),
+        action: row.action.clone(),
         is_new: true,
     });
-    let seq = world.action.next_seq;
     world.action.next_seq += 1;
-    save(
-        world,
-        KeptAction {
-            seq,
-            action,
-            digest,
-            effect,
-        },
-        step,
-    );
+    save(world, row, step);
 }
 
 fn save(world: &mut World, row: KeptAction, step: &mut Step) {
@@ -424,13 +662,21 @@ fn save(world: &mut World, row: KeptAction, step: &mut Step) {
 }
 
 /// Writes down what became of an action. One that is settled already stays as it is.
-fn settle(
-    world: &mut World,
-    id: &ActionId,
-    outcome: Outcome,
-    refusal: Option<Refusal>,
-    step: &mut Step,
-) {
+fn settle(world: &mut World, id: &ActionId, came: Came, now: Time, step: &mut Step) {
+    let (outcome, result, error) = match came {
+        Came::Done(result) => (Outcome::Done, result, None),
+        Came::Refused(refusal) => (Outcome::Refused, None, Some(refusal.error())),
+        Came::Unknown(why) => {
+            let error = why.map(|why| Error {
+                ran: YesNoUnknown::Unknown,
+                retry: Retry::Word(RetryWord::No),
+                ..why.error()
+            });
+            (Outcome::Unknown, None, error)
+        }
+        Came::Nothing if put_off(world, id, now) => return,
+        Came::Nothing => return forget(world, id, step),
+    };
     let open = world.action.rows.get(id);
     let Some(row) = open.filter(|row| {
         // An unknown outcome is settled for good by the facts.
@@ -441,8 +687,13 @@ fn settle(
     let mut row = row.clone();
     row.action.rev += 1;
     row.action.outcome = outcome;
-    row.action.error = refusal.map(Refusal::error);
+    row.action.result = result;
+    row.action.error = error;
+    row.action.waiting_for = None;
+    row.action.question = None;
     row.effect = None;
+    row.waits = None;
+    world.action.put_off.remove(id);
     save(world, row, step);
 }
 
@@ -499,12 +750,18 @@ fn make_up(
     }
     let mut action = action(&new, by.clone(), now);
     action.outcome = Outcome::Running;
-    let effect = KeptEffect {
-        name: "seam.effect".to_owned(),
-        may_repeat: MayRepeat::No,
-        with: crate::types::common::Json::new(),
+    let row = KeptAction {
+        seq: world.action.next_seq,
+        action,
+        digest: String::new(),
+        effect: Some(KeptEffect {
+            name: "seam.effect".to_owned(),
+            may_repeat: MayRepeat::No,
+            with: Json::new(),
+        }),
+        waits: None,
     };
-    write_down(world, action, String::new(), Some(effect), ticket, step);
+    write_down(world, row, ticket, step);
     step.effects.push(super::Effect::Action(Effect::MadeUp {
         action: id.clone(),
         seconds,

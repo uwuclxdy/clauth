@@ -10,14 +10,15 @@ use tokio::runtime::{Builder, Runtime};
 use crate::{
     api,
     client::{Client, Hosting, Own, Work},
-    platform::{Clock, EngineLock, Home, Stops},
-    store,
-    types::private::HostKind,
+    platform::{Clock, EngineLock, Home, Stops, be_held, end_as},
+    runner, store,
+    types::{private::HostKind, run::RunId},
 };
 
-/// Runs the command that the process was started with.
+/// Runs the command that the process was started with, or becomes the child that waits for its
+/// runner.
 pub fn main() -> ExitCode {
-    crate::cli::main(&Here)
+    be_held().unwrap_or_else(|| crate::cli::main(&Here))
 }
 
 /// Puts an engine into this process.
@@ -78,5 +79,10 @@ impl Hosting for Here {
         let done = runtime.block_on(stay::stay(kind, home, Clock::real()));
         runtime.shutdown_background();
         done
+    }
+
+    fn carry(&self, run: &RunId) -> Result<ExitCode, String> {
+        let home = Home::of_user().map_err(|error| error.to_string())?;
+        runner::carry(home, run).map(end_as)
     }
 }

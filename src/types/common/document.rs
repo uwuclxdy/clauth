@@ -1,6 +1,6 @@
 //! The public files: everything the domains declare, as JSON.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, generate::SchemaSettings};
 use serde::Serialize;
@@ -498,6 +498,67 @@ fn is_secret(schema: &Value) -> bool {
         }
         Value::Array(values) => values.iter().any(is_secret),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
+    }
+}
+
+/// Gives `take` every value of an action's input that its declaration calls a
+/// [`Secret`](super::Secret), with its place: each name that leads to it behind a `/`. `false` for
+/// an action that nobody declared: whatever is a secret in it, nobody can say.
+pub fn each_secret_of(
+    action: &str,
+    with: &mut Value,
+    take: &mut dyn FnMut(&str, &mut Value),
+) -> bool {
+    type Inputs = (BTreeMap<&'static str, Value>, Map<String, Value>);
+    static INPUTS: LazyLock<Inputs> = LazyLock::new(|| {
+        let mut generator = SchemaSettings::draft2020_12()
+            .for_serialize()
+            .into_generator();
+        let every = types::tables()
+            .into_iter()
+            .flat_map(|(_, tables)| tables.actions);
+        let inputs = every.map(|row| (row.id, Value::from((row.input)(&mut generator))));
+        (inputs.collect(), generator.take_definitions(false))
+    });
+    let (inputs, shapes) = &*INPUTS;
+    let input = inputs.get(action);
+    if let Some(input) = input {
+        secrets_in(input, shapes, "", with, take);
+    }
+    input.is_some()
+}
+
+fn secrets_in(
+    schema: &Value,
+    shapes: &Map<String, Value>,
+    place: &str,
+    value: &mut Value,
+    take: &mut dyn FnMut(&str, &mut Value),
+) {
+    if schema["x-secret"] == true {
+        return take(place, value);
+    }
+    let shape = schema["$ref"].as_str().and_then(|to| to.rsplit('/').next());
+    let shape = shape.and_then(|name| shapes.get(name)).into_iter();
+    let choices = ["anyOf", "oneOf", "allOf"].map(|word| schema[word].as_array());
+    for one in choices.into_iter().flatten().flatten().chain(shape) {
+        secrets_in(one, shapes, place, value, take);
+    }
+    match value {
+        Value::Array(entries) => {
+            for (number, entry) in entries.iter_mut().enumerate() {
+                let place = format!("{place}/{number}");
+                secrets_in(&schema["items"], shapes, &place, entry, take);
+            }
+        }
+        Value::Object(fields) => {
+            for (name, field) in fields {
+                let own = schema["properties"].get(name);
+                let schema = own.unwrap_or_else(|| &schema["additionalProperties"]);
+                secrets_in(schema, shapes, &format!("{place}/{name}"), field, take);
+            }
+        }
+        _ => {}
     }
 }
 

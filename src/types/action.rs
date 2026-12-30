@@ -1,6 +1,7 @@
 use super::{
     common::{
-        Cause, Error, Json, Outcome, Sender, Time, WaitingFor, actions, id, reads, shapes, tables,
+        Cause, Error, Form, Json, Outcome, Sender, Time, WaitingFor, actions, id, reads, shapes,
+        tables,
     },
     question::QuestionId,
     run::RunId,
@@ -54,7 +55,7 @@ shapes! {
 
 actions! {
     /// Only what has not begun. Of a `profile.login_all` it calls off the sign-ins that are left.
-    action ActionCancel = "action.cancel" (on Action, right Control) {}
+    action ActionCancel = "action.cancel" (on Action, right Control) { form: Some(Form::Apply) }
     refuses ActionCancelRefusal { Begun = "begun" }
 }
 

@@ -4,14 +4,27 @@
 //! What stands in a file or in the database here is opened by every later 1.x: a field may be
 //! added, none may change its meaning.
 
+mod config;
+mod run;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub use config::{Config, ConfigKey, ConfigWrite, Expected, KeyWrite, ProfileEntry, Written};
+pub use run::{
+    ChildNote, EndNote, FromRunner, HomeNote, LaunchNote, ProcessRef, RUN_FILES, RunSecrets,
+    RunnerNote, ToRunner,
+};
 
 use super::{
     action::{Action, ActionId},
     common::{Harness, Json, Time},
     profile::ProfileId,
+    question::QuestionId,
+    run::RunId,
+    setting::SettingId,
     usage::Usage,
 };
 
@@ -169,13 +182,15 @@ pub struct Which {
     pub harness: Option<Harness>,
 }
 
-/// A profile as `config/profiles.toml` has it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProfileEntry {
-    pub id: ProfileId,
-    pub name: String,
-    pub harness: Option<Harness>,
-    pub note: Option<String>,
+/// What stands at the login of a profile, without a word of the login itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoginSeen {
+    /// When the login was written last. `None`: there is none.
+    pub changed_at: Option<Time>,
+    /// The runs whose login could not go into the store and lies beside it.
+    pub unplaced: Vec<RunId>,
+    /// The names of the secret entries of `profile.env`.
+    pub secret_env: Vec<String>,
 }
 
 /// An action as the engine keeps it.
@@ -189,6 +204,17 @@ pub struct KeptAction {
     /// What it still has to do outside the engine. Gone once it is settled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect: Option<KeptEffect>,
+    /// Set while it waits for a person. Its effect begins with the yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<KeptWait>,
+}
+
+/// An action that waits for the answer to its question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptWait {
+    pub question: QuestionId,
+    /// Then it is called off.
+    pub until: Time,
 }
 
 /// An effect that was written down before it began.
@@ -210,21 +236,6 @@ pub enum MayRepeat {
     No,
 }
 
-/// What became of a note that was to be written into `profiles.toml`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoteWrite {
-    /// It stands there.
-    Written,
-    /// The file has no such profile any more.
-    NoProfile,
-    /// The file has another note than the one that was expected.
-    Moved,
-    /// The file is not what it should be, and was left alone.
-    Unreadable,
-    /// The disk took nothing. The file is as it was.
-    NotSaved,
-}
-
 /// A row that the engine writes beside the objects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
@@ -241,6 +252,11 @@ pub enum Row {
         profile: ProfileId,
         usage: Vec<Usage>,
     },
+    /// The value that an action gave a setting last, as clients see it. `None`: it was reset.
+    SettingSet {
+        setting: SettingId,
+        value: Option<Value>,
+    },
 }
 
 /// What the database held when it was opened.
@@ -248,7 +264,11 @@ pub enum Row {
 pub struct Kept {
     pub hosts: Vec<super::host::Host>,
     pub slots: Vec<super::slot::Slot>,
+    pub runs: Vec<super::run::Run>,
+    pub questions: Vec<super::question::Question>,
     pub usage: BTreeMap<ProfileId, Vec<Usage>>,
+    /// What an action gave each setting last.
+    pub settings: BTreeMap<SettingId, Value>,
     /// Those that are open, and the newest others, in their order.
     pub actions: Vec<KeptAction>,
     /// The first number that no action has.

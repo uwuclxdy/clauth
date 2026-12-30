@@ -6,7 +6,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::Refusal;
-use crate::types::common::{BadInput, CommonRefusal, Json, Kind, document};
+use crate::types::{
+    action::NewAction,
+    common::{BadInput, CommonRefusal, Json, Kind, document},
+};
 
 /// One part of a path: `members[c_1]` is a field and an entry of the list in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +27,16 @@ enum Stop {
     Gone,
     /// The shape has no such path.
     NoPath,
+}
+
+/// The one look at `expect` that every action takes: what it named has to stand in `object` still.
+pub(in crate::core) fn check_of(
+    object: &impl Serialize,
+    kind: &Kind,
+    new: &NewAction,
+    with: &Value,
+) -> Result<(), Refusal> {
+    check(object, kind, new.expect.as_ref(), with)
 }
 
 /// Refuses with `moved` when a path of `expect` leads to another value in `object`, and with
@@ -161,7 +174,10 @@ fn shape_has(shape: &str, parts: &[Part<'_>]) -> bool {
 fn resolved<'a>(schema: &'a Value, shapes: &'a Value) -> Option<&'a Value> {
     let mut schema = schema;
     for _ in 0..16 {
-        if let Some(target) = schema.get("$ref").and_then(Value::as_str) {
+        if schema.get("properties").is_some() {
+            // A choice beside the fields says only which of them go together.
+            return Some(schema);
+        } else if let Some(target) = schema.get("$ref").and_then(Value::as_str) {
             schema = shapes.get(target.rsplit('/').next()?)?;
         } else if let Some(choices) = schema.get("oneOf").and_then(Value::as_array) {
             schema = choices
@@ -195,3 +211,6 @@ fn same(a: &Value, b: &Value) -> bool {
         _ => a == b,
     }
 }
+
+#[cfg(test)]
+mod tests;

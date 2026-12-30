@@ -2,21 +2,43 @@
 //! an event. Every one of them has to end before the engine lets go: a file that is written after
 //! the lock is free would be written by somebody who is not the engine.
 
-use std::{future::Future, path::Path, sync::PoisonError, time::Duration};
+use std::{future::Future, io, path::Path, sync::PoisonError, time::Duration};
 
-use tokio::sync::oneshot;
-
-use super::{Engine, Loop, blocking};
-use crate::{
-    core::{Effect, Event, profile, usage},
-    engine::LogEvent,
-    harness::claude::last_reply,
-    platform::within,
-    store,
-    types::{common::Time, private::Reading},
+use serde_json::Value;
+use tokio::sync::{
+    mpsc::{UnboundedSender, unbounded_channel},
+    oneshot,
 };
 
-/// How long the write of a note may take. On Windows alone a rename is tried again for 2 s.
+use super::{
+    Engine, Loop, blocking,
+    follow::{Order, follow_run},
+    logins,
+};
+use crate::{
+    core::{
+        Effect, Event, action, profile,
+        run::{self, Admitted},
+        setting, usage,
+    },
+    engine::LogEvent,
+    harness::claude::last_reply,
+    login::{
+        Login, RunHome,
+        secrets::{below, brought_by},
+    },
+    platform::{Home, is_folder, remove_folder, seam, start_apart, within, write_record},
+    store,
+    types::{
+        action::ActionId,
+        common::{Harness, Secret, Time},
+        private::{KeyWrite, LaunchNote, RUN_FILES, Reading, RunSecrets},
+        profile::ProfileId,
+        run::RunId,
+    },
+};
+
+/// How long the change of a file may take. On Windows alone a rename is tried again for 2 s.
 const WRITE: Duration = Duration::from_secs(10);
 /// How long a look into a chat may take.
 const READ_CHAT: Duration = Duration::from_secs(5);
@@ -26,43 +48,39 @@ impl Loop {
     pub(super) fn begin(&mut self, effect: Effect) {
         let engine = self.engine.clone();
         match effect {
-            Effect::Profile(profile::Effect::WriteNote {
-                action,
-                profile,
-                note,
-                expected,
-            }) => {
+            Effect::Setting(setting::Effect::Write { action, write }) => {
                 self.under_way.insert(action.clone());
-                let name = format!("profile.write_note of {action}");
-                let home = engine.home().clone();
-                // It gets its place in the line here, so notes land in the order in which they were
-                // asked for.
+                let name = format!("config.write of {action}");
+                // It gets its place in the line here, so changes land in the order in which they
+                // were asked for.
                 let look = engine.next_number();
-                let known: Vec<_> = self.world.profile.shown.keys().cloned().collect();
                 let (begin, begun) = oneshot::channel();
+                let (id, writer) = (action.clone(), engine.clone());
                 let written = engine.write_file(move || {
                     // The effect may be gone with its engine.
                     let _heard = begin.send(());
-                    store::set_note(&home, &profile, note.as_deref(), &expected, &known)
+                    logins::write_config(&writer, &id, &write)
                 });
                 self.launch(name, async move {
                     // Its time begins when its turn comes. The ones before it have their own.
                     let written = async {
                         drop(begun.await);
-                        timed(&engine, "profile.write_note", WRITE, written).await
+                        timed(&engine, "config.write", WRITE, written).await
                     };
                     let event = match written.await {
-                        Some(Ok((result, profiles))) => profile::Event::NoteWritten {
+                        Some(Ok((result, config))) => setting::Event::Written {
                             action,
                             result,
-                            profiles,
+                            config,
                             look,
                         },
-                        Some(Err(_)) | None => profile::Event::NoteLost { action },
+                        Some(Err(_)) | None => setting::Event::Lost { action },
                     };
-                    Some(Event::Profile(engine.entered(event)))
+                    Some(Event::Setting(engine.entered(event)))
                 });
             }
+            Effect::Profile(effect) => self.begin_on_login(effect),
+            Effect::Run(effect) => self.begin_on_run(effect),
             Effect::Usage(usage::Effect::ReadChatEnd { reading }) => {
                 let folder = self.claude.clone();
                 self.launch("usage.read_chat_end".to_owned(), async move {
@@ -99,8 +117,176 @@ impl Loop {
         }
     }
 
+    /// Begins an effect on the login of a profile.
+    fn begin_on_login(&mut self, effect: profile::Effect) {
+        use profile::{Deleted, Effect as On};
+        let engine = self.engine.clone();
+        let (On::PutAway { profile, .. }
+        | On::DropTable { profile, .. }
+        | On::Destroy { profile, .. }
+        | On::SettleLogin { profile, .. }) = &effect;
+        let login = self.login_of(profile);
+        match effect {
+            // A profile without a login has nothing to put away and nothing to destroy.
+            On::PutAway { action, profile } => {
+                self.delete(action, profile, move |engine| {
+                    login.map_or(Ok(()), |login| login.put_away(engine.home()))?;
+                    Ok(Deleted::PutAway)
+                });
+            }
+            On::DropTable { action, profile } => {
+                let look = engine.next_number();
+                let id = profile.clone();
+                self.delete(action, profile, move |engine| {
+                    match engine.config_files().drop_profile(&id) {
+                        (KeyWrite::Written, config) => {
+                            seam::reach(seam::DELETE_NAMELESS);
+                            Ok(Deleted::Nameless { config, look })
+                        }
+                        (why, _) => Err(io::Error::other(format!("profiles.toml: {why:?}"))),
+                    }
+                });
+            }
+            On::Destroy { action, profile } => {
+                self.delete(action, profile, move |_| {
+                    login.map_or(Ok(()), |login| login.destroy())?;
+                    seam::reach(seam::DELETE_DONE);
+                    Ok(Deleted::Destroyed)
+                });
+            }
+            On::SettleLogin { profile, run, take } => {
+                let Some(login) = login else { return };
+                self.launch(format!("the login of {profile}"), async move {
+                    let (home, its) = (engine.home().clone(), login.clone());
+                    let settled =
+                        blocking(move || its.settle_unplaced(&RunHome::of(&home, &run)?, take));
+                    if let Err(error) = settled.await.map_err(io::Error::other).flatten() {
+                        engine.log_failed(&format!("the login of {profile}"), &error);
+                    }
+                    // Where it still lies beside the store, the person is asked again.
+                    logins::look_and_tell(&engine, &profile, login).await;
+                    None
+                });
+            }
+        }
+    }
+
+    /// Does one step of a delete.
+    fn delete(
+        &mut self,
+        action: ActionId,
+        profile: ProfileId,
+        work: impl FnOnce(&Engine) -> io::Result<profile::Deleted> + Send + 'static,
+    ) {
+        let id = action.clone();
+        self.step_of_flow(action, format!("the delete of {profile}"), move |engine| {
+            let event = profile::Event::Deleting {
+                action: id,
+                profile,
+                done: work(engine)?,
+            };
+            Ok(Event::Profile(engine.entered(event)))
+        });
+    }
+
+    /// Does one step of a flow, on a thread that may block. The core begins the flow again after a
+    /// while when the step fails, so each step has to be one that may be done twice.
+    fn step_of_flow(
+        &mut self,
+        action: ActionId,
+        what: String,
+        work: impl FnOnce(&Engine) -> io::Result<Event> + Send + 'static,
+    ) {
+        self.under_way.insert(action.clone());
+        let (engine, worker) = (self.engine.clone(), self.engine.clone());
+        self.launch(format!("{what}, {action}"), async move {
+            let done = blocking(move || work(&worker)).await;
+            let done = done.map_err(io::Error::other).flatten();
+            Some(done.unwrap_or_else(|error| {
+                engine.log_failed(&what, &error);
+                Event::Action(engine.entered(action::Event::Failed { action }))
+            }))
+        });
+    }
+
+    /// Begins an effect on a run.
+    fn begin_on_run(&mut self, effect: run::Effect) {
+        let engine = self.engine.clone();
+        match effect {
+            run::Effect::Admit {
+                action,
+                launch,
+                env,
+            } => {
+                self.under_way.insert(action.clone());
+                let login = self.login_of(&launch.profile);
+                let home = engine.home().clone();
+                self.launch(format!("run.admit of {action}"), async move {
+                    let (id, note) = (action.clone(), launch.clone());
+                    let admitted = blocking(move || {
+                        let login = login.ok_or(io::ErrorKind::NotFound)?;
+                        admit(&home, &id, &note, &env, &login)
+                    });
+                    let admitted = admitted.await.map_err(io::Error::other).flatten();
+                    let result = admitted.unwrap_or_else(|error| {
+                        engine.log_failed(&format!("run {}", launch.run), &error);
+                        Admitted::NotSaved
+                    });
+                    let event = run::Event::Admitted {
+                        action,
+                        launch,
+                        result,
+                    };
+                    Some(Event::Run(engine.entered(event)))
+                });
+            }
+            run::Effect::Follow { run } => {
+                self.follow(run);
+            }
+            run::Effect::Start { run } => {
+                self.launch(format!("the runner of {run}"), async move {
+                    let id = run.clone();
+                    let started = blocking(move || {
+                        let name = format!("clauth-{id}");
+                        start_apart(&["__runner", id.as_str()], &name)
+                    });
+                    // A run whose runner never comes is settled by whoever follows it.
+                    if let Err(error) = started.await.map_err(io::Error::other).flatten() {
+                        engine.log_failed(&format!("the runner of {run}"), &error);
+                    }
+                    None
+                });
+            }
+            run::Effect::Tell { action, run, wish } => {
+                self.under_way.insert(action.clone());
+                if self.follow(run).send((action.clone(), wish)).is_err() {
+                    // Its follower ended, because nobody can reach the run any more.
+                    let event = Event::Run(engine.entered(run::Event::NotTold { action }));
+                    self.launch("run.tell".to_owned(), async move { Some(event) });
+                }
+            }
+        }
+    }
+
+    /// Stays with a run, and gives the way to its runner.
+    pub(super) fn follow(&mut self, run: RunId) -> &UnboundedSender<Order> {
+        self.runners.entry(run).or_insert_with_key(|run| {
+            let (orders, line) = unbounded_channel();
+            let engine = self.engine.clone();
+            self.followers.spawn(follow_run(engine, run.clone(), line));
+            orders
+        })
+    }
+
+    /// The login of a profile, `None` where its id is no name of a folder.
+    fn login_of(&self, profile: &ProfileId) -> Option<Login> {
+        let shown = self.world.profile.shown.get(profile);
+        let harness = Harness::meant(shown.and_then(|shown| shown.harness.as_ref()));
+        logins::of(self.engine.home(), profile, harness).ok()
+    }
+
     /// Runs the effect beside the loop, under a name that the log can give when it does not end.
-    fn launch(
+    pub(super) fn launch(
         &mut self,
         name: String,
         effect: impl Future<Output = Option<Event>> + Send + 'static,
@@ -123,6 +309,46 @@ impl Loop {
                 .remove(&number);
             event
         });
+    }
+}
+
+/// Makes the folder of a run and leaves its variables with the login. Done twice it is the same.
+fn admit(
+    home: &Home,
+    action: &ActionId,
+    launch: &LaunchNote,
+    env: &Value,
+    login: &Login,
+) -> io::Result<Admitted> {
+    if !is_folder(&launch.folder) {
+        return Ok(Admitted::FolderMissing);
+    }
+    let run_home = RunHome::of(home, &launch.run)?;
+    let folder = home.run(&launch.run)?;
+    let stored = login.read_env()?;
+    // A null stands for a secret, which lies with the login.
+    let value = |name: &String, value: &Value| {
+        let plain = value.as_str().map(Secret::new);
+        Some((name.clone(), plain.or_else(|| stored.get(name).cloned())?))
+    };
+    let env = env.as_object().into_iter().flatten();
+    let secrets = RunSecrets {
+        v: RUN_FILES,
+        profile: env.filter_map(|(name, one)| value(name, one)).collect(),
+        launch: below("/spec/env/", brought_by(home, action)?),
+    };
+    // The folder comes first: whatever is left of a cut-off start is found by it.
+    let kept = write_record(&folder.join("launch.toml"), launch)
+        .and_then(|()| login.keep_secrets(&run_home, &secrets));
+    match kept {
+        Ok(()) => Ok(Admitted::Yes),
+        Err(error) => {
+            remove_folder(&folder)?;
+            if error.kind() == io::ErrorKind::NotFound {
+                return Ok(Admitted::ProfileGone);
+            }
+            Err(error)
+        }
     }
 }
 

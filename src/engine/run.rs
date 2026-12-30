@@ -10,25 +10,36 @@ use std::{
 };
 
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{
+        mpsc::{self, UnboundedSender},
+        oneshot, watch,
+    },
     task::JoinSet,
 };
 
-use super::{Actions, Ask, Engine, LogEvent, Phase, Published, blocking};
+use super::{
+    Actions, Ask, Engine, LogEvent, Phase, Published, blocking,
+    follow::{Order, follow_config, strays},
+    logins,
+};
 use crate::{
     core::{
         self, Answer, Change, Effect, Event, Step, World,
         action::{self, is_settled},
         host::{self, Revs, Started},
+        run::{self, Found},
         usage,
     },
+    harness::child::managed_names,
+    login::secrets::{forget, forget_all_but},
     platform::{Clock, host_name, random_hex, seam, sweep_staged},
     store::{self, Batch, Database, Probed, Recovered},
     types::{
         action::{Action, ActionId},
         common::{CommonRefusal, Object, OpenEnum, Outcome, Time},
         host::HostId,
-        private::{HostKind, Kept, ProfileEntry, Row, VERSION},
+        private::{Config, HostKind, Kept, Row, VERSION},
+        run::RunId,
     },
 };
 
@@ -51,6 +62,11 @@ pub struct Loop {
     pub(super) effects: JoinSet<Option<Event>>,
     /// The actions whose effect is on its way.
     pub(super) under_way: BTreeSet<ActionId>,
+    /// What stays for as long as this is the engine. Each tells what it sees, and nothing waits
+    /// for one but the end.
+    pub(super) followers: JoinSet<()>,
+    /// The way to the runner of each run that is followed.
+    pub(super) runners: BTreeMap<RunId, UnboundedSender<Order>>,
     /// Those who could not read the database and wait for it.
     readers: Vec<oneshot::Sender<()>>,
     /// Where Claude Code keeps its chats.
@@ -118,6 +134,8 @@ impl Loop {
             world: World::default(),
             effects: JoinSet::new(),
             under_way: BTreeSet::new(),
+            followers: JoinSet::new(),
+            runners: BTreeMap::new(),
             readers: Vec::new(),
             claude: PathBuf::new(),
             down: None,
@@ -145,6 +163,8 @@ impl Loop {
                 continue;
             }
             if phase >= Phase::LettingGo && is_idle && !line_is_open {
+                // Each of them ends by itself now, once what it writes is written.
+                while self.followers.join_next().await.is_some() {}
                 return Ok(());
             }
             match self.next(&mut phases, line_is_open).await {
@@ -194,7 +214,7 @@ impl Loop {
     // ---- the start
 
     async fn start(&mut self, probed: Probed) -> Result<(), store::Error> {
-        let home = self.engine.home().clone();
+        let (engine, home) = (self.engine.clone(), self.engine.home().clone());
         let now = self.engine.clock().wall();
         let opened = blocking(move || {
             let mut swept = 0;
@@ -207,24 +227,40 @@ impl Loop {
                 // A leftover that cannot be taken away is in nobody's way.
                 swept += sweep_staged(&folder, age).unwrap_or_default();
             }
+            swept += sweep_staged(&home.logins(), Duration::ZERO).unwrap_or_default();
             let claude = store::claude_folder(&home)?;
             let opened = Database::open(&home, probed, now)?;
+            let open = opened.kept.actions.iter().map(|row| &row.action);
+            let open: Vec<ActionId> = open
+                .filter(|action| !is_settled(action))
+                .map(|action| action.id.clone())
+                .collect();
+            // What stays is no secret in a wrong place, and the next start tries again.
+            drop(forget_all_but(&home, &open));
             let readings = store::take_readings(&home)?;
             let in_slots = opened.kept.slots.iter().flat_map(|slot| &slot.profiles);
-            let known = in_slots.chain(opened.kept.usage.keys()).cloned();
-            let profiles = store::read_settled(&home, &known.collect::<Vec<_>>());
-            Ok::<_, store::Error>((swept, profiles, claude, opened, readings))
+            let set = opened.kept.settings.keys();
+            engine.config_files().expect(
+                in_slots.chain(opened.kept.usage.keys()),
+                set.filter_map(|setting| setting.as_str().strip_suffix("@host")),
+            );
+            let config = logins::read_config(&engine);
+            Ok::<_, store::Error>((swept, config, claude, opened, readings))
         });
-        let (swept, profiles, claude, opened, readings) = joined(opened.await)??;
+        let (swept, config, claude, opened, readings) = joined(opened.await)??;
         if swept > 0 {
             self.engine.log(&LogEvent::Swept { files: swept });
         }
         self.log_recovered(opened.recovered);
-        let (_, profiles) = profiles?;
+        let (config, ..) = config?;
         self.claude = claude;
         // Set here alone, and this runs once.
         drop(self.engine.0.database.set(Arc::new(opened.database)));
-        self.build_world(opened.kept, (profiles, 0), false).await;
+        self.build_world(opened.kept, (config, 0), false).await;
+        if self.stays() {
+            self.followers.spawn(follow_config(self.engine.clone()));
+            self.take_in_strays().await;
+        }
         let readings = readings.into_iter().map(|reading| {
             seam::reach(seam::TAKING_READING);
             Event::Usage(self.engine.entered(usage::Event::Reading {
@@ -239,6 +275,34 @@ impl Loop {
         Ok(())
     }
 
+    fn stays(&self) -> bool {
+        self.engine.note().host != HostKind::Command
+    }
+
+    /// Writes down the runs of which there is only a folder: the engine before died in between, or
+    /// its database was damaged.
+    async fn take_in_strays(&mut self) {
+        let home = self.engine.home().clone();
+        let known: BTreeSet<RunId> = self.world.run.all.keys().cloned().collect();
+        let strays = blocking(move || strays(&home, |run| known.contains(run))).await;
+        let strays = strays.map_err(std::io::Error::other).flatten();
+        let strays = strays.unwrap_or_else(|error| {
+            self.engine.log_failed("the runs", &error);
+            Vec::new()
+        });
+        let strays: Vec<Event> = strays
+            .into_iter()
+            .map(|launch| {
+                let run = launch.run.clone();
+                let found = Found::Stray(Box::new(launch));
+                Event::Run(self.engine.entered(run::Event::Found { run, found }))
+            })
+            .collect();
+        if !strays.is_empty() {
+            self.handle(strays, Vec::new()).await;
+        }
+    }
+
     fn say_ready(&self) {
         if self.engine.go_on_to(Phase::Ready) {
             self.engine.log(&LogEvent::Ready {
@@ -248,12 +312,16 @@ impl Loop {
     }
 
     /// Begins with a new state: what the database holds, and what the person's file says.
-    async fn build_world(
-        &mut self,
-        kept: Kept,
-        (profiles, look): (Vec<ProfileEntry>, u64),
-        is_again: bool,
-    ) {
+    async fn build_world(&mut self, kept: Kept, (config, look): (Config, u64), is_again: bool) {
+        let logins = if self.stays() {
+            let (home, config) = (self.engine.home().clone(), config.clone());
+            let seen = blocking(move || logins::look_at_all(&home, &config)).await;
+            // Set once, and it says only that somebody looked.
+            let _known = self.engine.0.knows_logins.set(());
+            seen.unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
         // Those of profiles that went are not published any more.
         let mut revs = mem::take(&mut self.world.profile.revs.0);
         revs.extend(self.engine.0.published.borrow().revs());
@@ -269,17 +337,22 @@ impl Loop {
             || HostId::new(format!("host_{}", random_hex(8))).expect("hex is an id"),
             |host| host.id.clone(),
         );
+        // What waited for its next try has none but the new state's.
+        let mut under_way = self.under_way.clone();
+        under_way.retain(|action| !self.world.action.is_put_off(action));
         let started = Started {
             new_id,
             name: host_name(),
             version: VERSION.to_owned(),
             since: self.engine.note().since,
-            stays: self.engine.note().host != HostKind::Command,
+            stays: self.stays(),
             kept,
-            profiles,
+            config,
             look,
+            logins,
+            managed: managed_names().map(ToOwned::to_owned).collect(),
             revs: Revs(revs),
-            under_way: self.under_way.clone(),
+            under_way,
         };
         self.world = World::default();
         let event = self.host_event(host::Event::Started(Box::new(started)));
@@ -292,9 +365,15 @@ impl Loop {
 
     async fn take_in(&mut self, first: Ask, phase: Phase) {
         let was_up = self.down.is_none();
+        while self.followers.try_join_next().is_some() {}
         let mut turns = Vec::new();
+        // What a follower saw is seen once, so it is kept until it can be written.
+        let mut seen = Vec::new();
         let mut next = Some(first);
         while let Some(ask) = next {
+            if let Ask::Happened(event) = &ask {
+                seen.push(event.clone());
+            }
             turns.extend(self.accept(ask, phase));
             next = (turns.len() < MOST)
                 .then(|| self.line.try_recv().ok())
@@ -302,7 +381,7 @@ impl Loop {
         }
         if !turns.is_empty() {
             let group = self.step(turns);
-            self.finish(group, Vec::new()).await;
+            self.finish(group, seen).await;
         }
         if was_up {
             self.open_again().await;
@@ -346,6 +425,13 @@ impl Loop {
                 self.readers.push(tell);
                 None
             }
+            Ask::Happened(event) => match &mut self.down {
+                Some(down) => {
+                    down.results.push(event);
+                    None
+                }
+                None => Some(Turn::Event(event)),
+            },
             #[cfg(feature = "seams")]
             Ask::Seam(event) => Some(Turn::Event(event)),
         }
@@ -500,6 +586,11 @@ impl Loop {
         let mut published = Published::clone(&self.engine.0.published.borrow());
         let mut kept = BTreeSet::new();
         for change in &group.changes {
+            if let Change::Shown(Object::Setting(setting)) = change
+                && let Some(why) = setting.invalid.clone()
+            {
+                self.engine.log(&LogEvent::NotUsed { why });
+            }
             match change {
                 Change::Saved(object) | Change::Sampled(object) | Change::Shown(object) => {
                     published.put(object);
@@ -523,20 +614,35 @@ impl Loop {
         self.engine.0.published.send_replace(Arc::new(published));
     }
 
+    /// Takes away what an action brought, once its outcome is written down.
+    fn forget_secrets(&mut self, action: ActionId) {
+        let engine = self.engine.clone();
+        self.launch(format!("the secrets of {action}"), async move {
+            let home = engine.home().clone();
+            let forgotten = blocking(move || forget(&home, &action)).await;
+            if let Err(error) = forgotten.map_err(std::io::Error::other).flatten() {
+                engine.log_failed("the secrets of an action", &error);
+            }
+            None
+        });
+    }
+
     fn note_settled(&mut self, row: &Row) {
         let row = match row {
             Row::Action(row) => row,
             Row::ForgetAction { id, .. } => {
                 self.under_way.remove(id);
+                self.forget_secrets(id.clone());
                 return;
             }
-            Row::ForgetActionsBefore(_) | Row::Usage { .. } => return,
+            Row::ForgetActionsBefore(_) | Row::Usage { .. } | Row::SettingSet { .. } => return,
         };
         let action = &row.action;
         if !is_settled(action) {
             return;
         }
         self.under_way.remove(&action.id);
+        self.forget_secrets(action.id.clone());
         let refusal = action.error.as_ref().map(|error| error.error.as_str());
         self.engine.log(&LogEvent::Settled {
             by: action
@@ -668,10 +774,8 @@ impl Loop {
             .engine
             .write(move |database| database.reopen(is_damaged, now))
             .await;
-        let home = self.engine.home().clone();
-        let look = self.engine.next_number();
-        let known: Vec<_> = self.world.profile.shown.keys().cloned().collect();
-        let profiles = blocking(move || store::read_settled(&home, &known)).await;
+        let (engine, look) = (self.engine.clone(), self.engine.next_number());
+        let config = blocking(move || logins::read_config(&engine)).await;
         match opened.unwrap_or_else(|_| Err(writer_gone())) {
             Ok((kept, recovered)) => {
                 if let Some(down) = &mut self.down {
@@ -680,11 +784,11 @@ impl Loop {
                 }
                 self.log_recovered(recovered);
                 // A file that a person broke meanwhile changes nothing here.
-                let profiles = joined(profiles)
-                    .ok()
-                    .and_then(Result::ok)
-                    .map_or_else(|| self.world.profile.entries(), |(_, profiles)| profiles);
-                Box::pin(self.build_world(kept, (profiles, look), true)).await;
+                let config = joined(config).flatten().map_or_else(
+                    |_| self.world.setting.config().clone(),
+                    |(config, ..)| config,
+                );
+                Box::pin(self.build_world(kept, (config, look), true)).await;
                 // Building the state may have failed to write once more.
                 let has_nothing_to_write =
                     |down: &mut Down| !down.is_closed && down.results.is_empty();

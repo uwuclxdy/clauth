@@ -10,6 +10,9 @@ mod system;
 #[path = "process/windows.rs"]
 mod system;
 
+#[cfg(windows)]
+pub(super) use system::{open_to_wait, owned, raw};
+
 /// More processes than ever stand above one. A chain that is longer goes in a circle.
 const LONGEST_CHAIN: usize = 64;
 

@@ -6,7 +6,9 @@
 mod answers;
 mod caller;
 mod effects;
+mod follow;
 mod log;
+mod logins;
 mod publish;
 mod run;
 
@@ -22,7 +24,7 @@ use std::{
 };
 
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{OnceCell, mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
@@ -33,9 +35,9 @@ pub use publish::{Cursor, Published, Viewer};
 pub use run::Loop;
 
 use crate::{
-    core::{Entered, action::Asked},
+    core::{Entered, Event, action::Asked},
     platform::{Clock, EngineLock, Home, Peer, Worker, append_line, my_pid, random_hex, start_of},
-    store::{self, Database},
+    store::{self, ConfigFiles, Database},
     types::{
         action::Action,
         common::{CommonRefusal, Time},
@@ -63,8 +65,10 @@ pub(crate) enum Ask {
     Reading(Reading, oneshot::Sender<bool>),
     /// The database could not be read. The answer comes when it was opened again, or could not be.
     Unreadable(store::Error, oneshot::Sender<()>),
+    /// Something that a follower saw.
+    Happened(Event),
     #[cfg(feature = "seams")]
-    Seam(crate::core::Event),
+    Seam(Event),
 }
 
 /// Actions of one caller, in their order.
@@ -88,6 +92,8 @@ pub struct Engine(Arc<Inner>);
 struct Inner {
     home: Home,
     clock: Clock,
+    /// The files that a person may edit.
+    config_files: ConfigFiles,
     note: EngineNote,
     asks: mpsc::Sender<Ask>,
     phase: watch::Sender<Phase>,
@@ -95,6 +101,9 @@ struct Inner {
     /// The highest host that wants to be the engine in the place of this one.
     outranked: watch::Sender<bool>,
     database: OnceLock<Arc<Database>>,
+    /// Whether the loop knows what stands at every login. A host for one call looks only when an
+    /// action wants to know.
+    knows_logins: OnceCell<()>,
     /// Commits and the log, one after the other. Gone once the engine let go.
     writer: Mutex<Option<Worker>>,
     /// The writes of files, one after the other, in the order in which they were asked for.
@@ -127,6 +136,7 @@ pub fn new(
 ) -> io::Result<(Engine, Loop)> {
     let (asks, line) = mpsc::channel(LINE);
     let engine = Engine(Arc::new(Inner {
+        config_files: ConfigFiles::of(&home, Clock::real()),
         home,
         clock,
         note,
@@ -135,6 +145,7 @@ pub fn new(
         published: watch::Sender::new(Arc::default()),
         outranked: watch::Sender::new(false),
         database: OnceLock::new(),
+        knows_logins: OnceCell::new(),
         writer: Mutex::new(Some(Worker::start("clauth-writer")?)),
         files: Mutex::new(Some(Worker::start("clauth-files")?)),
         under_way: Mutex::default(),
@@ -175,6 +186,10 @@ impl Engine {
 
     pub fn clock(&self) -> &Clock {
         &self.0.clock
+    }
+
+    fn config_files(&self) -> &ConfigFiles {
+        &self.0.config_files
     }
 
     /// Who this engine is.
@@ -256,6 +271,19 @@ impl Engine {
         }
     }
 
+    fn log_failed(&self, what: &str, error: &io::Error) {
+        self.log(&LogEvent::Failed {
+            what: what.to_owned(),
+            why: error.to_string(),
+        });
+    }
+
+    /// Tells the loop what a follower saw. An engine that lets go hears nothing any more: the next
+    /// one sees it for itself.
+    async fn happened(&self, event: Event) {
+        drop(self.0.asks.send(Ask::Happened(event)).await);
+    }
+
     /// Adds a line to the log at once, past everything that still waits to be written.
     pub fn log_now(&self, event: &LogEvent) {
         let (file, line) = event.line(&self.0.home, self.0.clock.wall());
@@ -285,6 +313,16 @@ impl Engine {
             }
             writer.finish();
         }
+    }
+
+    /// Tells the loop about a login, as whoever looked at one does.
+    #[cfg(test)]
+    pub(crate) async fn tell_login(
+        &self,
+        profile: &crate::types::profile::ProfileId,
+        seen: crate::types::private::LoginSeen,
+    ) {
+        self.happened(follow::login_seen(self, profile, seen)).await;
     }
 
     #[cfg(test)]

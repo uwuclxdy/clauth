@@ -7,7 +7,8 @@ use crate::types::{
     action::ActionId,
     common::{Extra, Kind, OpenEnum, Time},
     host::{Host, HostAwake, HostCounts, HostId, HostState},
-    private::{Kept, ProfileEntry},
+    private::{Config, Kept, LoginSeen},
+    profile::ProfileId,
 };
 
 /// The state of this domain.
@@ -38,9 +39,13 @@ pub struct Started {
     /// Whether this host stays, and so cleans up.
     pub stays: bool,
     pub kept: Kept,
-    pub profiles: Vec<ProfileEntry>,
-    /// The number of the look into the person's file that `profiles` come from.
+    pub config: Config,
+    /// The number of the look into the person's files that `config` comes from.
     pub look: u64,
+    /// What stands at the login of each profile. A host for one call may leave this out.
+    pub logins: BTreeMap<ProfileId, LoginSeen>,
+    /// The variables that nobody may set for a child.
+    pub managed: Vec<String>,
     /// The revisions that clients have seen in this epoch, by kind and id. None goes back.
     pub revs: Revs,
     /// Actions whose effect is on its way in this process: their outcome comes by itself.

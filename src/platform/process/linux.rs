@@ -11,6 +11,7 @@ const CONSOLES: u32 = 4;
 
 /// What one line of `/proc/<pid>/stat` says.
 struct Stat {
+    has_ended: bool,
     parent: u32,
     tty: Tty,
     start: u64,
@@ -38,6 +39,7 @@ fn stat(pid: u32) -> Option<Stat> {
     let field = |nth: usize| fields.get(nth - 3);
     let tty: i32 = field(7)?.parse().ok()?;
     Some(Stat {
+        has_ended: matches!(*field(3)?, "Z" | "X" | "x"),
         parent: field(4)?.parse().ok()?,
         tty: tty_of(tty.cast_unsigned()),
         start: field(22)?.parse().ok()?,
@@ -57,7 +59,10 @@ fn tty_of(device: u32) -> Tty {
 }
 
 pub(super) fn start_of(pid: u32) -> Option<u64> {
-    stat(pid).map(|stat| stat.start)
+    // One that ended and that nobody has waited for yet still stands there.
+    stat(pid)
+        .filter(|stat| !stat.has_ended)
+        .map(|stat| stat.start)
 }
 
 /// The name that the system keeps for it, at most 15 signs.

@@ -7,34 +7,51 @@
     reason = "the one layer that touches the operating system: its clock, files, environment and processes"
 )]
 
+mod child;
 mod clock;
 mod files;
 mod home;
 mod lock;
 mod out;
 mod process;
+mod reference;
 pub mod seam;
 mod signal;
 mod socket;
+mod watch;
 mod worker;
 
-pub use clock::Clock;
-pub(crate) use clock::{nap, within};
-pub use files::Durable;
-pub(crate) use files::{
-    Replaced, append_line, contents_if_any, follow, head, is_kept_by_another, is_plain_file,
-    names_in, open_to_read, remove, rename, replace, replace_if_still, resolve, sweep_staged, tail,
+pub(crate) use child::{
+    Child, END_WITHIN, Ended, Held, Stdio, Tell, be_held, end_as, find_program, has_terminal,
+    start_apart, variable,
 };
+#[cfg(feature = "seams")]
+pub(crate) use child::{become_own, current_folder, own_program};
+pub use clock::Clock;
+pub(crate) use clock::within;
+pub use files::Durable;
+#[cfg(test)]
+pub(crate) use files::{CANNOT, Cannot};
+pub(crate) use files::{
+    Replaced, Stands, append_line, contents_if_any, exchange_names, follow, head, is_folder,
+    is_kept_by_another, is_plain_file, make_folder, make_link, names_in, open_to_read, place_new,
+    read_record, record_text, remove, remove_folder, rename, replace, replace_if_still,
+    replace_proved, resolve, sweep_staged, tail, what_stands_at, write_record, written_at,
+};
+pub(crate) use home::PENDING;
 #[cfg(test)]
 pub(crate) use home::TempHome;
 pub use home::{Home, home_of_user};
 pub use lock::EngineLock;
+pub(crate) use lock::LoginLock;
 pub(crate) use out::{emit, emit_err, errln, out, outln, say};
 #[cfg(test)]
 pub(crate) use process::Link;
 pub(crate) use process::{Chain, Process, chain, my_pid, process, start_of};
+pub(crate) use reference::{Life, end_of, life_of, reference};
 pub(crate) use signal::Stops;
 pub use socket::{Listener, Peer, Stream, connect};
+pub(crate) use watch::Watch;
 pub(crate) use worker::{Worker, caught, relay};
 
 /// Random bytes of the system, written as hex: `bytes` of them, so twice as many signs.

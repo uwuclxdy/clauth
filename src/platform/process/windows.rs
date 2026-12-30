@@ -5,13 +5,16 @@ use std::{ffi::c_void, os::windows::io::FromRawHandle, os::windows::io::OwnedHan
 use windows_sys::{
     Wdk::System::Threading::NtQueryInformationProcess,
     Win32::{
-        Foundation::{FILETIME, HANDLE, INVALID_HANDLE_VALUE},
+        Foundation::{FILETIME, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE},
         System::{
             Diagnostics::ToolHelp::{
                 CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
                 TH32CS_SNAPPROCESS,
             },
-            Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+            Threading::{
+                GetExitCodeProcess, GetProcessTimes, OpenProcess,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            },
         },
     },
 };
@@ -34,13 +37,13 @@ struct Entry {
 }
 
 /// A handle that is closed when it is dropped, `None` for one that the system did not give.
-fn owned(handle: HANDLE) -> Option<OwnedHandle> {
+pub(crate) fn owned(handle: HANDLE) -> Option<OwnedHandle> {
     (!handle.is_null() && handle != INVALID_HANDLE_VALUE)
         // SAFETY: the system just gave this handle to this caller, and nobody else closes it.
         .then(|| unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
-fn raw(handle: &OwnedHandle) -> HANDLE {
+pub(crate) fn raw(handle: &OwnedHandle) -> HANDLE {
     use std::os::windows::io::AsRawHandle;
     handle.as_raw_handle()
 }
@@ -90,8 +93,19 @@ pub(super) fn start_of(pid: u32) -> Option<u64> {
             &raw mut *user,
         )
     };
-    (told != 0)
+    let mut code = 0;
+    // SAFETY: the handle may ask for this, and `code` is writable.
+    let is_there = unsafe { GetExitCodeProcess(raw(&handle), &raw mut code) } != 0
+        // One that ended stays there for as long as somebody has it open.
+        && code == STILL_ACTIVE.cast_unsigned();
+    (told != 0 && is_there)
         .then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+}
+
+/// Opens the process to wait for its end, `None` when there is none.
+pub(crate) fn open_to_wait(pid: u32) -> Option<OwnedHandle> {
+    // SAFETY: the call takes numbers alone and gives a handle or null.
+    owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) })
 }
 
 fn known(entry: &Entry) -> Process {

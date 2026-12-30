@@ -1,6 +1,6 @@
 //! What the core decides about slots: places that use a profile by themselves.
 
-use super::{Change, Step, World, host};
+use super::{Change, Step, World, host, profile};
 use crate::types::{
     common::{Can, Extra, Harness, Kind},
     profile::ProfileId,
@@ -43,6 +43,21 @@ pub(super) fn step(world: &mut World, event: &super::Event, step: &mut Step) {
                 let slot = begin(started);
                 step.changes.push(Change::Shown(slot.clone().into()));
                 world.slot.home_claude = Some(slot);
+            }
+        }
+        // A deleted profile is in no slot any more, before its table goes.
+        super::Event::Profile(entered) => {
+            if let profile::Event::Deleting {
+                profile,
+                done: profile::Deleted::PutAway,
+                ..
+            } = &entered.event
+                && let Some(slot) = &mut world.slot.home_claude
+                && slot.profiles.contains(profile)
+            {
+                slot.profiles.retain(|one| one != profile);
+                slot.rev += 1;
+                step.changes.push(Change::Saved(slot.clone().into()));
             }
         }
         #[cfg(feature = "seams")]

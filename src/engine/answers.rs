@@ -1,6 +1,7 @@
 //! What the engine answers its callers.
 
 use std::{
+    io,
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -12,11 +13,20 @@ use tokio::sync::oneshot;
 use super::{
     Actions, Ask, Caller, Engine, LogEvent, Phase, Rung, blocking,
     caller::{DESK, device_of},
+    follow::login_seen,
+    logins,
 };
 use crate::{
-    core::action::{self, Asked, Refusal, is_settled},
+    core::{
+        action::{self, Asked, Refusal, is_settled},
+        run::START,
+        setting::BUILT,
+    },
     harness,
-    platform::{host_name, process, within},
+    login::secrets::{Secrets, forget, keep},
+    platform::{
+        Life, chain, host_name, life_of, names_in, process, random_hex, read_record, within,
+    },
     store,
     types::{
         action::{Action, ActionId, NewAction},
@@ -24,14 +34,12 @@ use crate::{
             ActionRow, CommonRefusal, Extra, Harness, Kind, OpenEnum, Outcome, Right, document,
         },
         host::{Hello, HelloDevice, HelloEngineIn, HelloLimits, HostId},
-        private::{HostKind, KeptAction, Reading, VERSION, Which},
+        private::{ChildNote, HostKind, KeptAction, Reading, VERSION, Which},
+        run::RunId,
         stream::Topic,
         tables,
     },
 };
-
-/// The actions that this build has.
-const ACTIONS: [&str; 1] = ["profile.set_note"];
 
 /// The routes that this build has.
 const ROUTES: [&str; 5] = [
@@ -78,11 +86,9 @@ impl Engine {
             (unknown, host_name())
         });
         let is_desk = caller.rung == Rung::Desk;
-        let rights = if is_desk {
-            Right::WORDS.iter().map(|word| Right::read(word)).collect()
-        } else {
-            vec![Right::Read]
-        };
+        // Whoever cannot be named reads the hello, the schema and the profiles all the same.
+        let rights = Some(caller.rights()).filter(|rights| !rights.is_empty());
+        let rights = rights.unwrap_or_else(|| vec![Right::Read]);
         Hello {
             id,
             version: VERSION.to_owned(),
@@ -189,7 +195,9 @@ impl Engine {
                 }
             };
             if let Some(last) = taken.pop() {
-                taken.push(self.when_settled(last, until).await);
+                // Behind one that waits for a person the next ones wait too.
+                let is_last = taken.len() + 1 == left.len();
+                taken.push(self.when_settled(last, is_last, until).await);
             }
             left.drain(..taken.len().min(left.len()));
             answers.extend(taken);
@@ -208,7 +216,7 @@ impl Engine {
         until: Duration,
     ) -> Vec<Action> {
         // Who may not act learns nothing about an id either.
-        let rows = if caller.rung == Rung::Desk {
+        let rows = if caller.rights().contains(&Right::Control) {
             let ids = actions.iter().map(|new| new.id.clone()).collect();
             self.earlier(ids).await.ok()
         } else {
@@ -222,8 +230,10 @@ impl Engine {
                 answers.push(action::refused(new, by.clone(), now, refusal.clone()));
                 continue;
             };
-            let answer = action::of_row(&row, new, &by, &digest(new), now);
-            let answer = self.when_settled(answer, until).await;
+            let (kept, _) = logins::take_out(new);
+            let answer = action::of_row(&row, new, &by, &digest(&kept), now);
+            // Nothing begins behind it, so one that waits for a person holds nobody up.
+            let answer = self.when_settled(answer, true, until).await;
             if stop_on_refusal && answer.outcome == Outcome::Refused {
                 refusal = Refusal::common(CommonRefusal::NotRun);
             }
@@ -239,27 +249,127 @@ impl Engine {
         actions: &[NewAction],
         stop_on_refusal: bool,
     ) -> Result<Vec<Action>, Refusal> {
-        if caller.rung != Rung::Desk {
-            // It leaves no row: one who may not act could take ids away from those who may.
+        let rights = caller.rights();
+        if rights.is_empty() {
             return Err(Refusal::common(CommonRefusal::NoRight));
         }
         if self.phase() != Phase::Ready {
             return Err(Refusal::common(CommonRefusal::ServiceDown));
         }
+        self.know_logins().await;
         let ids = actions.iter().map(|new| new.id.clone()).collect();
         let not_saved = |Unreadable| Refusal::common(CommonRefusal::NotSaved);
         let earlier = self.earlier(ids).await.map_err(not_saved)?;
-        let asked = actions
-            .iter()
-            .zip(earlier)
-            .map(|(new, earlier)| Asked {
+        let inside = if actions.iter().any(|new| new.action == START) {
+            self.run_around(caller).await
+        } else {
+            None
+        };
+        let mut brought = Vec::new();
+        let mut asked = Vec::with_capacity(actions.len());
+        for (new, earlier) in actions.iter().zip(earlier) {
+            // Nothing that is kept is made of a secret, a digest neither.
+            let (new, secrets) = logins::take_out(new);
+            let names = secrets.keys().cloned().collect();
+            // Whoever may only read brings nothing, and an action that is known brought its own.
+            if !secrets.is_empty() && earlier.is_none() && rights.contains(&Right::Control) {
+                brought.extend(self.keep_secrets(&new.id, secrets).await?);
+            }
+            asked.push(Asked {
                 ticket: self.next_number(),
                 by: caller.sender(),
-                digest: digest(new),
-                new: new.clone(),
+                rights: rights.clone(),
+                inside: inside.clone(),
+                brought: names,
+                spare: random_hex(8),
+                digest: digest(&new),
+                new,
                 earlier,
-            })
-            .collect();
+            });
+        }
+        let taken = self.put(actions, caller, asked, stop_on_refusal).await;
+        for id in brought {
+            // What was refused without a row, or never got its turn, has nothing to come back for.
+            let answers = taken.as_deref().unwrap_or_default();
+            let is_open = |answer: &Action| answer.id == id && !is_settled(answer);
+            if !answers.iter().any(is_open) {
+                let home = self.home().clone();
+                drop(blocking(move || forget(&home, &id)).await);
+            }
+        }
+        taken
+    }
+
+    /// Writes the secrets of an action down before anything of it is, and gives its id where they
+    /// were not there yet.
+    async fn keep_secrets(
+        &self,
+        action: &ActionId,
+        secrets: Secrets,
+    ) -> Result<Option<ActionId>, Refusal> {
+        let (home, id) = (self.home().clone(), action.clone());
+        let kept = blocking(move || keep(&home, &id, secrets)).await;
+        match kept.map_err(io::Error::other).flatten() {
+            Ok(is_new) => Ok(is_new.then(|| action.clone())),
+            Err(error) => {
+                self.log_failed("the secrets of an action", &error);
+                Err(Refusal::common(CommonRefusal::NotSaved))
+            }
+        }
+    }
+
+    /// Looks at the logins, if nobody has: a host for one call does so only here.
+    async fn know_logins(&self) {
+        let look = async || {
+            let engine = self.clone();
+            let seen = blocking(move || {
+                let (config, ..) = logins::read_config(&engine).ok()?;
+                Some(logins::look_at_all(engine.home(), &config))
+            });
+            for (profile, seen) in seen.await.ok().flatten().unwrap_or_default() {
+                self.happened(login_seen(self, &profile, seen)).await;
+            }
+        };
+        self.0.knows_logins.get_or_init(look).await;
+    }
+
+    /// The run in which the caller stands: one of the processes above it is the run's child.
+    async fn run_around(&self, caller: &Caller) -> Option<RunId> {
+        let (home, pid) = (self.home().clone(), caller.pid?);
+        let around = blocking(move || {
+            let above: Vec<u32> = chain(pid).links.iter().map(|link| link.pid).collect();
+            let mut runs: Vec<(usize, RunId)> = Vec::new();
+            for name in names_in(&home.runs()).ok()? {
+                // Whatever is no run's stands there without a meaning.
+                let Some((run, folder)) = RunId::new(name)
+                    .ok()
+                    .and_then(|run| Some((run.clone(), home.run(&run).ok()?)))
+                else {
+                    continue;
+                };
+                let Ok(Some(child)) = read_record::<ChildNote>(&folder.join("child.toml")) else {
+                    continue;
+                };
+                let place = above.iter().position(|pid| *pid == child.process.pid);
+                if let Some(place) = place.filter(|_| life_of(&child.process) == Life::Lives) {
+                    runs.push((place, run));
+                }
+            }
+            // The nearest one, where a run stands in a run.
+            let nearest = runs.into_iter().min_by_key(|(place, _)| *place);
+            nearest.map(|(_, run)| run)
+        });
+        around.await.ok().flatten()
+    }
+
+    /// Hands the actions to the loop.
+    async fn put(
+        &self,
+        actions: &[NewAction],
+        caller: &Caller,
+        asked: Vec<Asked>,
+        stop_on_refusal: bool,
+    ) -> Result<Vec<Action>, Refusal> {
         let (tell, told) = oneshot::channel();
         let ask = Ask::Actions(Actions {
             asked,
@@ -288,9 +398,10 @@ impl Engine {
         Ok(taken)
     }
 
-    /// The action once it is settled, or what it is when `until` comes.
-    async fn when_settled(&self, answer: Action, until: Duration) -> Action {
-        if is_settled(&answer) {
+    /// The action once it is settled, or what it is when `until` comes. The last of a list comes back
+    /// at once when it waits for a person.
+    async fn when_settled(&self, answer: Action, is_last: bool, until: Duration) -> Action {
+        if is_settled(&answer) || (is_last && answer.question.is_some()) {
             return answer;
         }
         let id = answer.id.clone();
@@ -389,9 +500,19 @@ impl Engine {
 
     /// Puts something to the loop for a test.
     #[cfg(feature = "seams")]
-    pub async fn seam(&self, ask: SeamAsk, caller: &Caller) -> Option<Action> {
-        use crate::core::{Event, slot};
+    pub async fn seam(&self, ask: SeamAsk, caller: &Caller) -> Option<Value> {
+        use crate::core::{Event, profile, slot};
         match ask {
+            SeamAsk::Dead { profile } => {
+                let event = Event::Profile(self.entered(profile::Event::Died { profile }));
+                drop(self.0.asks.send(Ask::Seam(event)).await);
+                None
+            }
+            SeamAsk::Object { kind, id } => {
+                let database = Arc::clone(self.0.database.get()?);
+                let object = blocking(move || database.object(&kind, &id)).await;
+                object.ok()?.ok()?
+            }
             SeamAsk::Slot { profile } => {
                 let event = Event::Slot(self.entered(slot::Event::Seeded { profile }));
                 drop(self.0.asks.send(Ask::Seam(event)).await);
@@ -410,7 +531,7 @@ impl Engine {
                     now.object(&Topic::Actions, id.as_str(), DESK).is_some()
                 };
                 drop(published.wait_for(|now| is_there(now)).await);
-                self.newest(&id)
+                serde_json::to_value(self.newest(&id)).ok()
             }
         }
     }
@@ -427,6 +548,12 @@ pub enum SeamAsk {
     },
     /// Begins an effect that lasts this long.
     Effect { id: ActionId, seconds: u64 },
+    /// Ends the login of a profile, as its vendor would.
+    Dead {
+        profile: crate::types::profile::ProfileId,
+    },
+    /// Shows an object that stands on no topic yet.
+    Object { kind: Kind, id: String },
 }
 
 /// What tells two actions with one id apart.
@@ -447,7 +574,8 @@ fn schema() -> Value {
         .into_iter()
         .flat_map(|(_, tables)| tables.actions)
         .collect();
-    let mut actions = named(&whole["actions"], "action", &ACTIONS);
+    let ids = action::BUILT.each_ref().map(|built| built.id);
+    let mut actions = named(&whole["actions"], "action", &ids);
     for action in &mut actions {
         // The public files leave out what is as usual; an answer says it.
         let row = declared.iter().find(|row| action["action"] == row.id);
@@ -471,6 +599,7 @@ fn schema() -> Value {
         .map(|row| json!({ "route": row["route"], "right": row["right"] }))
         .collect();
     json!({
-        "actions": actions, "routes": routes, "rights": whole["rights"], "settings": [], "events": [],
+        "actions": actions, "routes": routes, "rights": whole["rights"],
+        "settings": named(&whole["settings"], "key", &BUILT), "events": [],
     })
 }
