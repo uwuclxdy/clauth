@@ -350,6 +350,10 @@ settings! {
         default(true), was("sync_mcp_logins"),
     }
 
+    "profile.own_mcp_logins" (Profile, Switch, "Own MCP logins") { // PLACEHOLDER(copy)
+        default(false),
+    }
+
     /// API base URL this profile calls instead of claude.ai; unset means an OAuth profile.
     "profile.endpoint" (Profile, Text, "Endpoint") {
         right(Right::Profiles), risk("This address receives the profile's key."), was("base_url"),

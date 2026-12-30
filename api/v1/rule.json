@@ -323,7 +323,7 @@
           "$ref": "common.json#/$defs/Outcome"
         },
         "why": {
-          "description": "Why it did not run, a code of an open list: `off`, `needs_event`, `if`, `while`, `cooldown`, `own_cause`, `cap`.",
+          "description": "Why it did not run, a code of an open list: `off`, `needs_event`, `if`, `while`, `cooldown`, `own_cause`, `cap`; or the code of the action in `do` that was refused.",
           "type": [
             "string",
             "null"

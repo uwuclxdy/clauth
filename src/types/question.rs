@@ -65,7 +65,7 @@ shapes! {
 
     QuestionShort {
         text: String,
-        /// True when `text` is everything the question would allow, so Allow may stand beside it in a row or a notification. Missing: false.
+        /// True when `text` is everything the question would allow. It says nothing about who may answer: Allow stands beside it in a row or a notification only where the question is `answerable` too. Missing: false.
         whole?: bool,
     }
 
@@ -208,7 +208,7 @@ shapes! {
 
     WantsConfirm {
         body?: Option<String>,
-        /// Reason id, one of the action's `asks`: still_used, delete_for_good.
+        /// Reason id, any of the action's `asks`, such as still_used.
         why?: String,
         /// A client shows `name` and `says`, marks `danger`, and reads no meaning out of an `id`.
         #[schemars(length(min = 1))]

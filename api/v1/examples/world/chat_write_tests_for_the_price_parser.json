@@ -111,7 +111,9 @@
       "started": "2026-12-27T18:14:00.000Z",
       "ended": null,
       "last_active": "2026-12-27T18:29:30.000Z",
-      "runs": [],
+      "runs": [
+        "run_ptests_1"
+      ],
       "reach": {
         "by": [
           "mod",
@@ -158,6 +160,46 @@
     "op": "put",
     "topic": "chat:s_price_tests",
     "n": 2,
+    "kind": "run",
+    "id": "run_ptests_1",
+    "rev": 2,
+    "is": {
+      "id": "run_ptests_1",
+      "rev": 2,
+      "session": "s_price_tests",
+      "harness": "codex",
+      "version": "2.1.0",
+      "state": "running",
+      "outcome": null,
+      "profile": "prof_codex_main",
+      "follows": "chn_codex",
+      "launch": null,
+      "limits": null,
+      "reach": {
+        "by": [
+          "mod",
+          "app_server"
+        ],
+        "terminal": null
+      },
+      "moves": [],
+      "started": "2026-12-27T18:14:00.000Z",
+      "ended": null,
+      "can": {
+        "run.interrupt": true,
+        "run.end": true,
+        "run.move": true,
+        "run.set_chain": true,
+        "run.set_limits": true,
+        "run.send_keys": true
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "chat:s_price_tests",
+    "n": 3,
     "kind": "session",
     "id": "s_helper_slowtests",
     "rev": 2,
@@ -330,6 +372,6 @@
   {
     "op": "ready",
     "topic": "chat:s_price_tests",
-    "n": 2
+    "n": 3
   }
 ]

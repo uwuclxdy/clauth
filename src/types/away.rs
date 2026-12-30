@@ -18,7 +18,7 @@ shapes! {
         /// desk: the phone is on. quiet: nothing rings.
         level: Option<AwayLevel>,
         by?: Option<Sender>,
-        /// While `state` is `off`: when away begins, for one set with `in_s`.
+        /// When away begins, for one set with `in_s`, also while `asking`; while `on`, when it began. Null while `off` with nothing planned.
         from?: Option<Time>,
         until?: Option<Time>,
         /// The sessions that were asked first what they need.

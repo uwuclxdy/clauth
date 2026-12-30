@@ -45,7 +45,7 @@
           ]
         },
         "from": {
-          "description": "While `state` is `off`: when away begins, for one set with `in_s`.",
+          "description": "When away begins, for one set with `in_s`, also while `asking`; while `on`, when it began. Null while `off` with nothing planned.",
           "format": "date-time",
           "type": [
             "string",

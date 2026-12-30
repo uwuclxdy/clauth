@@ -106,7 +106,7 @@ shapes! {
     RuleLogEntry {
         at: Time,
         outcome: Outcome,
-        /// Why it did not run, a code of an open list: `off`, `needs_event`, `if`, `while`, `cooldown`, `own_cause`, `cap`.
+        /// Why it did not run, a code of an open list: `off`, `needs_event`, `if`, `while`, `cooldown`, `own_cause`, `cap`; or the code of the action in `do` that was refused.
         why?: Option<String>,
         /// What it made.
         gave?: Option<RuleLogGave>,

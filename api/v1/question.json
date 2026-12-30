@@ -662,7 +662,7 @@
           "type": "string"
         },
         "whole": {
-          "description": "True when `text` is everything the question would allow, so Allow may stand beside it in a row or a notification. Missing: false.",
+          "description": "True when `text` is everything the question would allow. It says nothing about who may answer: Allow stands beside it in a row or a notification only where the question is `answerable` too. Missing: false.",
           "type": "boolean"
         }
       },
@@ -715,7 +715,7 @@
           "type": "array"
         },
         "why": {
-          "description": "Reason id, one of the action's `asks`: still_used, delete_for_good.",
+          "description": "Reason id, any of the action's `asks`, such as still_used.",
           "type": "string"
         }
       },

@@ -116,7 +116,9 @@
       "started": "2026-12-27T18:16:00.000Z",
       "ended": null,
       "last_active": "2026-12-27T18:28:00.000Z",
-      "runs": [],
+      "runs": [
+        "run_docs_1"
+      ],
       "reach": {
         "by": [
           "mod"
@@ -168,6 +170,66 @@
     "op": "put",
     "topic": "chat:s_new_docs",
     "n": 2,
+    "kind": "run",
+    "id": "run_docs_1",
+    "rev": 2,
+    "is": {
+      "id": "run_docs_1",
+      "rev": 2,
+      "session": "s_new_docs",
+      "harness": "claude",
+      "version": "2.1.0",
+      "state": "running",
+      "outcome": null,
+      "profile": "prof_team",
+      "follows": "chn_claude",
+      "launch": null,
+      "limits": null,
+      "reach": {
+        "by": [
+          "mod"
+        ],
+        "terminal": null
+      },
+      "moves": [
+        {
+          "profile": "prof_team",
+          "how": "in_place",
+          "why": null
+        },
+        {
+          "profile": "prof_ultra",
+          "how": "in_place",
+          "why": null
+        },
+        {
+          "profile": "prof_deepseek",
+          "how": "restart",
+          "why": "A different provider needs a new run after this turn."
+        },
+        {
+          "profile": "prof_lab",
+          "how": "no",
+          "why": "Signed out."
+        }
+      ],
+      "started": "2026-12-27T18:16:00.000Z",
+      "ended": null,
+      "can": {
+        "run.interrupt": true,
+        "run.end": true,
+        "run.move": true,
+        "run.set_chain": true,
+        "run.set_limits": true,
+        "run.send_keys": true
+      },
+      "unknown": []
+    }
+  },
+  {
+    "op": "put",
+    "topic": "chat:s_new_docs",
+    "n": 3,
     "kind": "session",
     "id": "s_helper_links",
     "rev": 2,
@@ -321,7 +383,7 @@
   {
     "op": "put",
     "topic": "chat:s_new_docs",
-    "n": 3,
+    "n": 4,
     "kind": "question",
     "id": "qst_docs_rsync",
     "rev": 1,
@@ -382,6 +444,6 @@
   {
     "op": "ready",
     "topic": "chat:s_new_docs",
-    "n": 3
+    "n": 4
   }
 ]

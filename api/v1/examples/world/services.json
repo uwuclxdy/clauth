@@ -133,7 +133,7 @@
       "rev": 1,
       "type": "proxy",
       "name": "openrouter proxy",
-      "state": "stopped",
+      "state": "failing",
       "say": "The config names a port in use.",
       "since": "2026-12-27T17:45:00.000Z",
       "version": null,
@@ -149,6 +149,7 @@
       "views": [],
       "actions": [],
       "can": {
+        "service.restart": true,
         "service.start": true,
         "service.check": true,
         "service.uninstall": true

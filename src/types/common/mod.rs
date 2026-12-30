@@ -407,7 +407,7 @@ shapes! {
         ran: YesNoUnknown,
         /// An action, or `setting:<key>`.
         fix?: Option<String>,
-        /// JSON pointer into the request.
+        /// JSON pointer to the place: into the action as it was sent (`/with/name`), for a 400 into the body of the request.
         field?: Option<String>,
     }
 
