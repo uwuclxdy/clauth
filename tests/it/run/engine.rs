@@ -68,13 +68,18 @@ fn an_action_outlives_the_death_of_its_engine() {
         // Sent once, as a client that dies with its engine: what it still heard counts.
         let heard = client::run(client.once(&action)).unwrap();
         if while_it_ends.contains(point) {
-            // A daemon wants to be the engine, so this one lets go.
-            let claimed = client::run(async {
-                let mut claimed = client.claim(HostKind::Daemon).await?;
-                claimed.ended().await;
-                Ok::<_, client::Trouble>(claimed.yields)
+            // A daemon wants to be the engine, so this one lets go. It may die before its answer is
+            // out, which is no answer and not a no.
+            let yields = client::run(async {
+                match client.claim(HostKind::Daemon).await {
+                    Ok(mut claimed) => {
+                        claimed.ended().await;
+                        claimed.yields
+                    }
+                    Err(trouble) => matches!(trouble, client::Trouble::NoEngine(_)),
+                }
             });
-            assert!(claimed.unwrap().unwrap(), "{point}");
+            assert!(yields.unwrap(), "{point}");
         }
         let status = host.0.wait().unwrap();
         assert!(!status.success(), "{point}: it was to die there");
