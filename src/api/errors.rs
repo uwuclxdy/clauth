@@ -71,12 +71,25 @@ impl Refused {
         }
     }
 
-    pub(super) fn not_found(say: &'static str) -> Self {
-        Self::new(ReadError::NotFound, say)
+    pub(super) fn no_object(say: &'static str) -> Self {
+        Self::new(ReadError::NoObject, say)
     }
 
     pub(super) fn too_large() -> Self {
         Self::new(ReadError::TooLarge, "The request is too large.") // PLACEHOLDER(copy)
+    }
+
+    /// What the caller is told.
+    pub(super) fn into_error(self) -> Error {
+        Error {
+            error: self.error.word().word.to_owned(),
+            say: self.say.to_owned(),
+            retry: self.retry,
+            ran: YesNoUnknown::No,
+            fix: self.fix.map(ToOwned::to_owned),
+            field: self.field,
+            extra: Extra::default(),
+        }
     }
 }
 
@@ -86,20 +99,11 @@ impl IntoResponse for Refused {
             ReadError::BadRequest => StatusCode::BAD_REQUEST,
             ReadError::NoDevice => StatusCode::UNAUTHORIZED,
             ReadError::NeedsRight => StatusCode::FORBIDDEN,
-            ReadError::NotFound => StatusCode::NOT_FOUND,
+            ReadError::NoObject => StatusCode::NOT_FOUND,
             ReadError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             ReadError::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
             ReadError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         };
-        let error = Error {
-            error: self.error.word().word.to_owned(),
-            say: self.say.to_owned(),
-            retry: self.retry,
-            ran: YesNoUnknown::No,
-            fix: self.fix.map(ToOwned::to_owned),
-            field: self.field,
-            extra: Extra::default(),
-        };
-        (status, Json(error)).into_response()
+        (status, Json(self.into_error())).into_response()
     }
 }

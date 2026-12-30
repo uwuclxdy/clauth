@@ -86,8 +86,14 @@ impl<T> fmt::Debug for Field<T> {
 }
 
 /// Names a field of an object for [`Builder::unread`]: `field!(Profile, account)`. A field that
-/// does not exist, or that is no [`MayBeUnread`], does not compile.
+/// does not exist, or that is no [`MayBeUnread`], does not compile. A field without an empty form
+/// is named with `kept`, for [`Builder::partly_unread`]: it always keeps what stands there.
 macro_rules! field {
+    ($object:ty, $field:ident, kept) => {
+        $crate::types::common::Field::<$object>::new(stringify!($field), |object| {
+            let _kept = &object.$field;
+        })
+    };
     ($object:ty, $field:ident) => {
         $crate::types::common::Field::<$object>::new(stringify!($field), |object| {
             object.$field = $crate::types::common::MayBeUnread::unread();

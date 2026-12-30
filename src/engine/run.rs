@@ -671,7 +671,11 @@ impl Loop {
         let home = self.engine.home().clone();
         let look = self.engine.next_number();
         let known: Vec<_> = self.world.profile.shown.keys().cloned().collect();
-        let profiles = blocking(move || store::read_settled(&home, &known)).await;
+        // Behind the writes that were asked for before: the later look has to see what they wrote.
+        let profiles = self
+            .engine
+            .write_file(move || store::read_settled(&home, &known))
+            .await;
         match opened.unwrap_or_else(|_| Err(writer_gone())) {
             Ok((kept, recovered)) => {
                 if let Some(down) = &mut self.down {
@@ -680,7 +684,7 @@ impl Loop {
                 }
                 self.log_recovered(recovered);
                 // A file that a person broke meanwhile changes nothing here.
-                let profiles = joined(profiles)
+                let profiles = profiles
                     .ok()
                     .and_then(Result::ok)
                     .map_or_else(|| self.world.profile.entries(), |(_, profiles)| profiles);

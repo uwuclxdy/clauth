@@ -34,10 +34,12 @@ use crate::{
 const ACTIONS: [&str; 1] = ["profile.set_note"];
 
 /// The routes that this build has.
-const ROUTES: [&str; 5] = [
+const ROUTES: [&str; 7] = [
     "GET /hello",
     "GET /schema",
     "GET /stream",
+    "POST /stream/{stream}/topics",
+    "POST /stream/{stream}/shows",
     "POST /actions",
     "GET /actions/{id}",
 ];
@@ -156,13 +158,15 @@ impl Engine {
     }
 
     /// Asks for actions, one after the other, and says what each is once they are settled or
-    /// `until` has come.
+    /// `until` has come. `turn` is dropped once the first of them is in the line, or none will be:
+    /// whoever waits for that comes after them.
     pub async fn act(
         &self,
         caller: &Caller,
         actions: Vec<NewAction>,
         stop_on_refusal: bool,
         until: Duration,
+        mut turn: Option<oneshot::Sender<()>>,
     ) -> Vec<Action> {
         let mut answers: Vec<Action> = Vec::with_capacity(actions.len());
         let mut left = actions;
@@ -178,7 +182,7 @@ impl Engine {
             };
             let taken = match stops {
                 Some(refusal) => Err(refusal),
-                None => self.ask(caller, &left, stop_on_refusal).await,
+                None => self.ask(caller, &left, stop_on_refusal, turn.take()).await,
             };
             let mut taken = match taken {
                 Ok(taken) => taken,
@@ -238,6 +242,7 @@ impl Engine {
         caller: &Caller,
         actions: &[NewAction],
         stop_on_refusal: bool,
+        turn: Option<oneshot::Sender<()>>,
     ) -> Result<Vec<Action>, Refusal> {
         if caller.rung != Rung::Desk {
             // It leaves no row: one who may not act could take ids away from those who may.
@@ -269,6 +274,7 @@ impl Engine {
         if self.0.asks.send(ask).await.is_err() {
             return Err(Refusal::common(CommonRefusal::ServiceDown));
         }
+        drop(turn);
         let taken = told.await.unwrap_or_else(|_| Ok(Vec::new()));
         let taken = taken.map_err(Refusal::common)?;
         if taken.is_empty() {

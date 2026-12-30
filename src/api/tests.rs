@@ -3,6 +3,8 @@
     reason = "a test makes the files that it is about"
 )]
 
+mod stream;
+
 use std::fs;
 
 use hyper::Method;

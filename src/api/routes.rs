@@ -12,6 +12,7 @@ use axum::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tokio::sync::oneshot;
 
 use super::{Connection, errors::Refused, stream};
 use crate::{
@@ -25,7 +26,7 @@ use crate::{
 };
 
 /// The largest body. A note or a list of actions is far below it, and a frame may be no larger.
-const LARGEST: usize = 256 * 1024;
+pub(super) const LARGEST: usize = 256 * 1024;
 
 /// How long a list of actions is worked on before it is answered.
 const ANSWER_WITHIN: Duration = Duration::from_millis(1_800);
@@ -47,6 +48,8 @@ pub(super) fn router(engine: Engine, connection: Arc<Connection>) -> Router {
         .route("/hello", get(hello))
         .route("/schema", get(schema))
         .route("/stream", get(stream::open))
+        .route("/stream/{stream}/topics", post(stream::topics))
+        .route("/stream/{stream}/shows", post(stream::shows))
         .route("/actions", post(act))
         .route("/actions/{id}", get(action))
         .nest("/private", private);
@@ -93,11 +96,11 @@ async fn schema(State(engine): State<Engine>) -> Result<Response, Refused> {
     Ok(Json(Engine::schema()).into_response())
 }
 
-fn body(bytes: Result<Bytes, BytesRejection>) -> Result<Bytes, Refused> {
+pub(super) fn body(bytes: Result<Bytes, BytesRejection>) -> Result<Bytes, Refused> {
     bytes.map_err(|_| Refused::too_large())
 }
 
-fn json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refused> {
+pub(super) fn json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refused> {
     serde_json::from_slice(bytes)
         .map_err(|_| Refused::bad("The body is not what it should be.", None)) // PLACEHOLDER(copy)
 }
@@ -107,28 +110,37 @@ async fn act(
     Extension(connection): Shared,
     bytes: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refused> {
+    let list = json(&body(bytes)?)?;
+    Ok(Json(answer(&engine, &connection, &list, None).await?).into_response())
+}
+
+/// Asks for the actions of a list, and says what each is by the time of the answer. `turn` as in
+/// [`Engine::act`].
+pub(super) async fn answer(
+    engine: &Engine,
+    connection: &Connection,
+    list: &Value,
+    turn: Option<oneshot::Sender<()>>,
+) -> Result<ActionAnswers, Refused> {
     let caller = connection.caller().await;
-    let (list, stop_on_refusal) = read_list(&body(bytes)?)?;
-    let clock = engine.clock();
-    let until = clock.boot().saturating_add(ANSWER_WITHIN);
-    let actions = engine.act(caller, list, stop_on_refusal, until).await;
+    let (list, stop_on_refusal) = read_list(list)?;
+    let until = engine.clock().boot().saturating_add(ANSWER_WITHIN);
+    let actions = engine.act(caller, list, stop_on_refusal, until, turn).await;
     let no_right = |action: &Action| {
         let error = action.error.as_ref();
         error.is_some_and(|error| error.error == "no_right")
     };
     if actions.iter().any(no_right) {
-        connection.log_refused(&engine, "POST /actions").await;
+        connection.log_refused(engine, "POST /actions").await;
     }
-    let answers = ActionAnswers {
+    Ok(ActionAnswers {
         actions,
         extra: Extra::default(),
-    };
-    Ok(Json(answers).into_response())
+    })
 }
 
 /// The actions of a list, each with the place of the one that cannot be read.
-fn read_list(bytes: &[u8]) -> Result<(Vec<NewAction>, bool), Refused> {
-    let list: Value = json(bytes)?;
+fn read_list(list: &Value) -> Result<(Vec<NewAction>, bool), Refused> {
     let actions = list["actions"]
         .as_array()
         .filter(|actions| (1..=MOST_ACTIONS).contains(&actions.len()))
@@ -161,7 +173,7 @@ async fn action(
 ) -> Result<Response, Refused> {
     for_the_known(&engine, &connection, "GET /actions/{id}").await?;
     when_ready(&engine)?;
-    let missing = || Refused::not_found("There is no action with this id."); // PLACEHOLDER(copy)
+    let missing = || Refused::no_object("There is no action with this id."); // PLACEHOLDER(copy)
     let id = ActionId::new(id).map_err(|_| missing())?;
     let action = engine.action(connection.caller().await, &id).await;
     let action = action.map_err(|_| Refused::not_now())?;
@@ -261,7 +273,7 @@ async fn not_here(
     if is_of_the_contract(request.method(), request.uri().path()) {
         Refused::unavailable()
     } else {
-        Refused::not_found("There is no such route.") // PLACEHOLDER(copy)
+        Refused::no_object("There is no such route.") // PLACEHOLDER(copy)
     }
 }
 

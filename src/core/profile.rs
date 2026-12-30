@@ -206,6 +206,17 @@ fn build(world: &World, entry: &ProfileEntry, rev: u64) -> Profile {
     .unread(field!(Profile, account))
     .partly_unread(field!(Profile, usage))
     .unread(field!(Profile, sessions))
+    .partly_unread(field!(Profile, r#type, kept))
+    .unread(field!(Profile, preset))
+    .unread(field!(Profile, in_chains))
+    .unread(field!(Profile, resets))
+    .unread(field!(Profile, reading))
+    .unread(field!(Profile, seats))
+    .unread(field!(Profile, free_until))
+    .partly_unread(field!(Profile, disabled, kept))
+    .unread(field!(Profile, preferred_days))
+    .unread(field!(Profile, preferred))
+    .unread(field!(Profile, models))
     .build()
 }
 
