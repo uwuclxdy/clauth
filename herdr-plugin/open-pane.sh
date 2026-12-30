@@ -85,9 +85,8 @@ case "$width_mode" in
         split_open=true
         ;;
     *)
-        # fit — the shipped default, and where the retired `full` mode merged
-        # (the owner's ruling: the two resolved identically below the 540-col
-        # cap). Size against the focused pane's width. The snapshot names the
+        # fit — the shipped default, and the arm any other knob value takes.
+        # Size against the focused pane's width. The snapshot names the
         # focused pane in `focused_pane_id`, and its layout row spells the
         # rect `{"height":H,"width":W,...}` on 0.8.2 (measured against the
         # real snapshot 2026-08-26; the pane records carry no rect, and the
