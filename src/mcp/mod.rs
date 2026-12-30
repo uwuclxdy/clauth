@@ -7912,7 +7912,27 @@ fn startup() -> Option<std::fs::File> {
     hold_bare_session_marker()
 }
 
+/// Cap glibc's malloc arenas before this server starts any thread: each
+/// delegate's watchdog and teardown thread otherwise grows an arena of its own
+/// and keeps the freed heap of a `.claude.json` merge pass for the thread's
+/// whole life. 20 delegates peak at about 200 MB with the cap and 1 GB without.
+/// A user's own `MALLOC_ARENA_MAX` stands. Not for the daemon: its REST
+/// connections would wait for one another's arenas.
+fn limit_malloc_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        #[expect(unsafe_code, reason = "glibc has no safe wrapper for mallopt")]
+        // SAFETY: `mallopt` takes two integers and touches no pointer this code
+        // owns; `M_ARENA_MAX` sets only the allocator's arena cap, called
+        // before any thread exists so no arena is created under the old cap.
+        unsafe {
+            libc::mallopt(libc::M_ARENA_MAX, 2);
+        }
+    }
+}
+
 pub(crate) fn serve() -> Result<()> {
+    limit_malloc_arenas();
     // The startup sweep and the server-marker registration run on their own
     // thread, started before serving and never awaited by the handshake. The
     // marker is registered FIRST so a delegate mint waits only for the (quick)
