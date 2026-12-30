@@ -441,7 +441,10 @@ async fn what_is_no_variable_stays_in_the_persons_file() {
         );
         set["actions"][0]["expect"] = json!({ "value": {} });
         let question = act(&desk, set).await.question.unwrap();
-        // The row waits for a yes, with what it saw of the file.
+        // The row waits for a yes, with what it saw of the file. Windows lets nobody read the
+        // database while an engine has it.
+        drop(desk);
+        rig.stop().await;
         let mut kept = String::new();
         for entry in fs::read_dir(&state).unwrap() {
             let bytes = fs::read(entry.unwrap().path()).unwrap();
@@ -449,6 +452,8 @@ async fn what_is_no_variable_stays_in_the_persons_file() {
         }
         assert!(kept.contains("config.write"), "it looked at the row");
         assert!(!kept.contains("s3cret"), "{env}");
+        let rig = Rig::start(temp.home(), &Clock::real()).await;
+        let desk = rig.client(Rung::Desk);
         act(&desk, yes(&format!("{id}_yes"), question.as_str(), 1)).await;
         let path = format!("/v1/actions/{id}");
         while ask(&desk, Method::GET, &path, None).await.1["outcome"] == "running" {}
