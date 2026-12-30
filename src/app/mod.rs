@@ -3,7 +3,7 @@
 mod host;
 mod stay;
 
-use std::{process::ExitCode, sync::Arc};
+use std::{ffi::OsString, process::ExitCode, sync::Arc};
 
 use tokio::runtime::{Builder, Runtime};
 
@@ -17,6 +17,14 @@ use crate::{
 
 /// Runs the command that the process was started with.
 pub fn main() -> ExitCode {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the hidden `__observe` word is read here, before `cli` parses the arguments, so the observer touches no lock, socket or home"
+    )]
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args.first().and_then(|word| word.to_str()) == Some("__observe") {
+        return crate::migrate::observe(&args[1..]);
+    }
     crate::cli::main(&Here)
 }
 

@@ -1,10 +1,12 @@
 //! Files and folders: for the user alone, replaced whole or left as they were.
 
 use std::{
+    collections::VecDeque,
+    ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
     mem,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -42,7 +44,7 @@ pub(crate) enum Replaced {
 }
 
 /// Makes a folder and those above it that are missing, for the user alone.
-pub(super) fn make_folder(path: &Path) -> io::Result<()> {
+pub(crate) fn make_folder(path: &Path) -> io::Result<()> {
     match fs::metadata(path) {
         Ok(found) if found.is_dir() => return Ok(()),
         Ok(_) => return Err(ErrorKind::NotADirectory.into()),
@@ -76,6 +78,36 @@ pub(crate) fn contents_if_any(path: &Path) -> io::Result<Option<Vec<u8>>> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// Everything in the file, re-read up to three times while it changes; `None` when there is none.
+pub(crate) fn contents_settled(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    for _ in 0..3 {
+        let mut file = match File::open(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            other => other?,
+        };
+        let before = stamp(&file.metadata()?);
+        bytes.clear();
+        file.read_to_end(&mut bytes)?;
+        if before == stamp(&file.metadata()?) {
+            break;
+        }
+    }
+    Ok(Some(bytes))
+}
+
+/// What tells whether the file changed under the read: its length, its time and, on unix, its inode.
+fn stamp(found: &fs::Metadata) -> (u64, Option<SystemTime>, u64) {
+    #[cfg(unix)]
+    let inode = {
+        use std::os::unix::fs::MetadataExt;
+        found.ino()
+    };
+    #[cfg(not(unix))]
+    let inode = 0;
+    (found.len(), found.modified().ok(), inode)
 }
 
 /// The first bytes of the file, at most `most`; `None` when there is no file.
@@ -126,6 +158,49 @@ pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
     fs::canonicalize(path)
 }
 
+/// `path` made absolute, every part resolved one after another: links first,
+/// then `..`, also behind a part that is missing or a link whose target is.
+pub(crate) fn resolve_missing(path: &Path) -> io::Result<PathBuf> {
+    let (mut base, mut parts) = split_path(&std::path::absolute(path)?);
+    let mut hops = 0u8;
+    while let Some(part) = parts.pop_front() {
+        if part == ".." {
+            base.pop();
+            continue;
+        }
+        let next = base.join(&part);
+        let link = (hops < 40).then(|| fs::read_link(&next).ok()).flatten();
+        let Some(target) = link else {
+            base = next;
+            continue;
+        };
+        hops += 1;
+        let (root, pieces) = split_path(&target);
+        if target.is_absolute() {
+            base = root;
+        }
+        for piece in pieces.into_iter().rev() {
+            parts.push_front(piece);
+        }
+    }
+    Ok(base)
+}
+
+/// The root of `path` and the parts after it, `.` dropped and `..` kept.
+fn split_path(path: &Path) -> (PathBuf, VecDeque<OsString>) {
+    let mut root = PathBuf::new();
+    let mut parts = VecDeque::new();
+    for part in path.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => root.push(part.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => parts.push_back(OsString::from("..")),
+            Component::Normal(name) => parts.push_back(name.to_os_string()),
+        }
+    }
+    (root, parts)
+}
+
 /// Where a write to `path` lands: behind the link, when it is one.
 pub(crate) fn follow(path: &Path) -> io::Result<PathBuf> {
     match fs::symlink_metadata(path) {
@@ -143,6 +218,16 @@ pub(crate) fn follow(path: &Path) -> io::Result<PathBuf> {
 )]
 pub(crate) fn is_plain_file(path: &Path) -> io::Result<bool> {
     Ok(fs::metadata(path)?.file_type().is_file())
+}
+
+/// Whether something stands at the path, links followed, without opening it.
+pub(crate) fn exists(path: &Path) -> bool {
+    path.exists()
+}
+
+/// Whether a folder stands at the path, links followed.
+pub(crate) fn is_folder(path: &Path) -> io::Result<bool> {
+    Ok(fs::metadata(path)?.is_dir())
 }
 
 /// Every name in the folder, in order; none when there is no folder.

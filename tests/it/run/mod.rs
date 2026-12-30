@@ -62,7 +62,7 @@ impl Person {
     fn clauth(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_clauth"));
         command.args(args).env_clear();
-        for name in ["PATH", "SystemRoot", "XDG_RUNTIME_DIR"] {
+        for name in ["LLVM_PROFILE_FILE", "PATH", "SystemRoot", "XDG_RUNTIME_DIR"] {
             command.envs(std::env::var_os(name).map(|value| (name, value)));
         }
         command
