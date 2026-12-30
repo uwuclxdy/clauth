@@ -22,8 +22,9 @@ pub use clock::Clock;
 pub(crate) use clock::{nap, within};
 pub use files::Durable;
 pub(crate) use files::{
-    Replaced, append_line, contents_if_any, follow, head, is_kept_by_another, is_plain_file,
-    names_in, open_to_read, remove, rename, replace, replace_if_still, resolve, sweep_staged, tail,
+    Replaced, append_line, contents_if_any, contents_settled, exists, follow, head, is_folder,
+    is_kept_by_another, is_plain_file, make_folder, names_in, open_to_read, remove, rename,
+    replace, replace_if_still, resolve, resolve_missing, sweep_staged, tail,
 };
 #[cfg(test)]
 pub(crate) use home::TempHome;

@@ -1,0 +1,28 @@
+[package]
+name = "clauth-rig"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A made-up clauth home, with scripts that compare status files and measure what a program costs"
+publish = false
+
+[[bin]]
+name = "rig"
+path = "src/main.rs"
+
+[workspace]
+
+[dependencies]
+serde_json = "1"
+toml = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+dbg_macro = "warn"
