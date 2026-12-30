@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"level":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","a,b[c]@d":{"pct":101},"200000000000000d":{"pct":5},"7日":{"percent":3,"resets_at":"soon"}}

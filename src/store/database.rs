@@ -5,13 +5,15 @@
 //! | `object.<kind>` | the id | the object |
 //! | `actions` | the id | a [`KeptAction`] |
 //! | `actions_at` | the action's number | its id, whether it is open, when it was asked for |
-//! | `usage` | the profile | its usage as it was read last |
+//! | `usage.*` | | see `usage` below this file |
 //! | `versions` | the name of a table | the version of its rows |
 //!
-//! Each body is JSON, `{"v": 1, "is": ..}`.
+//! Each body is JSON, `{"v": 1, "is": ..}`, but for the numbers of the series of `usage`.
 //!
 //! redb panics on some damage, at the first read as well as on opening, so every call into it goes
 //! through [`guarded`].
+
+mod usage;
 
 use std::{
     collections::BTreeMap,
@@ -34,13 +36,13 @@ use crate::{
         action::{Action, ActionId},
         common::{Document, Id, Kind, Lives, Object, OpenEnum, Outcome, Time, document},
         private::{Kept, KeptAction, Row},
-        profile::ProfileId,
     },
 };
 
+pub use usage::{Remembered, Span};
+
 const ACTIONS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("actions");
 const ACTIONS_AT: TableDefinition<'_, u64, (&str, bool, i64)> = TableDefinition::new("actions_at");
-const USAGE: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("usage");
 const VERSIONS: TableDefinition<'_, &str, u64> = TableDefinition::new("versions");
 
 /// The version of the rows that this build writes, the same for every table so far.
@@ -221,11 +223,11 @@ impl Database {
     }
 
     fn open_or_begin_anew(&self, now: Time) -> Result<(Kept, Option<Recovered>), Error> {
-        let kept = match self.open_again() {
+        let kept = match self.open_again(now) {
             Err(Error::Damaged { why, .. }) => {
                 self.close();
                 self.move_aside(why, now)?;
-                self.open_again()?
+                self.open_again(now)?
             }
             opened => opened?,
         };
@@ -241,10 +243,17 @@ impl Database {
         Ok(())
     }
 
-    fn open_again(&self) -> Result<Kept, Error> {
+    fn open_again(&self, now: Time) -> Result<Kept, Error> {
         let (database, kept) = guarded(&self.file, || {
             let database = builder().open(&self.file)?;
-            let kept = load(&database.begin_read()?)?;
+            // One that an earlier 1.x made has fewer tables.
+            let known = versions(&database.begin_read()?)?;
+            if tables().iter().any(|table| !known.contains_key(table)) {
+                let transaction = database.begin_write()?;
+                create_tables(&transaction)?;
+                transaction.commit()?;
+            }
+            let kept = load(&database.begin_read()?, now)?;
             Ok((database, kept))
         })?;
         *self.open.write().unwrap_or_else(PoisonError::into_inner) = Some(database);
@@ -363,12 +372,7 @@ fn create_beside(file: &Path) -> Result<PathBuf, Error> {
     let made = guarded(&staged, || {
         let database = builder().create(&staged)?;
         let transaction = database.begin_write()?;
-        transaction.open_table(ACTIONS)?;
-        transaction.open_table(ACTIONS_AT)?;
-        transaction.open_table(USAGE)?;
-        for table in [ACTIONS.name(), ACTIONS_AT.name(), USAGE.name()] {
-            set_version(&transaction, table)?;
-        }
+        create_tables(&transaction)?;
         transaction.commit()?;
         database.close()?;
         Ok(())
@@ -379,6 +383,22 @@ fn create_beside(file: &Path) -> Result<PathBuf, Error> {
         return Err(error);
     }
     Ok(staged)
+}
+
+/// The tables that every database has. Those of the objects come with the first one of a kind.
+fn tables() -> Vec<String> {
+    let mut names = usage::names().to_vec();
+    names.extend([ACTIONS.name().to_owned(), ACTIONS_AT.name().to_owned()]);
+    names
+}
+
+fn create_tables(transaction: &WriteTransaction) -> Result<(), redb::Error> {
+    transaction.open_table(ACTIONS)?;
+    transaction.open_table(ACTIONS_AT)?;
+    usage::create(transaction)?;
+    tables()
+        .iter()
+        .try_for_each(|table| set_version(transaction, table))
 }
 
 /// Gives a damaged file another name and begins a new one in its place. `None` when somebody took
@@ -482,19 +502,14 @@ fn objects<T: DeserializeOwned>(
     Ok(objects)
 }
 
-fn load(transaction: &ReadTransaction) -> Result<Kept, redb::Error> {
+fn load(transaction: &ReadTransaction, now: Time) -> Result<Kept, redb::Error> {
     let mut kept = Kept {
         hosts: objects(transaction, &Kind::Host)?,
         slots: objects(transaction, &Kind::Slot)?,
+        notifications: objects(transaction, &Kind::Notification)?,
+        usage: usage::load(transaction, now)?,
         ..Kept::default()
     };
-    for row in transaction.open_table(USAGE)?.iter()? {
-        let (profile, usage) = row?;
-        if let (Ok(profile), Some(usage)) = (ProfileId::new(profile.value()), unseal(usage.value()))
-        {
-            kept.usage.insert(profile, usage);
-        }
-    }
     let actions = transaction.open_table(ACTIONS)?;
     let mut settled = 0;
     for row in transaction.open_table(ACTIONS_AT)?.iter()?.rev() {
@@ -543,11 +558,7 @@ fn write(transaction: &WriteTransaction, batch: &Batch) -> Result<(), redb::Erro
 
 fn write_row(transaction: &WriteTransaction, row: &Row) -> Result<(), redb::Error> {
     match row {
-        Row::Usage { profile, usage } => {
-            transaction
-                .open_table(USAGE)?
-                .insert(profile.as_str(), seal(usage)?.as_slice())?;
-        }
+        Row::Usage(row) => usage::write(transaction, row)?,
         Row::Action(row) => {
             let action = &row.action;
             let is_open = matches!(action.outcome, Outcome::Accepted | Outcome::Running);

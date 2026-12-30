@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"plan_type":"pro","rate_limit":{"limit_reached":false,"primary_window":{"limit_window_seconds":18000,"reset_at":1790856112},"secondary_window":{"used_percent":5,"limit_window_seconds":604800,"reset_at":1790856112}}}

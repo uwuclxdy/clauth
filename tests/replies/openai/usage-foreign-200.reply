@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"error":{"message":"Something else","type":"server_error"}}

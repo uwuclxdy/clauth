@@ -1,0 +1,8 @@
+200
+Anthropic-Ratelimit-Unified-5h-Utilization: lots
+anthropic-ratelimit-unified-5h-utilization: 0.9
+ANTHROPIC-RATELIMIT-UNIFIED-7D-UTILIZATION:  0.29 
+anthropic-ratelimit-unified-7d-reset: next week
+anthropic-ratelimit-unified-7d_oi-utilization: NaN
+anthropic-ratelimit-unified-overage-utilization: -0.5
+

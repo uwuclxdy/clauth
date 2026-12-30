@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use super::{Connection, errors::Refused, stream};
 use crate::{
-    engine::{Engine, Phase, Rung},
+    engine::{BadQuery, Engine, HistoryQuery, Phase, Rung},
     types::{
         action::{Action, ActionAnswers, ActionId, NewAction},
         common::Extra,
@@ -49,6 +49,7 @@ pub(super) fn router(engine: Engine, connection: Arc<Connection>) -> Router {
         .route("/stream", get(stream::open))
         .route("/actions", post(act))
         .route("/actions/{id}", get(action))
+        .route("/history", get(history))
         .nest("/private", private);
     Router::new()
         .nest("/v1", v1)
@@ -166,6 +167,23 @@ async fn action(
     let action = engine.action(connection.caller().await, &id).await;
     let action = action.map_err(|_| Refused::not_now())?;
     Ok(Json(action.ok_or_else(missing)?).into_response())
+}
+
+async fn history(
+    State(engine): State<Engine>,
+    Extension(connection): Shared,
+    Query(query): Query<BTreeMap<String, String>>,
+) -> Result<Response, Refused> {
+    for_the_known(&engine, &connection, "GET /history").await?;
+    when_ready(&engine)?;
+    let query = HistoryQuery::read(&query).map_err(|BadQuery(field)| {
+        Refused::bad(
+            "The query is not what it should be.",
+            Some(format!("/{field}")),
+        ) // PLACEHOLDER(copy)
+    })?;
+    let page = engine.history(query).await;
+    Ok(Json(page.map_err(|_| Refused::not_now())?).into_response())
 }
 
 // ---- private messages

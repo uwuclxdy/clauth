@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"limit_id":"codex","limit_name":null,"primary":{"used_percent":40.0,"window_minutes":10080,"resets_at":1791018800},"secondary":{"used_percent":12.0,"window_minutes":300,"resets_at":1791018800},"credits":null,"individual_limit":null,"spend_control_reached":null,"plan_type":"pro","rate_limit_reached_type":{"type":"rate_limit_reached"}}

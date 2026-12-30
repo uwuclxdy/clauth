@@ -1,0 +1,8 @@
+{
+  "read": "proxy.pool",
+  "at": "2030-01-01T00:00:00.000Z",
+  "figures": [
+    {"id": "credit", "type": "balance", "name": "credit", "unit": "CNY", "left": 850000, "of": 1500000, "from": "pool"},
+    {"id": "tokens", "type": "balance", "name": "token grant", "unit": "tokens", "left": 70, "of": 100, "from": "pool"}
+  ]
+}

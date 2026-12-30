@@ -35,7 +35,7 @@ pub(crate) use process::Link;
 pub(crate) use process::{Chain, Process, chain, my_pid, process, start_of};
 pub(crate) use signal::Stops;
 pub use socket::{Listener, Peer, Stream, connect};
-pub(crate) use worker::{Worker, caught, relay};
+pub(crate) use worker::{Worker, caught, relay, run_beside};
 
 /// Random bytes of the system, written as hex: `bytes` of them, so twice as many signs.
 ///

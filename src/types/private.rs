@@ -4,15 +4,19 @@
 //! What stands in a file or in the database here is opened by every later 1.x: a field may be
 //! added, none may change its meaning.
 
-use std::collections::BTreeMap;
+mod usage;
 
 use serde::{Deserialize, Serialize};
 
 use super::{
     action::{Action, ActionId},
-    common::{Harness, Json, Time},
+    common::{Date, Harness, Json, Number, Time},
     profile::ProfileId,
-    usage::Usage,
+};
+
+pub use usage::{
+    AccountFacts, Alert, KeptAccount, KeptFigure, KeptUsage, Landed, Point, Read, Says, Seen,
+    Series, Source, Spends, Sum, Try, UsageRow, Verdict,
 };
 
 /// The header in which a private message says which clauth sent it.
@@ -176,6 +180,12 @@ pub struct ProfileEntry {
     pub name: String,
     pub harness: Option<Harness>,
     pub note: Option<String>,
+    /// The percent at which its alert rings.
+    pub alert_at: Option<Number>,
+    pub plan_ends: Option<Date>,
+    pub plan_renews: Option<Date>,
+    /// Its plan renews by the year, not by the month.
+    pub renews_yearly: bool,
 }
 
 /// An action as the engine keeps it.
@@ -236,11 +246,7 @@ pub enum Row {
     },
     /// Every settled action that was asked for before.
     ForgetActionsBefore(Time),
-    /// The usage of a profile that was read, whole.
-    Usage {
-        profile: ProfileId,
-        usage: Vec<Usage>,
-    },
+    Usage(UsageRow),
 }
 
 /// What the database held when it was opened.
@@ -248,7 +254,8 @@ pub enum Row {
 pub struct Kept {
     pub hosts: Vec<super::host::Host>,
     pub slots: Vec<super::slot::Slot>,
-    pub usage: BTreeMap<ProfileId, Vec<Usage>>,
+    pub notifications: Vec<super::notification::Notification>,
+    pub usage: KeptUsage,
     /// Those that are open, and the newest others, in their order.
     pub actions: Vec<KeptAction>,
     /// The first number that no action has.

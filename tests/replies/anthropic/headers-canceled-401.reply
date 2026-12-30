@@ -1,0 +1,3 @@
+401
+
+{"type":"error","error":{"type":"permission_error","details":{"error_code":"oauth_not_allowed_for_organization"}}}

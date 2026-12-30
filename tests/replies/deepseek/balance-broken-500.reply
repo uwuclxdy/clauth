@@ -1,0 +1,4 @@
+500
+content-type: application/json
+
+{"error":{"message":"Internal Server Error","type":"server_error","param":null,"code":"internal_error"}}

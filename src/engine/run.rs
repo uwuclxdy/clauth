@@ -28,7 +28,7 @@ use crate::{
         action::{Action, ActionId},
         common::{CommonRefusal, Object, OpenEnum, Outcome, Time},
         host::HostId,
-        private::{HostKind, Kept, ProfileEntry, Row, VERSION},
+        private::{HostKind, Kept, ProfileEntry, Row, UsageRow, VERSION},
     },
 };
 
@@ -55,6 +55,8 @@ pub struct Loop {
     readers: Vec<oneshot::Sender<()>>,
     /// Where Claude Code keeps its chats.
     pub(super) claude: PathBuf,
+    /// The setting `usage.refresh_every`.
+    refresh_every_ms: i64,
     /// Set while nothing can be written.
     down: Option<Down>,
     sampled: BTreeMap<(String, String), Object>,
@@ -120,6 +122,7 @@ impl Loop {
             under_way: BTreeSet::new(),
             readers: Vec::new(),
             claude: PathBuf::new(),
+            refresh_every_ms: 0,
             down: None,
             sampled: BTreeMap::new(),
             next_group: Duration::ZERO,
@@ -207,21 +210,24 @@ impl Loop {
                 // A leftover that cannot be taken away is in nobody's way.
                 swept += sweep_staged(&folder, age).unwrap_or_default();
             }
-            let claude = store::claude_folder(&home)?;
+            let settings = (
+                store::claude_folder(&home)?,
+                store::refresh_every_ms(&home)?,
+            );
             let opened = Database::open(&home, probed, now)?;
             let readings = store::take_readings(&home)?;
             let in_slots = opened.kept.slots.iter().flat_map(|slot| &slot.profiles);
-            let known = in_slots.chain(opened.kept.usage.keys()).cloned();
+            let known = in_slots.chain(opened.kept.usage.spends.keys()).cloned();
             let profiles = store::read_settled(&home, &known.collect::<Vec<_>>());
-            Ok::<_, store::Error>((swept, profiles, claude, opened, readings))
+            Ok::<_, store::Error>((swept, profiles, settings, opened, readings))
         });
-        let (swept, profiles, claude, opened, readings) = joined(opened.await)??;
+        let (swept, profiles, settings, opened, readings) = joined(opened.await)??;
         if swept > 0 {
             self.engine.log(&LogEvent::Swept { files: swept });
         }
         self.log_recovered(opened.recovered);
         let (_, profiles) = profiles?;
-        self.claude = claude;
+        (self.claude, self.refresh_every_ms) = settings;
         // Set here alone, and this runs once.
         drop(self.engine.0.database.set(Arc::new(opened.database)));
         self.build_world(opened.kept, (profiles, 0), false).await;
@@ -279,6 +285,8 @@ impl Loop {
             profiles,
             look,
             revs: Revs(revs),
+            zone: self.engine.clock().zone(),
+            refresh_every_ms: self.refresh_every_ms,
             under_way: self.under_way.clone(),
         };
         self.world = World::default();
@@ -339,6 +347,17 @@ impl Loop {
                     })))
                 })
             }
+            Ask::Landed(landed) => refusal.is_none().then(|| {
+                for id in &landed.read.unread {
+                    self.engine.log(&LogEvent::Failed {
+                        what: format!("{} {id}", landed.source.name),
+                        why: "can't read usage".to_owned(),
+                    });
+                }
+                Turn::Event(Event::Usage(
+                    self.engine.entered(usage::Event::Landed(landed)),
+                ))
+            }),
             Ask::Unreadable(error, tell) => {
                 if self.down.is_none() {
                     self.set_down(&error, Vec::new());
@@ -384,6 +403,12 @@ impl Loop {
 
     fn step(&mut self, turns: Vec<Turn>) -> Group {
         let mut group = Group::default();
+        // Whoever travels takes the computer along.
+        let zone = self.engine.clock().zone();
+        if zone != *self.world.usage.zone() {
+            let event = usage::Event::Zone { zone };
+            self.step_one(Event::Usage(self.engine.entered(event)), &mut group);
+        }
         for turn in turns {
             match turn {
                 Turn::Event(event) => self.step_one(event, &mut group),
@@ -407,6 +432,8 @@ impl Loop {
             rows,
             answers,
             effects,
+            // Whoever waits for one is in the core.
+            events: _,
         } = core::step(&mut self.world, event);
         group.batch.rows.extend(rows);
         group.answers.extend(answers);
@@ -477,7 +504,6 @@ impl Loop {
         }
         self.reach_seams(&batch);
         self.publish(&group);
-        seam::reach(seam::PUBLISHING);
         for row in &batch.rows {
             self.note_settled(row);
         }
@@ -521,6 +547,7 @@ impl Loop {
             .map(|profile| profile.name.clone());
         published.claude_profile = name;
         self.engine.0.published.send_replace(Arc::new(published));
+        seam::reach(seam::PUBLISHING);
     }
 
     fn note_settled(&mut self, row: &Row) {
@@ -530,7 +557,7 @@ impl Loop {
                 self.under_way.remove(id);
                 return;
             }
-            Row::ForgetActionsBefore(_) | Row::Usage { .. } => return,
+            Row::ForgetActionsBefore(_) | Row::Usage(_) => return,
         };
         let action = &row.action;
         if !is_settled(action) {
@@ -569,7 +596,7 @@ impl Loop {
         if batch
             .rows
             .iter()
-            .any(|row| matches!(row, Row::Usage { .. }))
+            .any(|row| matches!(row, Row::Usage(UsageRow::Account(..))))
         {
             seam::reach(seam::READING_COMMITTED);
         }

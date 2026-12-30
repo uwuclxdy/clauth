@@ -1,0 +1,7 @@
+{
+  "read": "alibaba.usage",
+  "at": "2026-11-01T00:00:00.000Z",
+  "figures": [
+    {"id": "month", "type": "window", "name": "month", "unit": "percent", "used": 50, "length_s": 2592000, "from": "usage"}
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "read": "proxy.usage",
+  "at": "2030-01-01T00:00:00.000Z",
+  "figures": [],
+  "verdict": {"limited": {"until": "2030-01-01T00:02:00.000Z"}}
+}

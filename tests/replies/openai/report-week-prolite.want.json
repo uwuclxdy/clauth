@@ -1,0 +1,8 @@
+{
+  "read": "openai.report",
+  "at": "2026-12-30T10:00:00.000Z",
+  "figures": [
+    {"id": "7d", "type": "window", "name": "7d", "unit": "percent", "used": 56, "length_s": 604800, "resets_at": "2026-10-03T09:13:20.000Z", "from": "usage"}
+  ],
+  "account": {"plan": "prolite"}
+}

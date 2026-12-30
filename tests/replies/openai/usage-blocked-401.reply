@@ -1,0 +1,4 @@
+401
+content-type: text/html
+
+<!DOCTYPE html><html><head><title>401 Authorization Required</title></head><body><h1>Unauthorized</h1></body></html>

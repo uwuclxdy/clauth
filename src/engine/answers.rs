@@ -17,14 +17,14 @@ use crate::{
     core::action::{self, Asked, Refusal, is_settled},
     harness,
     platform::{host_name, process, within},
-    store,
+    store::{self, Database},
     types::{
         action::{Action, ActionId, NewAction},
         common::{
             ActionRow, CommonRefusal, Extra, Harness, Kind, OpenEnum, Outcome, Right, document,
         },
         host::{Hello, HelloDevice, HelloEngineIn, HelloLimits, HostId},
-        private::{HostKind, KeptAction, Reading, VERSION, Which},
+        private::{HostKind, KeptAction, Landed, Reading, VERSION, Which},
         stream::Topic,
         tables,
     },
@@ -34,12 +34,13 @@ use crate::{
 const ACTIONS: [&str; 1] = ["profile.set_note"];
 
 /// The routes that this build has.
-const ROUTES: [&str; 5] = [
+const ROUTES: [&str; 6] = [
     "GET /hello",
     "GET /schema",
     "GET /stream",
     "POST /actions",
     "GET /actions/{id}",
+    "GET /history",
 ];
 
 /// The database cannot be read at the moment.
@@ -153,6 +154,12 @@ impl Engine {
         }
         let (tell, told) = oneshot::channel();
         self.0.asks.send(Ask::Reading(reading, tell)).await.is_ok() && told.await.unwrap_or(false)
+    }
+
+    /// Takes in what was read of a vendor, whoever asked.
+    pub async fn land(&self, landed: Landed) {
+        // An engine that is gone needs no figures.
+        drop(self.0.asks.send(Ask::Landed(Box::new(landed))).await);
     }
 
     /// Asks for actions, one after the other, and says what each is once they are settled or
@@ -353,19 +360,26 @@ impl Engine {
     /// every row: a topic keeps the newest by their last change, the state the newest by their
     /// number. The loop hears of a database that cannot be read.
     async fn earlier(&self, ids: Vec<ActionId>) -> Result<Vec<Option<KeptAction>>, Unreadable> {
+        let count = ids.len();
+        let rows = self.read(move |database| ids.iter().map(|id| database.action(id)).collect());
+        Ok(rows.await?.unwrap_or_else(|| vec![None; count]))
+    }
+
+    /// What `look` finds in the database, `None` while there is none.
+    pub(super) async fn read<T: Send + 'static>(
+        &self,
+        look: impl Fn(&Database) -> Result<T, store::Error> + Send + Sync + 'static,
+    ) -> Result<Option<T>, Unreadable> {
         let Some(database) = self.0.database.get().cloned() else {
-            return Ok(vec![None; ids.len()]);
+            return Ok(None);
         };
+        let look = Arc::new(look);
         // A database that went away under the engine is opened again, so it is asked twice.
         for _ in 0..2 {
-            let (database, ids) = (Arc::clone(&database), ids.clone());
-            let rows = blocking(move || {
-                ids.iter()
-                    .map(|id| database.action(id))
-                    .collect::<Result<Vec<_>, store::Error>>()
-            });
-            match super::run::joined(rows.await).flatten() {
-                Ok(rows) => return Ok(rows),
+            let (database, look) = (Arc::clone(&database), Arc::clone(&look));
+            let found = blocking(move || look(&database));
+            match super::run::joined(found.await).flatten() {
+                Ok(found) => return Ok(Some(found)),
                 Err(error) => {
                     let (tell, told) = oneshot::channel();
                     // When the loop is gone, so is the engine.

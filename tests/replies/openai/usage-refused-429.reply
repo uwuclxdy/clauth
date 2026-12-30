@@ -1,0 +1,5 @@
+429
+retry-after: 120
+content-type: application/json
+
+{"error":{"message":"Rate limit exceeded","type":"requests","code":"rate_limit_exceeded"}}

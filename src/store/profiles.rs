@@ -9,7 +9,7 @@ use super::{Error, place_of};
 use crate::{
     platform::{Durable, Home, Replaced, contents_if_any, follow, nap, replace_if_still},
     types::{
-        common::{Given, Harness, OpenEnum},
+        common::{Date, Given, Harness, Number, OpenEnum},
         private::{NoteWrite, ProfileEntry},
         profile::ProfileId,
     },
@@ -160,16 +160,39 @@ fn parse(home: &Home, bytes: &[u8]) -> Result<(String, Vec<ProfileEntry>), Error
                     .map(|word| Some(word.to_owned()))
                     .ok_or_else(|| malformed(&text, item.span(), "not a string")), // PLACEHOLDER(copy)
             };
+            // What a person mistyped here stops nothing: it counts as not set, and stays.
+            let date = |name: &str| fields.get(name)?.as_str().and_then(date_of);
+            let alert_at = fields.get("alert_at").and_then(|item| {
+                let whole = item.as_integer().and_then(|at| u32::try_from(at).ok());
+                whole
+                    .map(Number::from)
+                    .or_else(|| Number::new(item.as_float()?))
+                    .filter(|at| (0.0..=100.0).contains(&at.get()))
+            });
             entries.push(ProfileEntry {
                 name: word("name")?.unwrap_or_else(|| id.as_str().to_owned()),
                 harness: word("harness")?.map(|word| Harness::read(&word)),
                 note: word(NOTE)?,
+                alert_at,
+                plan_ends: date("plan_ends"),
+                plan_renews: date("plan_renews"),
+                renews_yearly: fields.get("plan_period").and_then(Item::as_str) == Some("year"),
                 id,
             });
         }
     }
     drop(document);
     Ok((text, entries))
+}
+
+/// A day as the contract's pattern has it: four digits, two and two.
+fn date_of(text: &str) -> Option<Date> {
+    let is_plain = text.len() == 10
+        && text.bytes().enumerate().all(|(at, sign)| match at {
+            4 | 7 => sign == b'-',
+            _ => sign.is_ascii_digit(),
+        });
+    is_plain.then(|| text.parse().ok()).flatten()
 }
 
 /// The text with another note: the value alone is exchanged, however the profile is written, and one

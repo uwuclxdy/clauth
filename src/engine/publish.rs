@@ -65,6 +65,7 @@ fn topics_of(kind: &Kind) -> &'static [Topic] {
         Kind::Host => &[Topic::Sessions, Topic::Profiles],
         Kind::Profile | Kind::Slot => &[Topic::Profiles],
         Kind::Action => &[Topic::Actions],
+        Kind::Notification => &[Topic::Inbox],
         _ => &[],
     }
 }

@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"plan_type":"pro","rate_limit":{"allowed":true,"limit_reached":true,"primary_window":{"used_percent":12,"limit_window_seconds":18000,"reset_after_seconds":0,"reset_at":1700000000},"secondary_window":{"used_percent":96,"limit_window_seconds":604800,"reset_after_seconds":0,"reset_at":1700000001}},"rate_limit_reached_type":{"type":"workspace_owner_credits_depleted"}}

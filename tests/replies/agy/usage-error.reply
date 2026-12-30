@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"status":"FAILED","error":{"code":"not_logged_in","message":"Run agy login"}}

@@ -1,0 +1,6 @@
+200
+content-type: application/json
+
+{"windows":[
+        {"name":"5H","remaining":0.5,"resets_at":1789476836},
+        {"name":"7d","remaining":0.93,"resets_at":1789553236}]}

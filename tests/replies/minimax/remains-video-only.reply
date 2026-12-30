@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"model_remains":[{"start_time":1788480000000,"end_time":1788566400000,"model_name":"video","weekly_start_time":1788134400000,"weekly_end_time":1788739200000,"current_interval_remaining_percent":100,"current_weekly_remaining_percent":40}],"base_resp":{"status_code":0,"status_msg":"success"}}

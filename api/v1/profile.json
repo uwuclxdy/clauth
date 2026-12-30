@@ -5,6 +5,13 @@
         "id": {
           "$ref": "common.json#/$defs/Id"
         },
+        "left": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "name": {
           "type": "string"
         },
@@ -338,6 +345,12 @@
     },
     "ProfileAccountPlan": {
       "properties": {
+        "before_weekly_reset": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "bills_at": {
           "format": "date",
           "type": [
@@ -1428,6 +1441,28 @@
       "says": "Day the profile's canceled plan ends, as YYYY-MM-DD.",
       "type": "text",
       "was": "plan_ends"
+    },
+    {
+      "applies": "now",
+      "choices": [
+        {
+          "name": "Month",
+          "value": "month"
+        },
+        {
+          "name": "Year",
+          "value": "year"
+        }
+      ],
+      "default": "month",
+      "group": "profile",
+      "key": "profile.plan_period",
+      "name": "Plan period",
+      "needs": "profile.plan_renews",
+      "of": "profile",
+      "right": "settings",
+      "says": "",
+      "type": "choice"
     },
     {
       "applies": "now",

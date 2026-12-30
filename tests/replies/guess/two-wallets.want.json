@@ -1,0 +1,10 @@
+{
+  "read": "guess",
+  "at": "2026-06-19T10:00:00.000Z",
+  "figures": [
+    {"id": "granted_balance:cny", "type": "raw", "name": "granted balance", "text": "10 CNY", "from": "provider", "guessed": true},
+    {"id": "topped_up_balance:cny", "type": "raw", "name": "topped up balance", "text": "100 CNY", "from": "provider", "guessed": true},
+    {"id": "total_balance:cny", "type": "raw", "name": "total balance", "text": "110 CNY", "from": "provider", "guessed": true},
+    {"id": "total_balance:usd", "type": "raw", "name": "total balance", "text": "12.5 USD", "from": "provider", "guessed": true}
+  ]
+}

@@ -4,17 +4,17 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::{Change, Step, World, action::Refusal, host};
+use super::{Change, Step, World, action::Refusal, host, usage};
 use crate::types::{
     action::ActionId,
     common::{
-        Allowed, Builder, Can, CommonRefusal, Extra, Given, Harness, Id, Json, Kind, Named, Object,
-        YesNoUnknown, field, read_input,
+        Allowed, Builder, Can, CommonRefusal, Extra, Given, Harness, Id, Json, Kind, Named, Number,
+        Object, Time, YesNoUnknown, field, read_input,
     },
     private::{KeptEffect, MayRepeat, NoteWrite, ProfileEntry},
     profile::{
-        Profile, ProfileAvailable, ProfileHeadline, ProfileId, ProfileLoginState,
-        ProfileLoginStatus, ProfileSetNote, ProfileType,
+        Profile, ProfileAvailable, ProfileId, ProfileLoginState, ProfileLoginStatus,
+        ProfileSetNote, ProfileType,
     },
 };
 
@@ -32,12 +32,25 @@ pub struct Part {
     pub revs: host::Revs,
     /// Which look into the file `entries` come from. They come back in any order.
     look: u64,
+    /// When the date changes next, while a profile has a date that can pass.
+    next_day: Option<Time>,
 }
 
 impl Part {
+    /// The name of a profile and the percent at which its alert rings.
+    pub(super) fn alert_line(&self, profile: &ProfileId) -> Option<(&str, Number)> {
+        let entry = self.entries.get(profile)?;
+        Some((entry.name.as_str(), entry.alert_at?))
+    }
+
     /// The profiles as the person's file had them last.
     pub fn entries(&self) -> Vec<ProfileEntry> {
         self.entries.values().cloned().collect()
+    }
+
+    /// The entry of one profile, as the person's file has it.
+    pub(super) fn entry(&self, profile: &ProfileId) -> Option<&ProfileEntry> {
+        self.entries.get(profile)
     }
 }
 
@@ -72,12 +85,13 @@ pub enum Effect {
 pub(super) fn step(world: &mut World, event: &super::Event, step: &mut Step) {
     // At the start everything comes from where it is kept.
     let mut tell: fn(Object) -> Change = Change::Saved;
+    let now = event.entered().0;
     match event {
         super::Event::Host(entered) => {
             if let host::Event::Started(started) = &entered.event {
                 tell = Change::Shown;
                 world.profile.revs = started.revs.clone();
-                take(world, &started.profiles, started.look);
+                take(world, &started.profiles, started.look, now, step);
             }
         }
         super::Event::Profile(entered) => {
@@ -88,25 +102,34 @@ pub(super) fn step(world: &mut World, event: &super::Event, step: &mut Step) {
             } = &entered.event
                 && *look >= world.profile.look
             {
-                take(world, profiles, *look);
+                take(world, profiles, *look, now, step);
             }
         }
         super::Event::Usage(_) | super::Event::Slot(_) => {}
         _ => return,
     }
-    show(world, tell, step);
+    show(world, tell, now, step);
 }
 
-fn take(world: &mut World, entries: &[ProfileEntry], look: u64) {
+/// When a date of a plan can be past.
+pub(super) fn next_deadline(world: &World) -> Option<Time> {
+    world.profile.next_day
+}
+
+fn take(world: &mut World, entries: &[ProfileEntry], look: u64, now: Time, step: &mut Step) {
     world.profile.look = look;
     world.profile.entries = entries
         .iter()
         .map(|entry| (entry.id.clone(), entry.clone()))
         .collect();
+    usage::follow_profiles(world, now, step);
 }
 
 /// Builds every profile again and tells those that came out different.
-fn show(world: &mut World, tell: fn(Object) -> Change, step: &mut Step) {
+fn show(world: &mut World, tell: fn(Object) -> Change, now: Time, step: &mut Step) {
+    let mut entries = world.profile.entries.values();
+    let has_date = entries.any(|entry| entry.plan_ends.or(entry.plan_renews).is_some());
+    world.profile.next_day = has_date.then(|| world.usage.next_day(now)).flatten();
     let mut shown = BTreeMap::new();
     for entry in world.profile.entries.values() {
         let before = world.profile.shown.get(&entry.id);
@@ -114,7 +137,7 @@ fn show(world: &mut World, tell: fn(Object) -> Change, step: &mut Step) {
             || world.profile.revs.of(&Kind::Profile, entry.id.as_str()),
             |profile| profile.rev,
         );
-        let mut profile = build(world, entry, rev);
+        let mut profile = build(world, entry, now, rev);
         if before != Some(&profile) {
             if before.is_some() {
                 profile.rev += 1;
@@ -137,23 +160,14 @@ fn show(world: &mut World, tell: fn(Object) -> Change, step: &mut Step) {
 }
 
 /// The object of a profile. What nobody reads yet is named in `unknown`.
-fn build(world: &World, entry: &ProfileEntry, rev: u64) -> Profile {
-    let usage = world.usage.read.get(&entry.id).cloned().unwrap_or_default();
-    let named = |id: &str| {
-        let there = usage.iter().any(|usage| usage.id.as_str() == id);
-        there.then(|| Id::new(id).expect("the literals are ids"))
-    };
-    let headline = ProfileHeadline {
-        short: named("5h"),
-        long: named("7d"),
-        stock: None,
-        extra: Extra::default(),
-    };
+fn build(world: &World, entry: &ProfileEntry, now: Time, rev: u64) -> Profile {
+    let usage = world.usage.view(entry, now);
+    let has_account = usage.account.is_some();
     let slot = world.slot.home_claude.as_ref();
     let in_slots = slot
         .filter(|slot| slot.profiles.contains(&entry.id))
         .map(|slot| slot.id.clone());
-    Builder::new(|unknown| Profile {
+    let profile = Builder::new(|unknown| Profile {
         id: entry.id.clone(),
         rev,
         name: entry.name.clone(),
@@ -171,12 +185,12 @@ fn build(world: &World, entry: &ProfileEntry, rev: u64) -> Profile {
             fix: None,
             extra: Extra::default(),
         },
-        account: None,
+        account: usage.account,
         preset: None,
         in_slots: in_slots.into_iter().collect(),
         in_chains: None,
-        headline,
-        usage,
+        headline: usage.headline,
+        usage: usage.usage,
         buys: None,
         available: ProfileAvailable {
             is: YesNoUnknown::Unknown,
@@ -185,8 +199,8 @@ fn build(world: &World, entry: &ProfileEntry, rev: u64) -> Profile {
             until: None,
             extra: Extra::default(),
         },
-        resets: None,
-        reading: None,
+        resets: usage.resets,
+        reading: usage.reading,
         sessions: None,
         seats: None,
         free_until: None,
@@ -203,14 +217,17 @@ fn build(world: &World, entry: &ProfileEntry, rev: u64) -> Profile {
         extra: Extra::default(),
     })
     .unread(field!(Profile, endpoint))
-    .unread(field!(Profile, account))
     .partly_unread(field!(Profile, usage))
-    .unread(field!(Profile, sessions))
-    .build()
+    .unread(field!(Profile, sessions));
+    if has_account {
+        profile.build()
+    } else {
+        profile.unread(field!(Profile, account)).build()
+    }
 }
 
 /// The vendor that a harness signs in with by itself.
-fn provider_of(harness: Option<&Harness>) -> Named {
+pub(super) fn provider_of(harness: Option<&Harness>) -> Named {
     let (id, name) = match harness {
         Some(Harness::Claude) => ("prov_anthropic", "Anthropic"),
         Some(Harness::Codex) => ("prov_openai", "OpenAI"),

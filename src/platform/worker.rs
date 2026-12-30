@@ -112,3 +112,27 @@ pub(crate) fn relay(
     }
     Ok(child)
 }
+
+/// Starts a program of the person's and does not wait for it: it says nothing, and one that hangs
+/// is in nobody's way.
+pub(crate) fn run_beside(program: &str, args: &[String]) -> io::Result<()> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        // A host without a console would give the program a window of its own.
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn()?;
+    // Somebody has to ask how it ended, or it stays in the list of processes.
+    std::thread::Builder::new()
+        .name("clauth-alert".to_owned())
+        .spawn(move || drop(child.wait()))?;
+    Ok(())
+}

@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"code":1001,"msg":"Authentication parameter not received in Header, unable to authenticate","success":false}

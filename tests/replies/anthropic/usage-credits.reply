@@ -1,0 +1,17 @@
+200
+content-type: application/json
+
+{
+        "five_hour": {"utilization": 99, "resets_at": "2026-07-02T14:50:00+00:00"},
+        "seven_day": {"utilization": 99, "resets_at": "2026-07-06T23:59:59+00:00"},
+        "seven_day_opus": null,
+        "limits": [
+            {"kind": "session", "percent": 3, "resets_at": "2026-07-02T14:50:00+00:00"},
+            {"kind": "weekly_all", "percent": 9, "resets_at": "2026-07-06T23:59:59+00:00"},
+            {"kind": "weekly_scoped", "percent": 14, "resets_at": "2026-07-07T00:00:00+00:00",
+             "scope": {"model": {"display_name": "Fable"}}}
+        ],
+        "spend": {"enabled": true, "percent": 32,
+                  "used": {"amount_minor": 320, "currency": "USD", "exponent": 2},
+                  "limit": {"amount_minor": 1000, "currency": "USD", "exponent": 2}}
+    }

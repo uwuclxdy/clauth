@@ -1,0 +1,8 @@
+200
+content-type: text/event-stream
+x-th-free-used-pct: 58
+x-th-free-resets: 2027-01-02T08:00:00.000Z
+x-th-plan: pro
+
+event: message_start
+data: {"type":"message_start","message":{"id":"msg_made_up_0002","type":"message","role":"assistant","model":"mimo-v2.6-flash:free","content":[],"usage":{"input_tokens":1,"output_tokens":1}}}

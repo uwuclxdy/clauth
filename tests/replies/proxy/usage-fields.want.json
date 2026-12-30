@@ -1,0 +1,11 @@
+{
+  "read": "proxy.usage",
+  "at": "2030-01-01T00:00:00.000Z",
+  "figures": [
+    {"id": "7d", "type": "window", "name": "requests", "unit": "requests", "used": 1, "of": 2, "length_s": 604800, "from": "proxy"},
+    {"id": "monthly", "type": "window", "name": "monthly", "unit": "percent", "used": 30, "of": 100, "length_s": 2592000, "resets_at": "2030-02-01T00:00:00.000Z", "from": "proxy"},
+    {"id": "points", "type": "balance", "name": "points", "unit": "pts", "left": 3, "of": 10, "from": "proxy"},
+    {"id": "wallet", "type": "balance", "name": "wallet", "unit": "USD", "left": 12.5, "from": "proxy"}
+  ],
+  "account": {"id": "acct-2"}
+}

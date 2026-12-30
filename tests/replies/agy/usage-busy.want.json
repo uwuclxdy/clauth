@@ -1,0 +1,11 @@
+{
+  "read": "agy.usage",
+  "at": "2026-12-30T10:00:00.000Z",
+  "figures": [
+    {"id": "5h", "type": "window", "name": "5h", "unit": "percent", "used": 25, "length_s": 18000, "resets_at": "2026-12-30T14:00:00.000Z", "from": "provider"},
+    {"id": "5h:3p", "type": "window", "name": "5h:3p", "unit": "percent", "used": 75, "length_s": 18000, "resets_at": "2026-12-30T15:30:00.000Z", "from": "provider"},
+    {"id": "7d", "type": "window", "name": "7d", "unit": "percent", "used": 10, "length_s": 604800, "resets_at": "2027-01-01T00:00:00.000Z", "from": "provider"},
+    {"id": "7d:3p", "type": "window", "name": "7d:3p", "unit": "percent", "used": 50, "length_s": 604800, "resets_at": "2027-01-02T08:00:00.000Z", "from": "provider"},
+    {"id": "monthly", "type": "window", "name": "monthly", "unit": "percent", "used": 50, "resets_at": "2027-01-30T00:00:00.000Z", "from": "provider", "guessed": true}
+  ]
+}

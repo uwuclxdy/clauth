@@ -1,0 +1,8 @@
+{
+  "read": "guess",
+  "at": "2026-06-19T10:00:00.000Z",
+  "figures": [
+    {"id": "200000000000000d", "type": "meter", "name": "200000000000000d", "unit": "percent", "used": 5, "from": "provider", "guessed": true},
+    {"id": "7日", "type": "meter", "name": "7日", "unit": "percent", "used": 3, "from": "provider", "guessed": true}
+  ]
+}

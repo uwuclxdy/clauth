@@ -1,0 +1,6 @@
+200
+content-type: text/event-stream
+x-th-passthrough: true
+
+event: message_start
+data: {"type":"message_start","message":{"id":"msg_made_up_0004","type":"message","role":"assistant","model":"mimo-v2.6-flash:free","content":[],"usage":{"input_tokens":1,"output_tokens":1}}}

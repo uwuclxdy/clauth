@@ -1,0 +1,13 @@
+{
+  "read": "anthropic.usage",
+  "at": "2026-11-12T10:14:07.000Z",
+  "figures": [
+    {"id": "5h", "type": "window", "name": "5h", "unit": "percent", "used": 100, "length_s": 18000, "from": "usage"}
+  ],
+  "account": {"has_short_window": true},
+  "resets": [
+    {"id": "g-old", "name": "Old reset", "resets_what": ["5h"], "state": "usable", "left": 1},
+    {"id": "g-week", "name": "Weekly reset", "resets_what": ["5h", "7d"], "state": "usable", "left": 1},
+    {"id": "g-cool", "name": "g-cool", "resets_what": ["5h", "seven_day_blue"], "state": "not_now", "left": 1}
+  ]
+}

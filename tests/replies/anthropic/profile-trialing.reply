@@ -1,0 +1,6 @@
+200
+content-type: application/json
+
+{"account":{"has_claude_pro":true,"has_claude_max":false},
+            "organization":{"organization_type":"claude_pro","subscription_status":"trialing",
+                            "billing_type":"stripe_subscription","rate_limit_tier":"default_claude_ai"}}

@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"organization":{"organization_type":"claude_free"}}

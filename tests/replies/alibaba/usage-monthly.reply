@@ -1,0 +1,31 @@
+200
+content-type: application/json
+
+{
+	"code":"200",
+	"data":{
+		"DataV2":{
+			"ret":[
+				"SUCCESS::接口调用成功"
+			],
+			"data":{
+				"msg":"Success.",
+				"code":"SUCCESS",
+				"data":{
+					"per1MonthPercentage":0.000095790974,
+					"per1MonthResetTime":1794412800000
+				},
+				"requestId":"00000000-0000-4000-8000-000000000001",
+				"success":true
+			}
+		},
+		"success":true,
+		"httpStatus":200,
+		"errorCode":"",
+		"api":"zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage",
+		"errorMsg":""
+	},
+	"httpStatusCode":"200",
+	"requestId":"00000000-0000-4000-8000-000000000002",
+	"successResponse":true
+}

@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"limit_id":"codex","limit_name":null,"primary":null,"secondary":null,"credits":null,"individual_limit":null,"spend_control_reached":null,"plan_type":"free","rate_limit_reached_type":null}

@@ -1,0 +1,16 @@
+200
+content-type: application/json
+
+{
+        "five_hour": {"utilization": 40, "resets_at": "2026-07-02T14:50:00+00:00",
+                      "used_dollars": {"amount_minor": 320, "exponent": 2},
+                      "limit_dollars": 10},
+        "limits": [
+            {"kind": "session", "percent": 40, "resets_at": "2026-07-02T14:50:00+00:00"},
+            {"kind": "weekly_scoped", "percent": 5, "resets_at": "2026-07-07T00:00:00+00:00",
+             "scope": {"surface": {"display_name": "Code"}}}
+        ],
+        "extra_usage": {"is_enabled": true, "currency": "USD",
+                        "daily": {"used_credits": 1.5, "utilization": 15},
+                        "weekly": 999}
+    }

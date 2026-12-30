@@ -1,0 +1,10 @@
+{
+  "read": "anthropic.usage",
+  "at": "2026-11-12T10:14:07.000Z",
+  "figures": [],
+  "resets": [
+    {"id": "full-reset-2611", "name": "One full limit reset (November 2026)", "resets_what": ["7d", "7d:fable"], "state": "usable", "until": "2026-12-10T22:00:00.000Z", "left": 1},
+    {"id": "launch-2610-fable", "name": "New model launch: one Fable reset for Max, Team Premium and Enterprise Premium", "resets_what": ["7d:fable"], "state": "usable", "until": "2027-03-09T07:59:00.000Z", "left": 1},
+    {"id": "launch-2610-fable-6mo", "name": "New model launch: one more Fable reset at 6 months' tenure", "resets_what": ["7d:fable"], "state": "usable", "until": "2027-03-09T07:59:00.000Z", "left": 1}
+  ]
+}

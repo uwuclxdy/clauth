@@ -1,0 +1,7 @@
+{
+  "read": "guess",
+  "at": "2026-06-19T10:00:00.000Z",
+  "figures": [
+    {"id": "7d", "type": "window", "name": "7d", "unit": "percent", "used": 7, "length_s": 604800, "resets_at": "2026-09-15T12:53:56.000Z", "from": "provider", "guessed": true}
+  ]
+}

@@ -18,8 +18,10 @@ use crate::{
     types::{
         action::Action,
         common::{Harness, Outcome},
-        private::HostKind,
+        private::{HostKind, Landed},
+        profile::ProfileId,
     },
+    wire::{Reply, anthropic::USAGE},
 };
 
 /// An engine without a socket, whose callers are who the test says they are.
@@ -312,3 +314,74 @@ async fn a_client_that_does_not_read_is_closed_and_holds_nobody_up() {
 
 /// How long the contract gives a client that takes nothing.
 const TEN_SECONDS: Duration = Duration::from_secs(10);
+
+/// Protects a person who wants to hear once that a limit is near: not again after each reading and
+/// each restart, and again in the next window. A notification goes when its cause is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alert_rings_once_for_each_time_the_line_is_reached() {
+    let temp = TempHome::new();
+    let clock = Clock::fake("2026-12-29T00:00:00.000Z".parse().unwrap());
+    fs::create_dir_all(temp.home().config()).unwrap();
+    let profiles = "[profiles.prf_a]\nname = \"work\"\nalert_at = 95.5\n";
+    fs::write(temp.home().profiles_toml(), profiles).unwrap();
+    let mut rig = Rig::start(temp.home(), &clock).await;
+    let mut ids = Vec::new();
+    let (first, second) = ("2026-12-29T02:00:00Z", "2026-12-29T07:00:00Z");
+    // The share that is read, the end of its window, and the share in the sentence that stands.
+    for (used, resets_at, want) in [
+        (Some(95.4), first, None),
+        (Some(95.5), first, Some("95.5%")),
+        (Some(97.0), first, Some("95.5%")),
+        (None, "a restart", Some("95.5%")),
+        (Some(98.25), first, Some("95.5%")),
+        // A line lowered at a restart rings at once for the share that stands above it.
+        (None, "a restart at 40", Some("98.25%")),
+        (Some(20.0), first, None),
+        (Some(98.25), first, Some("98.25%")),
+        (None, "the window ends", None),
+        (Some(100.0), second, Some("100%")),
+    ] {
+        if let Some(used) = used {
+            clock.step(Duration::from_secs(60));
+            let window = json!({ "utilization": used, "resets_at": resets_at });
+            let reply = Reply::good(json!({ "five_hour": window }).to_string());
+            let landed = Landed {
+                on: ProfileId::new("prf_a").ok(),
+                source: USAGE.source,
+                at: clock.wall(),
+                read: (USAGE.read)(&[reply], clock.wall()),
+                file: None,
+            };
+            rig.engine.land(landed).await;
+        } else if resets_at.starts_with("a restart") {
+            if resets_at == "a restart at 40" {
+                let lowered = "[profiles.prf_a]\nname = \"work\"\nalert_at = 40\n";
+                fs::write(temp.home().profiles_toml(), lowered).unwrap();
+            }
+            rig.stop().await;
+            rig = Rig::start(temp.home(), &clock).await;
+        } else {
+            clock.step(Duration::from_hours(2));
+        }
+        let mut seen = rig.client(Rung::Desk).follow(&["profiles", "inbox"]);
+        let want = want.map(|share| format!("alert: work 5h at {share}"));
+        let mut ready = 0;
+        // What was read is on its way in, so whatever comes next is waited for.
+        loop {
+            let heard = tokio::time::timeout(TEN_SECONDS, seen.next()).await;
+            let heard = heard.unwrap_or_else(|_| panic!("{used:?} until {resets_at}: no {want:?}"));
+            ready += u32::from(matches!(heard, Heard::Ready { .. }));
+            let profile = seen.object("profiles", "profile", "prf_a");
+            let shown = profile.and_then(|profile| profile["usage"][0]["used"].as_f64());
+            let stands: Vec<&Value> = seen.objects("inbox", "notification").collect();
+            let says = stands.iter().filter_map(|it| it["say"].as_str());
+            if ready >= 2 && (used.is_none() || shown == used) && says.eq(want.as_deref()) {
+                ids.extend(stands.iter().map(|it| it["id"].clone()));
+                break;
+            }
+        }
+    }
+    ids.dedup();
+    assert_eq!(ids.len(), 4, "one for each time: {ids:?}");
+    rig.stop().await;
+}

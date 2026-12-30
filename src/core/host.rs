@@ -43,6 +43,10 @@ pub struct Started {
     pub look: u64,
     /// The revisions that clients have seen in this epoch, by kind and id. None goes back.
     pub revs: Revs,
+    /// The time zone of this computer.
+    pub zone: jiff::tz::TimeZone,
+    /// The setting `usage.refresh_every`.
+    pub refresh_every_ms: i64,
     /// Actions whose effect is on its way in this process: their outcome comes by itself.
     pub under_way: BTreeSet<ActionId>,
 }

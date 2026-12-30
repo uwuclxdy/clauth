@@ -1,0 +1,8 @@
+{
+  "read": "openai.report",
+  "at": "2026-12-30T10:00:00.000Z",
+  "figures": [
+    {"id": "month", "type": "window", "name": "month", "unit": "percent", "used": 65, "length_s": 2592000, "resets_at": "2026-08-05T11:59:47.000Z", "from": "usage"}
+  ],
+  "account": {"plan": "free"}
+}

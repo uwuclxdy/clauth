@@ -3,9 +3,11 @@
 //! One task, [`Loop`], owns the state. Everybody else holds an [`Engine`]: it sends the loop what
 //! happened, and reads what was published last.
 
+mod alert;
 mod answers;
 mod caller;
 mod effects;
+mod history;
 mod log;
 mod publish;
 mod run;
@@ -28,6 +30,7 @@ use tokio::{
 
 pub use answers::Unreadable;
 pub use caller::{Caller, Rung};
+pub use history::{BadQuery, HistoryQuery};
 pub use log::LogEvent;
 pub use publish::{Cursor, Published, Viewer};
 pub use run::Loop;
@@ -39,7 +42,7 @@ use crate::{
     types::{
         action::Action,
         common::{CommonRefusal, Time},
-        private::{EngineNote, HostKind, Reading, VERSION},
+        private::{EngineNote, HostKind, Landed, Reading, VERSION},
     },
 };
 
@@ -61,6 +64,9 @@ pub(crate) enum Ask {
     Actions(Actions),
     /// A status line shows a reading. The answer is whether it was taken.
     Reading(Reading, oneshot::Sender<bool>),
+    /// Somebody read usage. While nothing can be written it is dropped: the next reading says it
+    /// again.
+    Landed(Box<Landed>),
     /// The database could not be read. The answer comes when it was opened again, or could not be.
     Unreadable(store::Error, oneshot::Sender<()>),
     #[cfg(feature = "seams")]

@@ -1,0 +1,8 @@
+{
+  "read": "anthropic.usage",
+  "at": "2026-07-02T12:00:00.000Z",
+  "figures": [
+    {"id": "monthly_all", "type": "window", "name": "monthly all", "unit": "percent", "used": 12.5, "resets_at": "2026-08-01T00:00:00.000Z", "guessed": true, "from": "usage"}
+  ],
+  "verdict": "failed"
+}
