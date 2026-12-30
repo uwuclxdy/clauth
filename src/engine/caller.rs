@@ -1,0 +1,126 @@
+//! Who calls: worked out from the process at the other end and those above it, never from what the
+//! caller says.
+//!
+//! It names honest callers. A program with the user's rights that builds itself a terminal passes
+//! as the person; such a program can read the files as well, so nothing here claims to stop it.
+
+use crate::{
+    harness,
+    platform::{Chain, Peer, chain, seam},
+    types::{
+        common::{Extra, Harness, Sender, SenderType},
+        device::DeviceId,
+    },
+};
+
+/// How far up a caller stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rung {
+    /// The person at the computer: the first of its parents that says anything is a terminal.
+    Desk,
+    /// A program that a harness started. It may read.
+    Session(Harness),
+    /// Nobody can be named. `elsewhere`: it lives in another user or pid namespace, or is gone.
+    Nobody { elsewhere: bool },
+}
+
+/// Who is at the other end of a connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    pub rung: Rung,
+    pub uid: Option<u32>,
+    pub pid: Option<u32>,
+    pub program: String,
+}
+
+impl Caller {
+    /// Looks the peer up. It reads files of the system, so it blocks for a moment.
+    pub fn of(peer: Peer) -> Self {
+        let chain = peer.pid.map_or_else(
+            || Chain {
+                links: Vec::new(),
+                elsewhere: true,
+            },
+            chain,
+        );
+        Self {
+            rung: if seam::is_everybody_the_desk() {
+                Rung::Desk
+            } else {
+                rung(&chain)
+            },
+            uid: peer.uid,
+            pid: peer.pid,
+            program: chain
+                .links
+                .first()
+                .map_or_else(String::new, |link| link.process.program.clone()),
+        }
+    }
+
+    /// One about whom nothing could be found out.
+    pub(super) fn unknown(peer: Peer) -> Self {
+        Self {
+            rung: Rung::Nobody { elsewhere: true },
+            uid: peer.uid,
+            pid: peer.pid,
+            program: String::new(),
+        }
+    }
+
+    /// The device that this caller is.
+    pub(super) fn device(&self) -> DeviceId {
+        let id = match self.rung {
+            Rung::Desk => DESK,
+            Rung::Session(_) | Rung::Nobody { .. } => "nobody",
+        };
+        DeviceId::new(id).expect("the literals are ids")
+    }
+
+    /// The caller as the sender of what it asks for. Only the desk may ask for anything so far.
+    pub(super) fn sender(&self) -> Sender {
+        let r#type = match self.rung {
+            Rung::Session(_) => SenderType::Session,
+            Rung::Desk | Rung::Nobody { .. } => SenderType::Desk,
+        };
+        Sender {
+            r#type,
+            id: None,
+            name: None,
+            this: Some(true),
+            extra: Extra::default(),
+        }
+    }
+}
+
+/// The device of the person at the computer.
+pub(super) const DESK: &str = "desk";
+
+/// The device whose action this is: nobody else may see it.
+pub(super) fn device_of(sender: &Sender) -> String {
+    match (&sender.r#type, &sender.id) {
+        (SenderType::Desk, _) => DESK.to_owned(),
+        (_, Some(id)) => id.as_str().to_owned(),
+        (_, None) => String::new(),
+    }
+}
+
+/// The first process of the chain that says who calls. A harness is looked for before a terminal,
+/// because one that opens a terminal for its tools is no person.
+pub(crate) fn rung(chain: &Chain) -> Rung {
+    if chain.elsewhere {
+        return Rung::Nobody { elsewhere: true };
+    }
+    chain
+        .links
+        .iter()
+        .find_map(|link| {
+            harness::of(&link.process)
+                .map(Rung::Session)
+                .or_else(|| link.terminal.then_some(Rung::Desk))
+        })
+        .unwrap_or(Rung::Nobody { elsewhere: false })
+}
+
+#[cfg(test)]
+mod tests;

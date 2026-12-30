@@ -52,6 +52,16 @@ pub(crate) fn write_chunk<W: Write>(
     }
 }
 
+/// One line on stdout for a process that has something to let go of first: a reader that left is
+/// fine, and any other failure is handed back, where [`outln!`] would end the process on the spot.
+pub(crate) fn say(args: Arguments<'_>) -> Result<(), std::io::Error> {
+    say_to(&mut std::io::stdout().lock(), args)
+}
+
+fn say_to<W: Write>(writer: &mut W, args: Arguments<'_>) -> Result<(), std::io::Error> {
+    write_chunk_result(writer, args, true).map(|_landed_or_left| ())
+}
+
 /// [`outln!`] / [`out!`] backend: a reader that left ends the run at exit 0.
 #[expect(
     clippy::exit,
@@ -95,7 +105,7 @@ pub(crate) use errln;
 
 #[cfg(test)]
 mod tests {
-    use super::{Wrote, write_chunk_result};
+    use super::{Wrote, say_to, write_chunk, write_chunk_result};
     use std::io::{ErrorKind, Result, Write};
 
     /// A writer whose write and whose flush fail as given.
@@ -123,5 +133,24 @@ mod tests {
         assert_eq!(ends(Fails(gone, None), true), Ok(Wrote::ReaderGone));
         assert_eq!(ends(Fails(None, gone), false), Ok(Wrote::ReaderGone));
         assert_eq!(ends(Fails(Some(full), None), true), Err(full));
+    }
+
+    /// The same person, at the emitters themselves: they fail there.
+    #[test]
+    #[should_panic(expected = "failed printing to stdout")]
+    fn a_full_disk_fails_the_run() {
+        let mut full = Fails(Some(ErrorKind::StorageFull), None);
+        write_chunk(&mut full, format_args!("a"), true, "stdout");
+    }
+
+    /// The same person, where the process lets go of the engine first.
+    #[test]
+    fn a_full_disk_is_no_reader_that_left_for_a_host_either() {
+        let say = |kind| {
+            let mut fails = Fails(Some(kind), None);
+            say_to(&mut fails, format_args!("work")).map_err(|e| e.kind())
+        };
+        assert_eq!(say(ErrorKind::StorageFull), Err(ErrorKind::StorageFull));
+        assert_eq!(say(ErrorKind::BrokenPipe), Ok(()));
     }
 }

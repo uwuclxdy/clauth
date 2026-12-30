@@ -30,6 +30,7 @@ pub mod path;
 pub mod plugin;
 pub mod preset;
 pub mod price;
+pub mod private;
 pub mod profile;
 pub mod project;
 pub mod proxy;

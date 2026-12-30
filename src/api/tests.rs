@@ -1,0 +1,310 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a test makes the files that it is about"
+)]
+
+use std::fs;
+
+use hyper::Method;
+use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
+
+use super::*;
+use crate::{
+    client::{Client, Heard, Own},
+    engine::{self, Rung},
+    platform::{Clock, EngineLock, Home, TempHome},
+    store,
+    types::{
+        action::Action,
+        common::{Harness, Outcome},
+        private::HostKind,
+    },
+};
+
+/// An engine without a socket, whose callers are who the test says they are.
+struct Rig {
+    engine: Engine,
+    clock: Clock,
+    home: Home,
+    running: tokio::task::JoinHandle<Result<(), store::Error>>,
+    _lock: EngineLock,
+}
+
+const PEER: Peer = Peer {
+    same_user: true,
+    uid: None,
+    pid: Some(1),
+};
+
+fn caller(rung: Rung) -> Caller {
+    Caller {
+        rung,
+        uid: None,
+        pid: PEER.pid,
+        program: "a test".to_owned(),
+    }
+}
+
+impl Rig {
+    async fn start(home: &Home, clock: &Clock) -> Self {
+        fs::create_dir_all(home.config()).unwrap();
+        let profiles = home.profiles_toml();
+        if !fs::exists(&profiles).unwrap() {
+            fs::write(profiles, "[profiles.prf_a]\nname = \"work\"\n").unwrap();
+        }
+        let lock = EngineLock::try_take(&home.lock()).unwrap().unwrap();
+        let note = engine::note_of(HostKind::Daemon, clock.wall());
+        let (engine, run) = engine::new(&lock, home.clone(), clock.clone(), note).unwrap();
+        let running = engine::spawn(run.run(store::probe(home).unwrap()));
+        engine.reached(Phase::Ready).await;
+        Self {
+            engine,
+            clock: clock.clone(),
+            home: home.clone(),
+            running,
+            _lock: lock,
+        }
+    }
+
+    fn client(&self, rung: Rung) -> Client {
+        let engine = self.engine.clone();
+        let own: Own = Arc::new(move || {
+            let (client, server) = tokio::io::duplex(1024);
+            let caller = OnceCell::new_with(Some(caller(rung.clone())));
+            drop(engine::spawn(serve_caller(
+                server,
+                PEER,
+                caller,
+                engine.clone(),
+            )));
+            client
+        });
+        Client::of_own(self.home.clone(), self.clock.clone(), own)
+    }
+
+    async fn stop(self) {
+        self.engine.let_go("the test is over");
+        self.running.await.unwrap().unwrap();
+        self.engine.close();
+    }
+}
+
+async fn ask(client: &Client, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
+    let body = body.map(|body| Bytes::from(body.to_string()));
+    let mut answer = client.open(method, path, body).await.unwrap();
+    let bytes = answer.rest().await.unwrap();
+    (
+        answer.status().as_u16(),
+        serde_json::from_slice(&bytes).unwrap_or_default(),
+    )
+}
+
+fn note(id: &str, text: &str) -> Value {
+    json!({ "actions": [
+        { "id": id, "action": "profile.set_note", "on": "prf_a", "with": { "note": text } },
+    ]})
+}
+
+async fn act(client: &Client, action: Value) -> Action {
+    let (status, answers) = ask(client, Method::POST, "/v1/actions", Some(action)).await;
+    assert_eq!(status, 200);
+    serde_json::from_value(answers["actions"][0].clone()).unwrap()
+}
+
+fn error(action: &Action) -> &str {
+    action.error.as_ref().map_or("", |error| &error.error)
+}
+
+/// Protects this computer: a program that nobody can be named for, and a model, never change
+/// anything and never read more than their share.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_reads_and_writes_no_more_than_its_share() {
+    let temp = TempHome::new();
+    let rig = Rig::start(temp.home(), &Clock::real()).await;
+    let reading = json!({ "v": 1, "session": "s", "chat": "/x" });
+    let nobody = rig.client(Rung::Nobody { elsewhere: false });
+    let elsewhere = rig.client(Rung::Nobody { elsewhere: true });
+    let session = rig.client(Rung::Session(Harness::Claude));
+    let desk = rig.client(Rung::Desk);
+    // The route, and what nobody, one from another namespace, a session and the desk get.
+    let table = [
+        (Method::GET, "/v1/hello", None, [200, 200, 200, 200]),
+        (Method::GET, "/v1/schema", None, [200, 200, 200, 200]),
+        (Method::GET, "/v1/actions/a", None, [403, 403, 404, 404]),
+        (Method::GET, "/v1/sessions", None, [403, 403, 503, 503]),
+        (Method::GET, "/v1/nonsense", None, [403, 403, 404, 404]),
+        (Method::POST, "/v1/hello", None, [403, 403, 404, 404]),
+        (
+            Method::POST,
+            "/v1/private/readings",
+            Some(reading),
+            [403, 403, 200, 200],
+        ),
+    ];
+    for (method, path, body, want) in table {
+        let mut got = Vec::new();
+        for client in [&nobody, &elsewhere, &session, &desk] {
+            got.push(ask(client, method.clone(), path, body.clone()).await.0);
+        }
+        assert_eq!(got, want, "{method} {path}");
+    }
+    for (topic, want) in [("profiles", 200), ("actions", 403), ("profiles,inbox", 403)] {
+        let path = format!("/v1/stream?topics={topic}");
+        let opened = nobody.open(Method::GET, &path, None);
+        assert_eq!(opened.await.unwrap().status().as_u16(), want, "{topic}");
+    }
+    // The answer to a claim stays open, so only its beginning is looked at.
+    for (client, want) in [&nobody, &elsewhere, &session, &desk]
+        .into_iter()
+        .zip([200, 403, 403, 200])
+    {
+        let claim = Bytes::from(r#"{"host":"window"}"#);
+        let opened = client.open(Method::POST, "/v1/private/claim", Some(claim));
+        assert_eq!(opened.await.unwrap().status().as_u16(), want, "a claim");
+    }
+    for client in [&nobody, &elsewhere, &session] {
+        assert_eq!(error(&act(client, note("a", "mine")).await), "no_right");
+        let mut follow = client.follow(&["profiles"]);
+        while !matches!(follow.next().await, Heard::Ready { .. }) {}
+        let profile = follow.object("profiles", "profile", "prf_a").unwrap();
+        assert_eq!(
+            profile["can"],
+            json!({ "profile.set_note": { "why": "needs_right" } })
+        );
+    }
+    // Its id was not taken away from the person, and the control: the person may.
+    let done = act(&desk, note("a", "yours")).await;
+    assert_eq!(done.outcome, Outcome::Done);
+    // The same id with another body does not run.
+    let reused = act(&desk, note("a", "other")).await;
+    assert_eq!(error(&reused), "id_reused");
+    let file = fs::read_to_string(temp.home().profiles_toml()).unwrap();
+    assert!(file.contains("yours"), "{file}");
+    assert_eq!(act(&desk, note("a", "yours")).await, done);
+    drop((nobody, elsewhere, session, desk));
+    rig.stop().await;
+}
+
+/// Protects a person's action: refused because nothing could be begun, it leaves its id free, and
+/// runs when it is sent again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_action_that_never_began_keeps_its_id() {
+    let temp = TempHome::new();
+    let rig = Rig::start(temp.home(), &Clock::real()).await;
+    let desk = rig.client(Rung::Desk);
+    rig.engine.database().fill_disk();
+    let refused = act(&desk, note("a", "first")).await;
+    assert_eq!(error(&refused), "not_saved");
+    assert_eq!(
+        ask(&desk, Method::GET, "/v1/actions/a", None).await.0,
+        404,
+        "it left nothing"
+    );
+    assert_eq!(act(&desk, note("a", "first")).await.outcome, Outcome::Done);
+    // The database goes away under the engine, which opens it again.
+    rig.engine.database().close();
+    assert_eq!(act(&desk, note("b", "second")).await.outcome, Outcome::Done);
+
+    rig.engine.let_go("the test wants it");
+    let refused = act(&desk, note("c", "last")).await;
+    assert_eq!(error(&refused), "service_down");
+    drop(desk);
+    rig.stop().await;
+    let rig = Rig::start(temp.home(), &Clock::real()).await;
+    let desk = rig.client(Rung::Desk);
+    assert_eq!(act(&desk, note("c", "last")).await.outcome, Outcome::Done);
+    drop(desk);
+    rig.stop().await;
+}
+
+/// Protects a person's action: one that ends after two thousand others is known by its id like any
+/// other, and does not run once more under it.
+#[cfg(feature = "seams")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_action_that_ends_late_keeps_its_id() {
+    let temp = TempHome::new();
+    let clock = Clock::fake("2026-12-29T00:00:00.000Z".parse().unwrap());
+    let rig = Rig::start(temp.home(), &clock).await;
+    let desk = rig.client(Rung::Desk);
+    let slow = json!({ "effect": { "id": "slow", "seconds": 100 } });
+    ask(&desk, Method::POST, "/v1/private/seam", Some(slow)).await;
+    // With the slow one it is as many as the state holds; one more, and it lets go of the oldest.
+    let mut others = (0..2_000).map(|number| json!({ "id": format!("a{number}"), "action": "x" }));
+    let last = others.next_back();
+    let others: Vec<Value> = others.collect();
+    for part in others.chunks(MOST) {
+        let list = json!({ "actions": part, "stop_on_refusal": false });
+        let (status, _) = ask(&desk, Method::POST, "/v1/actions", Some(list)).await;
+        assert_eq!(status, 200);
+    }
+    clock.step(Duration::from_secs(100));
+    let path = "/v1/actions/slow";
+    let ended = loop {
+        let (_, slow) = ask(&desk, Method::GET, path, None).await;
+        if slow["outcome"] == "done" {
+            break slow;
+        }
+    };
+    act(&desk, json!({ "actions": [last] })).await;
+
+    let again = act(&desk, note("slow", "again")).await;
+    assert_eq!(error(&again), "id_reused");
+    assert_eq!(ask(&desk, Method::GET, path, None).await.1, ended);
+    let file = fs::read_to_string(temp.home().profiles_toml()).unwrap();
+    assert!(!file.contains("again"), "{file}");
+    drop(desk);
+    rig.stop().await;
+}
+
+/// The most actions of a list.
+#[cfg(feature = "seams")]
+const MOST: usize = 200;
+
+/// Protects every other client: one that does not read is closed after ten seconds, and nobody
+/// waits for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_does_not_read_is_closed_and_holds_nobody_up() {
+    let temp = TempHome::new();
+    let clock = Clock::fake("2026-12-29T00:00:00.000Z".parse().unwrap());
+    let rig = Rig::start(temp.home(), &clock).await;
+    let desk = rig.client(Rung::Desk);
+    let (mut slow, server) = tokio::io::duplex(1024);
+    let own = tokio::spawn(serve_caller(
+        server,
+        PEER,
+        OnceCell::new_with(Some(caller(Rung::Desk))),
+        rig.engine.clone(),
+    ));
+    slow.write_all(b"GET /v1/stream?topics=profiles HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut quick = desk.follow(&["profiles"]);
+    // More than every buffer between the two takes, while the slow one does not read.
+    for number in 0..8 {
+        let text = format!("{number}{}", "x".repeat(100_000));
+        let done = act(&desk, note(&format!("a{number}"), &text)).await;
+        assert_eq!(done.outcome, Outcome::Done);
+        while quick
+            .object("profiles", "profile", "prf_a")
+            .is_none_or(|profile| profile["note"] != *text)
+        {
+            quick.next().await;
+        }
+    }
+    let mut passed = Duration::ZERO;
+    let (real, patience) = (Clock::real(), Duration::from_secs(30));
+    let give_up = real.boot() + patience;
+    while !own.is_finished() {
+        assert!(real.boot() < give_up, "it is still open");
+        clock.step(Duration::from_millis(100));
+        passed += Duration::from_millis(100);
+        tokio::task::yield_now().await;
+    }
+    assert!(passed >= TEN_SECONDS, "closed after {passed:?}");
+    drop((quick, desk));
+    rig.stop().await;
+}
+
+/// How long the contract gives a client that takes nothing.
+const TEN_SECONDS: Duration = Duration::from_secs(10);

@@ -15,6 +15,16 @@ publish = false
 [lib]
 doctest = false # the examples in the docs are `text`
 
+[[bin]]
+name = "clauth"
+path = "src/main.rs"
+test = false # it only calls the library
+
+[features]
+# What a test asks of a running program and nobody else may: it seeds a slot, starts an effect of a
+# given length, ends a host at a named point and writes down when the lock was held. No release has it.
+seams = []
+
 [dependencies]
 # Shapes: `types` declares them, every layer reads them.
 serde = { version = "1.0.230", features = ["derive"] }
@@ -25,12 +35,12 @@ jiff = "1.1.1"
 toml_edit = "0.25.22"
 
 # Running: `engine` owns the runtime (two workers), `client` and `runner` join it.
-tokio = { version = "1.55.1", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+tokio = { version = "1.55.1", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
 # The server: `api` alone.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "http2", "json", "query", "tokio"] }
 # Requests: `wire` asks vendors, `client` asks the engine over the local socket.
-hyper = { version = "1.13.1", features = ["client", "http1", "http2"] }
-hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "http2", "tokio"] }
+hyper = { version = "1.13.1", features = ["client", "http1", "http2", "server"] }
+hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "http2", "service", "tokio"] }
 http-body-util = "0.1.5"
 # TLS: `wire` and `api`. The defaults of rustls and hyper-rustls bring aws-lc-rs,
 # a second crypto library written in C.
@@ -57,10 +67,20 @@ subtle = "2.6.1"
 getrandom = "0.4.4"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.7", features = ["fs", "net", "process"] }
+rustix = { version = "1.1.7", features = ["fs", "net", "process", "system", "time"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = [
+  "Wdk_System_Threading",
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Pipes",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 # The defaults of jsonschema fetch schemas over HTTP and bring aws-lc-rs.
