@@ -453,7 +453,7 @@ const questionRow = (line1: string) => ({
 
 // --- decision table (group A) ---
 
-test('A1 allow: a check the engine allows returns its verdict verbatim, no ask_opened', async ($, on) => {
+test('a check the engine allows returns its verdict verbatim, no ask_opened', async ($, on) => {
   const { bridge } = setup(on)
   on('tool.check', ($, e, next) => ({ decision: 'allow', reason: 'allowed by rule', rule: 'Bash' }))
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -464,7 +464,7 @@ test('A1 allow: a check the engine allows returns its verdict verbatim, no ask_o
   expect(bridge.events.filter(b => b.kind === 'ask_opened')).toHaveLength(0)
 })
 
-test('A1 deny: a check the engine denies returns its verdict verbatim, no ask_opened', async ($, on) => {
+test('a check the engine denies returns its verdict verbatim, no ask_opened', async ($, on) => {
   const { bridge } = setup(on)
   on('tool.check', ($, e, next) => ({ decision: 'deny', reason: 'blocked', rule: 'Bash(git push:*)' }))
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -475,7 +475,7 @@ test('A1 deny: a check the engine denies returns its verdict verbatim, no ask_op
   expect(bridge.events.filter(b => b.kind === 'ask_opened')).toHaveLength(0)
 })
 
-test('A2: a held check resolves allow or deny from a phone answer', async ($, on) => {
+test('a held check resolves allow or deny from a phone answer', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -493,7 +493,7 @@ test('A2: a held check resolves allow or deny from a phone answer', async ($, on
   expect(await p2).toEqual({ decision: 'deny' })
 })
 
-test('A3: hold:false returns the ask verdict, no hold, and closes the unheld ask by desk', async ($, on) => {
+test('hold:false returns the ask verdict, no hold, and closes the unheld ask by desk', async ($, on) => {
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -511,7 +511,7 @@ test('A3: hold:false returns the ask verdict, no hold, and closes the unheld ask
   expect(closes.map(e => e.by)).toEqual(['desk'])
 })
 
-test('A4: a non-interactive session never holds and posts no ask_opened', async ($, on) => {
+test('a non-interactive session never holds and posts no ask_opened', async ($, on) => {
   const { bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: null, isInteractive: false })
@@ -520,7 +520,7 @@ test('A4: a non-interactive session never holds and posts no ask_opened', async 
   expect(bridge.events.filter(b => b.kind === 'ask_opened')).toHaveLength(0)
 })
 
-test('A4b: a null surface never holds even when isInteractive is true', async ($, on) => {
+test('a null surface never holds even when isInteractive is true', async ($, on) => {
   const { bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: null, isInteractive: true })
@@ -534,7 +534,7 @@ test('A4b: a null surface never holds even when isInteractive is true', async ($
   expect(bridge.events.filter(b => b.kind === 'ask_opened')).toHaveLength(0)
 })
 
-test('A5: an unreachable socket at ask_opened returns the ask verdict', async ($, on) => {
+test('an unreachable socket at ask_opened returns the ask verdict', async ($, on) => {
   installBoilerplate(on, { HOME: '/home/u' })
   const events: EventBody[] = []
   on('http.fetch', ($, e, next) => {
@@ -552,7 +552,7 @@ test('A5: an unreachable socket at ask_opened returns the ask verdict', async ($
   expect(events.filter(b => b.kind === 'ask_closed')).toHaveLength(0)
 })
 
-test('A6: a mid-hold wait rejection hands the check to the engine dialog', async ($, on) => {
+test('a mid-hold wait rejection hands the check to the engine dialog', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -571,7 +571,7 @@ test('A6: a mid-hold wait rejection hands the check to the engine dialog', async
   expect(closes[0]!.by).toBe('desk')
 })
 
-test('A6b: a mid-hold wait reporting remote:false hands the check to the engine dialog', async ($, on) => {
+test('a mid-hold wait reporting remote:false hands the check to the engine dialog', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -583,7 +583,7 @@ test('A6b: a mid-hold wait reporting remote:false hands the check to the engine 
   expect(bridge.events.filter(b => b.kind === 'ask_closed')).toHaveLength(1)
 })
 
-test('A7: an input past the 1 MiB bound is never held', async ($, on) => {
+test('an input past the 1 MiB bound is never held', async ($, on) => {
   const { bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -593,7 +593,7 @@ test('A7: an input past the 1 MiB bound is never held', async ($, on) => {
   expect(bridge.events.filter(b => b.kind === 'ask_opened')).toHaveLength(0)
 })
 
-test('A7b: a multibyte input over 1 MiB of bytes is never held', async ($, on) => {
+test('a multibyte input over 1 MiB of bytes is never held', async ($, on) => {
   const { bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -603,7 +603,7 @@ test('A7b: a multibyte input over 1 MiB of bytes is never held', async ($, on) =
   expect(bridge.events.filter(b => b.kind === 'ask_opened')).toHaveLength(0)
 })
 
-test('A8: the first answer wins, desk or phone', async ($, on) => {
+test('the first answer wins, desk or phone', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -637,7 +637,7 @@ test('A8: the first answer wins, desk or phone', async ($, on) => {
   await ui2.unmount()
 })
 
-test('A9: an answer naming a different ask never releases the held check', async ($, on) => {
+test('an answer naming a different ask never releases the held check', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -657,7 +657,7 @@ test('A9: an answer naming a different ask never releases the held check', async
   expect(settled).toBe(true)
 })
 
-test('A10: an answers answer for a permission ask resolves it as a loss, not an allow', async ($, on) => {
+test('an answers answer for a permission ask resolves it as a loss, not an allow', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -673,7 +673,7 @@ test('A10: an answers answer for a permission ask resolves it as a loss, not an 
   expect(closes[0]!.by).toBe('desk')
 })
 
-test('A12: two concurrent holds each resolve by their own ask id', async ($, on) => {
+test('two concurrent holds each resolve by their own ask id', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -696,7 +696,7 @@ test('A12: two concurrent holds each resolve by their own ask id', async ($, on)
 
 // --- trust boundary (group B) ---
 
-test('B1: every fetch goes to the bridge socket at localhost', async ($, on) => {
+test('every fetch goes to the bridge socket at localhost', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -726,7 +726,7 @@ test('B1: every fetch goes to the bridge socket at localhost', async ($, on) => 
   )
 })
 
-test('B2: append wakes carry exactly session, seq, kind, uuid and agent_id', async ($, on) => {
+test('append wakes carry exactly session, seq, kind, uuid and agent_id', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   await $.session.append(appendRow('u1'))
@@ -747,7 +747,7 @@ function turnPosts(bridge: { events: EventBody[] }) {
     .map(({ seq: _seq, ...rest }) => rest)
 }
 
-test('AT1: a subagent turn posts agent_turn with its agent_id and turn; the main loop posts turn_start/turn_end as before', async ($, on) => {
+test('a subagent turn posts agent_turn with its agent_id and turn; the main loop posts turn_start/turn_end as before', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   await $.turn.start({ text: 'x', turnId: 'm1' })
@@ -769,7 +769,7 @@ test('AT1: a subagent turn posts agent_turn with its agent_id and turn; the main
   ])
 })
 
-test('AT2: a daemon refusing agent_turn leaves the main loop posting in order', async ($, on) => {
+test('a daemon refusing agent_turn leaves the main loop posting in order', async ($, on) => {
   const { clock, bridge } = setup(on)
   bridge.agentTurn.refuse = true
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -789,7 +789,7 @@ test('AT2: a daemon refusing agent_turn leaves the main loop posting in order', 
   ])
 })
 
-test('AT3: a subagent turn start leaves the idle queue draining as an idle main loop does', async ($, on) => {
+test('a subagent turn start leaves the idle queue draining as an idle main loop does', async ($, on) => {
   const { clock, bridge } = setup(on)
   const submissions: string[] = []
   on('prompt.submit', ($, e, next) => {
@@ -809,7 +809,7 @@ test('AT3: a subagent turn start leaves the idle queue draining as an idle main 
   ])
 })
 
-test('AT4: a subagent turn complete leaves the open main turn holding the queue', async ($, on) => {
+test('a subagent turn complete leaves the open main turn holding the queue', async ($, on) => {
   const { clock, bridge } = setup(on)
   const submissions: string[] = []
   on('prompt.submit', ($, e, next) => {
@@ -853,7 +853,7 @@ function pollAgents(url: string): string[] {
   return agents === '' ? [] : agents.split(',')
 }
 
-test('AT6: every poll carries the open turns as it sends them; none survive the session end', async ($, on) => {
+test('every poll carries the open turns as it sends them; none survive the session end', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -905,7 +905,7 @@ test('AT6: every poll carries the open turns as it sends them; none survive the 
   expect(pollAgents(lastPollUrl(bridge))).toEqual([])
 })
 
-test('AT7: with 65 subagent turns open a poll lists only the first 64', async ($, on) => {
+test('with 65 subagent turns open a poll lists only the first 64', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   for (let i = 0; i < 65; i++) {
@@ -948,7 +948,7 @@ test('AT7: with 65 subagent turns open a poll lists only the first 64', async ($
   expect(later[63]).toBe('a64:t64')
 })
 
-test('AT8: a session start restores no open turn from $.state', async ($, on) => {
+test('a session start restores no open turn from $.state', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   await $.turn.start({ text: 'look', turnId: 't1', agentId: 'a1' })
@@ -960,7 +960,7 @@ test('AT8: a session start restores no open turn from $.state', async ($, on) =>
   expect(pollAgents(lastPollUrl(bridge))).toEqual([])
 })
 
-test('B3: on Windows the mod is inert — no fetch at all', async ($, on) => {
+test('on Windows the mod is inert — no fetch at all', async ($, on) => {
   const { bridge } = setup(on, { HOME: '/home/u', OS: 'Windows_NT' })
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -970,7 +970,7 @@ test('B3: on Windows the mod is inert — no fetch at all', async ($, on) => {
   expect(bridge.fetches).toHaveLength(0)
 })
 
-test('B4: with no HOME the mod is inert — no fetch at all', async ($, on) => {
+test('with no HOME the mod is inert — no fetch at all', async ($, on) => {
   const { bridge } = setup(on, {})
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -982,7 +982,7 @@ test('B4: with no HOME the mod is inert — no fetch at all', async ($, on) => {
 
 // --- behaviour (group C) ---
 
-test('C1: the desk row shows the tool and what it acts on, and nothing when not held', async ($, on) => {
+test('the desk row shows the tool and what it acts on, and nothing when not held', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -1035,7 +1035,7 @@ test('C1: the desk row shows the tool and what it acts on, and nothing when not 
   await ui.unmount()
 })
 
-test('C1q: the AskUserQuestion row shows the first question and its answer-here button', async ($, on) => {
+test('the AskUserQuestion row shows the first question and its answer-here button', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   const p = $.tool.call({ tool: 'AskUserQuestion', questions: QUESTION })
@@ -1048,7 +1048,7 @@ test('C1q: the AskUserQuestion row shows the first question and its answer-here 
   await p
 })
 
-test('C1q-nl: a multi-line question collapses to its first line with an ellipsis', async ($, on) => {
+test('a multi-line question collapses to its first line with an ellipsis', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   const p = $.tool.call({
@@ -1074,7 +1074,7 @@ test('C1q-nl: a multi-line question collapses to its first line with an ellipsis
   await p
 })
 
-test('C2: AskUserQuestion held answers from the phone without next', async ($, on) => {
+test('AskUserQuestion held answers from the phone without next', async ($, on) => {
   const { clock, bridge } = setup(on)
   let nextRan = false
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => {
@@ -1090,7 +1090,7 @@ test('C2: AskUserQuestion held answers from the phone without next', async ($, o
   expect(nextRan).toBe(false)
 })
 
-test('C2n: a phone note reaches the tool result as its annotation', async ($, on) => {
+test('a phone note reaches the tool result as its annotation', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => {
     return { result: { answers: { q: 'engine' } } }
@@ -1109,7 +1109,7 @@ test('C2n: a phone note reaches the tool result as its annotation', async ($, on
   })
 })
 
-test('C2o: an answer with no notes carries no annotations', async ($, on) => {
+test('an answer with no notes carries no annotations', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => {
     return { result: { answers: { q: 'engine' } } }
@@ -1122,7 +1122,7 @@ test('C2o: an answer with no notes carries no annotations', async ($, on) => {
   expect(await p).toEqual({ result: { questions: QUESTION, answers: { 'Which lib?': 'date-fns' } } })
 })
 
-test('C2p: a __proto__ question keeps its answer and its note', async ($, on) => {
+test('a __proto__ question keeps its answer and its note', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => {
     return { result: { answers: { q: 'engine' } } }
@@ -1152,7 +1152,7 @@ test('C2p: a __proto__ question keeps its answer and its note', async ($, on) =>
   })
 })
 
-test('C2q: a note on an unanswered question reaches the tool result as its annotation', async ($, on) => {
+test('a note on an unanswered question reaches the tool result as its annotation', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => {
     return { result: { answers: { q: 'engine' } } }
@@ -1188,7 +1188,7 @@ test('C2q: a note on an unanswered question reaches the tool result as its annot
   })
 })
 
-test('C2b: AskUserQuestion hold:false runs next so the engine draws its dialog', async ($, on) => {
+test('AskUserQuestion hold:false runs next so the engine draws its dialog', async ($, on) => {
   const { bridge } = setup(on, { HOME: '/home/u' }, false)
   let nextRan = false
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => {
@@ -1202,7 +1202,7 @@ test('C2b: AskUserQuestion hold:false runs next so the engine draws its dialog',
   expect(bridge.events.filter(b => b.kind === 'ask_opened')).toHaveLength(1)
 })
 
-test('C2c: pressing d releases the AskUserQuestion hold to the engine dialog', async ($, on) => {
+test('pressing d releases the AskUserQuestion hold to the engine dialog', async ($, on) => {
   const { clock, bridge } = setup(on)
   let nextRan = false
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => {
@@ -1222,7 +1222,7 @@ test('C2c: pressing d releases the AskUserQuestion hold to the engine dialog', a
   await ui.unmount()
 })
 
-test('C2d: a phone answer before d wins; the later d press does nothing', async ($, on) => {
+test('a phone answer before d wins; the later d press does nothing', async ($, on) => {
   const { clock, bridge } = setup(on)
   let nextRan = false
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => {
@@ -1242,7 +1242,7 @@ test('C2d: a phone answer before d wins; the later d press does nothing', async 
   await ui.unmount()
 })
 
-test('C2e: pressing d first wins; a later phone answer is ignored', async ($, on) => {
+test('pressing d first wins; a later phone answer is ignored', async ($, on) => {
   const { clock, bridge } = setup(on)
   let nextRan = false
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => {
@@ -1263,7 +1263,7 @@ test('C2e: pressing d first wins; a later phone answer is ignored', async ($, on
   await ui.unmount()
 })
 
-test('C2f: an AskUserQuestion mid-hold wait rejection runs next', async ($, on) => {
+test('an AskUserQuestion mid-hold wait rejection runs next', async ($, on) => {
   const { clock, bridge } = setup(on)
   let nextRan = false
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => {
@@ -1285,7 +1285,7 @@ test('C2f: an AskUserQuestion mid-hold wait rejection runs next', async ($, on) 
   expect(bridge.events.filter(b => b.kind === 'ask_closed')).toHaveLength(1)
 })
 
-test('C2g: a decision answer for a held AskUserQuestion resolves it as a loss', async ($, on) => {
+test('a decision answer for a held AskUserQuestion resolves it as a loss', async ($, on) => {
   const { clock, bridge } = setup(on)
   let nextRan = false
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => {
@@ -1303,7 +1303,7 @@ test('C2g: a decision answer for a held AskUserQuestion resolves it as a loss', 
   expect(bridge.events.filter(b => b.kind === 'ask_closed')).toHaveLength(1)
 })
 
-test('C2h: an answers value that is not a string resolves the question as a loss', async ($, on) => {
+test('an answers value that is not a string resolves the question as a loss', async ($, on) => {
   const { clock, bridge } = setup(on)
   let nextRan = false
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => {
@@ -1323,7 +1323,7 @@ test('C2h: an answers value that is not a string resolves the question as a loss
 
 for (const agentId of [undefined, 'sub-1']) {
   const scope = agentId === undefined ? 'the main loop' : 'a subagent'
-  test(`C2i: an AskUserQuestion in ${scope} taken back at the desk draws the engine dialog with no second hold`, async ($, on) => {
+  test(`an AskUserQuestion in ${scope} taken back at the desk draws the engine dialog with no second hold`, async ($, on) => {
     const { clock, bridge } = setup(on)
     // Claude Code answers its own permission check for AskUserQuestion `ask`
     // (the dialog is the question itself) and runs that check inside the tool
@@ -1352,7 +1352,7 @@ for (const agentId of [undefined, 'sub-1']) {
   })
 }
 
-test('C2j: a direct permission check for AskUserQuestion posts no ask_opened and returns the verdict as is', async ($, on) => {
+test('a direct permission check for AskUserQuestion posts no ask_opened and returns the verdict as is', async ($, on) => {
   const { clock, bridge } = setup(on)
   const verdict = { decision: 'ask' as const, reason: 'the question itself' }
   on('tool.check', ($, e, next) => verdict)
@@ -1363,7 +1363,7 @@ test('C2j: a direct permission check for AskUserQuestion posts no ask_opened and
   expect(await p).toEqual(verdict)
 })
 
-test('C3: a prompt command submits once, queued when it arrives mid-turn', async ($, on) => {
+test('a prompt command submits once, queued when it arrives mid-turn', async ($, on) => {
   const { clock, bridge } = setup(on)
   const submissions: string[] = []
   on('prompt.submit', ($, e, next) => {
@@ -1384,7 +1384,7 @@ test('C3: a prompt command submits once, queued when it arrives mid-turn', async
   expect(submissions).toEqual(['hello', 'mid'])
 })
 
-test('C3b: a refused prompt holds the one behind it until its third refused try drops it', async ($, on) => {
+test('a refused prompt holds the one behind it until its third refused try drops it', async ($, on) => {
   const { clock, bridge } = setup(on)
   const submissions: string[] = []
   on('prompt.submit', ($, e, next) => {
@@ -1410,7 +1410,7 @@ test('C3b: a refused prompt holds the one behind it until its third refused try 
   ])
 })
 
-test('C3d: a phone prompt reaches the model as the user, idle or queued', async ($, on) => {
+test('a phone prompt reaches the model as the user, idle or queued', async ($, on) => {
   const { clock, bridge } = setup(on)
   const sent: Array<{ text: string; origin: unknown }> = []
   on('prompt.submit', ($, e, next) => {
@@ -1430,7 +1430,7 @@ test('C3d: a phone prompt reaches the model as the user, idle or queued', async 
   expect(sent.map(s => (s.origin as { asUser?: unknown } | undefined)?.asUser)).toEqual([true, true])
 })
 
-test('C3e: a Claude Code refusing asUser gets each phone prompt once without it, idle or queued', async ($, on) => {
+test('a Claude Code refusing asUser gets each phone prompt once without it, idle or queued', async ($, on) => {
   const { clock, bridge } = setup(on)
   const attempts: Array<{ text: string; asUser: unknown }> = []
   on('prompt.submit', ($, e, next) => {
@@ -1458,7 +1458,7 @@ test('C3e: a Claude Code refusing asUser gets each phone prompt once without it,
   ])
 })
 
-test('C3f: a Claude Code refusing both shapes gets two calls per delivery attempt, then the prompt once', async ($, on) => {
+test('a Claude Code refusing both shapes gets two calls per delivery attempt, then the prompt once', async ($, on) => {
   const { clock, bridge } = setup(on)
   let refuse = true
   const attempts: Array<{ text: string; asUser: unknown }> = []
@@ -1500,7 +1500,7 @@ test('C3f: a Claude Code refusing both shapes gets two calls per delivery attemp
   expect(attempts).toHaveLength(5)
 })
 
-test('C3c: a prompt refused while idle is queued for the next turn.complete', async ($, on) => {
+test('a prompt refused while idle is queued for the next turn.complete', async ($, on) => {
   const { clock, bridge } = setup(on)
   let refuse = true
   const submissions: string[] = []
@@ -1523,7 +1523,7 @@ test('C3c: a prompt refused while idle is queued for the next turn.complete', as
   expect(submissions).toEqual(['later'])
 })
 
-test('PQ1: a prompt refused every try is dropped on its third and the ones behind it still arrive', async ($, on) => {
+test('a prompt refused every try is dropped on its third and the ones behind it still arrive', async ($, on) => {
   const { clock, bridge } = setup(on)
   const deliveries: string[] = []
   on('prompt.submit', ($, e, next) => {
@@ -1545,7 +1545,7 @@ test('PQ1: a prompt refused every try is dropped on its third and the ones behin
   expect(deliveries).toEqual(['mid'])
 })
 
-test('PQ2: a newer idle prompt does not overtake an older queued one', async ($, on) => {
+test('a newer idle prompt does not overtake an older queued one', async ($, on) => {
   const { clock, bridge } = setup(on)
   let refuse = true
   const deliveries: string[] = []
@@ -1566,7 +1566,7 @@ test('PQ2: a newer idle prompt does not overtake an older queued one', async ($,
   expect(deliveries).toEqual(['A', 'B'])
 })
 
-test('PQ3: a turn.complete while the head submit waits behind a desk turn delivers each prompt once', async ($, on) => {
+test('a turn.complete while the head submit waits behind a desk turn delivers each prompt once', async ($, on) => {
   const { clock, bridge } = setup(on)
   const deliveries: string[] = []
   on('prompt.submit', async ($, e, next) => {
@@ -1593,7 +1593,7 @@ test('PQ3: a turn.complete while the head submit waits behind a desk turn delive
   expect(deliveries).toEqual(['A', 'B'])
 })
 
-test('PQ4: overlapping main turn.completes deliver the waiting prompt once', async ($, on) => {
+test('overlapping main turn.completes deliver the waiting prompt once', async ($, on) => {
   const { clock, bridge } = setup(on)
   const deliveries: string[] = []
   on('prompt.submit', async ($, e, next) => {
@@ -1617,7 +1617,7 @@ test('PQ4: overlapping main turn.completes deliver the waiting prompt once', asy
 })
 
 for (const reason of HELD_DROPS) {
-  test(`PQ5: a ${JSON.stringify(reason)} drop is a refused try, one call each, and the third drops the prompt`, async ($, on) => {
+  test(`a ${JSON.stringify(reason)} drop is a refused try, one call each, and the third drops the prompt`, async ($, on) => {
     const { clock, bridge } = setup(on)
     const calls: string[] = []
     on('prompt.submit', ($, e, next) => {
@@ -1642,7 +1642,7 @@ for (const reason of HELD_DROPS) {
 // The kit refuses a hook returning a non-string drop, so the engine's `true`
 // drop during teardown has no case here.
 for (const drop of [REMOVED_DROP, 'an earlier prompt in the batch failed']) {
-  test(`PQ6: a ${JSON.stringify(drop)} drop is final at once, never resent, and the next prompt goes in the same drain`, async ($, on) => {
+  test(`a ${JSON.stringify(drop)} drop is final at once, never resent, and the next prompt goes in the same drain`, async ($, on) => {
     const { clock, bridge } = setup(on)
     const calls: string[] = []
     on('prompt.submit', ($, e, next) => {
@@ -1674,7 +1674,7 @@ for (const drop of [REMOVED_DROP, 'an earlier prompt in the batch failed']) {
 // A `/resume` inside a running process ends the conversation the same way: the
 // process goes on under another id.
 for (const reason of ['clear', 'resume'] as const) {
-  test(`CL1: after a /${reason} the bridge registers the new session id and a phone prompt still arrives`, async ($, on) => {
+  test(`after a /${reason} the bridge registers the new session id and a phone prompt still arrives`, async ($, on) => {
     const session = { down: false, id: 'sid-1' }
     const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
     const calls: string[] = []
@@ -1700,7 +1700,7 @@ for (const reason of ['clear', 'resume'] as const) {
   })
 }
 
-test('CL3: the clear end goes out under the ended id, and the new id start carries the session.start fields', async ($, on) => {
+test('the clear end goes out under the ended id, and the new id start carries the session.start fields', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
@@ -1718,7 +1718,7 @@ test('CL3: the clear end goes out under the ended id, and the new id start carri
 
 // Should `$.session.id()` still read the ended id for a while after a `/clear`,
 // the mod waits for it to move.
-test('CL4: while the id still reads the cleared one nothing polls or posts, and no second start goes out', async ($, on) => {
+test('while the id still reads the cleared one nothing polls or posts, and no second start goes out', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
   await clock.advance(PARK_MS)
@@ -1731,7 +1731,7 @@ test('CL4: while the id still reads the cleared one nothing polls or posts, and 
   expect(bridge.events.filter(b => b.kind === 'start')).toHaveLength(1)
 })
 
-test('CL5: a refused start keeps the new id unpolled and retries after the backoff', async ($, on) => {
+test('a refused start keeps the new id unpolled and retries after the backoff', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
   bridge.start.refuse = 'sid-2'
@@ -1747,7 +1747,7 @@ test('CL5: a refused start keeps the new id unpolled and retries after the backo
   expect(bridge.fetches.filter(f => f.url.includes('/poll?session=sid-2')).length).toBeGreaterThan(0)
 })
 
-test('CL6: an end with no session.start before it posts nothing', async ($, on) => {
+test('an end with no session.start before it posts nothing', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.end({ sessionId: 'sid-1', reason: 'clear' })
   await clock.settle()
@@ -1757,7 +1757,7 @@ test('CL6: an end with no session.start before it posts nothing', async ($, on) 
 // A check held across a `/clear` waits under the session it was opened in (the
 // real daemon has closed that session, so there the wait settles the hold as a
 // loss; this fake keeps the ask open and the test reads only the URLs).
-test('CL7: a held check waits under the session it opened in, across a /clear', async ($, on) => {
+test('a held check waits under the session it opened in, across a /clear', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
   on('tool.check', ($, e, next) => ASK)
@@ -1774,7 +1774,7 @@ test('CL7: a held check waits under the session it opened in, across a /clear', 
 
 // Any other end is the process leaving: the poll loop stops for good.
 for (const reason of ['prompt_input_exit', 'logout', 'other'] as const) {
-  test(`CL2: a session end for ${reason} stops polling`, async ($, on) => {
+  test(`a session end for ${reason} stops polling`, async ($, on) => {
     const session = { down: false, id: 'sid-1' }
     const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
     await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -1791,7 +1791,7 @@ for (const reason of ['prompt_input_exit', 'logout', 'other'] as const) {
 
 // A read of the session id that fails is no conversation change: the poll goes
 // on under the id it registered.
-test('CL8: a session id read that throws keeps polling under the registered id', async ($, on) => {
+test('a session id read that throws keeps polling under the registered id', async ($, on) => {
   const session = { down: false }
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
@@ -1806,7 +1806,7 @@ test('CL8: a session id read that throws keeps polling under the registered id',
 
 // An ask held across a `/clear` belongs to the session it opened in, its close
 // too, even once the poll re-registered the next one.
-test('CL9: a held ask closed at the desk after the re-register closes under the session it opened in', async ($, on) => {
+test('a held ask closed at the desk after the re-register closes under the session it opened in', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
   on('tool.check', ($, e, next) => ASK)
@@ -1878,7 +1878,7 @@ function recordBridge(on: On, clock: { sleep: (ms: number) => Promise<void> }) {
 // Two `/clear`s inside one start round trip: the id the second one ended never
 // becomes the id the poll speaks for, so its phone prompt reaches no later
 // conversation.
-test('CL10: an id that ended while its start was out is not adopted', async ($, on) => {
+test('an id that ended while its start was out is not adopted', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock } = installBoilerplate(on, { HOME: '/home/u' }, session)
   const st = recordBridge(on, clock)
@@ -1912,7 +1912,7 @@ test('CL10: an id that ended while its start was out is not adopted', async ($, 
 // Should the id move before `session.end` fires, the poll registers the next
 // id first and its start round trip spans the end: that poll's commands belong
 // to the next conversation and still run.
-test('CL11: commands for the next id survive an end landing while its start is out', async ($, on) => {
+test('commands for the next id survive an end landing while its start is out', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock } = installBoilerplate(on, { HOME: '/home/u' }, session)
   const st = recordBridge(on, clock)
@@ -1942,7 +1942,7 @@ test('CL11: commands for the next id survive an end landing while its start is o
 
 // The daemon refuses a held ask's `/wait` once the record moved: the hold
 // settles as a loss and the check falls back to Claude Code's own ask.
-test('CL12: a check held across a /clear settles as a loss once the record moves', async ($, on) => {
+test('a check held across a /clear settles as a loss once the record moves', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock } = installBoilerplate(on, { HOME: '/home/u' }, session)
   const st = recordBridge(on, clock)
@@ -1968,7 +1968,7 @@ test('CL12: a check held across a /clear settles as a loss once the record moves
 // `blocked` push they gate) do not keep it forever.
 for (const agentId of [undefined, 'agent-1']) {
   const scope = agentId === undefined ? 'the main loop' : 'a subagent'
-  test(`U1: an unheld permission ask in ${scope} closes by desk once its tool call settles`, async ($, on) => {
+  test(`an unheld permission ask in ${scope} closes by desk once its tool call settles`, async ($, on) => {
     const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
     on('tool.check', ($, e, next) => ASK)
     await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
@@ -1983,7 +1983,7 @@ for (const agentId of [undefined, 'agent-1']) {
   })
 }
 
-test('U2: an unheld AskUserQuestion closes by desk once the desk answered it', async ($, on) => {
+test('an unheld AskUserQuestion closes by desk once the desk answered it', async ($, on) => {
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => ({ result: { answers: { q: 'engine' } } }))
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
@@ -1997,7 +1997,7 @@ test('U2: an unheld AskUserQuestion closes by desk once the desk answered it', a
 })
 
 // A permission query (no tool call behind it) shows no dialog to wait on.
-test('U3: an unheld check with no tool call behind it closes at once', async ($, on) => {
+test('an unheld check with no tool call behind it closes at once', async ($, on) => {
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
@@ -2011,7 +2011,7 @@ test('U3: an unheld check with no tool call behind it closes at once', async ($,
 
 // A held ask the phone answered was closed by the daemon on that answer: the
 // mod posts no close for it, from its hold or from the unheld path.
-test('U4: a held ask that the phone answered posts no close', async ($, on) => {
+test('a held ask that the phone answered posts no close', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
@@ -2033,7 +2033,7 @@ function receipts(bridge: { events: EventBody[] }) {
     .map(e => ({ session: e.session, ask: e.ask, state: e.state }))
 }
 
-test('AR1: a phone answer the hold takes posts its applied receipt', async ($, on) => {
+test('a phone answer the hold takes posts its applied receipt', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -2047,7 +2047,7 @@ test('AR1: a phone answer the hold takes posts its applied receipt', async ($, o
   expect(receipts(bridge)).toEqual([{ session: 'sid-1', ask, state: 'applied' }])
 })
 
-test('AR2: a phone answer reaching the mod after the desk settled its ask posts not_held', async ($, on) => {
+test('a phone answer reaching the mod after the desk settled its ask posts not_held', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -2068,7 +2068,7 @@ test('AR2: a phone answer reaching the mod after the desk settled its ask posts 
 
 // The poll's copy of an answer the hold wait took reports the same `applied`:
 // this load did apply it, and the copy never reads as a loss.
-test('AR3: an answer both the hold wait and the poll carry reports applied twice', async ($, on) => {
+test('an answer both the hold wait and the poll carry reports applied twice', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -2083,7 +2083,7 @@ test('AR3: an answer both the hold wait and the poll carry reports applied twice
   expect(receipts(bridge).map(r => r.state)).toEqual(['applied', 'applied'])
 })
 
-test('AR4: a failed ask_closed post is posted again, three posts at most', async ($, on) => {
+test('a failed ask_closed post is posted again, three posts at most', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -2110,7 +2110,7 @@ test('AR4: a failed ask_closed post is posted again, three posts at most', async
   expect(closes(refused)).toHaveLength(3)
 })
 
-test('AR6: a failed answer receipt is posted again, three posts at most', async ($, on) => {
+test('a failed answer receipt is posted again, three posts at most', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -2141,7 +2141,7 @@ test('AR6: a failed answer receipt is posted again, three posts at most', async 
 // poll's copy of the same answer arrives. That copy must report `applied`
 // again, never `not_held`: the loss would land ahead of the retry and answer
 // the phone `409` for an answer the hold applied.
-test('AR7: a duplicate of an applied answer re-reports applied when its receipt post failed', async ($, on) => {
+test('a duplicate of an applied answer re-reports applied when its receipt post failed', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -2161,7 +2161,7 @@ test('AR7: a duplicate of an applied answer re-reports applied when its receipt 
 // An applied id leaves with the conversation that applied it: once the answer's
 // posts stopped landing, no duplicate arriving under the next session's poll
 // reports an `applied` the new conversation never made.
-test('AR8: a /clear drops the applied ids, so a duplicate under the next id reports the loss', async ($, on) => {
+test('a /clear drops the applied ids, so a duplicate under the next id reports the loss', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
   on('tool.check', ($, e, next) => ASK)
@@ -2194,7 +2194,7 @@ test('AR8: a /clear drops the applied ids, so a duplicate under the next id repo
   ])
 })
 
-test('AR9: a later duplicate of an applied answer still reports applied', async ($, on) => {
+test('a later duplicate of an applied answer still reports applied', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -2222,7 +2222,7 @@ test('AR9: a later duplicate of an applied answer still reports applied', async 
 // The unheld question stays open while Claude Code's own dialog is up, and its
 // close goes under the session it opened in even once a `/clear` moved the
 // module on to the next one.
-test('U5: an unheld question answered after a /clear closes then, under the session it opened in', async ($, on) => {
+test('an unheld question answered after a /clear closes then, under the session it opened in', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false, session)
   let answerDesk: (() => void) | null = null
@@ -2248,7 +2248,7 @@ test('U5: an unheld question answered after a /clear closes then, under the sess
 })
 
 // An `ask_opened` the daemon refused recorded nothing: there is no ask to close.
-test('U6: a refused ask_opened posts no close', async ($, on) => {
+test('a refused ask_opened posts no close', async ($, on) => {
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
   bridge.opened.refuse = true
   on('tool.check', ($, e, next) => ASK)
@@ -2272,7 +2272,7 @@ function gatedDialog(on: On) {
   return answers
 }
 
-test('U7: an unheld permission ask stays open while the desk dialog is up, closes once answered', async ($, on) => {
+test('an unheld permission ask stays open while the desk dialog is up, closes once answered', async ($, on) => {
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
   on('tool.check', ($, e, next) => ASK)
   const dialog = gatedDialog(on)
@@ -2291,7 +2291,7 @@ test('U7: an unheld permission ask stays open while the desk dialog is up, close
 
 // Each unheld ask closes with its own call: a subagent's dialog answered
 // first closes only its own ask.
-test('U8: concurrent unheld asks close per call, the second answered first', async ($, on) => {
+test('concurrent unheld asks close per call, the second answered first', async ($, on) => {
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
   on('tool.check', ($, e, next) => ASK)
   const dialog = gatedDialog(on)
@@ -2314,7 +2314,7 @@ test('U8: concurrent unheld asks close per call, the second answered first', asy
   expect(bridge.events.filter(b => b.kind === 'ask_closed').map(b => b.ask)).toEqual([opened[1]!.ask, opened[0]!.ask])
 })
 
-test('U9: an unheld permission ask answered after a /clear closes under the session it opened in', async ($, on) => {
+test('an unheld permission ask answered after a /clear closes under the session it opened in', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false, session)
   on('tool.check', ($, e, next) => ASK)
@@ -2338,7 +2338,7 @@ test('U9: an unheld permission ask answered after a /clear closes under the sess
 // gone) is released to Claude Code's own dialog: the phone keeps listing it,
 // read-only, until that dialog is answered, so the mod closes it only once the
 // call settles.
-test('RL1: a held permission ask released to the desk closes once its call settles, not at the release', async ($, on) => {
+test('a held permission ask released to the desk closes once its call settles, not at the release', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   const dialog = gatedDialog(on)
@@ -2359,7 +2359,7 @@ test('RL1: a held permission ask released to the desk closes once its call settl
   expect(bridge.events.filter(b => b.kind === 'ask_closed').map(b => [b.ask, b.by])).toEqual([[opened[0]!.ask, 'desk']])
 })
 
-test('RL2: a held AskUserQuestion released to the desk closes once the desk answered it, not at the release', async ($, on) => {
+test('a held AskUserQuestion released to the desk closes once the desk answered it, not at the release', async ($, on) => {
   const { clock, bridge } = setup(on)
   let answerDesk: (() => void) | null = null
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
@@ -2386,7 +2386,7 @@ test('RL2: a held AskUserQuestion released to the desk closes once the desk answ
 
 // A wait the daemon failed (a 5xx) is no release: the daemon's view of the ask
 // is unknown, so the mod still closes it at once, and only once.
-test('RL3: a held ask whose wait fails closes at once, and not again when its call settles', async ($, on) => {
+test('a held ask whose wait fails closes at once, and not again when its call settles', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   const dialog = gatedDialog(on)
@@ -2408,7 +2408,7 @@ test('RL3: a held ask whose wait fails closes at once, and not again when its ca
 // `remote: false` beside `closed: true` is no release: the daemon already
 // closed the ask, so the mod closes it at once while Claude Code's dialog is
 // still up, and only once.
-test('RL4: a held ask whose wait reports remote:false and closed closes at once, not at its call settle', async ($, on) => {
+test('a held ask whose wait reports remote:false and closed closes at once, not at its call settle', async ($, on) => {
   const { clock } = installBoilerplate(on, { HOME: '/home/u' })
   const events: EventBody[] = []
   on('http.fetch', ($, e, next) => {
@@ -2438,7 +2438,7 @@ test('RL4: a held ask whose wait reports remote:false and closed closes at once,
 
 // A `/clear` ends the conversation and fires no `session.start`: the next
 // conversation's turns reach the same module directly.
-test('PQ7: a conversation end clears the queue, so nothing queued reaches the next conversation', async ($, on) => {
+test('a conversation end clears the queue, so nothing queued reaches the next conversation', async ($, on) => {
   const { clock, bridge } = setup(on)
   const calls: string[] = []
   on('prompt.submit', ($, e, next) => {
@@ -2460,7 +2460,7 @@ test('PQ7: a conversation end clears the queue, so nothing queued reaches the ne
   expect(promptReports(bridge)).toEqual([])
 })
 
-test('PQ8: a delivered prompt is reported by its id, and one with no id reports nothing', async ($, on) => {
+test('a delivered prompt is reported by its id, and one with no id reports nothing', async ($, on) => {
   const { clock, bridge } = setup(on)
   const calls: string[] = []
   on('prompt.submit', ($, e, next) => {
@@ -2478,7 +2478,7 @@ test('PQ8: a delivered prompt is reported by its id, and one with no id reports 
   expect(promptReports(bridge)).toEqual([{ prompt: 'p7', state: 'delivered' }])
 })
 
-test('PQ9: the start event tells the daemon this mod reports prompt outcomes, takes notes, sends answer receipts, stops agents and takes files', async ($, on) => {
+test('the start event tells the daemon this mod reports prompt outcomes, takes notes, sends answer receipts, stops agents and takes files', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   await clock.settle()
@@ -2488,7 +2488,7 @@ test('PQ9: the start event tells the daemon this mod reports prompt outcomes, ta
   ])
 })
 
-test('PQ14: a drain stops at each delivery, so the next prompt waits for that prompt own turn', async ($, on) => {
+test('a drain stops at each delivery, so the next prompt waits for that prompt own turn', async ($, on) => {
   const { clock, bridge } = setup(on)
   const calls: string[] = []
   const aborts: string[] = []
@@ -2518,7 +2518,7 @@ test('PQ14: a drain stops at each delivery, so the next prompt waits for that pr
   expect(calls).toEqual(['A', 'B'])
 })
 
-test('PQ15: every poll tells the daemon this mod reports prompt outcomes', async ($, on) => {
+test('every poll tells the daemon this mod reports prompt outcomes', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   await clock.advance(PARK_MS)
@@ -2532,7 +2532,7 @@ test('PQ15: every poll tells the daemon this mod reports prompt outcomes', async
 
 // A restarted daemon meets a live mod by its poll first, so every poll names
 // the mod's capabilities as well as its start.
-test('PQ23: every poll tells the daemon this mod takes notes, sends answer receipts, stops agents and takes files', async ($, on) => {
+test('every poll tells the daemon this mod takes notes, sends answer receipts, stops agents and takes files', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   await clock.advance(PARK_MS)
@@ -2572,7 +2572,7 @@ function loadWrites(on: On): unknown[] {
   return writes
 }
 
-test('LD1: a fresh load sends one more than the last load number on its start and every poll, and keeps it', async ($, on) => {
+test('a fresh load sends one more than the last load number on its start and every poll, and keeps it', async ($, on) => {
   seedLoad(on, 6)
   const writes = loadWrites(on)
   const { clock, bridge } = setup(on)
@@ -2588,7 +2588,7 @@ test('LD1: a fresh load sends one more than the last load number on its start an
   expect(writes).toEqual([7])
 })
 
-test('LD2: the start retry and the re-registration after a /clear carry the load number and write it back', async ($, on) => {
+test('the start retry and the re-registration after a /clear carry the load number and write it back', async ($, on) => {
   const empty = { once: false }
   seedLoad(on, 6, empty)
   const writes = loadWrites(on)
@@ -2629,7 +2629,7 @@ function seedPrompts(on: On, stored: unknown) {
   })
 }
 
-test('PQ16: a fresh load resumes the stored queue in order at the next turn.complete', async ($, on) => {
+test('a fresh load resumes the stored queue in order at the next turn.complete', async ($, on) => {
   seedPrompts(on, [
     { text: 'kept-a', id: 'p1', tries: 0 },
     { text: 'kept-b', id: 'p2', tries: 1 },
@@ -2654,7 +2654,7 @@ test('PQ16: a fresh load resumes the stored queue in order at the next turn.comp
   ])
 })
 
-test('PQ17: a prompt that was mid-submit at the reload is reported unknown, never resent', async ($, on) => {
+test('a prompt that was mid-submit at the reload is reported unknown, never resent', async ($, on) => {
   seedPrompts(on, [
     { text: 'half', id: 'p1', tries: 0, submitting: true },
     { text: 'next', id: 'p2', tries: 0 },
@@ -2675,7 +2675,7 @@ test('PQ17: a prompt that was mid-submit at the reload is reported unknown, neve
   ])
 })
 
-test('PQ19: a poll reply landing while the end saves the cleared queue runs none of its commands', async ($, on) => {
+test('a poll reply landing while the end saves the cleared queue runs none of its commands', async ($, on) => {
   let slowClear = false
   let wait: (ms: number) => Promise<void> = async () => {}
   on('state.set', async ($, e, next) => {
@@ -2706,7 +2706,7 @@ test('PQ19: a poll reply landing while the end saves the cleared queue runs none
   await ending
 })
 
-test('PQ20: a turn.complete landing while a drain saves after a delivery still drains the next prompt', async ($, on) => {
+test('a turn.complete landing while a drain saves after a delivery still drains the next prompt', async ($, on) => {
   let wait: (ms: number) => Promise<void> = async () => {}
   on('state.set', async ($, e, next) => {
     const v = e.value as { text?: string; submitting?: true }[] | undefined
@@ -2738,7 +2738,7 @@ test('PQ20: a turn.complete landing while a drain saves after a delivery still d
   expect(deliveries).toEqual(['A', 'B'])
 })
 
-test('PQ22: a prompt arriving while the head submit is out waits for the delivered prompt own turn', async ($, on) => {
+test('a prompt arriving while the head submit is out waits for the delivered prompt own turn', async ($, on) => {
   const { clock, bridge } = setup(on)
   const deliveries: string[] = []
   on('prompt.submit', async ($, e, next) => {
@@ -2759,7 +2759,7 @@ test('PQ22: a prompt arriving while the head submit is out waits for the deliver
   expect(deliveries).toEqual(['A', 'B'])
 })
 
-test('PQ21: after a fresh load an idle phone prompt starts the drain, oldest stored prompt first', async ($, on) => {
+test('after a fresh load an idle phone prompt starts the drain, oldest stored prompt first', async ($, on) => {
   seedPrompts(on, [{ text: 'kept', id: 'p1', tries: 0 }])
   const { clock, bridge } = setup(on)
   const deliveries: string[] = []
@@ -2776,7 +2776,7 @@ test('PQ21: after a fresh load an idle phone prompt starts the drain, oldest sto
   expect(deliveries).toEqual(['kept', 'new'])
 })
 
-test('PQ18: the queue is written to $.state as it changes, so a fresh load finds it', async ($, on) => {
+test('the queue is written to $.state as it changes, so a fresh load finds it', async ($, on) => {
   const writes: unknown[] = []
   on('state.set', async ($, e, next) => {
     if (e.plugin === PROMPTS.plugin && e.key === PROMPTS.key) writes.push(e.value)
@@ -2795,7 +2795,7 @@ test('PQ18: the queue is written to $.state as it changes, so a fresh load finds
   expect(writes.at(-1)).toEqual([])
 })
 
-test('PQ11: a slow prompt submit never holds the commands of the polls after it', async ($, on) => {
+test('a slow prompt submit never holds the commands of the polls after it', async ($, on) => {
   const { clock, bridge } = setup(on)
   const aborts: string[] = []
   on('prompt.submit', async ($, e, next) => {
@@ -2816,7 +2816,7 @@ test('PQ11: a slow prompt submit never holds the commands of the polls after it'
   await clock.advance(3 * PARK_MS)
 })
 
-test('PQ12: a poll reply that lands after the conversation ended runs none of its commands', async ($, on) => {
+test('a poll reply that lands after the conversation ended runs none of its commands', async ($, on) => {
   const { clock, bridge } = setup(on)
   const deliveries: string[] = []
   on('prompt.submit', ($, e, next) => {
@@ -2834,7 +2834,7 @@ test('PQ12: a poll reply that lands after the conversation ended runs none of it
   expect(promptReports(bridge)).toEqual([])
 })
 
-test('PQ13: a conversation ending while a reply command waits runs none of the commands after it', async ($, on) => {
+test('a conversation ending while a reply command waits runs none of the commands after it', async ($, on) => {
   const { clock, bridge } = setup(on)
   const deliveries: string[] = []
   on('prompt.submit', ($, e, next) => {
@@ -2859,7 +2859,7 @@ test('PQ13: a conversation ending while a reply command waits runs none of the c
   expect(promptReports(bridge)).toEqual([])
 })
 
-test('C4: an interrupt aborts the running turn, and does nothing with none running', async ($, on) => {
+test('an interrupt aborts the running turn, and does nothing with none running', async ($, on) => {
   const { clock, bridge } = setup(on)
   const aborts: string[] = []
   on('turn.abort', ($, e, next) => {
@@ -2878,7 +2878,7 @@ test('C4: an interrupt aborts the running turn, and does nothing with none runni
   expect(aborts).toEqual(['t1'])
 })
 
-test('C5: event sequence numbers come from $.state, so a module-variable seq is caught', async ($, on) => {
+test('event sequence numbers come from $.state, so a module-variable seq is caught', async ($, on) => {
   // Seed the plugin's seq through a state.get hook: the store holds nothing, so
   // the first read returns 41. A seq read out of $.state continues from it; one
   // kept in a module variable ignores it and starts over at 1.
@@ -2897,7 +2897,7 @@ test('C5: event sequence numbers come from $.state, so a module-variable seq is 
   expect(seqs).toEqual([42, 43])
 })
 
-test('C6: an errored poll waits a bounded backoff before the next poll', async ($, on) => {
+test('an errored poll waits a bounded backoff before the next poll', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   const polls = () => bridge.fetches.filter(f => f.url.includes('/poll')).length
@@ -2914,7 +2914,7 @@ test('C6: an errored poll waits a bounded backoff before the next poll', async (
   expect(polls()).toBe(2)
 })
 
-test('A11: a held check outlives the 10 s hook budget when the phone answers late', { timeoutMs: 30000 }, async ($, on) => {
+test('a held check outlives the 10 s hook budget when the phone answers late', { timeoutMs: 30000 }, async ($, on) => {
   installBoilerplate(on, { HOME: '/home/u' })
   const asks = new Map<string, { answer: Record<string, unknown> | undefined }>()
   on('http.fetch', ($, e, next) => {
@@ -2974,7 +2974,7 @@ test('the timer polls while a hold is live', async ($, on) => {
   expect(await p).toEqual({ decision: 'allow' })
 })
 
-test('R1c: a desk press settles at once while the hold wait is parked; its later reply is ignored', async ($, on) => {
+test('a desk press settles at once while the hold wait is parked; its later reply is ignored', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -3011,7 +3011,7 @@ const slowAppend = {
   },
 }
 
-test('R2: an abort before the hold starts posts ask_closed and leaves no zombie row', { timeoutMs: 40000, plugins: [slowAppend] }, async ($, on) => {
+test('an abort before the hold starts posts ask_closed and leaves no zombie row', { timeoutMs: 40000, plugins: [slowAppend] }, async ($, on) => {
   const { clock } = installBoilerplate(on, { HOME: '/home/u' })
   const st = { closes: 0 }
   on('http.fetch', ($, e, next) => {
@@ -3064,7 +3064,7 @@ const abortOne = {
   },
 }
 
-test('R3: aborting one hold resolves only its own ask; the other stays held', { timeoutMs: 15000, plugins: [abortOne] }, async ($, on) => {
+test('aborting one hold resolves only its own ask; the other stays held', { timeoutMs: 15000, plugins: [abortOne] }, async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -3114,7 +3114,7 @@ const engineAbort = {
   },
 }
 
-test('R3b: a hold its own interrupt aborted closes by interrupt; a desk abort closes by desk', { timeoutMs: 15000, plugins: [engineAbort] }, async ($, on) => {
+test('a hold its own interrupt aborted closes by interrupt; a desk abort closes by desk', { timeoutMs: 15000, plugins: [engineAbort] }, async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -3158,7 +3158,7 @@ const slowOpen = {
   },
 }
 
-test('R3c: an interrupt landing while ask_opened is in flight still closes that ask by interrupt', { timeoutMs: 15000, plugins: [engineAbort, slowOpen] }, async ($, on) => {
+test('an interrupt landing while ask_opened is in flight still closes that ask by interrupt', { timeoutMs: 15000, plugins: [engineAbort, slowOpen] }, async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -3174,13 +3174,13 @@ test('R3c: an interrupt landing while ask_opened is in flight still closes that 
   expect(closes).toEqual([{ ask: bridge.lastAsk(), by: 'interrupt' }])
 })
 
-test('AT5: a background subagent turn complete inside an in-flight interrupt keeps the aborted ask by interrupt', { timeoutMs: 15000, plugins: [engineAbort, slowOpen] }, async ($, on) => {
+test('a background subagent turn complete inside an in-flight interrupt keeps the aborted ask by interrupt', { timeoutMs: 15000, plugins: [engineAbort, slowOpen] }, async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   await $.turn.start({ text: 'x', turnId: 't1' })
 
-  // The interrupt lands while the ask_opened post is in flight (R3c), and a
+  // The interrupt lands while the ask_opened post is in flight, and a
   // background subagent's turn ends before the held ask's close is decided:
   // a SendMessage resume runs one while the main loop waits.
   const p = $.tool.check({ tool: 'Bash', input: { command: 'rm' } })
@@ -3204,7 +3204,7 @@ const abortReachesNothing = {
   },
 }
 
-test('R3d: a desk press after an interrupt whose abort missed the hold closes by desk', { timeoutMs: 15000, plugins: [abortReachesNothing] }, async ($, on) => {
+test('a desk press after an interrupt whose abort missed the hold closes by desk', { timeoutMs: 15000, plugins: [abortReachesNothing] }, async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -3241,7 +3241,7 @@ const abortThrows = {
   },
 }
 
-test('R3e: a desk Esc after an interrupt whose abort was refused closes by desk', { timeoutMs: 15000, plugins: [abortThrows] }, async ($, on) => {
+test('a desk Esc after an interrupt whose abort was refused closes by desk', { timeoutMs: 15000, plugins: [abortThrows] }, async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -3271,7 +3271,7 @@ const slowStateSet = {
   },
 }
 
-test('R3f: the interrupt label survives the aborted turn completing before the close is posted', { timeoutMs: 15000, plugins: [engineAbort, slowStateSet] }, async ($, on) => {
+test('the interrupt label survives the aborted turn completing before the close is posted', { timeoutMs: 15000, plugins: [engineAbort, slowStateSet] }, async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -3306,7 +3306,7 @@ const lateAbort = {
   },
 }
 
-test('R3g: a hold aborted after its interrupted turn completed closes by desk', { timeoutMs: 15000, plugins: [lateAbort] }, async ($, on) => {
+test('a hold aborted after its interrupted turn completed closes by desk', { timeoutMs: 15000, plugins: [lateAbort] }, async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -3324,7 +3324,7 @@ test('R3g: a hold aborted after its interrupted turn completed closes by desk', 
   expect(closes).toEqual([{ ask, by: 'desk' }])
 })
 
-test('R3h: a hold from an earlier turn aborted during a later interrupted turn closes by desk', { timeoutMs: 15000, plugins: [lateAbort] }, async ($, on) => {
+test('a hold from an earlier turn aborted during a later interrupted turn closes by desk', { timeoutMs: 15000, plugins: [lateAbort] }, async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -3344,9 +3344,9 @@ test('R3h: a hold from an earlier turn aborted during a later interrupted turn c
 })
 
 // An inline plugin emulating the daemon's poll replacement: each /poll bumps an
-// epoch and parks; a newer /poll on the same instance wakes the older one empty
-// (the N1 mechanism that made two holds pumping /poll loop at ~60 polls/3 s).
-// The fix routes holds through /wait, so only the timer polls — once per tick.
+// epoch and parks; a newer /poll on the same instance wakes the older one empty,
+// so two holds that both pumped /poll would loop at ~60 polls/3 s. Holds go
+// through /wait: only the timer polls, once per tick.
 const epochBridge = {
   name: 'epochbridge',
   register(on: On) {
@@ -3372,7 +3372,7 @@ const epochBridge = {
   },
 }
 
-test('N1: two held asks wait on their own asks, never a poll loop', { timeoutMs: 30000, plugins: [epochBridge] }, async ($, on) => {
+test('two held asks wait on their own asks, never a poll loop', { timeoutMs: 30000, plugins: [epochBridge] }, async ($, on) => {
   installBoilerplate(on, { HOME: '/home/u' })
   const asks = new Map<string, { answer: Record<string, unknown> | undefined; cmd?: string }>()
   const st = { maxPoll: 0 }
@@ -3427,7 +3427,7 @@ test('N1: two held asks wait on their own asks, never a poll loop', { timeoutMs:
 
 // A wrong-form device answer (an `answers` body for a permission ask) is a
 // loss, never a re-wait: the fix must not loop `/wait` on the closed ask.
-test('W1: a wrong-form answer resolves as a loss with a bounded wait count', async ($, on) => {
+test('a wrong-form answer resolves as a loss with a bounded wait count', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -3445,7 +3445,7 @@ test('W1: a wrong-form answer resolves as a loss with a bounded wait count', asy
 
 // An empty `answers` map holds nothing the engine can use, so it is a loss
 // too: the question falls back to the engine's own dialog.
-test('W1b: an empty answers map resolves the question as a loss', async ($, on) => {
+test('an empty answers map resolves the question as a loss', async ($, on) => {
   const { clock, bridge } = setup(on)
   let nextRan = false
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => {
@@ -3464,7 +3464,7 @@ test('W1b: an empty answers map resolves the question as a loss', async ($, on) 
 
 // `session.end` awaits its `end` post before returning, so the daemon learns
 // the end now instead of from its 40 s silence sweep.
-test('N2: session.end awaits the end post before returning', async ($, on) => {
+test('session.end awaits the end post before returning', async ($, on) => {
   installBoilerplate(on, { HOME: '/home/u' })
   let endSeen = false
   let releaseEnd: () => void = () => {}
@@ -3501,7 +3501,7 @@ test('N2: session.end awaits the end post before returning', async ($, on) => {
 
 // The note command runs on the call's own scope, and its envelope reaches
 // the model as the result's context.
-test('P1: the note command runs on the call and its envelope reaches the model', async ($, on) => {
+test('the note command runs on the call and its envelope reaches the model', async ($, on) => {
   setup(on)
   toolBottom(on)
   const runs = installNoteCommand(on, {
@@ -3527,7 +3527,7 @@ test('P1: the note command runs on the call and its envelope reaches the model',
 
 // The context-size note rides the same subcommand and envelope, so one run can
 // carry both; its text must reach the model unchanged.
-test('P2: the 600k context note reaches the model unchanged', async ($, on) => {
+test('the 600k context note reaches the model unchanged', async ($, on) => {
   setup(on)
   toolBottom(on)
   const note =
@@ -3541,7 +3541,7 @@ test('P2: the 600k context note reaches the model unchanged', async ($, on) => {
 
 // The whole cost being removed: the command is a subprocess, and the tool
 // calls inside one cadence window must not each pay for one.
-test('P3: tool calls in one cadence window share one subprocess', async ($, on) => {
+test('tool calls in one cadence window share one subprocess', async ($, on) => {
   const { clock } = setup(on)
   toolBottom(on)
   const runs = installNoteCommand(on, { stdout: noteEnvelope('note') })
@@ -3561,7 +3561,7 @@ test('P3: tool calls in one cadence window share one subprocess', async ($, on) 
 
 // The mod sits above whatever else answers the call: its note joins that
 // context instead of replacing it, and the result passes through.
-test('P4: the note joins the chain context, it does not replace it', async ($, on) => {
+test('the note joins the chain context, it does not replace it', async ($, on) => {
   setup(on)
   installNoteCommand(on, { stdout: noteEnvelope('note') })
   toolBottom(on, { value: { result: 'kept', context: ['beneath'] } })
@@ -3574,7 +3574,7 @@ test('P4: the note joins the chain context, it does not replace it', async ($, o
 
 // The command is silent in the ordinary case, and a failure is silence too: a
 // broken or missing `clauth` must never break the tool result it rides on.
-test('P5: a silent, failing or unparseable command adds no context', async ($, on) => {
+test('a silent, failing or unparseable command adds no context', async ($, on) => {
   const { clock } = setup(on)
   const answer: { stdout?: string; exitCode?: number } = { stdout: '' }
   const runs = installNoteCommand(on, answer)
@@ -3602,7 +3602,7 @@ test('P5: a silent, failing or unparseable command adds no context', async ($, o
 
 // A subagent's call carries its own scope, so the command's per-scope record
 // lands on the subagent's, never the main thread's.
-test('P6: a subagent call feeds the command its own agent scope', async ($, on) => {
+test('a subagent call feeds the command its own agent scope', async ($, on) => {
   setup(on)
   toolBottom(on)
   const runs = installNoteCommand(on, { stdout: '' })
@@ -3621,7 +3621,7 @@ test('P6: a subagent call feeds the command its own agent scope', async ($, on) 
 // A main-scope agent-spawn call is the one fire the headroom nudge computes
 // on, and a skipped fire loses it for good, so the window never skips it; it
 // also leaves the window where it stood.
-test('P7: a main-scope agent spawn runs inside the window without taking it', async ($, on) => {
+test('a main-scope agent spawn runs inside the window without taking it', async ($, on) => {
   const { clock } = setup(on)
   toolBottom(on)
   const runs = installNoteCommand(on, { stdout: '' })
@@ -3640,7 +3640,7 @@ test('P7: a main-scope agent spawn runs inside the window without taking it', as
 
 // One window per scope: a subagent's calls never spend the main thread's
 // window, and one subagent's never spend another's.
-test('P8: the window is per scope, not per module', async ($, on) => {
+test('the window is per scope, not per module', async ($, on) => {
   const { clock } = setup(on)
   toolBottom(on)
   const runs = installNoteCommand(on, { stdout: '' })
@@ -3659,7 +3659,7 @@ test('P8: the window is per scope, not per module', async ($, on) => {
 
 // The windows belong to a session: a fresh load starts with every window
 // open, so its first call is checked.
-test('P9: a session start opens every window', async ($, on) => {
+test('a session start opens every window', async ($, on) => {
   const { clock } = setup(on)
   toolBottom(on)
   const runs = installNoteCommand(on, { stdout: '' })
@@ -3676,7 +3676,7 @@ test('P9: a session start opens every window', async ($, on) => {
 // A subagent's run ending drops its window entry: nothing else bounds the
 // map but the sweep, and a stale entry could only withhold a run a later
 // call owes.
-test('P10: a subagent run ending releases its window entry', async ($, on) => {
+test('a subagent run ending releases its window entry', async ($, on) => {
   const { clock } = setup(on)
   toolBottom(on)
   const runs = installNoteCommand(on, { stdout: '' })
@@ -3690,7 +3690,7 @@ test('P10: a subagent run ending releases its window entry', async ($, on) => {
 
 // Parallel tool calls settle together; the window is stamped before the run's
 // first await, so a burst inside one window is still one process.
-test('P11: a parallel burst inside one window runs once', async ($, on) => {
+test('a parallel burst inside one window runs once', async ($, on) => {
   setup(on)
   toolBottom(on)
   const runs = installNoteCommand(on, { stdout: '' })
@@ -3701,7 +3701,7 @@ test('P11: a parallel burst inside one window runs once', async ($, on) => {
 
 // A run the engine rejects (its 10 s bound, a missing `clauth`) is silence,
 // and the call still settles with what the hooks beneath answered.
-test('P12: a rejected run adds no context', async ($, on) => {
+test('a rejected run adds no context', async ($, on) => {
   setup(on)
   toolBottom(on, { value: { result: 'kept' } })
   on('process.run', async () => {
@@ -3715,7 +3715,7 @@ test('P12: a rejected run adds no context', async ($, on) => {
 
 // PostToolUse fired for an answered call alone: a refused or errored call
 // carries no note, and leaves the window open for the next answered one.
-test('P13: a refused or errored call runs nothing and spends no window', async ($, on) => {
+test('a refused or errored call runs nothing and spends no window', async ($, on) => {
   setup(on)
   const answer: { value: ToolCallResult } = { value: { deny: 'not here' } }
   toolBottom(on, answer)
@@ -3734,7 +3734,7 @@ test('P13: a refused or errored call runs nothing and spends no window', async (
 
 // An agent-spawn call skips the cadence only on the main scope: a subagent's
 // spawn is its own scope's ordinary call, so its own window still holds it.
-test('P14: a subagent agent-spawn call does not bypass its window', async ($, on) => {
+test('a subagent agent-spawn call does not bypass its window', async ($, on) => {
   const { clock } = setup(on)
   toolBottom(on)
   const runs = installNoteCommand(on, { stdout: '' })
@@ -3747,7 +3747,7 @@ test('P14: a subagent agent-spawn call does not bypass its window', async ($, on
 
 // A `/clear` ends the conversation and no `session.start` follows it, so the
 // end opens the windows: the next conversation's first calls are checked.
-test('P15: a session end opens every window', async ($, on) => {
+test('a session end opens every window', async ($, on) => {
   const { clock } = setup(on)
   toolBottom(on)
   const runs = installNoteCommand(on, { stdout: '' })
@@ -3764,7 +3764,7 @@ test('P15: a session end opens every window', async ($, on) => {
 
 // A fire that cannot name its session runs nothing, so it leaves the window
 // open for the next call.
-test('P16: a fire that cannot read its session id spends no window', async ($, on) => {
+test('a fire that cannot read its session id spends no window', async ($, on) => {
   const session = { down: false }
   setup(on, { HOME: '/home/u' }, true, session)
   toolBottom(on)
@@ -3780,7 +3780,7 @@ test('P16: a fire that cannot read its session id spends no window', async ($, o
   expect(runs).toHaveLength(1)
 })
 
-test('Q1: a hook failing after next still answers what the hooks beneath did', async ($, on) => {
+test('a hook failing after next still answers what the hooks beneath did', async ($, on) => {
   on('clock.now', () => { throw new Error('clock down') })
   on('session.id', ($, e, next) => ({ value: 'sid-1' }))
   let bottomRuns = 0
@@ -3811,7 +3811,7 @@ const TRACER: Plugin = {
 
 // Without its own `.catch` a failure after `next` is a failed hook, which the
 // engine records against the plugin; the result stands either way.
-test('Q2: a failure after next lands in the note hook own catch', { plugins: [TRACER] }, async ($, on) => {
+test('a failure after next lands in the note hook own catch', { plugins: [TRACER] }, async ($, on) => {
   on('clock.now', () => { throw new Error('clock down') })
   on('session.id', ($, e, next) => ({ value: 'sid-1' }))
   toolBottom(on, { value: { result: 'kept' } })
@@ -3865,7 +3865,7 @@ function opened(events: EventBody[]): EventBody[] {
   return events.filter(b => b.kind === 'ask_opened')
 }
 
-test('L1: the posted line is the 1-based line of the match in the bytes read', async ($, on) => {
+test('the posted line is the 1-based line of the match in the bytes read', async ($, on) => {
   const { bridge } = setup(on, undefined, false)
   on('tool.check', ($, e, next) => ASK)
   const disk = installDisk(on)
@@ -3912,7 +3912,7 @@ test('L1: the posted line is the 1-based line of the match in the bytes read', a
   expect(disk.reads[0]).toEqual({ path: EDIT_PATH, as: 'text' })
 })
 
-test('L2: a failed read posts null and the ask opens and answers as before', async ($, on) => {
+test('a failed read posts null and the ask opens and answers as before', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   const disk = installDisk(on)
@@ -3933,7 +3933,7 @@ test('L2: a failed read posts null and the ask opens and answers as before', asy
   expect(opened(bridge.events)).toHaveLength(failures.length)
 })
 
-test('L3: a file changed between validation and the read posts null, and the ask holds', async ($, on) => {
+test('a file changed between validation and the read posts null, and the ask holds', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   const disk = installDisk(on)
@@ -3950,7 +3950,7 @@ test('L3: a file changed between validation and the read posts null, and the ask
   }
 })
 
-test('L4: an Edit with no usable field posts null and reads nothing', async ($, on) => {
+test('an Edit with no usable field posts null and reads nothing', async ($, on) => {
   const { bridge } = setup(on, undefined, false)
   on('tool.check', ($, e, next) => ASK)
   const disk = installDisk(on)
@@ -3974,7 +3974,7 @@ test('L4: an Edit with no usable field posts null and reads nothing', async ($, 
   expect(disk.reads).toEqual([])
 })
 
-test('L5: no tool but Edit reads a file or posts a line', async ($, on) => {
+test('no tool but Edit reads a file or posts a line', async ($, on) => {
   const { clock, bridge } = setup(on, undefined, false)
   on('tool.check', ($, e, next) => ASK)
   on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => ({ result: 'dialog' }))
@@ -3995,7 +3995,7 @@ test('L5: no tool but Edit reads a file or posts a line', async ($, on) => {
   expect(disk.reads).toEqual([])
 })
 
-test('L6: a check that opens no ask reads no file', async ($, on) => {
+test('a check that opens no ask reads no file', async ($, on) => {
   const { bridge } = setup(on)
   on('tool.check', ($, e, next) => ({ decision: 'allow', reason: 'rule', rule: 'Edit' }))
   const disk = installDisk(on)
@@ -4006,7 +4006,7 @@ test('L6: a check that opens no ask reads no file', async ($, on) => {
   expect(opened(bridge.events)).toHaveLength(0)
 })
 
-test('L6b: a non-interactive session reads no file for an Edit ask', async ($, on) => {
+test('a non-interactive session reads no file for an Edit ask', async ($, on) => {
   const { bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   const disk = installDisk(on)
@@ -4017,7 +4017,7 @@ test('L6b: a non-interactive session reads no file for an Edit ask', async ($, o
   expect(opened(bridge.events)).toHaveLength(0)
 })
 
-test('L7: a read that never settles gives up at its bound, and the ask opens with null', async ($, on) => {
+test('a read that never settles gives up at its bound, and the ask opens with null', async ($, on) => {
   const { clock, bridge } = setup(on)
   on('tool.check', ($, e, next) => ASK)
   const disk = installDisk(on)
@@ -4034,7 +4034,7 @@ test('L7: a read that never settles gives up at its bound, and the ask opens wit
   expect(await p).toEqual({ decision: 'allow' })
 })
 
-test('L8: asks post in check order, however long an earlier ask reads', async ($, on) => {
+test('asks post in check order, however long an earlier ask reads', async ($, on) => {
   const { clock, bridge } = setup(on, undefined, false)
   on('tool.check', ($, e, next) => ASK)
   const slow = deferred<string>()
@@ -4094,7 +4094,7 @@ const taskUnknown = (id: string): ToolCallResult => ({
   isError: true,
 })
 
-test('ST1: a phone stop ends one subagent with TaskStop, background or nested, and posts its receipt', async ($, on) => {
+test('a phone stop ends one subagent with TaskStop, background or nested, and posts its receipt', async ($, on) => {
   const { clock, bridge } = setup(on)
   const calls = installTaskStop(on, taskStopped)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -4116,7 +4116,7 @@ test('ST1: a phone stop ends one subagent with TaskStop, background or nested, a
   ])
 })
 
-test('ST2: a stop of a subagent that already ended posts not_found; one TaskStop cannot name while its turn is open posts nothing', async ($, on) => {
+test('a stop of a subagent that already ended posts not_found; one TaskStop cannot name while its turn is open posts nothing', async ($, on) => {
   const { clock, bridge } = setup(on)
   installTaskStop(on, taskUnknown)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -4130,7 +4130,7 @@ test('ST2: a stop of a subagent that already ended posts not_found; one TaskStop
   expect(stopReceipts(bridge)).toEqual([{ session: 'sid-1', stop: 's1', state: 'not_found' }])
 })
 
-test('ST3: a TaskStop that was refused, failed or answered for another task claims nothing', async ($, on) => {
+test('a TaskStop that was refused, failed or answered for another task claims nothing', async ($, on) => {
   const { clock, bridge } = setup(on)
   const answers: Record<string, () => ToolCallResult> = {
     denied: () => ({ deny: 'not here' }) as ToolCallResult,
@@ -4149,7 +4149,7 @@ test('ST3: a TaskStop that was refused, failed or answered for another task clai
   expect(stopReceipts(bridge)).toEqual([])
 })
 
-test('ST4: a TaskStop that hangs holds up neither the poll nor the prompt behind it', async ($, on) => {
+test('a TaskStop that hangs holds up neither the poll nor the prompt behind it', async ($, on) => {
   const { clock, bridge } = setup(on)
   const submissions: string[] = []
   on('prompt.submit', ($, e, next) => {
@@ -4173,7 +4173,7 @@ test('ST4: a TaskStop that hangs holds up neither the poll nor the prompt behind
   expect(stopReceipts(bridge)).toEqual([{ session: 'sid-1', stop: 's1', state: 'stopped' }])
 })
 
-test('ST5: a stop command naming no stop or no run does nothing, and an unknown kind is skipped', async ($, on) => {
+test('a stop command naming no stop or no run does nothing, and an unknown kind is skipped', async ($, on) => {
   const { clock, bridge } = setup(on)
   const calls = installTaskStop(on, taskStopped)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -4190,7 +4190,7 @@ test('ST5: a stop command naming no stop or no run does nothing, and an unknown 
   expect(stopReceipts(bridge)).toEqual([{ session: 'sid-1', stop: 's4', state: 'stopped' }])
 })
 
-test('ST6: an aborted subagent turn says so on its end, an answered one does not', async ($, on) => {
+test('an aborted subagent turn says so on its end, an answered one does not', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   await $.turn.complete({ ...agentEnd('a1'), reason: 'aborted' as 'answer', isAborted: true })
@@ -4208,7 +4208,7 @@ test('ST6: an aborted subagent turn says so on its end, an answered one does not
 // person of every hook of theirs it passes over. A session raising a turn's
 // worth of events (rows at every door, a tool call and its PostToolUse, a
 // subagent's call, stop and end) must pass over none of the mod's.
-test('S1: no hook of the mod is passed over by the policy plugin', { plugins: [POLICY] }, async ($, on) => {
+test('no hook of the mod is passed over by the policy plugin', { plugins: [POLICY] }, async ($, on) => {
   const { clock, bridge } = setup(on)
   toolBottom(on)
   classicBottoms(on)
@@ -4236,7 +4236,7 @@ test('S1: no hook of the mod is passed over by the policy plugin', { plugins: [P
 
 // The note is what the classic hook carried; with the policy plugin seated it
 // must still reach the model, on the tool call itself.
-test('S2: under the policy plugin the note still reaches the model', { plugins: [POLICY] }, async ($, on) => {
+test('under the policy plugin the note still reaches the model', { plugins: [POLICY] }, async ($, on) => {
   setup(on)
   toolBottom(on)
   classicBottoms(on)
@@ -4251,7 +4251,7 @@ test('S2: under the policy plugin the note still reaches the model', { plugins: 
 
 // A subagent's stop released its window through a classic hook; with the
 // policy plugin seated the release must still happen.
-test('S3: under the policy plugin a subagent run ending releases its window', { plugins: [POLICY] }, async ($, on) => {
+test('under the policy plugin a subagent run ending releases its window', { plugins: [POLICY] }, async ($, on) => {
   const { clock } = setup(on)
   toolBottom(on)
   classicBottoms(on)
@@ -4301,7 +4301,7 @@ async function pollRound(clock: { advance: (ms: number) => Promise<void> }) {
 
 for (const agentId of [undefined, 'agent-1']) {
   const scope = agentId === undefined ? 'the main loop' : 'a subagent'
-  test(`PF1: a Read of exactly a file a phone prompt carried runs in ${scope} with no dialog and no phone ask`, async ($, on) => {
+  test(`a Read of exactly a file a phone prompt carried runs in ${scope} with no dialog and no phone ask`, async ($, on) => {
     const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
     on('tool.check', ($, e, next) => ASK)
     const dialogs = recordDialogs(on)
@@ -4325,7 +4325,7 @@ for (const agentId of [undefined, 'agent-1']) {
   })
 }
 
-test('PF2: the poll answer carrying a prompt with files lets its Read run before the prompt is submitted', async ($, on) => {
+test('the poll answer carrying a prompt with files lets its Read run before the prompt is submitted', async ($, on) => {
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
   on('tool.check', ($, e, next) => ASK)
   installFiles(on, new Set([FILE_A]))
@@ -4354,7 +4354,7 @@ test('PF2: the poll answer carrying a prompt with files lets its Read run before
   expect(promptReports(bridge)).toEqual([{ prompt: 'p1', state: 'delivered' }])
 })
 
-test('PF3: a listed file keeps the engine deny, a deny rule included, and the engine allow, each verbatim', async ($, on) => {
+test('a listed file keeps the engine deny, a deny rule included, and the engine allow, each verbatim', async ($, on) => {
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
   const engine = { verdict: { decision: 'deny', reason: 'denied by rule', rule: 'Read(~/.clauth/files/**)' } as object }
   on('tool.check', ($, e, next) => engine.verdict as never)
@@ -4379,7 +4379,7 @@ test('PF3: a listed file keeps the engine deny, a deny rule included, and the en
   expect(bridge.events.filter(b => b.kind === 'ask_opened')).toHaveLength(0)
 })
 
-test('PF4: every other check keeps the engine answer: another file, another spelling, another tool, a file never sent', async ($, on) => {
+test('every other check keeps the engine answer: another file, another spelling, another tool, a file never sent', async ($, on) => {
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
   on('tool.check', ($, e, next) => ASK)
   const dir = FILE_A.slice(0, FILE_A.lastIndexOf('/'))
@@ -4408,7 +4408,7 @@ test('PF4: every other check keeps the engine answer: another file, another spel
   expect(bridge.events.filter(b => b.kind === 'ask_opened')).toHaveLength(others.length)
 })
 
-test('PF5: the same path in another conversation of the same process keeps the engine answer', async ($, on) => {
+test('the same path in another conversation of the same process keeps the engine answer', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false, session)
   on('tool.check', ($, e, next) => ASK)
@@ -4426,7 +4426,7 @@ test('PF5: the same path in another conversation of the same process keeps the e
   expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual(ASK)
 })
 
-test('PF6: a listed file that is gone, or that the engine will not look at, keeps the engine answer', async ($, on) => {
+test('a listed file that is gone, or that the engine will not look at, keeps the engine answer', async ($, on) => {
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
   on('tool.check', ($, e, next) => ASK)
   const present = new Set([FILE_A])
@@ -4443,7 +4443,7 @@ test('PF6: a listed file that is gone, or that the engine will not look at, keep
   expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual(ASK)
 })
 
-test('PF7: a fresh load lets the engine decide until a poll answer lists the file, and keeps the list until another replaces it', async ($, on) => {
+test('a fresh load lets the engine decide until a poll answer lists the file, and keeps the list until another replaces it', async ($, on) => {
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
   on('tool.check', ($, e, next) => ASK)
   installFiles(on, new Set([FILE_A]))
@@ -4472,7 +4472,7 @@ test('PF7: a fresh load lets the engine decide until a poll answer lists the fil
   expect(await $.tool.check({ tool: 'Read', input: { file_path: FILE_A } })).toEqual(ASK)
 })
 
-test('PF8: a prompt whose file is gone when its turn comes drops whole as file_not_found, and the next one still goes', async ($, on) => {
+test('a prompt whose file is gone when its turn comes drops whole as file_not_found, and the next one still goes', async ($, on) => {
   const { clock, bridge } = setup(on)
   const present = new Set([FILE_A, FILE_B])
   const looks = installFiles(on, present)
@@ -4504,7 +4504,7 @@ test('PF8: a prompt whose file is gone when its turn comes drops whole as file_n
   expect(looks).toEqual([FILE_A, FILE_B, FILE_A])
 })
 
-test('PF9: a file the engine will not look at does not hold its prompt back, while an absent one drops it', async ($, on) => {
+test('a file the engine will not look at does not hold its prompt back, while an absent one drops it', async ($, on) => {
   const { clock, bridge } = setup(on)
   const refuse = { on: true }
   installFiles(on, new Set(), refuse)
@@ -4530,7 +4530,7 @@ test('PF9: a file the engine will not look at does not hold its prompt back, whi
   ])
 })
 
-test('PF10: a fresh load checks the stored queue\'s files at their turn, and drops an entry whose files do not read', async ($, on) => {
+test('a fresh load checks the stored queue\'s files at their turn, and drops an entry whose files do not read', async ($, on) => {
   seedPrompts(on, [
     { text: 'gone', id: 'p1', tries: 0, files: [FILE_B] },
     { text: 'bent', id: 'p2', tries: 0, files: 'x' },
@@ -4553,7 +4553,7 @@ test('PF10: a fresh load checks the stored queue\'s files at their turn, and dro
   ])
 })
 
-test('PF11: a poll the daemon does not answer clears the file grants until a poll answer lists them again', async ($, on) => {
+test('a poll the daemon does not answer clears the file grants until a poll answer lists them again', async ($, on) => {
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
   on('tool.check', ($, e, next) => ASK)
   installFiles(on, new Set([FILE_A]))
@@ -4580,7 +4580,7 @@ test('PF11: a poll the daemon does not answer clears the file grants until a pol
   }
 })
 
-test('PF12: a 503 refusal counts as an answer and keeps the file grants', async ($, on) => {
+test('a 503 refusal counts as an answer and keeps the file grants', async ($, on) => {
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
   on('tool.check', ($, e, next) => ASK)
   installFiles(on, new Set([FILE_A]))
@@ -4598,7 +4598,7 @@ test('PF12: a 503 refusal counts as an answer and keeps the file grants', async 
   expect(await check()).toEqual({ decision: 'allow' })
 })
 
-test('PF13: a malformed poll answer clears the file grants until a poll answer lists them again', async ($, on) => {
+test('a malformed poll answer clears the file grants until a poll answer lists them again', async ($, on) => {
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, false)
   on('tool.check', ($, e, next) => ASK)
   installFiles(on, new Set([FILE_A]))
@@ -4625,7 +4625,7 @@ test('PF13: a malformed poll answer clears the file grants until a poll answer l
   }
 })
 
-test('PF14: the poll fetch times out just past the daemon park', async ($, on) => {
+test('the poll fetch times out just past the daemon park', async ($, on) => {
   const { clock, bridge } = setup(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
   await pollRound(clock)
@@ -4687,7 +4687,7 @@ function pluginPromptRow(uuid: string, options: { name?: string; asUser?: boolea
   }
 }
 
-test('RD1: a delivered phone prompt reports the uuid of the prompt row raised during its submit', async ($, on) => {
+test('a delivered phone prompt reports the uuid of the prompt row raised during its submit', async ($, on) => {
   const { clock, bridge } = setup(on)
   const calls = installPendingSubmit(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -4703,7 +4703,7 @@ test('RD1: a delivered phone prompt reports the uuid of the prompt row raised du
   ])
 })
 
-test('RD2: two identical-text phone prompts each report their own prompt row uuid', async ($, on) => {
+test('two identical-text phone prompts each report their own prompt row uuid', async ($, on) => {
   const { clock, bridge } = setup(on)
   const calls = installPendingSubmit(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -4725,7 +4725,7 @@ test('RD2: two identical-text phone prompts each report their own prompt row uui
   ])
 })
 
-test('RD3: other rows raised before or after the prompt own never take its record', async ($, on) => {
+test('other rows raised before or after the prompt own never take its record', async ($, on) => {
   const { clock, bridge } = setup(on)
   const calls = installPendingSubmit(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -4753,7 +4753,7 @@ test('RD3: other rows raised before or after the prompt own never take its recor
   expect(promptReports(bridge)).toEqual([{ prompt: 'p1', state: 'delivered', record: 'u-own' }])
 })
 
-test('RD4: no prompt row of its own gives delivered with no record key, whatever other rows came', async ($, on) => {
+test('no prompt row of its own gives delivered with no record key, whatever other rows came', async ($, on) => {
   const { clock, bridge } = setup(on)
   const calls = installPendingSubmit(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -4788,7 +4788,7 @@ test('RD4: no prompt row of its own gives delivered with no record key, whatever
   expect(Object.hasOwn(promptPosts(bridge)[1]!, 'record')).toBe(false)
 })
 
-test('RD5: a uuid never carries over from an earlier prompt, an earlier try or the conversation before a /clear', async ($, on) => {
+test('a uuid never carries over from an earlier prompt, an earlier try or the conversation before a /clear', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
   const calls = installPendingSubmit(on)
@@ -4852,7 +4852,7 @@ test('RD5: a uuid never carries over from an earlier prompt, an earlier try or t
   expect(Object.hasOwn(promptPosts(bridge)[3]!, 'record')).toBe(false)
 })
 
-test('RD6: a dropped prompt reports no record even when its prompt row came before the drop', async ($, on) => {
+test('a dropped prompt reports no record even when its prompt row came before the drop', async ($, on) => {
   const { clock, bridge } = setup(on)
   const calls = installPendingSubmit(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -4876,7 +4876,7 @@ test('RD6: a dropped prompt reports no record even when its prompt row came befo
   expect(Object.hasOwn(promptPosts(bridge)[1]!, 'record')).toBe(false)
 })
 
-test('RD7: every append wake still posts unchanged and the prompt row wake still carries its record', async ($, on) => {
+test('every append wake still posts unchanged and the prompt row wake still carries its record', async ($, on) => {
   const { clock, bridge } = setup(on)
   const calls = installPendingSubmit(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -4908,7 +4908,7 @@ test('RD7: every append wake still posts unchanged and the prompt row wake still
   }
 })
 
-test('RD8: a bare retry accepted by an older build reports its own bare-origin prompt row', async ($, on) => {
+test('a bare retry accepted by an older build reports its own bare-origin prompt row', async ($, on) => {
   const { clock, bridge } = setup(on)
   const calls = installPendingSubmit(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -4928,7 +4928,7 @@ test('RD8: a bare retry accepted by an older build reports its own bare-origin p
   expect(promptReports(bridge)).toEqual([{ prompt: 'p1', state: 'delivered', record: 'u-bare-own' }])
 })
 
-test('RD9: check 8: a late row of an accepted-without-row prompt never names the next prompt', async ($, on) => {
+test('a late row of an accepted-without-row prompt never names the next prompt', async ($, on) => {
   const { clock, bridge } = setup(on)
   const calls = installPendingSubmit(on)
   await $.session.start({ cwd: '/home/u', surface: 'terminal', isInteractive: true })
@@ -4954,7 +4954,7 @@ test('RD9: check 8: a late row of an accepted-without-row prompt never names the
   expect(Object.hasOwn(promptPosts(bridge)[1]!, 'record')).toBe(false)
 })
 
-test('RD10: check 8: a submit still out across /clear never hands its row to the next prompt', async ($, on) => {
+test('a submit still out across /clear never hands its row to the next prompt', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
   const calls = installPendingSubmit(on)
@@ -4979,7 +4979,7 @@ test('RD10: check 8: a submit still out across /clear never hands its row to the
   expect(Object.hasOwn(promptPosts(bridge)[0]!, 'record')).toBe(false)
 })
 
-test('RD11: check 8: a reload stored submitting prompt never lets its row name the first prompt after the load', async ($, on) => {
+test('a reload stored submitting prompt never lets its row name the first prompt after the load', async ($, on) => {
   seedPrompts(on, [{ text: 'half', id: 'p1', tries: 0, submitting: true }])
   const { clock, bridge } = setup(on)
   const calls = installPendingSubmit(on)
@@ -4998,7 +4998,7 @@ test('RD11: check 8: a reload stored submitting prompt never lets its row name t
   expect(Object.hasOwn(promptPosts(bridge)[1]!, 'record')).toBe(false)
 })
 
-test('RD12: check 9: after a prompt out at /clear got its row and settled, the next prompt is named', async ($, on) => {
+test('after a prompt out at /clear got its row and settled, the next prompt is named', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
   const calls = installPendingSubmit(on)
@@ -5024,7 +5024,7 @@ test('RD12: check 9: after a prompt out at /clear got its row and settled, the n
   expect(promptReports(bridge)).toEqual([{ prompt: 'p2', state: 'delivered', record: 'u-p2' }])
 })
 
-test('RD13: check 9: after a module reload at most the first prompt goes without a record', async ($, on) => {
+test('after a module reload at most the first prompt goes without a record', async ($, on) => {
   seedPrompts(on, [{ text: 'half', id: 'p1', tries: 0, submitting: true }])
   const { clock, bridge } = setup(on)
   const calls = installPendingSubmit(on)
@@ -5050,7 +5050,7 @@ test('RD13: check 9: after a module reload at most the first prompt goes without
   ])
 })
 
-test('RD14: check 10: a row owed across /clear holds back no submit and changes nothing but record', async ($, on) => {
+test('a row owed across /clear holds back no submit and changes nothing but record', async ($, on) => {
   const session = { down: false, id: 'sid-1' }
   const { clock, bridge } = setup(on, { HOME: '/home/u' }, true, session)
   const calls = installPendingSubmit(on)
@@ -5165,13 +5165,13 @@ const unnamed = (prompt: string) => ({ prompt, state: 'delivered' })
 const named = (prompt: string) => ({ prompt, state: 'delivered', record: `u-${prompt}` })
 
 for (const end of ['/clear', '/resume'] as const) {
-  test(`RD15: check 8: a submit out across a ${end} never names the prompt out beside it, whose own row came first`, async ($, on) => {
+  test(`a submit out across a ${end} never names the prompt out beside it, whose own row came first`, async ($, on) => {
     const steps = ['send p1', end, 'send p2', 'row p2', 'row p1', 'accept p2', 'accept p1']
     // Both rows came, so the doubt is over.
     expect(await playSteps($, on, [...steps, 'send p3', 'row p3', 'accept p3'])).toEqual([unnamed('p2'), named('p3')])
   })
 
-  test(`RD16: check 8: a submit out across a ${end} never names a prompt sent after another one settled`, async ($, on) => {
+  test(`a submit out across a ${end} never names a prompt sent after another one settled`, async ($, on) => {
     const steps = ['send p1', end, 'send p2', 'row p2', 'accept p2', 'send p3', 'row p1', 'accept p3', 'row p3', 'accept p1']
     expect(await playSteps($, on, [...steps, 'send p4', 'row p4', 'accept p4'])).toEqual([
       unnamed('p2'),
@@ -5181,7 +5181,7 @@ for (const end of ['/clear', '/resume'] as const) {
   })
 }
 
-test('RD17: check 8: three submits out together leave each prompt without a record, and the next one named', async ($, on) => {
+test('three submits out together leave each prompt without a record, and the next one named', async ($, on) => {
   const steps = ['send p1', '/clear', 'send p2', '/clear', 'send p3', 'row p3', 'accept p3', 'row p1', 'accept p1']
   expect(await playSteps($, on, [...steps, 'row p2', 'accept p2', 'send p4', 'row p4', 'accept p4'])).toEqual([
     unnamed('p3'),
@@ -5189,7 +5189,7 @@ test('RD17: check 8: three submits out together leave each prompt without a reco
   ])
 })
 
-test('RD18: check 8: a row still missing once overlapping submits settled never names the next prompt', async ($, on) => {
+test('a row still missing once overlapping submits settled never names the next prompt', async ($, on) => {
   const steps = ['send p1', '/clear', 'send p2', 'row p2', 'accept p2', 'accept p1', 'send p3', 'row p1', 'accept p3']
   expect(await playSteps($, on, [...steps, 'row p3', 'send p4', 'row p4', 'accept p4'])).toEqual([
     unnamed('p2'),
@@ -5198,7 +5198,7 @@ test('RD18: check 8: a row still missing once overlapping submits settled never 
   ])
 })
 
-test('RD19: checks 8 and 9: the row of a submit before a reload, raised after the first prompt own row, names no prompt', async ($, on) => {
+test('the row of a submit before a reload, raised after the first prompt own row, names no prompt', async ($, on) => {
   seedPrompts(on, [{ text: 'half', id: 'p1', tries: 0, submitting: true }])
   const steps = ['send p2', 'row p2', 'row p1', 'accept p2', 'send p3', 'row p3', 'accept p3']
   expect(await playSteps($, on, steps)).toEqual([
@@ -5208,7 +5208,7 @@ test('RD19: checks 8 and 9: the row of a submit before a reload, raised after th
   ])
 })
 
-test('RD20: check 8: a submit that saw two rows names neither, whichever came first', async ($, on) => {
+test('a submit that saw two rows names neither, whichever came first', async ($, on) => {
   seedPrompts(on, [{ text: 'half', id: 'p1', tries: 0, submitting: true }])
   const steps = ['send p2', 'row p2', 'accept p2', 'send p3', 'row p1', 'row p3', 'accept p3']
   expect(await playSteps($, on, [...steps, 'send p4', 'row p4', 'accept p4'])).toEqual([
@@ -5219,17 +5219,17 @@ test('RD20: check 8: a submit that saw two rows names neither, whichever came fi
   ])
 })
 
-test('RD21: check 9: after an accepted submit whose row never came, the second prompt is named', async ($, on) => {
+test('after an accepted submit whose row never came, the second prompt is named', async ($, on) => {
   const steps = ['send p1', 'accept p1', 'send p2', 'row p2', 'accept p2', 'send p3', 'row p3', 'accept p3']
   expect(await playSteps($, on, steps)).toEqual([unnamed('p1'), unnamed('p2'), named('p3')])
 })
 
-test('RD22: check 9: a late row raised while no submit is out leaves the next prompt named', async ($, on) => {
+test('a late row raised while no submit is out leaves the next prompt named', async ($, on) => {
   const steps = ['send p1', 'accept p1', 'row p1', 'send p2', 'row p2', 'accept p2']
   expect(await playSteps($, on, steps)).toEqual([unnamed('p1'), named('p2')])
 })
 
-test('RD23: check 9: a dropped submit leaves the next prompt named, its row raised or not', async ($, on) => {
+test('a dropped submit leaves the next prompt named, its row raised or not', async ($, on) => {
   const dropped = (prompt: string) => ({ prompt, state: 'dropped', reason: 'removed' })
   const steps = ['send p1', 'drop p1', 'send p2', 'row p2', 'accept p2', 'send p3', 'row p3', 'drop p3']
   expect(await playSteps($, on, [...steps, 'send p4', 'row p4', 'accept p4'])).toEqual([
@@ -5240,12 +5240,12 @@ test('RD23: check 9: a dropped submit leaves the next prompt named, its row rais
   ])
 })
 
-test('RD24: check 9: a submit out across a /clear and dropped with no row leaves the next prompt named', async ($, on) => {
+test('a submit out across a /clear and dropped with no row leaves the next prompt named', async ($, on) => {
   const steps = ['send p1', '/clear', 'send p2', 'drop p1', 'row p2', 'accept p2', 'send p3', 'row p3', 'accept p3']
   expect(await playSteps($, on, steps)).toEqual([unnamed('p2'), named('p3')])
 })
 
-test('RD25: check 8: a row that may be a dropped submit own keeps the accepted one due', async ($, on) => {
+test('a row that may be a dropped submit own keeps the accepted one due', async ($, on) => {
   const steps = ['send p1', '/clear', 'send p2', 'row p1', 'drop p1', 'accept p2', 'send p3', 'row p2', 'accept p3']
   expect(await playSteps($, on, [...steps, 'row p3', 'send p4', 'row p4', 'accept p4'])).toEqual([
     unnamed('p2'),
@@ -5254,12 +5254,12 @@ test('RD25: check 8: a row that may be a dropped submit own keeps the accepted o
   ])
 })
 
-test('RD26: check 8: an older submit settling on a row leaves the row of the one still out due', async ($, on) => {
+test('an older submit settling on a row leaves the row of the one still out due', async ($, on) => {
   const steps = ['send p1', '/clear', 'send p2', 'row p1', 'accept p1', 'accept p2', 'send p3', 'row p2', 'accept p3']
   expect(await playSteps($, on, steps)).toEqual([unnamed('p2'), unnamed('p3')])
 })
 
-test('RD27: check 8: a row beyond those due stands for no later submit row', async ($, on) => {
+test('a row beyond those due stands for no later submit row', async ($, on) => {
   seedPrompts(on, [{ text: 'half', id: 'p1', tries: 0, submitting: true }])
   const steps = ['send p2', 'row p2', 'accept p2', 'row p1', 'send p3', 'accept p3', 'send p4', 'row p3', 'accept p4']
   expect(await playSteps($, on, steps)).toEqual([
@@ -5270,7 +5270,7 @@ test('RD27: check 8: a row beyond those due stands for no later submit row', asy
   ])
 })
 
-test('RD28: check 8: a submit dropped after a row beyond those due stands for no later submit row', async ($, on) => {
+test('a submit dropped after a row beyond those due stands for no later submit row', async ($, on) => {
   const steps = ['send p1', '/clear', 'send p2', 'throw p2', 'bare p2', 'bare p2', 'drop p1', 'accept p2']
   expect(await playSteps($, on, [...steps, 'send p3', 'accept p3', 'send p4', 'row p3', 'accept p4'])).toEqual([
     unnamed('p2'),
@@ -5279,7 +5279,7 @@ test('RD28: check 8: a submit dropped after a row beyond those due stands for no
   ])
 })
 
-test('RD29: check 8: a row in the form of a thrown try leaves the bare retry row due', async ($, on) => {
+test('a row in the form of a thrown try leaves the bare retry row due', async ($, on) => {
   const steps = ['send p1', 'throw p1', 'row p1', 'accept p1', 'send p2', 'throw p2', 'bare p1', 'accept p2']
   expect(await playSteps($, on, steps)).toEqual([unnamed('p1'), unnamed('p2')])
 })
@@ -5301,7 +5301,7 @@ function testLoads(name: string, loads: { steps: string[]; reports: unknown[] }[
 
 const unknownFate = (prompt: string) => ({ prompt, state: 'dropped', reason: 'unknown' })
 
-testLoads('RD30: check 11: the row a prompt accepted before a reload is owed never names the first prompt after it', [
+testLoads('the row a prompt accepted before a reload is owed never names the first prompt after it', [
   { steps: ['send p1', 'accept p1'], reports: [unnamed('p1')] },
   {
     steps: ['send p2', 'row p1', 'accept p2', 'row p2', 'send p3', 'row p3', 'accept p3'],
@@ -5310,7 +5310,7 @@ testLoads('RD30: check 11: the row a prompt accepted before a reload is owed nev
 ])
 
 for (const end of ['/clear', '/resume', '/clear unpolled', '/clear unreadable']) {
-  testLoads(`RD31: check 11: a submit out across a ${end} and then a reload never names the first prompt after it`, [
+  testLoads(`a submit out across a ${end} and then a reload never names the first prompt after it`, [
     { steps: ['send p1', end], reports: [] },
     {
       steps: ['send p2', 'row p1', 'accept p2', 'row p2', 'send p3', 'row p3', 'accept p3'],
@@ -5319,7 +5319,7 @@ for (const end of ['/clear', '/resume', '/clear unpolled', '/clear unreadable'])
   ])
 }
 
-testLoads('RD32: check 11: two rows owed across two reloads are both waited for', [
+testLoads('two rows owed across two reloads are both waited for', [
   { steps: ['send p1', 'accept p1'], reports: [unnamed('p1')] },
   { steps: ['send p2', 'accept p2'], reports: [unnamed('p2')] },
   {
@@ -5328,7 +5328,7 @@ testLoads('RD32: check 11: two rows owed across two reloads are both waited for'
   },
 ])
 
-testLoads('RD33: check 11: the first prompt after a reload is named when every row had come', [
+testLoads('the first prompt after a reload is named when every row had come', [
   {
     steps: ['send p1', 'row p1', 'accept p1', 'send p2', 'accept p2', 'row p2'],
     reports: [named('p1'), unnamed('p2')],
@@ -5336,12 +5336,12 @@ testLoads('RD33: check 11: the first prompt after a reload is named when every r
   { steps: ['send p3', 'row p3', 'accept p3'], reports: [named('p3')] },
 ])
 
-testLoads('RD34: check 11: a submit out at the reload is owed one row, not one more for its stored entry', [
+testLoads('a submit out at the reload is owed one row, not one more for its stored entry', [
   { steps: ['send p1'], reports: [] },
   { steps: ['row p1', 'send p2', 'row p2', 'accept p2'], reports: [unknownFate('p1'), named('p2')] },
 ])
 
-test('RD35: check 11: a store an older mod left without the count owes no row, and the first prompt is named', async ($, on) => {
+test('a store an older mod left without the count owes no row, and the first prompt is named', async ($, on) => {
   const store: StateStore = {
     values: new Map([
       ['load', { value: 3, version: 1 }],
@@ -5351,7 +5351,7 @@ test('RD35: check 11: a store an older mod left without the count owes no row, a
   expect(await playSteps($, on, ['send p1', 'row p1', 'accept p1'], store)).toEqual([named('p1')])
 })
 
-test('RD36: check 11: the stored count holds a row before its submit goes out', async ($, on) => {
+test('the stored count holds a row before its submit goes out', async ($, on) => {
   const rowsAtSubmit: unknown[] = []
   const store: StateStore = {
     values: new Map(),
@@ -5362,7 +5362,7 @@ test('RD36: check 11: the stored count holds a row before its submit goes out', 
   expect(rowsAtSubmit).toEqual([1, 2, 2])
 })
 
-test('RD37: check 11: a replaced load settling its submit leaves the count of the load after it alone', async ($, on) => {
+test('a replaced load settling its submit leaves the count of the load after it alone', async ($, on) => {
   const nextLoad = { value: { owner: 'the next load', rows: 2 }, version: 9 }
   const store: StateStore = { values: new Map(), atSubmit: () => store.values.set('rowsDue', nextLoad) }
   await playSteps($, on, ['send p1', 'drop p1'], store)
@@ -5384,7 +5384,7 @@ const COUNT_FAULTS: { fault: string; store: Partial<StateStore>; first: (prompt:
 ]
 
 for (const { fault, store: faulty, first } of COUNT_FAULTS) {
-  test(`RD38: checks 10 and 11: a store whose count ${fault} delivers every prompt, the second one named`, async ($, on) => {
+  test(`a store whose count ${fault} delivers every prompt, the second one named`, async ($, on) => {
     const store: StateStore = { values: new Map(), ...faulty }
     const steps = ['send p1', 'row p1', 'accept p1', 'send p2', 'row p2', 'accept p2', '/clear']
     expect(await playSteps($, on, [...steps, 'send p3', 'row p3', 'accept p3'], store)).toEqual([
