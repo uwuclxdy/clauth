@@ -109,6 +109,8 @@ One public API: the phone, the browser, scripts, extensions and clauth's own pro
 
 One connection carries everything: `GET /stream`, as an event stream (`data:` lines, one frame each) or as a WebSocket (one text message each). The frames are the same. Over the WebSocket a client also sends `ClientFrame`s: `topics`, `shows` and `actions`, the last answered by an `actions` frame with the same `tag`.
 
+Over the WebSocket a `topics` frame changes what the stream carries: `drop` is done before `add`, so a topic that stands in both comes back, and one that stays keeps its number and its `base`. The numbers in a `topics` frame are those of the engine that this stream was opened on; a number of an earlier `epoch` is void and must be left out. A topic that this engine does not know or that the caller may not have is passed over and logged, and the others are done; the same goes for the topics beyond the 300 a stream carries. Directly behind the frames of what was taken comes a `beat`, whose `last` names what the stream carries. A frame with an `op` that the engine does not know is passed over; only a message that is no frame ends the stream. The query of `GET /stream` passes the same topics over, in both forms of the stream: the `beat` comes directly behind the last `ready`, and `400` stays for a query that cannot be read or names no topic at all. A topic asked for with no `n`, or a null one, comes whole.
+
 ```
 GET /v1/stream?topics=inbox@90000,sessions@48211,profiles&epoch=e7&beat=25
 ```
@@ -121,6 +123,7 @@ GET /v1/stream?topics=inbox@90000,sessions@48211,profiles&epoch=e7&beat=25
 4. Then changes as they happen, each with the topic's next number `n`. Numbers go out rising and may leave gaps.
 5. **A number counts only once `ready` came.** Until then the client keeps the number it had before, or none. A snapshot that broke off is asked for again without one.
 6. `beat` after silence of `beat` seconds, 25 when the query names none; its `last` has each topic's last number. Two missed beats: the client reconnects.
+7. What an action changed goes out on every topic of the stream that is `ready` before that action's `done`, on `actions` and in the frame `actions` that answers it alike; only sampled figures may come later.
 
 ### Changes
 
@@ -130,6 +133,7 @@ GET /v1/stream?topics=inbox@90000,sessions@48211,profiles&epoch=e7&beat=25
 - An object can stand on two topics (a session on `sessions` as a card, on `chat:` whole), each with its own `base`. A client keeps one per topic. A card leaves out `plan.items`, `modes`, `context.parts` and `launch`.
 - For a slow client the engine merges the waiting changes of one object into one patch, at the place of the latest. A client that takes nothing for 10 s gets `bye: too_slow`.
 - After `bye` with `stopping` or `updating` a client comes back in `back_in_s`, after `too_slow` at once with its numbers, after `removed` never: it deletes what it keeps of this computer. A stream that ends without `bye` is a lost line.
+- A WebSocket close says why: `1001` the engine ends the stream, after `bye`; `1002` a frame that is no proper WebSocket frame, unmasked or broken; `1003` a binary message; `1008` a text message that is no `ClientFrame`; `1009` a message over 256 KB.
 - `text` frames carry words as they are written, only on `text:<session>`. Joining the topic starts with one frame `from: 0` with all so far. `part` says whether they are `thinking` or `text` (when it is missing), each with offsets of its own. They have no number and no `ready`, and are never repeated; the item's `put` when the answer ends holds the truth, and one comes at least every 5 s before.
 
 ### Topics
@@ -210,6 +214,7 @@ GET /v1/stream?topics=inbox@90000,sessions@48211,profiles&epoch=e7&beat=25
 `POST /actions` with a list answers `200` with `ActionAnswers` whenever the body could be read: every action answers for itself, refusals too. The answer comes within 2 s, with what each action is by then.
 
 - The actions of a list run in order. `$<action id>` in `on` names what an earlier action of the list made, of the kind this action takes. An action that names one which is not finished is `accepted` with `waiting_for: action`, and is refused with it. After a refusal the rest is refused with `not_run`, unless `stop_on_refusal` is false.
+- Lists that come over one WebSocket begin in the order in which they came. Those of one action each take effect in that order on the same object, unless one of them waits (`waiting_for`) or was refused. A later list may run between the actions of an earlier one that has several: where that counts, a client waits for the answer or sends `expect`.
 
 | outcome | means | what a client does |
 |---|---|---|
@@ -298,6 +303,7 @@ A topic, a list and a page never grow past these. Sessions, items and projects t
 
 | what | at most |
 |---|---|
+| topics of a stream | 300 |
 | `inbox` | 200 questions, 100 notifications (the newest) |
 | `sessions` | every live, pinned, waiting and unread session, up to 200, and 50 others; 200 projects |
 | `agents` | 200 cards, waiting first, then working; 200 messages |
@@ -358,6 +364,7 @@ A request that could not be read or is not allowed answers with a status from 40
 | 401 | no such device: the client forgets its token |
 | 403 | the device lacks a right for a route, or a setting is off; `fix` names it |
 | 404 `no_object` | no such object |
+| 409 `too_many` | the stream already carries as many topics as it may |
 | 413 | too large; the limits stand in the hello |
 | 429, 503 | later; `retry.after_s` |
 | 503 `unavailable`, `retry: no` | this build does not have the route; `GET /schema` lists those it has |
