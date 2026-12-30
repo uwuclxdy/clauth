@@ -30,11 +30,6 @@ pub use table::{
 pub use unread::{Builder, Field, MayBeUnread, SaysUnknown, Unknown};
 pub use value::{ClockTime, Date, Extra, Given, Id, Json, NotA, Number, Raw, Secret, Time};
 
-#[allow(
-    unused_imports,
-    clippy::allow_attributes,
-    reason = "the first caller is the first domain that is built"
-)]
 pub(crate) use {document::input_schema_for, std::sync::OnceLock, unread::field};
 pub(crate) use {
     open::{open_enum, open_union},

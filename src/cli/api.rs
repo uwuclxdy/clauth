@@ -1,9 +1,9 @@
-//! `clauth api`: the public files of the contract.
+//! `clauth api`: where the API is, and the public files of the contract.
 
 use std::{fs, path::Path};
 
 use crate::{
-    platform::{out, outln},
+    platform::{Home, out, outln},
     types::common::{document, pretty},
 };
 
@@ -12,7 +12,15 @@ const FOLDER: &str = "api/v1";
 
 #[derive(Debug, clap::Args)]
 #[group(required = true, multiple = false)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a flag, and one of them is given"
+)]
 pub(super) struct Args {
+    /// Print where the local socket is
+    // PLACEHOLDER(copy): the sentence above
+    #[arg(long = "where")]
+    place: bool,
     #[arg(long, hide = true)]
     schema: bool,
     #[arg(long, hide = true)]
@@ -22,6 +30,10 @@ pub(super) struct Args {
 }
 
 pub(super) fn run(args: &Args) -> std::io::Result<()> {
+    if args.place {
+        outln!("{}", Home::of_user()?.socket()?.display());
+        return Ok(());
+    }
     let document = document();
     if args.write_schema {
         return write_files(Path::new(FOLDER), &document.files());

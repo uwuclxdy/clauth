@@ -71,10 +71,6 @@ pub struct Field<T> {
 
 impl<T> Field<T> {
     /// For `field!` alone, which keeps the name and the field together.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the first caller is the first domain built")
-    )]
     pub(crate) fn new(name: &'static str, clear: fn(&mut T)) -> Self {
         Self {
             name: name.strip_prefix("r#").unwrap_or(name),
@@ -91,10 +87,6 @@ impl<T> fmt::Debug for Field<T> {
 
 /// Names a field of an object for [`Builder::unread`]: `field!(Profile, account)`. A field that
 /// does not exist, or that is no [`MayBeUnread`], does not compile.
-#[cfg_attr(
-    not(test),
-    expect(unused_macros, reason = "the first caller is the first domain built")
-)]
 macro_rules! field {
     ($object:ty, $field:ident) => {
         $crate::types::common::Field::<$object>::new(stringify!($field), |object| {

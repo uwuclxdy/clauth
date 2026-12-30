@@ -47,11 +47,15 @@ pub mod view;
 
 use std::time::Duration;
 
-use crate::types::common::{Id, Kind, Object, Time};
+use crate::types::{
+    action::Action,
+    common::{Id, Kind, Object, Time},
+    private::Row,
+};
 
 /// Something that entered the core, with the time of its own entry. The engine stamps both times:
 /// an action that carries `until` is judged by them, not by the last tick's.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Entered<E> {
     pub wall: Time,
     /// How long the computer had been up.
@@ -62,15 +66,36 @@ pub struct Entered<E> {
 /// An object that changed.
 #[derive(Debug)]
 pub enum Change {
+    /// A field that is recorded: nobody hears of it before it is written.
     Saved(Object),
-    Deleted { kind: Kind, id: Id },
+    /// Only fields that are sampled: they are written and told in groups, once a second at most.
+    Sampled(Object),
+    /// Only fields that are live or rebuilt: they are told at once and never written.
+    Shown(Object),
+    Deleted {
+        kind: Kind,
+        id: Id,
+    },
 }
 
-/// What one event led to. The engine writes and tells the changes first, then runs the effects.
+/// What one event led to. The engine writes the changes and rows as one, tells the changes and the
+/// answers, then runs the effects.
 #[derive(Debug, Default)]
 pub struct Step {
     pub changes: Vec<Change>,
+    /// What is written beside the objects.
+    pub rows: Vec<Row>,
+    pub answers: Vec<Answer>,
     pub effects: Vec<Effect>,
+}
+
+/// What an action is now, for the caller who holds this ticket.
+#[derive(Debug)]
+pub struct Answer {
+    pub ticket: u64,
+    pub action: Action,
+    /// Whether this step wrote it down first. When that cannot be written, it never was.
+    pub is_new: bool,
 }
 
 /// Makes the frame out of one list: the domains in the order in which they see an event.
@@ -107,7 +132,7 @@ macro_rules! frame {
         }
 
         /// Something that happened, for the domain that knows what it means.
-        #[derive(Debug)]
+        #[derive(Debug, Clone)]
         pub enum Event {
             $($variant(Entered<$domain::Event>),)+
         }
@@ -138,10 +163,10 @@ frame! {
     incident: Incident,
     service: Service,
     view: View,
-    profile: Profile,
-    usage: Usage,
-    model: Model,
     slot: Slot,
+    usage: Usage,
+    profile: Profile,
+    model: Model,
     chain: Chain,
     capacity: Capacity,
     claim: Claim,
@@ -184,7 +209,7 @@ macro_rules! nothing_yet {
         pub struct Part;
 
         /// What this domain hears.
-        #[derive(Debug)]
+        #[derive(Debug, Clone)]
         pub enum Event {}
 
         /// What this domain asks for.
@@ -201,6 +226,15 @@ macro_rules! nothing_yet {
 }
 
 use nothing_yet;
+
+/// The next moment at which time alone changes something: the engine wakes then with a
+/// [`host::Event::Tick`]. A domain with a deadline adds a line.
+pub fn next_deadline(world: &World) -> Option<Time> {
+    [usage::next_deadline(world), action::next_deadline(world)]
+        .into_iter()
+        .flatten()
+        .min()
+}
 
 /// Lets `world` see `event`. A change never enters `step` again within the same step.
 #[expect(clippy::needless_pass_by_value, reason = "an event enters once")]
