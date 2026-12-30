@@ -36,6 +36,8 @@ The JSON files here are written from clauth's own types by `clauth api --write-s
 
 A list's cursor (`next`, `older`, `newer`) is opaque: a client hands it back as it came.
 
+In a shape, `type` names the variant inside a kind; the kind itself stands on the frame. What a setting can say has no action of its own: `setting.set` says it. A setting's row holds what is true of all of that kind; `id`, `rev`, `value`, `stored`, `from` and `invalid` belong to the one object.
+
 ## Words
 
 | word | is |
@@ -75,7 +77,7 @@ One public API: the phone, the browser, scripts, extensions and clauth's own pro
 5. An action's **outcome is an object** too. Nothing that may be running is ever told as refused.
 6. What can be done is **said, not tried**: `can` on the object, `right` on a question and a setting, `rights` on the device, `off` in the hello.
 7. The harnesses' own shapes **end at the engine**. A client reads the same items for Claude Code, codex and every other agent.
-8. What nobody could read is **named in `unknown`**, never shown as nothing.
+8. What nobody could read is **named in `unknown`**, never shown as nothing. A field that is null and not named there: the thing has none.
 9. It **grows by addition**: unknown fields, kinds, frames, blocks and enum values are ignored. A client asks for a feature, never for a version. `provisional` in the hello lists the kinds that may still change.
 10. What a person is asked to allow shows **every sign it holds**: hidden and bidirectional ones are written as `<U+XXXX>`, in every text of `Question.wants` and `Question.short` and in every hunk.
 
@@ -199,6 +201,7 @@ GET /v1/stream?topics=inbox@90000,sessions@48211,profiles&epoch=e7&beat=25
 
 - A login that a device started always has `code_wanted: true`, because its last page may point at the device's own `localhost`: the person copies that address back.
 - An option of a `choice` may hold a `picture`, a `FileRef` like any other. It always has a `label` too, so a surface that draws no pictures can ask all the same. `default` is what the session goes on with when nobody answers.
+- `profile.own_mcp_logins` counts only while `profile.sync_mcp_logins` is on: such a profile neither takes a shared MCP sign-in nor gives one, and what is signed in there stays there. A shared sign-in that it uses when the switch goes on works until its access token ends; then the profile signs in for itself.
 - `profile.login_all` signs in again to every broken profile: one `sign_in` question after another, each with `about` its profile and `series` its place. Deny skips one; `action.cancel` calls off those that are left. A login lands on the profile whose account it is, whichever of them was asked for.
 - `question.snooze` ("back in five minutes") closes the open choices as `snoozed`, holds the others, and has each session ask again at `back_at`.
 
