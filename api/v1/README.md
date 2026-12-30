@@ -121,6 +121,7 @@ GET /v1/stream?topics=inbox@90000,sessions@48211,profiles&epoch=e7&beat=25
 4. Then changes as they happen, each with the topic's next number `n`. Numbers go out rising and may leave gaps.
 5. **A number counts only once `ready` came.** Until then the client keeps the number it had before, or none. A snapshot that broke off is asked for again without one.
 6. `beat` after silence of `beat` seconds, 25 when the query names none; its `last` has each topic's last number. Two missed beats: the client reconnects.
+7. What an action changed goes out on every topic of the stream that is `ready` before that action's `done`, on `actions` and in the frame `actions` that answers it alike; only sampled figures may come later.
 
 ### Changes
 
