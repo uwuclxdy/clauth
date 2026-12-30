@@ -14,7 +14,7 @@ codeToTestRatio:
   if: true
 testExecutionTime:
   steps:
-    - test
+    - test (coverage)
   if: true
 comment:
   if: is_pull_request && !github.event.pull_request.head.repo.fork

@@ -25,6 +25,8 @@ env:
   CARGO_NET_RETRY: "10"
   CARGO_HTTP_MULTIPLEXING: "false"
   CARGO_INCREMENTAL: "0"  # incremental caching is dead weight in CI
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
 jobs:
   fmt:
@@ -52,18 +54,100 @@ jobs:
       - uses: actions/checkout@v7
       - name: rust toolchain
         run: rustup toolchain install
-      # Only v1 saves: a branch of a part restores its cache, and saving its own
-      # would store a second copy of every cold compile against the cache quota.
+      # Only v1 saves: a branch of a part that saved its own would store a second
+      # copy of every cold compile against the cache quota. A push to such a branch
+      # compiles cold until v1 is the default branch, whose cache every branch reads.
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/v1' }}
+      # nextest's own installer, not the taiki-e action: the runner images break
+      # it on macOS and Windows.
+      - name: install nextest
+        shell: bash
+        run: |
+          bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          mkdir -p "$bin"
+          curl -LsSf https://get.nexte.st/latest/${{ matrix.os == 'windows-latest' && 'windows-tar' || matrix.os == 'macos-latest' && 'mac' || 'linux' }} | tar zxf - -C "$bin"
+      - name: llvm-tools
+        if: ${{ runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/v1' }}
+        run: rustup component add llvm-tools
+      - name: cargo-llvm-cov
+        if: ${{ runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/v1' }}
+        uses: taiki-e/install-action@cargo-llvm-cov
       # `--locked` so a `Cargo.lock` that the manifest no longer matches reds here
       # instead of being updated in the runner and thrown away with it.
       - name: clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
       # `--no-fail-fast` so a red run reports every failure instead of the first.
+      # Coverage runs on pushes to v1 alone because dev-v1-* branches push often.
       - name: test
-        run: cargo test --locked --all-features --no-fail-fast
+        if: ${{ !(runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/v1') }}
+        run: cargo nextest run --locked --all-features --no-fail-fast
+      # The step name is what `.octocov.yml` reads its test time from.
+      - name: test (coverage)
+        if: ${{ runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/v1' }}
+        env:
+          # One profraw per process has filled a runner's disk; `%8m` merges
+          # them into at most eight files per test binary with the same counts.
+          LLVM_PROFILE_FILE_NAME: clauth-%8m.profraw
+        run: cargo llvm-cov nextest --locked --all-features --no-fail-fast --lcov --output-path lcov.info
+      - name: upload lcov.info
+        if: ${{ runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/v1' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: lcov.info
+          if-no-files-found: error
+          retention-days: 7
+          path: lcov.info
+      - name: build release binary
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/v1' }}
+        run: cargo build --release --locked
+      - name: upload binary
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/v1' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: clauth-${{ matrix.os }}
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            target/release/clauth
+            target/release/clauth.exe
+
+  # rustdoc's lints warn by default, and no other job denies them.
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/v1' }}
+      - name: rustdoc (-D warnings)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --all-features --locked
+
+  # `cargo package` packs a `publish = false` crate without a word, so read
+  # `publish` first and verify the packed crate only once it is publishable.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/v1' }}
+      - name: package and verify
+        shell: bash
+        run: |
+          metadata=$(cargo metadata --no-deps --format-version 1 --locked)
+          if jq -e '.packages[0].publish == []' <<<"$metadata" >/dev/null; then
+            echo "publish = false; nothing to package"
+          else
+            cargo package --locked
+          fi
 
   # The oldest Rust that builds clauth is the `rust-version` of `Cargo.toml`,
   # and `+` wins over the pin of `rust-toolchain.toml`.
@@ -75,7 +159,7 @@ jobs:
         run: |
           version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
           rustup toolchain install "$version" --profile minimal
-          cargo "+$version" check --locked
+          cargo "+$version" check --locked --all-targets --all-features
 
   deny:
     runs-on: ubuntu-latest
@@ -92,3 +176,34 @@ jobs:
       - uses: taiki-e/install-action@cargo-audit
       - name: cargo audit
         run: cargo audit
+
+  # The only job with a write token, so it never meets build code: it only
+  # downloads lcov.info and runs octocov.
+  coverage:
+    needs: check
+    # `!cancelled()` so a red macOS or Windows leg still reports coverage.
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/v1' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: lcov.info
+          path: ${{ runner.temp }}/lcov
+      # The artifact comes from a job that ran foreign code: unpacked into the
+      # checkout, a planted `.octocov.yml` or `.git/config` would steer octocov.
+      - name: take lcov.info alone
+        run: cp "$RUNNER_TEMP/lcov/lcov.info" lcov.info && test "$(head -c 3 lcov.info)" = "SF:"
+      - name: octocov
+        env:
+          OCTOCOV_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL -o octocov_v0.83.5_linux_amd64.tar.gz https://github.com/k1LoW/octocov/releases/download/v0.83.5/octocov_v0.83.5_linux_amd64.tar.gz
+          echo "3aa6973a8e68036b640dac6ef0c5456dda12289c7abbdaf7b919a036555d8e9c  octocov_v0.83.5_linux_amd64.tar.gz" | sha256sum -c -
+          tar -xf octocov_v0.83.5_linux_amd64.tar.gz octocov
+          ./octocov
