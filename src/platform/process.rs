@@ -10,7 +10,10 @@ mod system;
 #[path = "process/windows.rs"]
 mod system;
 
-/// More processes than ever stand above one. A chain that is longer goes in a circle.
+#[cfg(windows)]
+pub(super) use system::{open_to_wait, owned, raw};
+
+/// More processes than ever stand above one. Of a chain that is longer nobody knows the rest.
 const LONGEST_CHAIN: usize = 64;
 
 /// One process, as far as this user may look at it.
@@ -37,7 +40,8 @@ pub(crate) struct Link {
 pub(crate) struct Chain {
     /// The first is the process itself. Empty when nothing could be read about it.
     pub(crate) links: Vec<Link>,
-    /// It lives in another user or pid namespace than this process, or nobody can say.
+    /// It lives in another user or pid namespace than this process, or nobody can say: also where
+    /// the chain is longer than it is followed.
     pub(crate) elsewhere: bool,
 }
 
@@ -60,7 +64,8 @@ pub(crate) fn my_pid() -> u32 {
 /// The process and those above it.
 pub(crate) fn chain(pid: u32) -> Chain {
     let started = start_of(pid);
-    let chain = system::chain(pid);
+    let mut chain = system::chain(pid);
+    chain.elsewhere |= chain.links.len() >= LONGEST_CHAIN;
     // The id may belong to another process by now, which would be asked for in its place.
     if started.is_none() || start_of(pid) != started {
         return Chain {

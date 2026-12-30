@@ -2,10 +2,16 @@
 
 mod api;
 #[cfg(feature = "seams")]
+mod child;
+#[cfg(feature = "seams")]
 mod seam;
+#[cfg(feature = "seams")]
+mod start;
 mod statusline;
 mod which;
 
+#[cfg(feature = "seams")]
+use std::path::PathBuf;
 use std::{ffi::OsString, process::ExitCode};
 
 use clap::{Parser, Subcommand};
@@ -13,7 +19,7 @@ use clap::{Parser, Subcommand};
 use crate::{
     client::Hosting,
     platform::{Home, errln},
-    types::private::HostKind,
+    types::{private::HostKind, run::RunId},
 };
 
 #[derive(Debug, Parser)]
@@ -59,6 +65,23 @@ enum Command {
     #[command(name = "__host-window", hide = true)]
     HostWindow,
 
+    /// The process beside a child. An engine starts one, or a start becomes one.
+    #[command(name = "__runner", hide = true)]
+    Runner { run: String },
+
+    #[cfg(feature = "seams")]
+    #[command(name = "__start", hide = true)]
+    Start(start::Args),
+
+    #[cfg(feature = "seams")]
+    #[command(name = "__child", hide = true)]
+    Child {
+        script: PathBuf,
+        /// What a harness would get.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
     #[cfg(feature = "seams")]
     #[command(name = "__seam", hide = true)]
     Seam {
@@ -94,6 +117,13 @@ fn run(command: Command, hosting: &dyn Hosting) -> Outcome {
         Command::HostWindow => hosting.stay(HostKind::Window).map(|()| ExitCode::SUCCESS),
         Command::Which { json, pid } => which::run(json, pid, hosting),
         Command::Statusline { command } => Ok(statusline::run(&command, hosting)),
+        Command::Runner { run } => {
+            hosting.carry(&RunId::new(run).map_err(|error| error.to_string())?)
+        }
+        #[cfg(feature = "seams")]
+        Command::Start(args) => start::run(args, hosting),
+        #[cfg(feature = "seams")]
+        Command::Child { script, args } => child::run(&script, &args),
         #[cfg(feature = "seams")]
         Command::Seam { ask } => seam::run(ask),
     }

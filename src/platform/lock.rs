@@ -41,6 +41,25 @@ impl EngineLock {
     }
 }
 
+/// The lock of one login, held. It is no child's either, and ends with the process.
+#[derive(Debug)]
+pub(crate) struct LoginLock {
+    _held: File,
+}
+
+impl LoginLock {
+    /// Waits until nobody holds the lock at this path, and takes it. It blocks.
+    pub(crate) fn take(path: &Path) -> io::Result<Self> {
+        loop {
+            let file = open(path)?;
+            file.lock()?;
+            if stands_at(&file, path)? {
+                return Ok(Self { _held: file });
+            }
+        }
+    }
+}
+
 fn open(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);

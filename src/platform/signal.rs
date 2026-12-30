@@ -3,7 +3,7 @@
 use std::io;
 
 #[cfg(unix)]
-pub(crate) use on_unix::Stops;
+pub(crate) use on_unix::{Stops, unless_ignored};
 #[cfg(windows)]
 pub(crate) use on_windows::Stops;
 
@@ -25,13 +25,6 @@ mod on_unix {
         /// Listens from now on. One that this process was started to ignore stays ignored, as under
         /// `nohup`.
         pub(crate) fn listen() -> io::Result<Self> {
-            let unless_ignored = |kind: SignalKind| {
-                if is_ignored(kind.as_raw_value()) {
-                    Ok(None)
-                } else {
-                    signal(kind).map(Some)
-                }
-            };
             Ok(Self {
                 terminate: unless_ignored(SignalKind::terminate())?,
                 interrupt: unless_ignored(SignalKind::interrupt())?,
@@ -46,6 +39,15 @@ mod on_unix {
                 () = heard(&mut self.interrupt) => "SIGINT",
                 () = heard(&mut self.hang_up) => "SIGHUP",
             }
+        }
+    }
+
+    /// Listens for this signal from now on, unless the process was started to ignore it.
+    pub(crate) fn unless_ignored(kind: SignalKind) -> io::Result<Option<Signal>> {
+        if is_ignored(kind.as_raw_value()) {
+            Ok(None)
+        } else {
+            signal(kind).map(Some)
         }
     }
 

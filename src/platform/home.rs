@@ -8,6 +8,7 @@ use std::{
 use sha2::{Digest, Sha256};
 
 use super::files;
+use crate::types::{action::ActionId, profile::ProfileId, run::RunId};
 
 /// The longest path that every system takes as the address of a socket, with a little room.
 #[cfg(unix)]
@@ -84,12 +85,50 @@ impl Home {
     /// The file for the reading of a session, `None` for an id that is no plain name: it comes from
     /// outside and must not lead anywhere else.
     pub fn reading_of(&self, session: &str) -> Option<PathBuf> {
-        let plain = (1..=128).contains(&session.len())
-            && !session.starts_with('.')
-            && session
-                .bytes()
-                .all(|sign| sign.is_ascii_alphanumeric() || b"-_.".contains(&sign));
-        plain.then(|| self.readings().join(format!("{session}.json")))
+        is_plain(session).then(|| self.readings().join(format!("{session}.json")))
+    }
+
+    /// The folders of the runs.
+    pub fn runs(&self) -> PathBuf {
+        self.root.join("runs")
+    }
+
+    /// The folder of a run. The error: its id is no plain name.
+    pub fn run(&self, run: &RunId) -> io::Result<PathBuf> {
+        Ok(self.runs().join(plain(run.as_str())?))
+    }
+
+    /// Where every login lies, and nothing else that is a secret.
+    pub fn logins(&self) -> PathBuf {
+        self.root.join("logins")
+    }
+
+    /// The folder with the login of a profile. The error: its id is no plain name, which a person
+    /// may have written into `profiles.toml`.
+    pub fn login(&self, profile: &ProfileId) -> io::Result<PathBuf> {
+        Ok(self.logins().join(plain(profile.as_str())?))
+    }
+
+    /// The secrets that an action brought and that nobody has put in their place yet.
+    pub fn pending(&self, action: &ActionId) -> PathBuf {
+        // A client makes up the id, and may use signs that no name of a file has.
+        let name = plain(action.as_str()).map_or_else(
+            |_| hex::encode(Sha256::digest(action.as_str())),
+            ToOwned::to_owned,
+        );
+        self.logins().join(format!("{PENDING}{name}"))
+    }
+
+    /// The address at which the runner of a run listens.
+    pub(crate) fn runner_socket(&self, run: &RunId) -> io::Result<PathBuf> {
+        let folder = self.run(run)?;
+        #[cfg(unix)]
+        return short_enough(folder.join("runner.sock"));
+        #[cfg(windows)]
+        return Ok(PathBuf::from(format!(
+            r"\\.\pipe\clauth-run-{}",
+            digest(&folder)
+        )));
     }
 
     pub fn log(&self) -> PathBuf {
@@ -104,53 +143,82 @@ impl Home {
         Ok(())
     }
 
-    /// The first signs of a digest of the path, for a name outside the folder that belongs to it.
-    fn digest(&self) -> String {
-        let bytes = self.root.as_os_str().as_encoded_bytes();
-        hex::encode(Sha256::digest(bytes))
-            .chars()
-            .take(16)
-            .collect()
-    }
-
     /// The address of the local socket.
-    #[cfg(unix)]
     pub fn socket(&self) -> io::Result<PathBuf> {
-        let usual = self.root.join("clauth.sock");
-        if usual.as_os_str().len() <= LONGEST_SOCKET {
-            return Ok(usual);
-        }
-        let variable = if cfg!(target_os = "macos") {
-            "TMPDIR"
-        } else {
-            "XDG_RUNTIME_DIR"
-        };
-        std::env::var_os(variable)
-            .map(PathBuf::from)
-            .filter(|folder| folder.is_absolute())
-            .map(|folder| {
-                folder
-                    .join("clauth")
-                    .join(format!("{}.sock", self.digest()))
-            })
-            .filter(|other| other.as_os_str().len() <= LONGEST_SOCKET)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidFilename,
-                    // PLACEHOLDER(copy)
-                    format!(
-                        "{} is too long for a socket and {variable} names no folder for it",
-                        usual.display()
-                    ),
-                )
-            })
+        #[cfg(unix)]
+        return short_enough(self.root.join("clauth.sock"));
+        #[cfg(windows)]
+        return Ok(PathBuf::from(format!(
+            r"\\.\pipe\clauth-{}",
+            digest(&self.root)
+        )));
     }
+}
 
-    /// The address of the local socket.
-    #[cfg(windows)]
-    pub fn socket(&self) -> io::Result<PathBuf> {
-        Ok(PathBuf::from(format!(r"\\.\pipe\clauth-{}", self.digest())))
+/// How the name of a file with secrets on their way begins.
+pub(crate) const PENDING: &str = ".pending-";
+
+/// Whether an id from outside may be the name of a file: it must not lead anywhere else.
+fn is_plain(name: &str) -> bool {
+    (1..=128).contains(&name.len())
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|sign| sign.is_ascii_alphanumeric() || b"-_.".contains(&sign))
+}
+
+fn plain(name: &str) -> io::Result<&str> {
+    if is_plain(name) {
+        Ok(name)
+    } else {
+        Err(io::ErrorKind::InvalidFilename.into())
     }
+}
+
+/// The first signs of a digest of the path, for a name elsewhere that belongs to it.
+fn digest(path: &Path) -> String {
+    hex::encode(Sha256::digest(path.as_os_str().as_encoded_bytes()))
+        .chars()
+        .take(16)
+        .collect()
+}
+
+/// The address of a socket: `usual`, or a short one in the user's folder for that.
+#[cfg(unix)]
+fn short_enough(usual: PathBuf) -> io::Result<PathBuf> {
+    if usual.as_os_str().len() <= LONGEST_SOCKET {
+        return Ok(usual);
+    }
+    // The home gives its name to the address, as it did before a run had one of its own.
+    let named = if usual.ends_with("clauth.sock") {
+        usual.parent().unwrap_or(&usual)
+    } else {
+        &usual
+    };
+    let variable = if cfg!(target_os = "macos") {
+        "TMPDIR"
+    } else {
+        "XDG_RUNTIME_DIR"
+    };
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| {
+            folder
+                .join("clauth")
+                .join(format!("{}.sock", digest(named)))
+        })
+        .filter(|other| other.as_os_str().len() <= LONGEST_SOCKET)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidFilename,
+                // PLACEHOLDER(copy)
+                format!(
+                    "{} is too long for a socket and {variable} names no folder for it",
+                    usual.display()
+                ),
+            )
+        })
 }
 
 /// A home of a test's own, gone when the test is over.

@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::{
     chain::ChainId,
     common::{
-        Can, Date, Day, Harness, Id, Money, Named, Right, SaysUnknown, Secret, Time, Unknown,
+        Can, Date, Day, Form, Harness, Id, Money, Named, Right, SaysUnknown, Secret, Time, Unknown,
         YesNoUnknown, actions, events, id, shapes, tables,
     },
     preset::PresetId,
@@ -262,7 +262,9 @@ actions! {
     action ProfileLogout = "profile.logout" (on Profile, right Profiles) {}
     asks ProfileLogoutAsk { StillUsed = "still_used" }
 
-    action ProfileRename = "profile.rename" (on Profile, right Profiles) {}
+    action ProfileRename = "profile.rename" (on Profile, right Profiles) {
+        form: Some(Form::Apply),
+    }
     with ProfileRenameInput {
         name: String,
     }
@@ -278,7 +280,9 @@ actions! {
         TooMany = "too_many", NameTaken = "name_taken", NameInvalid = "name_invalid",
     }
 
-    action ProfileSetNote = "profile.set_note" (on Profile, right Control) {}
+    action ProfileSetNote = "profile.set_note" (on Profile, right Control) {
+        form: Some(Form::Apply),
+    }
     with ProfileSetNoteInput {
         note: Option<String>,
     }
@@ -321,7 +325,9 @@ actions! {
     action ProfileDeleteToken = "profile.delete_token" (on Profile, right Profiles) {}
     asks ProfileDeleteTokenAsk { StillUsed = "still_used" }
 
-    action ProfileDelete = "profile.delete" (on Profile, right Profiles) {}
+    action ProfileDelete = "profile.delete" (on Profile, right Profiles) {
+        form: Some(Form::Flow),
+    }
     asks ProfileDeleteAsk { DeleteForGood = "delete_for_good", StillUsed = "still_used" }
     refuses ProfileDeleteRefusal { PoolMember = "pool_member" }
 

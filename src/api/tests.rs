@@ -18,7 +18,8 @@ use crate::{
     types::{
         action::Action,
         common::{Harness, Outcome},
-        private::HostKind,
+        private::{HostKind, LoginSeen},
+        profile::ProfileId,
     },
 };
 
@@ -170,7 +171,11 @@ async fn nobody_reads_and_writes_no_more_than_its_share() {
         let profile = follow.object("profiles", "profile", "prf_a").unwrap();
         assert_eq!(
             profile["can"],
-            json!({ "profile.set_note": { "why": "needs_right" } })
+            json!({
+                "profile.delete": { "why": "needs_right" },
+                "profile.rename": { "why": "needs_right" },
+                "profile.set_note": { "why": "needs_right" },
+            })
         );
     }
     // Its id was not taken away from the person, and the control: the person may.
@@ -259,6 +264,199 @@ async fn an_action_that_ends_late_keeps_its_id() {
     assert!(!file.contains("again"), "{file}");
     drop(desk);
     rig.stop().await;
+}
+
+fn one(id: &str, action: &str, on: &str, with: &Value) -> Value {
+    json!({ "actions": [{ "id": id, "action": action, "on": on, "with": with }] })
+}
+
+fn yes(id: &str, question: &str, basis: u64) -> Value {
+    let with = json!({ "answer": { "option": "opt_yes" }, "basis": basis });
+    one(id, "question.answer", question, &with)
+}
+
+/// Protects a person's yes, which deletes for good: it counts for the question that was on the
+/// screen, once, in time, and only from somebody who may.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_counts_only_for_what_was_asked() {
+    let temp = TempHome::new();
+    let clock = Clock::fake("2026-12-30T00:00:00.000Z".parse().unwrap());
+    let rig = Rig::start(temp.home(), &clock).await;
+    let desk = rig.client(Rung::Desk);
+    let session = rig.client(Rung::Session(Harness::Claude));
+    let (rig, desk) = (&rig, &desk);
+    let delete = async |id: &str| {
+        let asked = act(desk, one(id, "profile.delete", "prf_a", &json!({}))).await;
+        assert_eq!(asked.outcome, Outcome::Running);
+        asked.question.unwrap().as_str().to_owned()
+    };
+    let now = async |id: &str| {
+        ask(desk, Method::GET, &format!("/v1/actions/{id}"), None)
+            .await
+            .1
+    };
+
+    let first = delete("a").await;
+    assert_eq!(error(&act(&session, yes("s", &first, 1)).await), "no_right");
+    // The login changes, so the question is another one under the same id.
+    let profile = ProfileId::new("prf_a").unwrap();
+    let seen = LoginSeen {
+        changed_at: Some("2026-12-29T00:00:00.000Z".parse().unwrap()),
+        ..LoginSeen::default()
+    };
+    rig.engine.tell_login(&profile, seen).await;
+    let mut asked = desk.follow(&["inbox"]);
+    while asked
+        .object("inbox", "question", &first)
+        .is_none_or(|it| it["basis"] != 2)
+    {
+        asked.next().await;
+    }
+    assert_eq!(error(&act(desk, yes("b", &first, 1)).await), "moved");
+    // Nobody answers in time. A late yes finds it closed, and none finds the next question.
+    clock.step(Duration::from_mins(10));
+    while now("a").await["error"]["error"] != "called_off" {}
+    let second = delete("c").await;
+    assert_ne!(first, second);
+    assert_eq!(error(&act(desk, yes("d", &first, 2)).await), "closed");
+    assert_eq!(now("c").await["outcome"], "running");
+    let file = fs::read_to_string(temp.home().profiles_toml()).unwrap();
+    assert!(file.contains("prf_a"), "{file}");
+    // The control: the right one deletes.
+    assert_eq!(act(desk, yes("e", &second, 1)).await.outcome, Outcome::Done);
+    while now("c").await["outcome"] != "done" {}
+    let file = fs::read_to_string(temp.home().profiles_toml()).unwrap();
+    assert!(!file.contains("prf_a"), "{file}");
+}
+
+/// Protects a person's keys: a value of `profile.env` whose name says that it is one stands with
+/// the login alone, whatever becomes of the action that brought it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_in_the_environment_stands_with_the_login_alone() {
+    let temp = TempHome::new();
+    let rig = Rig::start(temp.home(), &Clock::real()).await;
+    let desk = rig.client(Rung::Desk);
+    let secrets = [
+        ("api_key", "s3cret-1"),
+        ("MY_TOKEN", "s3cret-2"),
+        ("OAuth", "s3cret-3"),
+    ];
+    let mut value = json!({ "PLAIN": "shown", "MONKEYS": "s3cret-4" });
+    for (name, secret) in secrets {
+        value[name] = json!(secret);
+    }
+    let mut follow = desk.follow(&["settings", "actions", "inbox"]);
+    let setting = "profile.env@profile:prf_a";
+    let set = one("a", "setting.set", setting, &json!({ "value": value }));
+    let asked = act(&desk, set).await;
+    let mut said = serde_json::to_string(&asked).unwrap();
+    let pending = temp.home().logins().join(".pending-a");
+    assert!(fs::exists(&pending).unwrap(), "it waits with the logins");
+    act(&desk, yes("b", asked.question.unwrap().as_str(), 1)).await;
+    let mut shown = Value::Null;
+    while shown["from"] != "device" {
+        follow.next().await;
+        shown = follow
+            .object("settings", "setting", setting)
+            .cloned()
+            .unwrap_or_default();
+        said.push_str(&shown.to_string());
+    }
+    let nulls = json!({ "PLAIN": "shown", "MONKEYS": null, "api_key": null, "MY_TOKEN": null, "OAuth": null });
+    assert_eq!(shown["value"], nulls);
+    let kept = fs::read_to_string(temp.home().logins().join("prf_a/env.toml")).unwrap();
+    assert_eq!(kept.matches("s3cret").count(), 4, "{kept}");
+    while fs::exists(&pending).unwrap() {
+        tokio::task::yield_now().await;
+    }
+    // Whatever action brings one, by its declaration alone: nothing that is kept tells one secret
+    // from another, not even whether two are the same.
+    for (action, on, with) in [
+        (
+            "profile.login",
+            "prf_a",
+            json!({ "how": "key", "secret": "s3cret" }),
+        ),
+        (
+            "question.answer",
+            "qst_x",
+            json!({ "basis": 1, "answer": { "code": "s3cret" } }),
+        ),
+        (
+            "job.add",
+            "",
+            json!({ "launch": { "folder": "/", "env": { "X": "s3cret" } } }),
+        ),
+        (
+            "setting.set",
+            "profile.api_key@profile:prf_a",
+            json!({ "value": "s3cret" }),
+        ),
+        ("an.action_of_later", "", json!({ "any": "s3cret" })),
+    ] {
+        let first = act(&desk, one(action, action, on, &with)).await;
+        let other = with.to_string().replace("s3cret", "another");
+        let other = serde_json::from_str(&other).unwrap();
+        assert_eq!(act(&desk, one(action, action, on, &other)).await, first);
+        assert_ne!(error(&first), "id_reused");
+    }
+    drop((follow, desk));
+    rig.stop().await;
+    let root = temp.home().root();
+    let mut looked = 0;
+    for folder in ["config", "state", "log"] {
+        for entry in fs::read_dir(root.join(folder)).unwrap() {
+            let bytes = fs::read(entry.unwrap().path()).unwrap();
+            said.push_str(&String::from_utf8_lossy(&bytes));
+            looked += 1;
+        }
+    }
+    assert!(said.contains("PLAIN"), "it looked at {looked} files");
+    assert!(!said.contains("s3cret"));
+}
+
+/// Protects a key that a person wrote into `env` in a shape that it cannot have: it stays in their
+/// file, and the action that puts it right keeps no copy of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_no_variable_stays_in_the_persons_file() {
+    let temp = TempHome::new();
+    let (file, state) = (
+        temp.home().profiles_toml(),
+        temp.home().root().join("state"),
+    );
+    fs::create_dir_all(temp.home().config()).unwrap();
+    for (id, env) in [
+        ("a", "[[profiles.prf_a.env]]\nA_KEY = \"s3cret\"\n"),
+        ("b", "env = \"A_KEY=s3cret\"\n"),
+        ("c", "env = { A = { A_KEY = \"s3cret\" } }\n"),
+    ] {
+        fs::write(&file, format!("[profiles.prf_a]\n{env}")).unwrap();
+        let rig = Rig::start(temp.home(), &Clock::real()).await;
+        let desk = rig.client(Rung::Desk);
+        let mut set = one(
+            id,
+            "setting.set",
+            "profile.env@profile:prf_a",
+            &json!({ "value": { "A": id } }),
+        );
+        set["actions"][0]["expect"] = json!({ "value": {} });
+        let question = act(&desk, set).await.question.unwrap();
+        // The row waits for a yes, with what it saw of the file.
+        let mut kept = String::new();
+        for entry in fs::read_dir(&state).unwrap() {
+            let bytes = fs::read(entry.unwrap().path()).unwrap();
+            kept.push_str(&String::from_utf8_lossy(&bytes));
+        }
+        assert!(kept.contains("config.write"), "it looked at the row");
+        assert!(!kept.contains("s3cret"), "{env}");
+        act(&desk, yes(&format!("{id}_yes"), question.as_str(), 1)).await;
+        let path = format!("/v1/actions/{id}");
+        while ask(&desk, Method::GET, &path, None).await.1["outcome"] == "running" {}
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("s3cret"), "{env}: it was not put right");
+        drop(desk);
+        rig.stop().await;
+    }
 }
 
 /// The most actions of a list.

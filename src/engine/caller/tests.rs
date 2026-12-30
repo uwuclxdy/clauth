@@ -25,10 +25,10 @@ fn chain_of(elsewhere: bool, links: &[&str]) -> Chain {
 /// Protects this computer: a model, a sandbox and a program without a person must never have the
 /// rights of the person who sits there.
 #[test]
-fn only_a_terminal_with_no_harness_before_it_is_the_desk() {
+fn only_a_terminal_with_no_harness_above_it_is_the_desk() {
     let nobody = Rung::Nobody { elsewhere: false };
     let claude = Rung::Session(Harness::Claude);
-    let table: [(&[&str], Rung); 13] = [
+    let table: [(&[&str], Rung); 15] = [
         (&["clauth", "bash", "*kitty", "systemd"], Rung::Desk),
         (&["curl", "bash", "*tmux", "systemd"], Rung::Desk),
         (&["curl", "sh", "claude", "bash", "*kitty"], claude.clone()),
@@ -38,6 +38,15 @@ fn only_a_terminal_with_no_harness_before_it_is_the_desk() {
             claude.clone(),
         ),
         (&["claude", "bash", "*kitty"], claude.clone()),
+        // Its tools can open one too, and another in that.
+        (
+            &["curl", "*script", "bash", "claude", "bash", "kitty"],
+            claude.clone(),
+        ),
+        (
+            &["curl", "sh", "*python3", "script", "claude", "systemd"],
+            claude.clone(),
+        ),
         (
             &["sh", "/opt/claude/versions/2.1.3", "*kitty"],
             claude.clone(),

@@ -54,6 +54,10 @@ pub(super) enum Ask {
     Slot { profile: Option<String> },
     /// Begin an effect that lasts this many seconds, under this id.
     Effect { id: String, seconds: u64 },
+    /// End the login of a profile, as its vendor would.
+    Dead { profile: String },
+    /// Print an object that stands on no topic yet.
+    Object { kind: String, id: String },
     /// Give the input back and end with this code, as a status line of a person's own might.
     Echo { code: u8 },
     /// Send notes, `<text> 1` and so on, and print what became of each: its id, its outcome, its
@@ -78,6 +82,16 @@ pub(super) fn run(ask: Ask) -> Outcome {
             Ask::Slot { profile } => {
                 let ask = json!({ "slot": { "profile": profile } });
                 post(&client, &ask).await.map(drop)
+            }
+            Ask::Dead { profile } => {
+                let ask = json!({ "dead": { "profile": profile } });
+                post(&client, &ask).await.map(drop)
+            }
+            Ask::Object { kind, id } => {
+                let ask = json!({ "object": { "kind": kind, "id": id } });
+                let object = post(&client, &ask).await?;
+                outln!("{object}");
+                Ok(())
             }
             Ask::Effect { id, seconds } => {
                 let ask = json!({ "effect": { "id": id, "seconds": seconds } });

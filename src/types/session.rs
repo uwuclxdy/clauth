@@ -3,9 +3,9 @@ use serde_json::json;
 use super::{
     chain::ChainId,
     common::{
-        Can, Cause, GoalLimit, Harness, Id, Launch, LaunchWhere, Money, Next, PlanItem, Reach, Ref,
-        Right, SaysUnknown, Sender, Taken, Time, Unknown, Verb, actions, events, id, reads, shapes,
-        tables,
+        Can, Cause, Form, GoalLimit, Harness, Id, Launch, LaunchWhere, Money, Next, PlanItem,
+        Reach, Ref, Right, SaysUnknown, Sender, Taken, Time, Unknown, Verb, actions, events, id,
+        reads, shapes, tables,
     },
     item::ItemId,
     job::JobId,
@@ -464,7 +464,7 @@ actions! {
     }
 
     /// Which profile a start with this `spec` would take now, and why. Starts and reserves nothing. The other fields say what the start would take and, in `would_ask`, which of its `asks` it would open now; null: nobody can know before. It promises nothing: the start looks again.
-    action SessionTry = "session.try" (on -, right Read) { kept: false }
+    action SessionTry = "session.try" (on -, right Read) { kept: false, form: Some(Form::Read) }
     with SessionTryInput {
         spec: Launch,
     }

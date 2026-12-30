@@ -1,16 +1,16 @@
 //! `store`: config files, the database, the search index and backups. It may use `platform` and `types`; only `engine` writes through it.
 
+mod config;
 mod database;
 mod overlay;
-mod profiles;
 mod readings;
 mod settings;
 mod version;
 
 use std::{fmt, io, path::PathBuf};
 
+pub use config::{ConfigFiles, LooseSecrets};
 pub use database::{Batch, Database, Opened, Probed, Recovered, probe};
-pub use profiles::{read_settled, set_note};
 pub use readings::{forget_reading, take_readings};
 pub use settings::claude_folder;
 pub use version::{look_at, may_leave_in, settle};

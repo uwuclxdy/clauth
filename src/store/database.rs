@@ -6,6 +6,7 @@
 //! | `actions` | the id | a [`KeptAction`] |
 //! | `actions_at` | the action's number | its id, whether it is open, when it was asked for |
 //! | `usage` | the profile | its usage as it was read last |
+//! | `settings` | the setting's id | the value that an action gave it last |
 //! | `versions` | the name of a table | the version of its rows |
 //!
 //! Each body is JSON, `{"v": 1, "is": ..}`.
@@ -21,8 +22,8 @@ use std::{
 };
 
 use redb::{
-    Builder, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition, TableError,
-    TableHandle, WriteTransaction,
+    Builder, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable, Table,
+    TableDefinition, TableError, TableHandle, WriteTransaction,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -35,12 +36,14 @@ use crate::{
         common::{Document, Id, Kind, Lives, Object, OpenEnum, Outcome, Time, document},
         private::{Kept, KeptAction, Row},
         profile::ProfileId,
+        setting::SettingId,
     },
 };
 
 const ACTIONS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("actions");
 const ACTIONS_AT: TableDefinition<'_, u64, (&str, bool, i64)> = TableDefinition::new("actions_at");
 const USAGE: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("usage");
+const SETTINGS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("settings");
 const VERSIONS: TableDefinition<'_, &str, u64> = TableDefinition::new("versions");
 
 /// The version of the rows that this build writes, the same for every table so far.
@@ -80,10 +83,10 @@ impl Batch {
     }
 }
 
-/// Whether objects of this kind stand in a table of their own. A profile is made of the person's
-/// file and of what was read, an action stands in its row.
+/// Whether objects of this kind stand in a table of their own. A profile and a setting are made of
+/// the person's file and of what was read, an action stands in its row.
 fn has_table(kind: &Kind) -> bool {
-    !matches!(kind, Kind::Profile | Kind::Action)
+    !matches!(kind, Kind::Profile | Kind::Setting | Kind::Action)
 }
 
 /// A damaged database that was moved aside, and the one that is used in its place.
@@ -290,10 +293,20 @@ impl Database {
     /// The row of an action.
     pub fn action(&self, id: &ActionId) -> Result<Option<KeptAction>, Error> {
         self.with(|database| {
-            let actions = database.begin_read()?.open_table(ACTIONS)?;
-            Ok(actions
-                .get(id.as_str())?
-                .and_then(|body| unseal(body.value())))
+            let Some(actions) = to_read(&database.begin_read()?, ACTIONS)? else {
+                return Ok(None);
+            };
+            let body = actions.get(id.as_str())?;
+            Ok(body.and_then(|body| unseal(body.value())))
+        })
+    }
+
+    /// An object of a kind that has a table, as it was written last.
+    #[cfg(feature = "seams")]
+    pub fn object(&self, kind: &Kind, id: &str) -> Result<Option<Value>, Error> {
+        self.with(|database| {
+            let all = objects::<Value>(&database.begin_read()?, kind)?;
+            Ok(all.into_iter().find(|object| object["id"] == *id))
         })
     }
 
@@ -361,16 +374,7 @@ fn create_beside(file: &Path) -> Result<PathBuf, Error> {
     ));
     replace(&staged, b"", Durable::No).map_err(Error::io(&staged))?;
     let made = guarded(&staged, || {
-        let database = builder().create(&staged)?;
-        let transaction = database.begin_write()?;
-        transaction.open_table(ACTIONS)?;
-        transaction.open_table(ACTIONS_AT)?;
-        transaction.open_table(USAGE)?;
-        for table in [ACTIONS.name(), ACTIONS_AT.name(), USAGE.name()] {
-            set_version(&transaction, table)?;
-        }
-        transaction.commit()?;
-        database.close()?;
+        builder().create(&staged)?.close()?;
         Ok(())
     });
     if let Err(error) = made {
@@ -420,15 +424,34 @@ fn move_aside(file: &Path, why: String, now: Time) -> Result<Option<Recovered>, 
     }))
 }
 
-fn set_version(transaction: &WriteTransaction, table: &str) -> Result<(), redb::Error> {
+/// The one way to a table for reading. `None`: nobody has written into it yet. So a table that a
+/// later version adds is no trouble in an older database.
+fn to_read<K: redb::Key + 'static, V: redb::Value + 'static>(
+    transaction: &ReadTransaction,
+    table: TableDefinition<'_, K, V>,
+) -> Result<Option<ReadOnlyTable<K, V>>, redb::Error> {
+    match transaction.open_table(table) {
+        Ok(table) => Ok(Some(table)),
+        Err(TableError::TableDoesNotExist(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The one way to a table for writing: it is made where there is none, with its version.
+fn to_write<'t, K: redb::Key + 'static, V: redb::Value + 'static>(
+    transaction: &'t WriteTransaction,
+    table: TableDefinition<'_, K, V>,
+) -> Result<Table<'t, K, V>, redb::Error> {
     transaction
         .open_table(VERSIONS)?
-        .insert(table, TABLE_VERSION)?;
-    Ok(())
+        .insert(table.name(), TABLE_VERSION)?;
+    Ok(transaction.open_table(table)?)
 }
 
 fn versions(transaction: &ReadTransaction) -> Result<BTreeMap<String, u64>, redb::Error> {
-    let table = transaction.open_table(VERSIONS)?;
+    let Some(table) = to_read(transaction, VERSIONS)? else {
+        return Ok(BTreeMap::new());
+    };
     table
         .iter()?
         .map(|row| {
@@ -469,35 +492,47 @@ fn objects<T: DeserializeOwned>(
     transaction: &ReadTransaction,
     kind: &Kind,
 ) -> Result<Vec<T>, redb::Error> {
-    let name = table_of(kind);
-    let table = match transaction.open_table(TableDefinition::<&str, &[u8]>::new(&name)) {
-        Ok(table) => table,
-        Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-    };
-    let mut objects = Vec::new();
-    for row in table.iter()? {
-        objects.extend(unseal(row?.1.value()));
+    let bodies = bodies(transaction, TableDefinition::new(&table_of(kind)))?;
+    Ok(bodies.into_iter().map(|(_, object)| object).collect())
+}
+
+/// Every body of a table that this build can read, with its key.
+fn bodies<T: DeserializeOwned>(
+    transaction: &ReadTransaction,
+    table: TableDefinition<'_, &'static str, &'static [u8]>,
+) -> Result<Vec<(String, T)>, redb::Error> {
+    let mut bodies = Vec::new();
+    if let Some(table) = to_read(transaction, table)? {
+        for row in table.iter()? {
+            let (key, body) = row?;
+            bodies.extend(unseal(body.value()).map(|body| (key.value().to_owned(), body)));
+        }
     }
-    Ok(objects)
+    Ok(bodies)
 }
 
 fn load(transaction: &ReadTransaction) -> Result<Kept, redb::Error> {
     let mut kept = Kept {
         hosts: objects(transaction, &Kind::Host)?,
         slots: objects(transaction, &Kind::Slot)?,
+        runs: objects(transaction, &Kind::Run)?,
+        questions: objects(transaction, &Kind::Question)?,
         ..Kept::default()
     };
-    for row in transaction.open_table(USAGE)?.iter()? {
-        let (profile, usage) = row?;
-        if let (Ok(profile), Some(usage)) = (ProfileId::new(profile.value()), unseal(usage.value()))
-        {
-            kept.usage.insert(profile, usage);
-        }
+    for (setting, value) in bodies(transaction, SETTINGS)? {
+        kept.settings
+            .extend(SettingId::new(setting).ok().map(|setting| (setting, value)));
     }
-    let actions = transaction.open_table(ACTIONS)?;
+    for (profile, usage) in bodies(transaction, USAGE)? {
+        kept.usage
+            .extend(ProfileId::new(profile).ok().map(|profile| (profile, usage)));
+    }
+    let actions = to_read(transaction, ACTIONS)?.zip(to_read(transaction, ACTIONS_AT)?);
+    let Some((actions, actions_at)) = actions else {
+        return Ok(kept);
+    };
     let mut settled = 0;
-    for row in transaction.open_table(ACTIONS_AT)?.iter()?.rev() {
+    for row in actions_at.iter()?.rev() {
         let (seq, at) = row?;
         kept.next_seq = kept.next_seq.max(seq.value().saturating_add(1));
         let (id, is_open, _) = at.value();
@@ -521,17 +556,14 @@ fn write(transaction: &WriteTransaction, batch: &Batch) -> Result<(), redb::Erro
             let name = table_of(&kind);
             let body = whole(object)?;
             let id = body["id"].as_str().unwrap_or_default().to_owned();
-            transaction
-                .open_table(TableDefinition::<&str, &[u8]>::new(&name))?
+            to_write(transaction, TableDefinition::<&str, &[u8]>::new(&name))?
                 .insert(id.as_str(), seal(&body)?.as_slice())?;
-            set_version(transaction, &name)?;
         }
     }
     for (kind, id) in &batch.gone {
         if has_table(kind) {
             let name = table_of(kind);
-            transaction
-                .open_table(TableDefinition::<&str, &[u8]>::new(&name))?
+            to_write(transaction, TableDefinition::<&str, &[u8]>::new(&name))?
                 .remove(id.as_str())?;
         }
     }
@@ -544,9 +576,14 @@ fn write(transaction: &WriteTransaction, batch: &Batch) -> Result<(), redb::Erro
 fn write_row(transaction: &WriteTransaction, row: &Row) -> Result<(), redb::Error> {
     match row {
         Row::Usage { profile, usage } => {
-            transaction
-                .open_table(USAGE)?
-                .insert(profile.as_str(), seal(usage)?.as_slice())?;
+            to_write(transaction, USAGE)?.insert(profile.as_str(), seal(usage)?.as_slice())?;
+        }
+        Row::SettingSet { setting, value } => {
+            let mut table = to_write(transaction, SETTINGS)?;
+            match value {
+                Some(value) => table.insert(setting.as_str(), seal(value)?.as_slice())?,
+                None => table.remove(setting.as_str())?,
+            };
         }
         Row::Action(row) => {
             let action = &row.action;
@@ -555,20 +592,18 @@ fn write_row(transaction: &WriteTransaction, row: &Row) -> Result<(), redb::Erro
                 action: without_secrets(action),
                 ..KeptAction::clone(row)
             })?;
-            transaction
-                .open_table(ACTIONS)?
-                .insert(action.id.as_str(), body.as_slice())?;
-            transaction.open_table(ACTIONS_AT)?.insert(
+            to_write(transaction, ACTIONS)?.insert(action.id.as_str(), body.as_slice())?;
+            to_write(transaction, ACTIONS_AT)?.insert(
                 row.seq,
                 (action.id.as_str(), is_open, action.made_at.as_millis()),
             )?;
         }
         Row::ForgetAction { id, seq } => {
-            transaction.open_table(ACTIONS)?.remove(id.as_str())?;
-            transaction.open_table(ACTIONS_AT)?.remove(seq)?;
+            to_write(transaction, ACTIONS)?.remove(id.as_str())?;
+            to_write(transaction, ACTIONS_AT)?.remove(seq)?;
         }
         Row::ForgetActionsBefore(time) => {
-            let mut at = transaction.open_table(ACTIONS_AT)?;
+            let mut at = to_write(transaction, ACTIONS_AT)?;
             let mut old = Vec::new();
             for row in at.iter()? {
                 let (seq, about) = row?;
@@ -580,7 +615,7 @@ fn write_row(transaction: &WriteTransaction, row: &Row) -> Result<(), redb::Erro
                     old.push((seq.value(), id.to_owned()));
                 }
             }
-            let mut actions = transaction.open_table(ACTIONS)?;
+            let mut actions = to_write(transaction, ACTIONS)?;
             for (seq, id) in old {
                 at.remove(seq)?;
                 actions.remove(id.as_str())?;

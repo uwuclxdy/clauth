@@ -78,6 +78,16 @@ impl Clock {
         }
     }
 
+    /// Holds up this thread, which has to be one that may block, for this long. A clock that stands
+    /// still goes on by that much.
+    pub(crate) fn nap(&self, time: Duration) {
+        match &self.0 {
+            Kind::Real => std::thread::sleep(time),
+            #[cfg(any(test, feature = "seams"))]
+            Kind::Fake(_) => self.step(time),
+        }
+    }
+
     /// Sleeps this long.
     pub async fn pass(&self, time: Duration) {
         self.until(self.boot().saturating_add(time)).await;
@@ -97,11 +107,6 @@ pub(crate) async fn within<T>(
         done = work => Some(done),
         () = clock.until(moment) => None,
     }
-}
-
-/// Holds up this thread, which has to be one that may block.
-pub(crate) fn nap(time: Duration) {
-    std::thread::sleep(time);
 }
 
 #[cfg(unix)]

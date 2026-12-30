@@ -26,10 +26,39 @@ pub(crate) const TAKING_READING: &str = "taking-reading";
 /// A reading out of a file is committed, its file lies there.
 pub(crate) const READING_COMMITTED: &str = "reading-committed";
 
+/// A login that a harness wrote was read, nothing is written yet.
+pub(crate) const LOGIN_READ: &str = "login-read";
+/// It is written down which login goes into the store.
+pub(crate) const LOGIN_NOTED: &str = "login-noted";
+/// The login stands in the store, the harness's file in its home.
+pub(crate) const LOGIN_PLACED: &str = "login-placed";
+/// The new link lies beside the harness's file.
+pub(crate) const LOGIN_LINKED: &str = "login-linked";
+/// The link and the harness's file changed places, and were not compared yet.
+pub(crate) const LOGIN_EXCHANGED: &str = "login-exchanged";
+/// The login is back, the home still stands.
+pub(crate) const HOME_ENDS: &str = "home-ends";
+/// A deleted profile has its mark, its login lies where it was.
+pub(crate) const DELETE_MARKED: &str = "delete-marked";
+/// One file of a deleted profile was moved.
+pub(crate) const DELETE_MOVED: &str = "delete-moved";
+/// A deleted profile is out of `profiles.toml`, its login still lies aside.
+pub(crate) const DELETE_NAMELESS: &str = "delete-nameless";
+/// Nothing is left of a deleted profile but the action that says so.
+pub(crate) const DELETE_DONE: &str = "delete-done";
+/// The runner of a run stands in its folder.
+pub(crate) const RUN_CLAIMED: &str = "run-claimed";
+/// The child waits, nobody could know of it.
+pub(crate) const CHILD_HELD: &str = "child-held";
+/// The child stands in the folder of its run and does not run yet.
+pub(crate) const CHILD_WRITTEN: &str = "child-written";
+/// The home of the run is gone, its end is not written.
+pub(crate) const RUN_HOMELESS: &str = "run-homeless";
+
 #[cfg(feature = "seams")]
 pub use with_seams::{End, call_everybody_the_desk, end_at, write_times_to};
 #[cfg(feature = "seams")]
-pub(crate) use with_seams::{Held, is_everybody_the_desk, reach};
+pub(crate) use with_seams::{Held, end_by, groups, is_everybody_the_desk, reach, stands_behind};
 #[cfg(not(feature = "seams"))]
 pub(crate) use without::{Held, is_everybody_the_desk, reach};
 
@@ -128,6 +157,70 @@ mod with_seams {
         loop {
             std::thread::park();
         }
+    }
+
+    /// Ends this process as this signal would, if nobody had listened for it.
+    #[cfg(unix)]
+    pub(crate) fn end_by(signal: &str) {
+        use rustix::process::{Signal, getpid, kill_process};
+        unsafe extern "C" {
+            #[link_name = "signal"]
+            fn set_signal(signal: i32, handler: usize) -> usize;
+        }
+        let signal = match signal {
+            "SIGINT" => Signal::INT,
+            "SIGHUP" => Signal::HUP,
+            _ => Signal::TERM,
+        };
+        // SAFETY: 0 is `SIG_DFL`, and the process is about to end by it.
+        unsafe { set_signal(signal.as_raw(), 0) };
+        kill_process(getpid(), signal).expect("a process may end itself");
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn end_by(_: &str) {
+        /// `STATUS_CONTROL_C_EXIT`, with which a console program ends that does not listen.
+        const BY_THE_CONSOLE: u32 = 0xC000_013A;
+        #[expect(
+            clippy::exit,
+            reason = "it stands for the end by an event of the console"
+        )]
+        std::process::exit(BY_THE_CONSOLE.cast_signed());
+    }
+
+    /// The process group of this process, and the one in front of its terminal.
+    pub(crate) fn groups() -> (Option<i32>, Option<i32>) {
+        #[cfg(unix)]
+        {
+            use rustix::{process::getpgrp, termios::tcgetpgrp};
+            let front = tcgetpgrp(std::io::stdin()).ok();
+            let number = |group: rustix::process::Pid| group.as_raw_nonzero().get();
+            (Some(number(getpgrp())), front.map(number))
+        }
+        #[cfg(windows)]
+        (None, None)
+    }
+
+    /// The path of what this stream reads or writes, `None` where the system does not say.
+    #[cfg(unix)]
+    pub(crate) fn stands_behind(stream: impl std::os::fd::AsFd) -> Option<PathBuf> {
+        #[cfg(target_vendor = "apple")]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let path = rustix::fs::getpath(stream).ok()?.into_bytes();
+            Some(std::ffi::OsString::from_vec(path).into())
+        }
+        #[cfg(not(target_vendor = "apple"))]
+        {
+            use std::os::fd::AsRawFd;
+            let number = stream.as_fd().as_raw_fd();
+            std::fs::read_link(format!("/proc/self/fd/{number}")).ok()
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn stands_behind(_: impl std::io::IsTerminal) -> Option<PathBuf> {
+        None
     }
 
     #[cfg(windows)]

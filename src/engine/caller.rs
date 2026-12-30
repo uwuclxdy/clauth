@@ -1,14 +1,15 @@
 //! Who calls: worked out from the process at the other end and those above it, never from what the
 //! caller says.
 //!
-//! It names honest callers. A program with the user's rights that builds itself a terminal passes
-//! as the person; such a program can read the files as well, so nothing here claims to stop it.
+//! It names honest callers. A program with the user's rights that leaves its harness and builds
+//! itself a terminal passes as the person; such a program can read the files as well, so nothing
+//! here claims to stop it.
 
 use crate::{
     harness,
     platform::{Chain, Peer, chain, seam},
     types::{
-        common::{Extra, Harness, Sender, SenderType},
+        common::{Extra, Harness, OpenEnum, Right, Sender, SenderType},
         device::DeviceId,
     },
 };
@@ -16,7 +17,7 @@ use crate::{
 /// How far up a caller stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rung {
-    /// The person at the computer: the first of its parents that says anything is a terminal.
+    /// The person at the computer: a terminal stands above it, and no harness.
     Desk,
     /// A program that a harness started. It may read.
     Session(Harness),
@@ -77,6 +78,15 @@ impl Caller {
         DeviceId::new(id).expect("the literals are ids")
     }
 
+    /// What it may do. Nobody but the person at the computer has a right that changes anything.
+    pub(super) fn rights(&self) -> Vec<Right> {
+        match self.rung {
+            Rung::Desk => Right::WORDS.iter().map(|word| Right::read(word)).collect(),
+            Rung::Session(_) => vec![Right::Read],
+            Rung::Nobody { .. } => Vec::new(),
+        }
+    }
+
     /// The caller as the sender of what it asks for. Only the desk may ask for anything so far.
     pub(super) fn sender(&self) -> Sender {
         let r#type = match self.rung {
@@ -105,21 +115,21 @@ pub(super) fn device_of(sender: &Sender) -> String {
     }
 }
 
-/// The first process of the chain that says who calls. A harness is looked for before a terminal,
-/// because one that opens a terminal for its tools is no person.
+/// A harness anywhere above the caller says who calls, whatever terminals stand between: any program
+/// can open one. The server of a multiplexer leaves the harness that started it, so what runs in
+/// there is the person's.
 pub(crate) fn rung(chain: &Chain) -> Rung {
     if chain.elsewhere {
         return Rung::Nobody { elsewhere: true };
     }
-    chain
-        .links
-        .iter()
-        .find_map(|link| {
-            harness::of(&link.process)
-                .map(Rung::Session)
-                .or_else(|| link.terminal.then_some(Rung::Desk))
-        })
-        .unwrap_or(Rung::Nobody { elsewhere: false })
+    let links = &chain.links;
+    if let Some(harness) = links.iter().find_map(|link| harness::of(&link.process)) {
+        Rung::Session(harness)
+    } else if links.iter().any(|link| link.terminal) {
+        Rung::Desk
+    } else {
+        Rung::Nobody { elsewhere: false }
+    }
 }
 
 #[cfg(test)]

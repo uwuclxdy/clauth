@@ -57,6 +57,8 @@ struct Gone {
     number: u64,
     key: Key,
     only_for: Option<Arc<str>>,
+    /// What it was at the end, where clients hear of that first.
+    last: Option<Entry>,
 }
 
 /// The topics on which objects of this kind stand.
@@ -65,6 +67,9 @@ fn topics_of(kind: &Kind) -> &'static [Topic] {
         Kind::Host => &[Topic::Sessions, Topic::Profiles],
         Kind::Profile | Kind::Slot => &[Topic::Profiles],
         Kind::Action => &[Topic::Actions],
+        // On `actions` stand those that an action there waits for.
+        Kind::Question => &[Topic::Inbox, Topic::Actions],
+        Kind::Setting => &[Topic::Settings],
         _ => &[],
     }
 }
@@ -90,7 +95,29 @@ impl Published {
         };
         for topic in topics_of(&kind) {
             let state = Arc::make_mut(self.topics.entry(topic.clone()).or_default());
-            state.put((kind.as_str().into(), Arc::clone(&id)), entry.clone());
+            let key = (kind.as_str().into(), Arc::clone(&id));
+            let mut entry = entry.clone();
+            if let Object::Question(question) = object {
+                if *topic == Topic::Actions {
+                    // It is for whoever asked for the action, and for nobody else.
+                    let action = question
+                        .action
+                        .as_ref()
+                        .map(|action| action.as_str().into());
+                    let action = action.and_then(|action| {
+                        state.objects.get(&(Kind::Action.as_str().into(), action))
+                    });
+                    let Some(action) = action else {
+                        continue;
+                    };
+                    entry.only_for.clone_from(&action.only_for);
+                } else if question.closed.is_some() {
+                    // Whoever has it hears whose answer closed it, and only then that it is gone.
+                    state.close(&key, entry);
+                    continue;
+                }
+            }
+            state.put(key, entry);
             if *topic == Topic::Actions {
                 state.keep_newest_actions();
             }
@@ -181,11 +208,26 @@ impl TopicState {
             return;
         };
         self.by_number.remove(&entry.number);
+        self.drop_with(key, entry.only_for, None);
+    }
+
+    /// Takes an object off that clients see change once more before it goes.
+    fn close(&mut self, key: &Key, last: Entry) {
+        if let Some(entry) = self.objects.remove(key) {
+            self.by_number.remove(&entry.number);
+            let number = self.next();
+            let last = Entry { number, ..last };
+            self.drop_with(key, entry.only_for, Some(last));
+        }
+    }
+
+    fn drop_with(&mut self, key: &Key, only_for: Option<Arc<str>>, last: Option<Entry>) {
         let number = self.next();
         self.drops.push_back(Gone {
             number,
             key: key.clone(),
-            only_for: entry.only_for,
+            only_for,
+            last,
         });
         while self.drops.len() > DROPS {
             if let Some(gone) = self.drops.pop_front() {
@@ -197,8 +239,13 @@ impl TopicState {
     fn keep_newest_actions(&mut self) {
         while self.objects.len() > ACTIONS {
             let is_settled = |key: &Key| {
-                let outcome = self.objects.get(key).map(|entry| &entry.value["outcome"]);
-                outcome.is_none_or(|outcome| outcome != "accepted" && outcome != "running")
+                self.objects.get(key).is_none_or(|entry| {
+                    let outcome = &entry.value["outcome"];
+                    let is_question = *key.0 == *Kind::Question.as_str();
+                    outcome != "accepted"
+                        && outcome != "running"
+                        && !(is_question && entry.value["closed"].is_null())
+                })
             };
             let Some(oldest) = self.by_number.values().find(|key| is_settled(key)).cloned() else {
                 return;
@@ -307,31 +354,36 @@ impl Cursor {
             if !is_for(entry.only_for.as_deref(), &viewer.device) {
                 continue;
             }
-            let value = viewer.sees(&entry.value);
-            let known = self.sent.get(key);
-            let patch = known.and_then(|(base, before)| {
-                let mut fields = patch(before, &value)?;
-                let head = [
-                    ("op", json!("patch")),
-                    ("topic", json!(self.topic)),
-                    ("n", json!(number)),
-                    ("kind", json!(*key.0)),
-                    ("id", json!(*key.1)),
-                    ("base", json!(base)),
-                    ("rev", json!(entry.rev)),
-                ];
-                fields.extend(head.map(|(name, value)| (name.to_owned(), value)));
-                Some(Value::Object(fields))
-            });
-            let frame = patch.unwrap_or_else(|| self.put_frame(key, entry, &value));
-            self.sent.insert(key.clone(), (entry.rev, value));
-            changes.insert(*number, frame);
+            changes.insert(*number, self.change_frame(key, entry, viewer));
         }
         self.at = state.last;
         if let Some((number, _)) = changes.last_key_value() {
             self.heard = *number;
         }
         frames.extend(changes.into_values());
+    }
+
+    /// What turns the object that this client has into this one, or the object whole.
+    fn change_frame(&mut self, key: &Key, entry: &Entry, viewer: &Viewer) -> Value {
+        let value = viewer.sees(&entry.value);
+        let known = self.sent.get(key);
+        let patch = known.and_then(|(base, before)| {
+            let mut fields = patch(before, &value)?;
+            let head = [
+                ("op", json!("patch")),
+                ("topic", json!(self.topic)),
+                ("n", json!(entry.number)),
+                ("kind", json!(*key.0)),
+                ("id", json!(*key.1)),
+                ("base", json!(base)),
+                ("rev", json!(entry.rev)),
+            ];
+            fields.extend(head.map(|(name, value)| (name.to_owned(), value)));
+            Some(Value::Object(fields))
+        });
+        let frame = patch.unwrap_or_else(|| self.put_frame(key, entry, &value));
+        self.sent.insert(key.clone(), (entry.rev, value));
+        frame
     }
 
     fn put_frame(&self, (kind, id): &Key, entry: &Entry, value: &Value) -> Value {
@@ -341,7 +393,8 @@ impl Cursor {
         })
     }
 
-    /// A frame for each object that is gone since this number and did not come back.
+    /// A frame for each object that is gone since this number and did not come back, behind what it
+    /// was at the end for whoever has it on this connection.
     fn drop_frames(
         &mut self,
         state: &TopicState,
@@ -351,6 +404,10 @@ impl Cursor {
         let mut frames = BTreeMap::new();
         let gone = state.drops.iter().filter(|gone| gone.number > since);
         for gone in gone.filter(|gone| is_for(gone.only_for.as_deref(), &viewer.device)) {
+            let last = gone.last.as_ref();
+            if let Some(last) = last.filter(|_| self.sent.contains_key(&gone.key)) {
+                frames.insert(last.number, self.change_frame(&gone.key, last, viewer));
+            }
             // What was never sent on this connection may still be held from the one before.
             self.sent.remove(&gone.key);
             frames.insert(gone.number, drop_frame(&self.topic, &gone.key, gone.number));

@@ -4,7 +4,9 @@ mod exchange;
 mod follow;
 mod seek;
 
-use std::{fmt, future::Future, io, path::Path, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    fmt, future::Future, io, path::Path, pin::Pin, process::ExitCode, sync::Arc, time::Duration,
+};
 
 use hyper::{Method, StatusCode, body::Bytes};
 use serde::{Serialize, de::DeserializeOwned};
@@ -24,6 +26,7 @@ use crate::{
         action::{Action, ActionAnswers, NewAction},
         common::{Error, Outcome, Retry, RetryWord},
         private::{HostKind, OfLater, Reading, Which},
+        run::RunId,
     },
 };
 
@@ -108,6 +111,9 @@ pub trait Hosting {
 
     /// Is the engine whenever nobody higher is, until it is told to stop.
     fn stay(&self, kind: HostKind) -> Result<(), String>;
+
+    /// Is the runner of a run until its child has ended, and gives the code of that.
+    fn carry(&self, run: &RunId) -> Result<ExitCode, String>;
 }
 
 /// The connection of every surface. In the engine's own process the same bytes go through memory.

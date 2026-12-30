@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
 pub use closed::first_unlisted;
-pub use document::{Document, Lives, document, pretty};
+pub use document::{Document, Lives, document, each_secret_of, pretty};
 pub use kind::{Kind, KindAndObject, Object};
 pub use open::{OpenEnum, UnlistedVariant, UnlistedWord};
 pub use table::{
@@ -136,6 +136,18 @@ impl fmt::Debug for Retry {
 /// is kept where it stands and opens nothing.
 pub fn grants(held: &[Right], needed: &Right) -> bool {
     needed.is_listed() && held.contains(needed)
+}
+
+impl Harness {
+    /// Which harness a profile or a launch means that names this one, or none: Claude Code.
+    pub fn meant(named: Option<&Self>) -> &Self {
+        named.unwrap_or(&Self::Claude)
+    }
+
+    /// Whether the setting `claude_args` is for it.
+    pub fn takes_claude_args(&self) -> bool {
+        *self == Self::Claude
+    }
 }
 
 shapes! {

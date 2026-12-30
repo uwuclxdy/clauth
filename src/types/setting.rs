@@ -1,7 +1,9 @@
+use std::{collections::BTreeSet, sync::LazyLock};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::common::{Extra, Id, Number, Raw, Right, actions, id, shapes, tables};
+use super::common::{Extra, Form, Id, Number, Raw, Right, actions, id, shapes, tables};
 
 id!(SettingId, Id::new);
 
@@ -72,6 +74,26 @@ shapes! {
     enum Applies { Now = "now", NextSession = "next_session", Restart = "restart" }
 
     enum EntryType { Text = "text", Path = "path" }
+}
+
+/// Whether an entry of `profile.env` with this name is a secret.
+pub fn is_secret_name(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    ["KEY", "TOKEN", "SECRET", "AUTH"]
+        .iter()
+        .any(|part| name.contains(part))
+}
+
+/// Whether the whole value of this setting is a secret.
+pub fn is_secret_setting(key: &str) -> bool {
+    static SECRET: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+        let every = crate::types::tables()
+            .into_iter()
+            .flat_map(|(_, tables)| tables.settings);
+        let secret = every.filter(|row| row.r#type == SettingType::Secret);
+        secret.map(|row| row.key).collect()
+    });
+    SECRET.contains(key)
 }
 
 /// One setting as it is declared: the columns of the contract. A service brings its own settings
@@ -255,7 +277,7 @@ pub(in crate::types) use settings;
 
 actions! {
     /// A setting names its own right where another one is needed.
-    action SettingSet = "setting.set" (on Setting, right Settings) {}
+    action SettingSet = "setting.set" (on Setting, right Settings) { form: Some(Form::Flow) }
     with SettingSetInput {
         value: Raw,
     }
@@ -265,7 +287,9 @@ actions! {
     }
     expect ["value", "stored"]
 
-    action SettingReset = "setting.reset" (on Setting, right Settings) {}
+    action SettingReset = "setting.reset" (on Setting, right Settings) {
+        form: Some(Form::Apply),
+    }
     refuses SettingResetRefusal { FromEnvironment = "from_environment" }
     expect ["value", "stored"]
 }

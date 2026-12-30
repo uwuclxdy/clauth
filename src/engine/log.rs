@@ -45,6 +45,8 @@ pub enum LogEvent {
     NotSaved { why: String },
     /// What was not done when the engine had to end.
     Unfinished { what: Vec<String> },
+    /// Something that a person wrote is not used.
+    NotUsed { why: String },
     /// A part of the engine failed.
     Failed { what: String, why: String },
 }
@@ -111,6 +113,7 @@ impl fmt::Display for LogEvent {
                 plain(id)
             ),
             Self::NotSaved { why } => write!(f, "not saved: {}", plain(why)),
+            Self::NotUsed { why } => write!(f, "not used: {}", plain(why)),
             Self::Unfinished { what } => write!(f, "unfinished: {}", plain(&what.join(", "))),
             Self::Failed { what, why } => write!(f, "failed: {}: {}", plain(what), plain(why)),
         }

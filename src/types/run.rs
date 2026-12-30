@@ -1,8 +1,8 @@
 use super::{
     chain::ChainId,
     common::{
-        Can, GoalLimit, Harness, Launch, Reach, SaysUnknown, Time, Unknown, actions, id, shapes,
-        tables,
+        Can, Form, GoalLimit, Harness, Launch, Reach, SaysUnknown, Time, Unknown, actions, id,
+        shapes, tables,
     },
     profile::ProfileId,
     session::SessionId,
@@ -73,13 +73,17 @@ impl SaysUnknown for Run {
 }
 
 actions! {
-    action RunInterrupt = "run.interrupt" (on Run, right Control) { now: true, agents: true }
+    action RunInterrupt = "run.interrupt" (on Run, right Control) {
+        now: true, agents: true, form: Some(Form::Apply),
+    }
     with RunInterruptInput {
         turn?: Option<String>,
     }
     refuses RunInterruptRefusal { NoTurn = "no_turn" }
 
-    action RunEnd = "run.end" (on Run, right Control) { now: true, agents: true }
+    action RunEnd = "run.end" (on Run, right Control) {
+        now: true, agents: true, form: Some(Form::Flow),
+    }
     asks RunEndAsk { StillWorking = "still_working" }
     refuses RunEndRefusal { Ended = "ended" }
 

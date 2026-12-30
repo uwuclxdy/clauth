@@ -10,6 +10,7 @@
 
 mod engine;
 mod home;
+mod runs;
 mod statusline;
 
 use std::{
