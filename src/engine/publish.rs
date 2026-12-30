@@ -296,20 +296,22 @@ impl Cursor {
     }
 
     /// The frames that bring this client up to what is published now. Several changes of one object
-    /// become one, at the place of the latest. `None` when it took nothing for so long that nobody
-    /// knows any more what it has to drop: it has to come back with its number.
-    pub fn catch_up(&mut self, published: &Published, viewer: &Viewer) -> Option<Vec<Value>> {
+    /// become one, at the place of the latest. A gap that can no longer be told sends the topic
+    /// whole again, as for a client that comes with an old number.
+    pub fn catch_up(&mut self, published: &Published, viewer: &Viewer) -> Vec<Value> {
         let state = published.topic(&self.topic);
         let mut frames = Vec::new();
         if !self.begun {
             self.begin(&state, viewer, &mut frames);
         } else if self.at < state.last {
-            if !state.knows(self.at) {
-                return None;
+            if state.knows(self.at) {
+                self.go_on(&state, viewer, &mut frames);
+            } else {
+                self.sent.clear();
+                self.begin(&state, viewer, &mut frames);
             }
-            self.go_on(&state, viewer, &mut frames);
         }
-        Some(frames)
+        frames
     }
 
     /// The first frames: the topic whole, or what changed since the client's number.

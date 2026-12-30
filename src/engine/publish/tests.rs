@@ -50,7 +50,7 @@ fn whoever_comes_back_holds_what_is_there() {
     }
     let mut held = BTreeMap::new();
     let mut cursor = Cursor::new(Topic::Actions, None);
-    let number = hold(&mut held, &cursor.catch_up(&published, &desk()).unwrap());
+    let number = hold(&mut held, &cursor.catch_up(&published, &desk()));
     assert_eq!(number, Some(3));
 
     published.put(&action("b", 2, &Outcome::Done));
@@ -63,21 +63,17 @@ fn whoever_comes_back_holds_what_is_there() {
 
     // The one that stayed.
     let mut stayed = held.clone();
-    hold(&mut stayed, &cursor.catch_up(&published, &desk()).unwrap());
+    hold(&mut stayed, &cursor.catch_up(&published, &desk()));
     assert_eq!(stayed, want, "stayed");
     // With its number, only what changed is sent.
     let mut back = held.clone();
-    let frames = Cursor::new(Topic::Actions, number)
-        .catch_up(&published, &desk())
-        .unwrap();
+    let frames = Cursor::new(Topic::Actions, number).catch_up(&published, &desk());
     assert_eq!(hold(&mut back, &frames), Some(7));
     assert_eq!((back, frames.len()), (want.clone(), 4), "came back");
     // The server gives no number to one from another epoch; a number from the future is none.
     for from in [None, Some(99)] {
         let mut lost = held.clone();
-        let frames = Cursor::new(Topic::Actions, from)
-            .catch_up(&published, &desk())
-            .unwrap();
+        let frames = Cursor::new(Topic::Actions, from).catch_up(&published, &desk());
         hold(&mut lost, &frames);
         assert_eq!(lost, want, "{from:?}");
     }
@@ -88,13 +84,16 @@ fn whoever_comes_back_holds_what_is_there() {
         published.drop_object(&Kind::Action, &id);
     }
     let mut late = held.clone();
-    let frames = Cursor::new(Topic::Actions, number)
-        .catch_up(&published, &desk())
-        .unwrap();
+    let frames = Cursor::new(Topic::Actions, number).catch_up(&published, &desk());
     hold(&mut late, &frames);
     assert_eq!(late, want, "away for long");
-    assert!(
-        cursor.catch_up(&published, &desk()).is_none(),
+    // One that stood still for long is sent the topic whole again.
+    let frames = cursor.catch_up(&published, &desk());
+    let mut again = held.clone();
+    hold(&mut again, &frames);
+    assert_eq!(
+        (&again, frames[0]["op"].as_str()),
+        (&want, Some("reset")),
         "stood still for long"
     );
 }

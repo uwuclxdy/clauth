@@ -52,15 +52,16 @@ impl Loop {
             Effect::Setting(setting::Effect::Write { action, write }) => {
                 self.under_way.insert(action.clone());
                 let name = format!("config.write of {action}");
-                // It gets its place in the line here, so changes land in the order in which they
-                // were asked for.
-                let look = engine.next_number();
                 let (begin, begun) = oneshot::channel();
                 let (id, writer) = (action.clone(), engine.clone());
+                // It gets its place in the line here, so changes land in the order in which they
+                // were asked for.
                 let written = engine.write_file(move || {
+                    // Taken in its turn among the reads, so that the later number has seen more.
+                    let look = writer.next_number();
                     // The effect may be gone with its engine.
                     let _heard = begin.send(());
-                    logins::write_config(&writer, &id, &write)
+                    (look, logins::write_config(&writer, &id, &write))
                 });
                 self.launch(name, async move {
                     // Its time begins when its turn comes. The ones before it have their own.
@@ -69,7 +70,7 @@ impl Loop {
                         timed(&engine, "config.write", WRITE, written).await
                     };
                     let event = match written.await {
-                        Some(Ok((result, config))) => setting::Event::Written {
+                        Some(Ok((look, (result, config)))) => setting::Event::Written {
                             action,
                             result,
                             config,
@@ -170,15 +171,20 @@ impl Loop {
                 });
             }
             On::DropTable { action, profile } => {
-                let look = engine.next_number();
                 let id = profile.clone();
                 self.delete(action, profile, move |engine| {
-                    match engine.config_files().drop_profile(&id) {
-                        (KeyWrite::Written, config) => {
+                    let writer = engine.clone();
+                    // In its turn among the reads and the other writes, and numbered there.
+                    let dropped = engine.write_file(move || {
+                        let look = writer.next_number();
+                        (look, writer.config_files().drop_profile(&id))
+                    });
+                    match dropped.blocking_recv().map_err(io::Error::other)? {
+                        (look, (KeyWrite::Written, config)) => {
                             seam::reach(seam::DELETE_NAMELESS);
                             Ok(Deleted::Nameless { config, look })
                         }
-                        (why, _) => Err(io::Error::other(format!("profiles.toml: {why:?}"))),
+                        (_, (why, _)) => Err(io::Error::other(format!("profiles.toml: {why:?}"))),
                     }
                 });
             }

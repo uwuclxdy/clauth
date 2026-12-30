@@ -3,6 +3,8 @@
     reason = "a test makes the files that it is about"
 )]
 
+mod stream;
+
 use std::fs;
 
 use hyper::Method;
@@ -151,10 +153,34 @@ async fn nobody_reads_and_writes_no_more_than_its_share() {
         }
         assert_eq!(got, want, "{method} {path}");
     }
-    for (topic, want) in [("profiles", 200), ("actions", 403), ("profiles,inbox", 403)] {
+    let path = "/v1/stream?topics=profiles";
+    let opened = nobody.open(Method::GET, path, None);
+    assert_eq!(opened.await.unwrap().status().as_u16(), 200);
+    // A topic that nobody may not have is passed over, and a beat says what the stream carries.
+    for (topic, held) in [("actions", vec![]), ("profiles,inbox", vec!["profiles"])] {
         let path = format!("/v1/stream?topics={topic}");
-        let opened = nobody.open(Method::GET, &path, None);
-        assert_eq!(opened.await.unwrap().status().as_u16(), want, "{topic}");
+        let mut opened = nobody.open(Method::GET, &path, None).await.unwrap();
+        assert_eq!(opened.status().as_u16(), 200, "{topic}");
+        let mut text = String::new();
+        let beat = 'beat: loop {
+            let chunk = opened.next().await.unwrap().unwrap();
+            text.push_str(std::str::from_utf8(&chunk).unwrap());
+            while let Some(end) = text.find("\n\n") {
+                let line = text[..end].strip_prefix("data: ").unwrap();
+                let frame: Value = serde_json::from_str(line).unwrap();
+                text.drain(..end + 2);
+                if frame["op"] == "beat" {
+                    break 'beat frame;
+                }
+            }
+        };
+        let carried: Vec<&str> = beat["last"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(carried, held, "{topic}");
     }
     // The answer to a claim stays open, so only its beginning is looked at.
     for (client, want) in [&nobody, &elsewhere, &session, &desk]

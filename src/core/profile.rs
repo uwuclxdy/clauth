@@ -204,6 +204,7 @@ fn show(world: &mut World, tell: fn(Object) -> Change, now: Time, step: &mut Ste
 fn build(world: &World, entry: &ProfileEntry, now: Time, rev: u64) -> Profile {
     let usage = world.usage.view(entry, now);
     let has_account = usage.account.is_some();
+    let (has_resets, has_reading) = (usage.resets.is_some(), usage.reading.is_some());
     let slot = world.slot.home_claude.as_ref();
     let in_slots = slot
         .filter(|slot| slot.profiles.contains(&entry.id))
@@ -266,12 +267,25 @@ fn build(world: &World, entry: &ProfileEntry, now: Time, rev: u64) -> Profile {
     })
     .unread(field!(Profile, endpoint))
     .partly_unread(field!(Profile, usage))
-    .unread(field!(Profile, sessions));
-    if has_account {
-        profile.build()
-    } else {
-        profile.unread(field!(Profile, account)).build()
-    }
+    .unread(field!(Profile, sessions))
+    .partly_unread(field!(Profile, r#type, kept))
+    .unread(field!(Profile, preset))
+    .unread(field!(Profile, in_chains))
+    .unread(field!(Profile, seats))
+    .unread(field!(Profile, free_until))
+    .unread(field!(Profile, preferred_days))
+    .unread(field!(Profile, preferred))
+    .unread(field!(Profile, models));
+    let may_be_there = [
+        (has_account, field!(Profile, account)),
+        (has_resets, field!(Profile, resets)),
+        (has_reading, field!(Profile, reading)),
+    ];
+    may_be_there
+        .into_iter()
+        .filter(|(is_there, _)| !is_there)
+        .fold(profile, |profile, (_, field)| profile.unread(field))
+        .build()
 }
 
 /// The vendor that a harness signs in with by itself.

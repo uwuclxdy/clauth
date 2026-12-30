@@ -42,10 +42,12 @@ use crate::{
 };
 
 /// The routes that this build has.
-const ROUTES: [&str; 6] = [
+const ROUTES: [&str; 8] = [
     "GET /hello",
     "GET /schema",
     "GET /stream",
+    "POST /stream/{stream}/topics",
+    "POST /stream/{stream}/shows",
     "POST /actions",
     "GET /actions/{id}",
     "GET /history",
@@ -169,13 +171,15 @@ impl Engine {
     }
 
     /// Asks for actions, one after the other, and says what each is once they are settled or
-    /// `until` has come.
+    /// `until` has come. `turn` is dropped once the first of them is in the line, or none will be:
+    /// whoever waits for that comes after them.
     pub async fn act(
         &self,
         caller: &Caller,
         actions: Vec<NewAction>,
         stop_on_refusal: bool,
         until: Duration,
+        mut turn: Option<oneshot::Sender<()>>,
     ) -> Vec<Action> {
         let mut answers: Vec<Action> = Vec::with_capacity(actions.len());
         let mut left = actions;
@@ -191,7 +195,7 @@ impl Engine {
             };
             let taken = match stops {
                 Some(refusal) => Err(refusal),
-                None => self.ask(caller, &left, stop_on_refusal).await,
+                None => self.ask(caller, &left, stop_on_refusal, turn.take()).await,
             };
             let mut taken = match taken {
                 Ok(taken) => taken,
@@ -230,6 +234,10 @@ impl Engine {
             None
         };
         let rows = rows.unwrap_or_else(|| vec![None; actions.len()]);
+        if rows.iter().any(Option::is_some) {
+            // A row can be read before what it changed is published: the loop answers behind that.
+            drop(self.put(&[], caller, Vec::new(), false, None).await);
+        }
         let (by, now) = (caller.sender(), self.clock().wall());
         let mut answers = Vec::with_capacity(actions.len());
         for (new, row) in actions.iter().zip(rows) {
@@ -255,6 +263,7 @@ impl Engine {
         caller: &Caller,
         actions: &[NewAction],
         stop_on_refusal: bool,
+        turn: Option<oneshot::Sender<()>>,
     ) -> Result<Vec<Action>, Refusal> {
         let rights = caller.rights();
         if rights.is_empty() {
@@ -294,7 +303,9 @@ impl Engine {
                 earlier,
             });
         }
-        let taken = self.put(actions, caller, asked, stop_on_refusal).await;
+        let taken = self
+            .put(actions, caller, asked, stop_on_refusal, turn)
+            .await;
         for id in brought {
             // What was refused without a row, or never got its turn, has nothing to come back for.
             let answers = taken.as_deref().unwrap_or_default();
@@ -376,6 +387,7 @@ impl Engine {
         caller: &Caller,
         asked: Vec<Asked>,
         stop_on_refusal: bool,
+        turn: Option<oneshot::Sender<()>>,
     ) -> Result<Vec<Action>, Refusal> {
         let (tell, told) = oneshot::channel();
         let ask = Ask::Actions(Actions {
@@ -386,6 +398,7 @@ impl Engine {
         if self.0.asks.send(ask).await.is_err() {
             return Err(Refusal::common(CommonRefusal::ServiceDown));
         }
+        drop(turn);
         let taken = told.await.unwrap_or_else(|_| Ok(Vec::new()));
         let taken = taken.map_err(Refusal::common)?;
         if taken.is_empty() {

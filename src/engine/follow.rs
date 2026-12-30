@@ -435,13 +435,16 @@ pub(super) async fn follow_config(engine: Engine) {
     }
 }
 
-/// Reads both files in their turn among the writes, so that an older look never comes later, and
-/// says after which time to do it again.
+/// Reads both files in their turn among the writes, and takes its look there, so that a later look
+/// is always a later read, and says after which time to do it again.
 async fn read_config(engine: &Engine) -> Option<Duration> {
-    let (reader, look) = (engine.clone(), engine.next_number());
-    let read = engine.write_file(move || logins::read_config(&reader));
+    let reader = engine.clone();
+    let read = engine.write_file(move || {
+        let look = reader.next_number();
+        (look, logins::read_config(&reader))
+    });
     match read.await {
-        Ok(Ok((config, again, tidied))) => {
+        Ok((look, Ok((config, again, tidied)))) => {
             for (profile, login) in tidied {
                 logins::look_and_tell(engine, &profile, login).await;
             }
@@ -450,7 +453,7 @@ async fn read_config(engine: &Engine) -> Option<Duration> {
             again
         }
         // The state stays as it was until the file can be read again.
-        Ok(Err(error)) => {
+        Ok((_, Err(error))) => {
             engine.log(&LogEvent::NotUsed {
                 why: error.to_string(),
             });

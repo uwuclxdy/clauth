@@ -13,6 +13,7 @@ mod log;
 mod logins;
 mod publish;
 mod run;
+mod streams;
 
 use std::{
     collections::BTreeMap,
@@ -36,6 +37,7 @@ pub use history::{BadQuery, HistoryQuery};
 pub use log::LogEvent;
 pub use publish::{Cursor, Published, Viewer};
 pub use run::Loop;
+pub use streams::{Change, OpenStream};
 
 use crate::{
     core::{Entered, Event, action::Asked},
@@ -104,6 +106,7 @@ struct Inner {
     asks: mpsc::Sender<Ask>,
     phase: watch::Sender<Phase>,
     published: watch::Sender<Arc<Published>>,
+    streams: streams::Streams,
     /// The highest host that wants to be the engine in the place of this one.
     outranked: watch::Sender<bool>,
     database: OnceLock<Arc<Database>>,
@@ -149,6 +152,7 @@ pub fn new(
         asks,
         phase: watch::Sender::new(Phase::Starting),
         published: watch::Sender::new(Arc::default()),
+        streams: streams::Streams::default(),
         outranked: watch::Sender::new(false),
         database: OnceLock::new(),
         knows_logins: OnceCell::new(),

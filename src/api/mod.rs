@@ -1,6 +1,7 @@
 //! `api`: the server: transport and nothing else. It may use `engine`, `platform` and `types`.
 
 mod errors;
+mod line;
 mod routes;
 mod stream;
 
@@ -8,7 +9,7 @@ use std::{
     convert::Infallible,
     pin::{Pin, pin},
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
@@ -22,7 +23,7 @@ use hyper::{
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    sync::{Notify, OnceCell, mpsc},
+    sync::{Notify, OnceCell, mpsc, oneshot},
     task::JoinSet,
 };
 
@@ -87,6 +88,8 @@ struct Connection {
     was_refused: AtomicBool,
     /// Ends the connection, whatever still waits to be written.
     cut: Notify,
+    /// The stream that takes the connection over, once it is a WebSocket.
+    taken: Mutex<Option<oneshot::Receiver<stream::Feed>>>,
 }
 
 impl Connection {
@@ -102,6 +105,10 @@ impl Connection {
         if !self.was_refused.swap(true, Ordering::Relaxed) {
             engine.log_refused(self.caller().await, what);
         }
+    }
+
+    fn taken(&self) -> MutexGuard<'_, Option<oneshot::Receiver<stream::Feed>>> {
+        self.taken.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -126,24 +133,34 @@ async fn serve_caller(
         caller,
         was_refused: AtomicBool::new(false),
         cut: Notify::new(),
+        taken: Mutex::default(),
     });
     let service = TowerToHyperService::new(routes::router(engine.clone(), Arc::clone(&connection)));
     let mut serving = pin!(
         http1::Builder::new()
             .max_buf_size(WAITING)
             .serve_connection(TokioIo::new(stream), service)
+            .with_upgrades()
     );
     let mut is_last = false;
     loop {
         tokio::select! {
             // A client that breaks off is no error of anybody's.
-            _ended = serving.as_mut() => return,
+            _ended = serving.as_mut() => break,
             () = connection.cut.notified() => return,
             () = engine.reached(Phase::Bye), if !is_last => {
                 is_last = true;
                 serving.as_mut().graceful_shutdown();
             }
         }
+    }
+    let taken = connection.taken().take();
+    // It runs here, so whoever waits for this connection waits for its last frame too.
+    if let Some(taken) = taken
+        && let Ok(feed) = taken.await
+    {
+        // The connection ends with it, cut off or not.
+        let _in_order = feed.run().await;
     }
 }
 

@@ -794,8 +794,15 @@ impl Loop {
             .engine
             .write(move |database| database.reopen(is_damaged, now))
             .await;
-        let (engine, look) = (self.engine.clone(), self.engine.next_number());
-        let config = blocking(move || logins::read_config(&engine)).await;
+        let reader = self.engine.clone();
+        // Behind the writes that were asked for before: the later look has to see what they wrote.
+        let config = self
+            .engine
+            .write_file(move || {
+                let look = reader.next_number();
+                (look, logins::read_config(&reader))
+            })
+            .await;
         match opened.unwrap_or_else(|_| Err(writer_gone())) {
             Ok((kept, recovered)) => {
                 if let Some(down) = &mut self.down {
@@ -804,10 +811,10 @@ impl Loop {
                 }
                 self.log_recovered(recovered);
                 // A file that a person broke meanwhile changes nothing here.
-                let config = joined(config).flatten().map_or_else(
-                    |_| self.world.setting.config().clone(),
-                    |(config, ..)| config,
-                );
+                let (config, look) = match config {
+                    Ok((look, Ok((config, ..)))) => (config, look),
+                    _ => (self.world.setting.config().clone(), 0),
+                };
                 Box::pin(self.build_world(kept, (config, look), true)).await;
                 // Building the state may have failed to write once more.
                 let has_nothing_to_write =

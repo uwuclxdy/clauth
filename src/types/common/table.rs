@@ -113,8 +113,10 @@ words! {
         BadRequest = "bad_request",
         NoDevice = "no_device",
         NeedsRight = "needs_right",
-        NotFound = "not_found",
+        NoObject = "no_object",
         TooLarge = "too_large",
+        /// The stream already carries as many topics as it may.
+        TooMany = "too_many",
         TooManyRequests = "too_many_requests",
         Unavailable = "unavailable",
     }
@@ -532,15 +534,19 @@ pub struct ReadRow {
 
 impl ReadRow {
     /// What it may answer instead of its shape, out of the contract's table of statuses: 401 needs
-    /// a pairing, 403 a right beyond it, 404 an object in the path, 413 a body.
+    /// a pairing, 403 a right beyond it, 404 an object in the path, 409 a bound, 413 a body.
     pub fn errors(&self) -> Vec<ReadError> {
         let needs_right = !matches!(self.right, ReadRight::None | ReadRight::Needs(Right::Read));
         [
             (ReadError::BadRequest, true),
             (ReadError::NoDevice, self.right != ReadRight::None),
             (ReadError::NeedsRight, needs_right),
-            (ReadError::NotFound, self.route.contains('{')),
+            (ReadError::NoObject, self.route.contains('{')),
             (ReadError::TooLarge, self.takes.is_some()),
+            (
+                ReadError::TooMany,
+                self.route == "POST /stream/{stream}/topics",
+            ),
             (ReadError::TooManyRequests, true),
             (ReadError::Unavailable, true),
         ]
