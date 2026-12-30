@@ -1,0 +1,7 @@
+{
+  "read": "anthropic.headers",
+  "at": "2026-10-31T16:26:00.000Z",
+  "figures": [
+    {"id": "7d", "type": "window", "name": "7d", "unit": "percent", "used": 1, "length_s": 604800, "resets_at": "2026-11-07T16:00:00.000Z", "from": "headers"}
+  ]
+}

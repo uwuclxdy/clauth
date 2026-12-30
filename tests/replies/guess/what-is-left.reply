@@ -1,0 +1,7 @@
+200
+content-type: application/json
+
+{"pool":{"status":"ok","windows":{
+        "5h":{"remaining":null,"resets_at":null},
+        "7d":{"remaining":0.93,"resets_at":1789476836},
+        "fable":{"remaining":null,"resets_at":null}}}}

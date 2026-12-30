@@ -1,0 +1,10 @@
+{
+  "read": "agy.usage",
+  "at": "2026-12-30T10:00:00.000Z",
+  "figures": [
+    {"id": "5h", "type": "window", "name": "5h", "unit": "percent", "used": 100, "length_s": 18000, "resets_at": "2026-12-30T10:12:25.000Z", "from": "provider"},
+    {"id": "5h:3p", "type": "window", "name": "5h:3p", "unit": "percent", "used": 0, "length_s": 18000, "from": "provider"},
+    {"id": "7d", "type": "window", "name": "7d", "unit": "percent", "used": 52.359065, "length_s": 604800, "resets_at": "2026-12-31T08:17:48.000Z", "from": "provider"},
+    {"id": "7d:3p", "type": "window", "name": "7d:3p", "unit": "percent", "used": 0, "length_s": 604800, "from": "provider"}
+  ]
+}

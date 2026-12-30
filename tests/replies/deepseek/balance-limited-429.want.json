@@ -1,0 +1,6 @@
+{
+  "read": "deepseek.balance",
+  "at": "2026-12-30T10:00:00.000Z",
+  "figures": [],
+  "verdict": {"limited": {"until": "2026-12-30T10:00:45.000Z"}}
+}

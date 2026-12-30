@@ -1,0 +1,9 @@
+{
+  "read": "deepseek.balance",
+  "at": "2026-12-30T10:00:00.000Z",
+  "figures": [
+    {"id": "balance:usd", "type": "balance", "name": "USD balance", "unit": "USD", "left": 0, "from": "provider"},
+    {"id": "balance:usd:granted", "type": "balance", "name": "USD granted", "unit": "USD", "left": 0, "from": "provider"},
+    {"id": "balance:usd:topped_up", "type": "balance", "name": "USD topped up", "unit": "USD", "left": 0, "from": "provider"}
+  ]
+}

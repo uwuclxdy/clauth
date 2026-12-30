@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"accounts":[{"account":"acct-1","state":"ready","available":true,"figures":[{"kind":"window","id":"plan-5h","label":"plan 5h","used":1000000,"limit":4000000,"unit":"tokens","window_secs":18000,"resets_at":"2030-01-01T05:00:00Z","chain":"5h","read_at":"2030-01-01T00:00:00Z"},{"kind":"balance","id":"credit","label":"credit","remaining":600000,"limit":1000000,"used":400000,"unit":"currency","currency":"CNY","read_at":"2030-01-01T00:00:00Z"},{"kind":"balance","id":"tokens","label":"token grant","remaining":70,"limit":100,"used":30,"unit":"tokens","read_at":"2030-01-01T00:00:00Z"}]},{"account":"acct-2","state":"ready","available":true,"figures":[{"kind":"balance","id":"credit","label":"credit","remaining":250000,"limit":500000,"used":250000,"unit":"currency","currency":"CNY","read_at":"2029-12-31T23:00:00Z"}]}]}

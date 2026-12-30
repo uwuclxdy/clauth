@@ -1,0 +1,6 @@
+{
+  "read": "anthropic.profile",
+  "at": "2026-10-31T16:25:50.000Z",
+  "figures": [],
+  "account": {"id": "u-1:00000000-0000-4000-8000-000000000000", "name": "person@example.com", "plan": "Ultra", "tier": "default_claude_max_20x", "state": "active"}
+}

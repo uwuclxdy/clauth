@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"credits":{"left":0.3,"expires_at":1789476836},"balance":12.5}

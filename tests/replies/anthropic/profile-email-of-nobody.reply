@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"account":{"uuid":"  ","email":"person@example.com"},"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_5x","plan_display_name":"Ultra\nMax","subscription_status":"past_due"}}

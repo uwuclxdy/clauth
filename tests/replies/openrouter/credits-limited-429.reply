@@ -1,0 +1,5 @@
+429
+content-type: application/json
+retry-after: 60
+
+{"error":{"message":"Rate limit exceeded","code":429}}

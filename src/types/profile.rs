@@ -94,6 +94,7 @@ shapes! {
         state?: Option<ProfileAccountPlanState>,
         ends_at?: Option<Date>,
         bills_at?: Option<Date>,
+        before_weekly_reset?: Option<bool>, // PLACEHOLDER(copy)
     }
 
     enum ProfileAccountPlanState { Active = "active", Canceled = "canceled", Unknown = "unknown" }
@@ -130,6 +131,7 @@ shapes! {
         resets_what?: Vec<Id>,
         state: LimitResetState,
         until?: Option<Time>,
+        left?: Option<u64>, // PLACEHOLDER(copy)
     }
 
     enum LimitResetState { Usable = "usable", NotNow = "not_now", Spent = "spent" }
@@ -466,6 +468,11 @@ settings! {
     /// Billing day of the profile's renewing plan, as YYYY-MM-DD.
     "profile.plan_renews" (Profile, Text, "Plan renews") {
         pattern("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"), was("plan_renews"),
+    }
+
+    "profile.plan_period" (Profile, Choice, "Plan period") { // PLACEHOLDER(copy)
+        choice("month", "Month", None), choice("year", "Year", None), default("month"),
+        needs("profile.plan_renews"),
     }
 
     /// Usage percent at which this profile's alert fires; unset turns the alert off.

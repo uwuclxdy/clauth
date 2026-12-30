@@ -1,0 +1,5 @@
+429
+content-type: application/json
+retry-after: 120
+
+{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}

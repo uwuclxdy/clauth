@@ -48,6 +48,8 @@ pub struct Started {
     pub managed: Vec<String>,
     /// The revisions that clients have seen in this epoch, by kind and id. None goes back.
     pub revs: Revs,
+    /// The time zone of this computer.
+    pub zone: jiff::tz::TimeZone,
     /// Actions whose effect is on its way in this process: their outcome comes by itself.
     pub under_way: BTreeSet<ActionId>,
 }

@@ -1,0 +1,6 @@
+{
+  "read": "anthropic.usage",
+  "at": "2026-11-12T10:16:00.000Z",
+  "figures": [],
+  "verdict": {"limited": {"until": "2026-11-12T10:46:00.000Z"}}
+}

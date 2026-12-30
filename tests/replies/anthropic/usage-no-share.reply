@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"five_hour":{"resets_at":"2026-07-02T14:50:00+00:00"},"seven_day":{"utilization":null,"resets_at":"2026-07-06T23:59:59+00:00"},"limits":[{"kind":"session","percent":null,"resets_at":"2026-07-02T14:50:00+00:00"},{"kind":"monthly_all","percent":12.5,"resets_at":"2026-08-01T00:00:00+00:00"}],"spend":{"enabled":true,"used":{"amount_minor":250,"currency":"USD"},"limit":null,"percent":null}}

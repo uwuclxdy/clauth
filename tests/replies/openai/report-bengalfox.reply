@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"limit_id":"codex_bengalfox","limit_name":"GPT-5.3-Codex-Spark","primary":{"used_percent":0.0,"window_minutes":300,"resets_at":1788659369},"secondary":{"used_percent":0.0,"window_minutes":10080,"resets_at":1789246169},"credits":null,"plan_type":"pro","rate_limit_reached_type":null}

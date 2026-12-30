@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"account":{"uuid":" u-1 ","email":"  person@example.com \n","has_claude_max":true}}

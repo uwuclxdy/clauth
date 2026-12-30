@@ -11,7 +11,7 @@ use tokio::sync::{
 };
 
 use super::{
-    Engine, Loop, blocking,
+    Engine, Loop, Phase, alert, blocking,
     follow::{Order, follow_run},
     logins,
 };
@@ -32,10 +32,11 @@ use crate::{
     types::{
         action::ActionId,
         common::{Harness, Secret, Time},
-        private::{KeyWrite, LaunchNote, RUN_FILES, Reading, RunSecrets},
+        private::{KeyWrite, Landed, LaunchNote, RUN_FILES, Reading, RunSecrets},
         profile::ProfileId,
         run::RunId,
     },
+    wire::{Reply, anthropic::STATUS_LINE},
 };
 
 /// How long the change of a file may take. On Windows alone a rename is tried again for 2 s.
@@ -85,8 +86,42 @@ impl Loop {
                 let folder = self.claude.clone();
                 self.launch("usage.read_chat_end".to_owned(), async move {
                     let at = chat_end(&engine, folder.as_path(), &reading).await;
-                    let event = usage::Event::Dated { reading, at };
+                    let landed = status_line(reading, at, engine.clock().wall());
+                    let event = usage::Event::Landed(Box::new(landed));
                     Some(Event::Usage(engine.entered(event)))
+                });
+            }
+            Effect::Usage(usage::Effect::Alert { say }) => {
+                let home = engine.home().clone();
+                self.launch("usage.alert".to_owned(), async move {
+                    let rang = blocking(move || alert::ring(&home, &say)).await;
+                    if let Ok(Err(error)) = rang {
+                        engine.log(&LogEvent::Failed {
+                            what: "usage.alert_command".to_owned(),
+                            why: error.to_string(),
+                        });
+                    }
+                    None
+                });
+            }
+            Effect::Usage(usage::Effect::Thin { raw, hours }) => {
+                self.launch("usage.thin".to_owned(), async move {
+                    // One piece after the other, and whoever writes meanwhile comes in between.
+                    while engine.phase() < Phase::LettingGo {
+                        let piece = engine.write(move |database| database.thin(raw, hours));
+                        match piece.await {
+                            Ok(Ok(true)) => {}
+                            Ok(Ok(false)) | Err(_) => break,
+                            Ok(Err(error)) => {
+                                engine.log(&LogEvent::Failed {
+                                    what: "usage.thin".to_owned(),
+                                    why: error.to_string(),
+                                });
+                                break;
+                            }
+                        }
+                    }
+                    None
                 });
             }
             Effect::Usage(usage::Effect::ForgetFile { taken }) => {
@@ -372,6 +407,20 @@ async fn timed<T>(
         });
     }
     done
+}
+
+/// What a status line showed, true at the time of the chat's last reply. Without one it says
+/// nothing, and only its file goes.
+fn status_line(reading: Reading, at: Option<Time>, now: Time) -> Landed {
+    let input = Reply::good(serde_json::to_vec(&reading).unwrap_or_default());
+    let read = at.map(|at| (STATUS_LINE.read)(&[input], at));
+    Landed {
+        on: None,
+        source: STATUS_LINE.source,
+        at: at.unwrap_or(now),
+        read: read.unwrap_or_default(),
+        file: Some(reading),
+    }
 }
 
 /// When the last reply of the reading's chat was written.

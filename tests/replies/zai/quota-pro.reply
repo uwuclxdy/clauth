@@ -1,0 +1,19 @@
+200
+content-type: application/json
+
+{
+  "code":200,"msg":"Operation successful","success":true,
+  "data":{
+    "limits":[
+      {"type":"TIME_LIMIT","unit":5,"number":1,"usage":1000,"currentValue":250,
+       "remaining":750,"percentage":25,"nextResetTime":1784489490994,
+       "usageDetails":[
+         {"modelCode":"search-prime","usage":3},
+         {"modelCode":"web-reader","usage":0},
+         {"modelCode":"zread","usage":1}]},
+      {"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":0},
+      {"type":"TOKENS_LIMIT","unit":6,"number":1,"percentage":12,"nextResetTime":1782502290996}
+    ],
+    "level":"pro"
+  }
+}

@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"code":200,"msg":"Operation successful","success":true,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":5,"number":1,"percentage":40,"nextResetTime":1784489490994},{"type":"TOKENS_LIMIT","unit":3,"number":2,"percentage":15,"nextResetTime":1781870400000}],"level":"max"}}

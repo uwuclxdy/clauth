@@ -1,0 +1,8 @@
+{
+  "read": "anthropic.status_line",
+  "at": "2026-11-07T11:00:05.000Z",
+  "figures": [
+    {"id": "5h", "type": "window", "name": "5h", "unit": "percent", "used": 12.5, "length_s": 18000, "resets_at": "2026-11-07T00:06:40.000Z", "from": "statusline"},
+    {"id": "7d", "type": "window", "name": "7d", "unit": "percent", "used": 43, "length_s": 604800, "resets_at": "2026-11-10T09:00:00.000Z", "from": "statusline"}
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "read": "proxy.usage",
+  "at": "2030-01-01T00:00:00.000Z",
+  "figures": [
+    {"id": "5h", "type": "window", "name": "plan 5h", "unit": "tokens", "used": 500000, "of": 4000000, "length_s": 18000, "resets_at": "2030-01-01T05:00:00.000Z", "from": "proxy"},
+    {"id": "credit", "type": "balance", "name": "credit", "unit": "CNY", "used": 999900, "left": 100, "of": 1000000, "from": "proxy"},
+    {"id": "mystery", "type": "raw", "name": "mystery", "text": "7 qubits committed", "from": "proxy"},
+    {"id": "off-peak", "type": "raw", "name": "off-peak", "from": "proxy"},
+    {"id": "traffic", "type": "raw", "name": "traffic", "from": "proxy"},
+    {"id": "trials", "type": "raw", "name": "trials", "from": "proxy"}
+  ],
+  "account": {"id": "acct-1"}
+}

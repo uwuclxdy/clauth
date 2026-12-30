@@ -1,0 +1,11 @@
+200
+content-type: application/json
+
+{
+      "five_hour": {"utilization": 0.0, "resets_at": "2026-10-31T21:00:00+00:00"},
+      "seven_day": {"utilization": 3.0, "resets_at": "2026-11-07T16:00:00+00:00"},
+      "limits": [
+        {"kind": "session", "percent": 0, "resets_at": "2026-10-31T21:00:00+00:00"},
+        {"kind": "weekly_all", "percent": 3, "resets_at": "2026-11-07T16:00:00+00:00"}
+      ]
+    }

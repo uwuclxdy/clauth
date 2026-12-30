@@ -1,0 +1,9 @@
+{
+  "read": "openai.report",
+  "at": "2026-12-30T10:00:00.000Z",
+  "figures": [
+    {"id": "5h", "type": "window", "name": "5h", "unit": "percent", "used": 30, "length_s": 18000, "resets_at": "2026-12-30T10:40:00.000Z", "from": "usage"},
+    {"id": "balance:credit", "type": "balance", "name": "credits", "unit": "credit", "left": 42.5, "from": "usage"}
+  ],
+  "account": {"plan": "plus"}
+}

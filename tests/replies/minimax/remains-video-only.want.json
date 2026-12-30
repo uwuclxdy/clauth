@@ -1,0 +1,8 @@
+{
+  "read": "minimax.usage",
+  "at": "2026-09-04T08:00:00.000Z",
+  "figures": [
+    {"id": "24h:video", "type": "window", "name": "24h:video", "unit": "percent", "used": 0, "length_s": 86400, "resets_at": "2026-09-05T00:00:00.000Z", "guessed": true, "from": "provider"},
+    {"id": "7d:video", "type": "window", "name": "7d:video", "unit": "percent", "used": 60, "length_s": 604800, "resets_at": "2026-09-07T00:00:00.000Z", "from": "provider"}
+  ]
+}

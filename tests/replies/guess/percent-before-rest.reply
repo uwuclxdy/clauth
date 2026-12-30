@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"windows":{"5h":{"percentage":0,"remaining":0.1,"resets_at":1789476836}}}

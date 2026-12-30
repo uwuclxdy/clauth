@@ -1,0 +1,9 @@
+200
+content-type: application/json
+
+{
+        "five_hour": {"utilization": 7, "resets_at": "2026-07-02T14:50:00+00:00"},
+        "seven_day": {"utilization": 11, "resets_at": "2026-07-06T23:59:59+00:00"},
+        "limits": [],
+        "spend": {"enabled": false, "limit": null}
+    }

@@ -1,0 +1,12 @@
+{
+  "read": "anthropic.usage",
+  "at": "2026-10-23T17:27:53.000Z",
+  "figures": [
+    {"id": "5h", "type": "window", "name": "5h", "unit": "percent", "used": 0, "length_s": 18000, "from": "usage"},
+    {"id": "7d", "type": "window", "name": "7d", "unit": "percent", "used": 100, "length_s": 604800, "resets_at": "2026-10-24T15:59:59.688Z", "from": "usage"},
+    {"id": "7d:fable", "type": "window", "name": "7d Fable", "unit": "percent", "used": 0, "length_s": 604800, "resets_at": "2026-10-24T16:00:00.000Z", "model": "fable", "from": "usage"},
+    {"id": "iguana_necktie", "type": "window", "name": "iguana necktie", "unit": "percent", "used": 0, "resets_at": "2026-11-05T07:59:00.000Z", "guessed": true, "from": "usage"}
+  ],
+  "account": {"has_short_window": true},
+  "resets": []
+}

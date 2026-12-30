@@ -1,0 +1,16 @@
+200
+content-type: application/json
+
+{
+  "model_remains":[
+    {"start_time":1788523200000,"end_time":1788537600000,"remains_time":10252000,
+     "current_interval_total_count":0,"current_interval_usage_count":0,
+     "model_name":"general",
+     "current_weekly_total_count":0,"current_weekly_usage_count":0,
+     "weekly_start_time":1788134400000,"weekly_end_time":1788739200000,
+     "weekly_remains_time":211851988,
+     "current_interval_status":1,"current_interval_remaining_percent":5,
+     "current_weekly_status":1,"current_weekly_remaining_percent":69}
+  ],
+  "base_resp":{"status_code":0,"status_msg":"success"}
+}

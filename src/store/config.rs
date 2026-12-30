@@ -28,7 +28,7 @@ use crate::{
         Clock, Durable, Home, Replaced, contents_if_any, follow, replace_if_still, written_at,
     },
     types::{
-        common::{Harness, OpenEnum, Secret},
+        common::{Date, Harness, Number, OpenEnum, Secret},
         private::{Config, ConfigWrite, KeyWrite, ProfileEntry, Written},
         profile::ProfileId,
         setting::is_secret_name,
@@ -538,6 +538,15 @@ fn profiles_in(file: &Path, text: &str) -> Result<Profiles, Error> {
             item.as_bool()
                 .ok_or_else(|| wrong(item, "not true or false")) // PLACEHOLDER(copy)
         });
+        // What a person mistyped here stops nothing: it counts as not set, and stays.
+        let date = |name: &str| fields.get(name)?.as_str().and_then(date_of);
+        let alert_at = fields.get("alert_at").and_then(|item| {
+            let whole = item.as_integer().and_then(|at| u32::try_from(at).ok());
+            whole
+                .map(Number::from)
+                .or_else(|| Number::new(item.as_float()?))
+                .filter(|at| (0.0..=100.0).contains(&at.get()))
+        });
         let mut keys: BTreeMap<String, Written> = fields
             .iter()
             .map(|(name, item)| (name.to_owned(), written(item, text)))
@@ -563,11 +572,25 @@ fn profiles_in(file: &Path, text: &str) -> Result<Profiles, Error> {
                 .clone(),
             note: word("note")?,
             disabled: is_disabled?,
+            alert_at,
+            plan_ends: date("plan_ends"),
+            plan_renews: date("plan_renews"),
+            renews_yearly: fields.get("plan_period").and_then(Item::as_str) == Some("year"),
             keys,
             id,
         });
     }
     Ok((entries, loose))
+}
+
+/// A day as the contract's pattern has it: four digits, two and two.
+fn date_of(text: &str) -> Option<Date> {
+    let is_plain = text.len() == 10
+        && text.bytes().enumerate().all(|(at, sign)| match at {
+            4 | 7 => sign == b'-',
+            _ => sign.is_ascii_digit(),
+        });
+    is_plain.then(|| text.parse().ok()).flatten()
 }
 
 // ---- values

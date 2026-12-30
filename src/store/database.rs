@@ -5,14 +5,16 @@
 //! | `object.<kind>` | the id | the object |
 //! | `actions` | the id | a [`KeptAction`] |
 //! | `actions_at` | the action's number | its id, whether it is open, when it was asked for |
-//! | `usage` | the profile | its usage as it was read last |
+//! | `usage.*` | | see `usage` below this file |
 //! | `settings` | the setting's id | the value that an action gave it last |
 //! | `versions` | the name of a table | the version of its rows |
 //!
-//! Each body is JSON, `{"v": 1, "is": ..}`.
+//! Each body is JSON, `{"v": 1, "is": ..}`, but for the numbers of the series of `usage`.
 //!
 //! redb panics on some damage, at the first read as well as on opening, so every call into it goes
 //! through [`guarded`].
+
+mod usage;
 
 use std::{
     collections::BTreeMap,
@@ -35,14 +37,14 @@ use crate::{
         action::{Action, ActionId},
         common::{Document, Id, Kind, Lives, Object, OpenEnum, Outcome, Time, document},
         private::{Kept, KeptAction, Row},
-        profile::ProfileId,
         setting::SettingId,
     },
 };
 
+pub use usage::{Remembered, Span};
+
 const ACTIONS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("actions");
 const ACTIONS_AT: TableDefinition<'_, u64, (&str, bool, i64)> = TableDefinition::new("actions_at");
-const USAGE: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("usage");
 const SETTINGS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("settings");
 const VERSIONS: TableDefinition<'_, &str, u64> = TableDefinition::new("versions");
 
@@ -224,11 +226,11 @@ impl Database {
     }
 
     fn open_or_begin_anew(&self, now: Time) -> Result<(Kept, Option<Recovered>), Error> {
-        let kept = match self.open_again() {
+        let kept = match self.open_again(now) {
             Err(Error::Damaged { why, .. }) => {
                 self.close();
                 self.move_aside(why, now)?;
-                self.open_again()?
+                self.open_again(now)?
             }
             opened => opened?,
         };
@@ -244,10 +246,10 @@ impl Database {
         Ok(())
     }
 
-    fn open_again(&self) -> Result<Kept, Error> {
+    fn open_again(&self, now: Time) -> Result<Kept, Error> {
         let (database, kept) = guarded(&self.file, || {
             let database = builder().open(&self.file)?;
-            let kept = load(&database.begin_read()?)?;
+            let kept = load(&database.begin_read()?, now)?;
             Ok((database, kept))
         })?;
         *self.open.write().unwrap_or_else(PoisonError::into_inner) = Some(database);
@@ -511,21 +513,19 @@ fn bodies<T: DeserializeOwned>(
     Ok(bodies)
 }
 
-fn load(transaction: &ReadTransaction) -> Result<Kept, redb::Error> {
+fn load(transaction: &ReadTransaction, now: Time) -> Result<Kept, redb::Error> {
     let mut kept = Kept {
         hosts: objects(transaction, &Kind::Host)?,
         slots: objects(transaction, &Kind::Slot)?,
         runs: objects(transaction, &Kind::Run)?,
         questions: objects(transaction, &Kind::Question)?,
+        notifications: objects(transaction, &Kind::Notification)?,
+        usage: usage::load(transaction, now)?,
         ..Kept::default()
     };
     for (setting, value) in bodies(transaction, SETTINGS)? {
         kept.settings
             .extend(SettingId::new(setting).ok().map(|setting| (setting, value)));
-    }
-    for (profile, usage) in bodies(transaction, USAGE)? {
-        kept.usage
-            .extend(ProfileId::new(profile).ok().map(|profile| (profile, usage)));
     }
     let actions = to_read(transaction, ACTIONS)?.zip(to_read(transaction, ACTIONS_AT)?);
     let Some((actions, actions_at)) = actions else {
@@ -575,9 +575,7 @@ fn write(transaction: &WriteTransaction, batch: &Batch) -> Result<(), redb::Erro
 
 fn write_row(transaction: &WriteTransaction, row: &Row) -> Result<(), redb::Error> {
     match row {
-        Row::Usage { profile, usage } => {
-            to_write(transaction, USAGE)?.insert(profile.as_str(), seal(usage)?.as_slice())?;
-        }
+        Row::Usage(row) => usage::write(transaction, row)?,
         Row::SettingSet { setting, value } => {
             let mut table = to_write(transaction, SETTINGS)?;
             match value {

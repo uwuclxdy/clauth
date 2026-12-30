@@ -1,0 +1,12 @@
+{
+  "read": "deepseek.balance",
+  "at": "2026-12-30T10:00:00.000Z",
+  "figures": [
+    {"id": "balance:cny", "type": "balance", "name": "CNY balance", "unit": "CNY", "left": 110, "from": "provider"},
+    {"id": "balance:cny:granted", "type": "balance", "name": "CNY granted", "unit": "CNY", "left": 10, "from": "provider"},
+    {"id": "balance:cny:topped_up", "type": "balance", "name": "CNY topped up", "unit": "CNY", "left": 100, "from": "provider"},
+    {"id": "balance:usd", "type": "balance", "name": "USD balance", "unit": "USD", "left": 12.5, "from": "provider"},
+    {"id": "balance:usd:granted", "type": "balance", "name": "USD granted", "unit": "USD", "left": 0, "from": "provider"},
+    {"id": "balance:usd:topped_up", "type": "balance", "name": "USD topped up", "unit": "USD", "left": 12.5, "from": "provider"}
+  ]
+}

@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"model_remains":[{"model_name":"general","weekly_start_time":1788134400000,"weekly_end_time":1788739200000,"current_weekly_remaining_percent":50}],"base_resp":{"status_code":0,"status_msg":"success"}}

@@ -70,6 +70,7 @@ fn topics_of(kind: &Kind) -> &'static [Topic] {
         // On `actions` stand those that an action there waits for.
         Kind::Question => &[Topic::Inbox, Topic::Actions],
         Kind::Setting => &[Topic::Settings],
+        Kind::Notification => &[Topic::Inbox],
         _ => &[],
     }
 }

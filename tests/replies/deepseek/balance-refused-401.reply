@@ -1,0 +1,4 @@
+401
+content-type: application/json
+
+{"error":{"message":"Authentication Fails, Your api key: ****made-up is invalid","type":"authentication_error","param":null,"code":"invalid_request_error"}}

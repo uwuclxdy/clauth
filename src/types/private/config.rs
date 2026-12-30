@@ -5,7 +5,10 @@ use std::{collections::BTreeMap, fmt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::types::{common::Harness, profile::ProfileId};
+use crate::types::{
+    common::{Date, Harness, Number},
+    profile::ProfileId,
+};
 
 /// Both files, as they were read last.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -23,6 +26,12 @@ pub struct ProfileEntry {
     pub harness: Harness,
     pub note: Option<String>,
     pub disabled: bool,
+    /// The percent at which its alert rings.
+    pub alert_at: Option<Number>,
+    pub plan_ends: Option<Date>,
+    pub plan_renews: Option<Date>,
+    /// Its plan renews by the year, not by the month.
+    pub renews_yearly: bool,
     /// Every key of its table. A secret entry of `env` is empty here, and what is no text there is
     /// `false`.
     pub keys: BTreeMap<String, Written>,

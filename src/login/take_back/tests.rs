@@ -36,6 +36,10 @@ fn profile() -> ProfileEntry {
         harness: Harness::Claude,
         note: None,
         disabled: false,
+        alert_at: None,
+        plan_ends: None,
+        plan_renews: None,
+        renews_yearly: false,
         keys: std::collections::BTreeMap::new(),
     }
 }

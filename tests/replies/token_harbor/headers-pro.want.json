@@ -1,0 +1,8 @@
+{
+  "read": "tokenharbor.headers",
+  "at": "2026-12-30T10:00:00.000Z",
+  "figures": [
+    {"id": "7d", "type": "window", "name": "7d", "unit": "percent", "used": 58, "length_s": 604800, "resets_at": "2027-01-02T08:00:00.000Z", "from": "headers"}
+  ],
+  "account": {"plan": "pro"}
+}

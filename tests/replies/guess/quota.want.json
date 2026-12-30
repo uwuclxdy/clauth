@@ -1,0 +1,9 @@
+{
+  "read": "guess",
+  "at": "2026-06-19T10:00:00.000Z",
+  "figures": [
+    {"id": "time_limit", "type": "window", "name": "time limit", "unit": "percent", "used": 0, "resets_at": "2026-07-19T19:31:30.994Z", "from": "provider", "guessed": true},
+    {"id": "tokens_limit", "type": "window", "name": "tokens limit", "unit": "percent", "used": 1, "resets_at": "2026-06-20T00:32:07.377Z", "from": "provider", "guessed": true}
+  ],
+  "account": {"plan": "pro"}
+}

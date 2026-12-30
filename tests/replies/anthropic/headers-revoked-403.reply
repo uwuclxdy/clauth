@@ -1,0 +1,3 @@
+403
+
+{"type":"error","error":{"type":"permission_error","message":"OAuth token has been revoked","details":{"error_code":"token_revoked"}}}

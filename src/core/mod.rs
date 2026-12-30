@@ -49,7 +49,7 @@ use std::time::Duration;
 
 use crate::types::{
     action::Action,
-    common::{Id, Kind, Object, Time},
+    common::{Id, Json, Kind, Object, Time},
     private::Row,
 };
 
@@ -87,6 +87,19 @@ pub struct Step {
     pub rows: Vec<Row>,
     pub answers: Vec<Answer>,
     pub effects: Vec<Effect>,
+    /// The events of the contract that this step brought about. A domain sees those of the ones
+    /// before it.
+    pub events: Vec<Happened>,
+}
+
+/// Something that an automation can wait for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Happened {
+    /// Its id in the contract: `usage.reset`.
+    pub event: &'static str,
+    /// The object that it is about.
+    pub on: Id,
+    pub fields: Json,
 }
 
 /// What an action is now, for the caller who holds this ticket.
@@ -156,6 +169,7 @@ macro_rules! frame {
 
 frame! {
     host: Host,
+    notification: Notification,
     setting: Setting,
     device: Device,
     preset: Preset,
@@ -185,7 +199,6 @@ frame! {
     rule: Rule,
     git: Git,
     away: Away,
-    notification: Notification,
     speed: Speed,
     token: Token,
     uploads: Uploads,
@@ -230,10 +243,14 @@ use nothing_yet;
 /// The next moment at which time alone changes something: the engine wakes then with a
 /// [`host::Event::Tick`]. A domain with a deadline adds a line.
 pub fn next_deadline(world: &World) -> Option<Time> {
-    [usage::next_deadline(world), action::next_deadline(world)]
-        .into_iter()
-        .flatten()
-        .min()
+    [
+        usage::next_deadline(world),
+        profile::next_deadline(world),
+        action::next_deadline(world),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
 }
 
 /// Lets `world` see `event`. A change never enters `step` again within the same step.

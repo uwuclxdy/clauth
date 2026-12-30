@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.9,"reset_time":"2027-01-01T00:00:00Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.75,"reset_time":"2026-12-30T14:00:00Z"},{"id":"gemini-monthly","name":"Monthly Limit Remaining","window":"monthly","remaining_fraction":0.5,"reset_time":"2027-01-30T00:00:00Z"},{"id":"gemini-what","name":"What","window":"what","remaining_fraction":0.5}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.5,"reset_time":"2027-01-02T08:00:00Z"},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.25,"reset_time":"2026-12-30T15:30:00Z"}]}]}}}

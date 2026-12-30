@@ -10,9 +10,9 @@ mod version;
 use std::{fmt, io, path::PathBuf};
 
 pub use config::{ConfigFiles, LooseSecrets};
-pub use database::{Batch, Database, Opened, Probed, Recovered, probe};
+pub use database::{Batch, Database, Opened, Probed, Recovered, Remembered, Span, probe};
 pub use readings::{forget_reading, take_readings};
-pub use settings::claude_folder;
+pub use settings::{alert_command, claude_folder};
 pub use version::{look_at, may_leave_in, settle};
 
 /// Why clauth does not work with a home, or not now. Nothing was changed.

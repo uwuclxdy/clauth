@@ -1,0 +1,15 @@
+200
+anthropic-ratelimit-unified-slow-status: active
+anthropic-ratelimit-unified-slow-budget-utilization: 0.35
+anthropic-ratelimit-unified-slow-budget-reset: 1791401400
+anthropic-ratelimit-unified-grace-5h-utilization: 1.0
+anthropic-ratelimit-unified-overage-period-monthly-utilization: 0.4
+anthropic-ratelimit-unified-overage-period-monthly-reset: 1791648000
+anthropic-ratelimit-unified-overage-utilization: 0.5
+anthropic-ratelimit-unified-5h-reset: 1791397800
+anthropic-ratelimit-unified-5h-status: allowed
+anthropic-ratelimit-unified-5h-utilization: 0.0
+anthropic-ratelimit-unified-7d-reset: 1791648000
+anthropic-ratelimit-unified-7d-status: allowed
+anthropic-ratelimit-unified-7d-utilization: 0.2
+

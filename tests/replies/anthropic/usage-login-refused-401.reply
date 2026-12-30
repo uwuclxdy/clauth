@@ -1,0 +1,4 @@
+401
+content-type: application/json
+
+{"type":"error","error":{"type":"authentication_error"}}

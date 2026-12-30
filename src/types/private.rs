@@ -6,6 +6,7 @@
 
 mod config;
 mod run;
+mod usage;
 
 use std::collections::BTreeMap;
 
@@ -17,15 +18,17 @@ pub use run::{
     ChildNote, EndNote, FromRunner, HomeNote, LaunchNote, ProcessRef, RUN_FILES, RunSecrets,
     RunnerNote, ToRunner,
 };
+pub use usage::{
+    AccountFacts, Alert, Day, KeptAccount, KeptFigure, KeptUsage, Landed, Point, Read, Says, Seen,
+    Series, Source, Spends, Sum, Try, UsageRow, Verdict,
+};
 
 use super::{
     action::{Action, ActionId},
     common::{Harness, Json, Time},
-    profile::ProfileId,
     question::QuestionId,
     run::RunId,
     setting::SettingId,
-    usage::Usage,
 };
 
 /// The header in which a private message says which clauth sent it.
@@ -247,11 +250,7 @@ pub enum Row {
     },
     /// Every settled action that was asked for before.
     ForgetActionsBefore(Time),
-    /// The usage of a profile that was read, whole.
-    Usage {
-        profile: ProfileId,
-        usage: Vec<Usage>,
-    },
+    Usage(UsageRow),
     /// The value that an action gave a setting last, as clients see it. `None`: it was reset.
     SettingSet {
         setting: SettingId,
@@ -266,7 +265,8 @@ pub struct Kept {
     pub slots: Vec<super::slot::Slot>,
     pub runs: Vec<super::run::Run>,
     pub questions: Vec<super::question::Question>,
-    pub usage: BTreeMap<ProfileId, Vec<Usage>>,
+    pub notifications: Vec<super::notification::Notification>,
+    pub usage: KeptUsage,
     /// What an action gave each setting last.
     pub settings: BTreeMap<SettingId, Value>,
     /// Those that are open, and the newest others, in their order.

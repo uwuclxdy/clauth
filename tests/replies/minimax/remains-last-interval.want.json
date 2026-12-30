@@ -1,0 +1,8 @@
+{
+  "read": "minimax.usage",
+  "at": "2026-09-04T13:09:08.000Z",
+  "figures": [
+    {"id": "5h", "type": "window", "name": "5h", "unit": "percent", "used": 95, "length_s": 14400, "resets_at": "2026-09-04T16:00:00.000Z", "from": "provider"},
+    {"id": "7d", "type": "window", "name": "7d", "unit": "percent", "used": 31, "length_s": 604800, "resets_at": "2026-09-07T00:00:00.000Z", "from": "provider"}
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "read": "zai.usage",
+  "at": "2026-06-19T08:00:00.000Z",
+  "figures": [
+    {"id": "2h", "type": "window", "name": "2h", "unit": "percent", "used": 15, "length_s": 7200, "resets_at": "2026-06-19T12:00:00.000Z", "guessed": true, "from": "provider"},
+    {"id": "month", "type": "window", "name": "month", "unit": "percent", "used": 40, "length_s": 2592000, "resets_at": "2026-07-19T19:31:30.994Z", "from": "provider"}
+  ],
+  "account": {"plan": "max"}
+}

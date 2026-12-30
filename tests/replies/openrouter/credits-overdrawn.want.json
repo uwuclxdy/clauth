@@ -1,0 +1,7 @@
+{
+  "read": "openrouter.usage",
+  "at": "2026-12-30T10:00:00.000Z",
+  "figures": [
+    {"id": "balance:usd", "type": "balance", "name": "USD balance", "unit": "USD", "left": -0.19997907799995573, "from": "provider"}
+  ]
+}

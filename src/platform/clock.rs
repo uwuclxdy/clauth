@@ -3,7 +3,7 @@
 
 use std::{future::Future, pin::pin, time::Duration};
 
-use jiff::Timestamp;
+use jiff::{Timestamp, tz::TimeZone};
 
 use crate::types::common::Time;
 
@@ -35,6 +35,16 @@ impl Clock {
             #[cfg(any(test, feature = "seams"))]
             Kind::Fake(fake) => fake.now().wall,
         }
+    }
+
+    /// The time zone of this computer. One without a name has no days that somebody else could tell.
+    pub fn zone(&self) -> TimeZone {
+        match &self.0 {
+            Kind::Real => Some(TimeZone::system()).filter(|zone| zone.iana_name().is_some()),
+            #[cfg(any(test, feature = "seams"))]
+            Kind::Fake(_) => None,
+        }
+        .unwrap_or(TimeZone::UTC)
     }
 
     /// How long this computer has been up, the time it slept included.

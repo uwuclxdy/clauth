@@ -1,0 +1,4 @@
+401
+content-type: application/json
+
+{"error":{"message":"No auth credentials found","code":401}}

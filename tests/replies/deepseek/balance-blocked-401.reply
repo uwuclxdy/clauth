@@ -1,0 +1,4 @@
+401
+content-type: text/html
+
+<!DOCTYPE html><html><head><title>Authentication Required</title></head><body><h1>You need to be authenticated to access this page</h1></body></html>

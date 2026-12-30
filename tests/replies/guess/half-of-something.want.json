@@ -1,0 +1,7 @@
+{
+  "read": "guess",
+  "at": "2026-06-19T10:00:00.000Z",
+  "figures": [
+    {"id": "remaining", "type": "raw", "name": "remaining", "text": "0.5", "from": "provider", "guessed": true}
+  ]
+}

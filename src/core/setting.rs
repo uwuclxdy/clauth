@@ -20,7 +20,8 @@ use crate::types::{
         BadInput, CommonRefusal, Extra, Id, Kind, OpenEnum, Raw, Right, Time, Words, read_input,
     },
     private::{
-        Config, ConfigKey, ConfigWrite, Expected, KeptEffect, KeyWrite, MayRepeat, Row, Written,
+        Config, ConfigKey, ConfigWrite, Expected, KeptEffect, KeyWrite, MayRepeat, ProfileEntry,
+        Row, Written,
     },
     profile::ProfileId,
     setting::{
@@ -62,6 +63,12 @@ impl Part {
     /// The files as they were read last.
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// The entry of one profile, as the person's file has it.
+    pub(super) fn entry(&self, profile: &ProfileId) -> Option<&ProfileEntry> {
+        let mut entries = self.config.profiles.iter();
+        entries.find(|entry| entry.id == *profile)
     }
 
     /// The value that counts, `None` where nothing is set and nothing is the default.

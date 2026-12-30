@@ -1,0 +1,4 @@
+401
+content-type: application/json
+
+{"error":{"message":"Incorrect API key provided: sk-fake-000000000000000000000000","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}

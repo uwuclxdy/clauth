@@ -1,0 +1,25 @@
+200
+content-type: application/json
+
+{
+    "data": {
+        "label": "made-up-key",
+        "is_management_key": false,
+        "is_provisioning_key": false,
+        "limit": null,
+        "limit_reset": null,
+        "limit_remaining": null,
+        "include_byok_in_limit": false,
+        "usage": 162.870592992,
+        "usage_daily": 0.000001536,
+        "usage_weekly": 0.000001536,
+        "usage_monthly": 0.003722806,
+        "byok_usage": 9.49797775,
+        "byok_usage_daily": 0,
+        "byok_usage_weekly": 0,
+        "byok_usage_monthly": 0,
+        "is_free_tier": false,
+        "expires_at": null,
+        "rate_limit": {"requests": -1, "interval": "10s"}
+    }
+}

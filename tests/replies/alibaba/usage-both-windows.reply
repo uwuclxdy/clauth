@@ -1,0 +1,4 @@
+200
+content-type: application/json
+
+{"code":"200","data":{"DataV2":{"ret":["SUCCESS::"],"data":{"msg":"Success.","code":"SUCCESS","data":{"per1MonthPercentage":0.1284,"per1MonthResetTime":1787050440000,"per5HourPercentage":0.5,"per5HourResetTime":1787050440000},"requestId":"00000000-0000-4000-8000-000000000004","success":true}},"success":true,"httpStatus":200,"errorCode":"","api":"zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage","errorMsg":""},"httpStatusCode":"200","requestId":"00000000-0000-4000-8000-000000000005","successResponse":true}

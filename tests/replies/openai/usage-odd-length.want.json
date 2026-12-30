@@ -1,0 +1,8 @@
+{
+  "read": "openai.usage",
+  "at": "2026-12-30T10:00:00.000Z",
+  "figures": [
+    {"id": "12h", "type": "window", "name": "12h", "unit": "percent", "used": 33, "length_s": 43200, "resets_at": "2026-10-01T12:01:52.000Z", "from": "usage", "guessed": true}
+  ],
+  "account": {"plan": "plus"}
+}
