@@ -412,12 +412,15 @@ fn the_topic_of_a_chat_says_what_its_pages_say() {
         client::run(follow).unwrap();
     });
     begins.recv().unwrap();
-    let mut writing = File::options().append(true).open(&file).unwrap();
     for part in parts {
         let before = person.json("/sessions/t")["rev"].clone();
+        // Opened and closed for each write, as Claude Code does it: macOS and Windows tell of a
+        // change once the file is closed.
+        let mut writing = File::options().append(true).open(&file).unwrap();
         writing
             .write_all((part.join("\n") + "\n").as_bytes())
             .unwrap();
+        drop(writing);
         person.comes_to(|| person.json("/sessions/t")["rev"] == before, &false);
         let differs = || {
             let (topic, pages) = (person.topic("t"), person.items("t"));
