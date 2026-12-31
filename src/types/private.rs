@@ -4,6 +4,7 @@
 //! What stands in a file or in the database here is opened by every later 1.x: a field may be
 //! added, none may change its meaning.
 
+pub mod chat;
 mod config;
 mod run;
 mod usage;

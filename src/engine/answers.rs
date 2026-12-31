@@ -42,7 +42,7 @@ use crate::{
 };
 
 /// The routes that this build has.
-const ROUTES: [&str; 8] = [
+const ROUTES: [&str; 13] = [
     "GET /hello",
     "GET /schema",
     "GET /stream",
@@ -51,6 +51,11 @@ const ROUTES: [&str; 8] = [
     "POST /actions",
     "GET /actions/{id}",
     "GET /history",
+    "GET /sessions",
+    "GET /sessions/{id}",
+    "GET /sessions/{id}/items",
+    "GET /sessions/{id}/raw",
+    "GET /blobs/{ref}",
 ];
 
 /// The database cannot be read at the moment.

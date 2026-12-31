@@ -171,6 +171,17 @@
         "name": {
           "type": "string"
         },
+        "reading": {
+          "description": "How far the reading of the chats is. Null once everything is read. It changes at most once a second; a client loads a page with `whole: false` again then.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/HostReading"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "rev": {
           "minimum": 0,
           "type": "integer"
@@ -277,6 +288,24 @@
         "working",
         "waiting",
         "stopped"
+      ],
+      "type": "object"
+    },
+    "HostReading": {
+      "description": "Counted in chat files.",
+      "properties": {
+        "done": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "of": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "done",
+        "of"
       ],
       "type": "object"
     },

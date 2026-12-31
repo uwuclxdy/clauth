@@ -9,11 +9,14 @@
 //! | `settings` | the setting's id | the value that an action gave it last |
 //! | `versions` | the name of a table | the version of its rows |
 //!
+//! The tables of the chats stand in [`chats`].
+//!
 //! Each body is JSON, `{"v": 1, "is": ..}`, but for the numbers of the series of `usage`.
 //!
 //! redb panics on some damage, at the first read as well as on opening, so every call into it goes
 //! through [`guarded`].
 
+mod chats;
 mod usage;
 
 use std::{
@@ -48,7 +51,7 @@ const ACTIONS_AT: TableDefinition<'_, u64, (&str, bool, i64)> = TableDefinition:
 const SETTINGS: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("settings");
 const VERSIONS: TableDefinition<'_, &str, u64> = TableDefinition::new("versions");
 
-/// The version of the rows that this build writes, the same for every table so far.
+/// The version of the rows that this build writes, the same for every table but those of the chats.
 const TABLE_VERSION: u64 = 1;
 /// The version of a body.
 const BODY_VERSION: u64 = 1;
@@ -163,7 +166,8 @@ pub fn probe(home: &Home) -> Result<Probed, Error> {
     match versions {
         Ok(versions) => {
             for (table, found) in versions {
-                if found > TABLE_VERSION {
+                // What was made of the chats is made again when another reader wrote it.
+                if found > TABLE_VERSION && !is_of_chats(&table) {
                     return Err(Error::NewerTable {
                         file,
                         table,
@@ -446,8 +450,21 @@ fn to_write<'t, K: redb::Key + 'static, V: redb::Value + 'static>(
 ) -> Result<Table<'t, K, V>, redb::Error> {
     transaction
         .open_table(VERSIONS)?
-        .insert(table.name(), TABLE_VERSION)?;
+        .insert(table.name(), version_of(table.name()))?;
     Ok(transaction.open_table(table)?)
+}
+
+fn is_of_chats(table: &str) -> bool {
+    table.starts_with("chat")
+}
+
+/// The version that a table has once this build wrote to it.
+fn version_of(table: &str) -> u64 {
+    if is_of_chats(table) {
+        chats::READER_VERSION
+    } else {
+        TABLE_VERSION
+    }
 }
 
 fn versions(transaction: &ReadTransaction) -> Result<BTreeMap<String, u64>, redb::Error> {

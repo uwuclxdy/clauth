@@ -46,6 +46,8 @@ pub enum Error {
         column: usize,
         why: &'static str,
     },
+    /// A row of a table of the chats that this build cannot read.
+    Unreadable { table: String, key: String },
     /// The database is damaged. It is told apart from everything above, because this one alone
     /// moves the file.
     Damaged { file: PathBuf, why: String },
@@ -95,6 +97,9 @@ impl fmt::Display for Error {
                 column,
                 why,
             } => write!(f, "{}:{line}:{column}: {why}", file.display()),
+            Self::Unreadable { table, key } => {
+                write!(f, "table {table}: row {key} cannot be read")
+            }
             Self::Damaged { file, why } => write!(f, "{} is damaged: {why}", file.display()),
         }
     }

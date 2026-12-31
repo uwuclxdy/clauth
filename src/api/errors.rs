@@ -71,6 +71,17 @@ impl Refused {
         }
     }
 
+    /// The chat was not read yet, or cannot be read now.
+    pub(super) fn not_read() -> Self {
+        Self {
+            retry: Retry::After(RetryAfter {
+                after_s: 1,
+                extra: Extra::default(),
+            }),
+            ..Self::new(ReadError::Unavailable, "This chat has not been read yet.") // PLACEHOLDER(copy)
+        }
+    }
+
     pub(super) fn no_object(say: &'static str) -> Self {
         Self::new(ReadError::NoObject, say)
     }

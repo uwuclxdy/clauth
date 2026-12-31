@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use super::{Connection, errors::Refused, stream};
+use super::{Connection, chats, errors::Refused, stream};
 use crate::{
     engine::{BadQuery, Engine, HistoryQuery, Phase, Rung},
     types::{
@@ -53,6 +53,7 @@ pub(super) fn router(engine: Engine, connection: Arc<Connection>) -> Router {
         .route("/actions", post(act))
         .route("/actions/{id}", get(action))
         .route("/history", get(history))
+        .merge(chats::routes())
         .nest("/private", private);
     Router::new()
         .nest("/v1", v1)

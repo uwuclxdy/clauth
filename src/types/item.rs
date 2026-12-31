@@ -200,7 +200,9 @@ shapes! {
         items: Vec<Item>,
         /// Those the items name.
         questions: Vec<Question>,
-        /// For `before=`; null at the chat's first item.
+        /// False while the chat has not been read to its end.
+        whole: bool,
+        /// For `before=`; null at the chat's first item. While `whole` is false, null says only that nothing older has been read yet.
         older?: Option<String>,
         /// For `from=`; null at its last.
         newer?: Option<String>,

@@ -365,6 +365,8 @@ shapes! {
     SessionPage {
         sessions: Vec<Session>,
         next: Option<String>,
+        /// False while chats that this rests on have not been read yet.
+        whole: bool,
     }
 
     SlashCommandPage {

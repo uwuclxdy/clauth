@@ -6,12 +6,22 @@ use serde_json::Value;
 use super::{
     World,
     action::{Asked, Plan, Refusal},
+    item::masked,
     profile,
 };
 use crate::types::{
-    common::{Extra, Harness, Launch, Taken, TakenWhy, Time, read_input},
+    common::{
+        Builder, Can, Extra, Harness, Launch, Reach, Taken, TakenWhy, Time, WayIn, field,
+        read_input, spelled,
+    },
+    item::ItemId,
+    private::chat::{Chat, Words},
     profile::ProfileId,
-    session::{SessionTry, SessionTryRefusal, SessionTryResult},
+    session::{
+        Pick, Said, SaidWho, Session, SessionCameFrom, SessionCameFromHow, SessionContext,
+        SessionId, SessionMarks, SessionNamedBy, SessionRole, SessionState, SessionStateIs,
+        SessionTry, SessionTryRefusal, SessionTryResult,
+    },
 };
 
 /// The state of this domain.
@@ -100,4 +110,156 @@ fn in_slot(world: &World, harness: &Harness) -> Option<ProfileId> {
         Harness::Claude => world.slot.of_claude().cloned(),
         _ => None,
     }
+}
+
+/// The most signs of a title, and of the words on a card.
+const WORDS: usize = 200;
+
+/// The words as a card shows them: masked first, so that no cut leaves half a secret, then its
+/// hidden signs written out, in at most 200 signs.
+pub fn for_card(text: &str) -> String {
+    spelled(&masked(text.trim())).chars().take(WORDS).collect()
+}
+
+/// The session of a chat, as far as its files tell. What only a running process knows is named in
+/// `unknown`.
+pub fn of_chat(chat: &Chat) -> Option<Session> {
+    let card = &chat.card;
+    let id = SessionId::new(chat.id.clone()).ok()?;
+    let item = |id: &str| ItemId::new(id).ok();
+    let said = |words: &Words| Said {
+        who: if words.is_person {
+            SaidWho::Person
+        } else {
+            SaidWho::Agent
+        },
+        text: words.text.clone(),
+        at: words.at,
+        item: item(&words.item),
+        extra: Extra::default(),
+    };
+    let live = |word: &str| {
+        (!word.is_empty()).then(|| Pick {
+            live: Some(word.to_owned()),
+            live_name: None,
+            picked: None,
+            picked_name: None,
+            by: None,
+            from: None,
+            extra: Extra::default(),
+        })
+    };
+    let first = card.first.as_ref();
+    let title = card.title.clone();
+    let named_by = match (&title, card.is_named) {
+        (Some(_), true) => SessionNamedBy::Person,
+        (Some(_), false) => SessionNamedBy::Harness,
+        (None, _) => SessionNamedBy::FirstWords,
+    };
+    let title = title.or_else(|| first.map(|words| words.text.clone()));
+    let came_from = card.fork.as_ref().and_then(|(session, last)| {
+        Some(SessionCameFrom {
+            session: SessionId::new(session.clone()).ok()?,
+            how: SessionCameFromHow::Fork,
+            item: item(last),
+            extra: Extra::default(),
+        })
+    });
+    let since = chat.active()?;
+    let builder = Builder::new(|unknown| Session {
+        id,
+        rev: chat.rev,
+        as_of: Some(since),
+        harness: Harness::Claude,
+        harness_id: Some(chat.name.clone()),
+        role: if chat.parent.is_some() {
+            SessionRole::Subagent
+        } else {
+            SessionRole::Main
+        },
+        parent: chat
+            .parent
+            .as_ref()
+            .and_then(|parent| SessionId::new(parent.clone()).ok()),
+        parent_call: card.call.as_deref().and_then(item),
+        went_on: None,
+        by: None,
+        cause: None,
+        came_from,
+        attended: card.by_program.map(|by_program| !by_program),
+        title: title.unwrap_or_default(),
+        named_by: Some(named_by),
+        project: None,
+        job: None,
+        folder: card.folder.clone(),
+        live_folder: None,
+        branch: Some(card.branch.clone()).filter(|branch| !branch.is_empty()),
+        profile: None,
+        taken: None,
+        waits_for_capacity: None,
+        state: SessionState {
+            is: SessionStateIs::Unknown,
+            since,
+            questions: None,
+            only_desk: None,
+            extra: Extra::default(),
+        },
+        now: None,
+        retry: None,
+        stopped: None,
+        on_limit: None,
+        plan: None,
+        context: (card.context > 0).then(|| SessionContext {
+            used: card.context,
+            window: None,
+            parts: None,
+            compacting: None,
+            extra: Extra::default(),
+        }),
+        model: live(&chat.known.model),
+        effort: live(&chat.known.effort),
+        mode: live(&chat.known.mode),
+        modes: None,
+        usage: None,
+        waiting_messages: None,
+        helpers: None,
+        commands: None,
+        changes: None,
+        goal: None,
+        agent_type: card.agent.clone(),
+        first: first.map(said),
+        last: card.last.as_ref().map(said),
+        marks: SessionMarks {
+            pinned: false,
+            archived: false,
+            extra: Extra::default(),
+        },
+        unread: None,
+        started: card.started,
+        ended: None,
+        last_active: Some(since),
+        runs: Vec::new(),
+        more_live: None,
+        delegate: None,
+        launch: None,
+        reach: Reach {
+            by: vec![WayIn::File],
+            terminal: None,
+            extra: Extra::default(),
+        },
+        left: None,
+        rights: None,
+        readable: Some(true),
+        can: Can::default(),
+        unknown,
+        extra: Extra::default(),
+    });
+    let session = builder
+        .unread(field!(Session, project))
+        .unread(field!(Session, profile))
+        .unread(field!(Session, usage))
+        .unread(field!(Session, runs))
+        .unread(field!(Session, stopped))
+        .unread(field!(Session, ended));
+    Some(session.build())
 }

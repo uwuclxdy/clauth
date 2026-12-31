@@ -8,6 +8,7 @@
     reason = "a test starts the program and looks at the files that it leaves"
 )]
 
+mod chats;
 mod engine;
 mod home;
 mod runs;

@@ -367,6 +367,7 @@ dependencies = [
  "jsonschema",
  "notify",
  "redb",
+ "regex",
  "ring",
  "rustix",
  "rustls",

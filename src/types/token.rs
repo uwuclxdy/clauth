@@ -10,6 +10,8 @@ shapes! {
         /// The computer's time zone, an IANA name. Days, weeks and months are those of this zone.
         zone: String,
         rows: Vec<HistoryRow>,
+        /// False while chats that this rests on have not been read yet.
+        whole: bool,
         /// Usage over time.
         usage?: Vec<UsageHistory>,
     }

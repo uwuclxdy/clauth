@@ -150,6 +150,46 @@ impl Harness {
     }
 }
 
+/// Whether a sign must not reach a terminal as itself: a control or display-reordering one.
+pub(crate) fn is_hidden(sign: char) -> bool {
+    (sign.is_control() && sign != '\t')
+        || matches!(
+            sign,
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+        )
+}
+
+/// The text with its hidden signs written out as `<U+XXXX>`, and a literal `<U+` as `<U+003C>U+`.
+pub(crate) fn spelled(text: &str) -> String {
+    let mut spelled = String::with_capacity(text.len());
+    for sign in text.replace("<U+", "<U+003C>U+").chars() {
+        if is_hidden(sign) {
+            spelled.extend(["<U+", &format!("{:04X}", u32::from(sign)), ">"]);
+        } else {
+            spelled.push(sign);
+        }
+    }
+    spelled
+}
+
+/// The ref of a part of an item that stands behind it.
+pub(crate) fn chat_ref(session: &str, place: u64, part: &str) -> String {
+    format!("chat:{session}:{place}:{part}")
+}
+
+/// The session, place and part of such a ref; `None` when it is none.
+pub(crate) fn parse_chat_ref(reference: &str) -> Option<(&str, u64, &str)> {
+    let rest = reference.strip_prefix("chat:")?;
+    let (rest, part) = rest.rsplit_once(':')?;
+    let (session, place) = rest.rsplit_once(':')?;
+    Some((session, place.parse().ok()?, part))
+}
+
 shapes! {
     enum Right {
         Read = "read", Control = "control", Sessions = "sessions", Files = "files", Git = "git",

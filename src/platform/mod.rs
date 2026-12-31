@@ -33,11 +33,11 @@ pub use files::Durable;
 #[cfg(test)]
 pub(crate) use files::{CANNOT, Cannot};
 pub(crate) use files::{
-    Replaced, Stands, append_line, contents_if_any, contents_settled, exchange_names, exists,
-    follow, head, is_folder, is_kept_by_another, is_plain_file, make_folder, make_link, names_in,
-    open_to_read, place_new, read_record, record_text, remove, remove_folder, rename, replace,
-    replace_if_still, replace_proved, resolve, resolve_missing, sweep_staged, tail, what_stands_at,
-    write_record, written_at,
+    Found, Replaced, Stands, append_line, contents_if_any, contents_settled, exchange_names,
+    exists, files_below, follow, head, is_folder, is_kept_by_another, is_plain_file, look_at,
+    make_folder, make_link, names_in, open_to_read, place_new, read_record, record_text, remove,
+    remove_folder, rename, replace, replace_if_still, replace_proved, resolve, resolve_missing,
+    sweep_staged, tail, what_stands_at, write_record, written_at,
 };
 pub(crate) use home::PENDING;
 #[cfg(test)]

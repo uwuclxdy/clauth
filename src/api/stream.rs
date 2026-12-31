@@ -30,11 +30,12 @@ use super::{
     routes::{LARGEST, answer, body, json as read_json, when_ready},
 };
 use crate::{
-    engine::{Change, Cursor, Engine, OpenStream, Phase, Viewer, spawn},
+    engine::{Change, Cursor, Engine, Looking, OpenStream, Phase, Viewer, spawn},
     platform::within,
     types::{
         common::Extra,
         private::{ClaimLine, HostKind},
+        session::SessionId,
         stream::{ClientFrameShows, ClientFrameTopics, Topic, TopicFrom},
     },
 };
@@ -274,6 +275,8 @@ pub(super) struct Feed {
     asked: Option<ClientFrameTopics>,
     /// Every topic that it carries, `actions` last.
     cursors: Vec<Cursor>,
+    /// Each chat among them stays on its topic for as long as it stands here.
+    looking: BTreeMap<SessionId, Looking>,
     beat: Duration,
     beat_due: bool,
     line: Line,
@@ -304,6 +307,7 @@ impl Feed {
             stream,
             asked: Some(asked),
             cursors: Vec::new(),
+            looking: BTreeMap::new(),
             beat,
             beat_due: false,
             line,
@@ -462,7 +466,23 @@ impl Feed {
                 passed = true;
             }
         }
+        self.look_into_chats().await;
         passed
+    }
+
+    /// Puts each chat that the stream carries on its topic before the first look at it, and lets go
+    /// of those that it no longer carries.
+    async fn look_into_chats(&mut self) {
+        let mut before = std::mem::take(&mut self.looking);
+        for cursor in &self.cursors {
+            if let Topic::Chat(session) = cursor.topic() {
+                let looking = match before.remove(session) {
+                    Some(looking) => looking,
+                    None => self.engine.look_into(session).await,
+                };
+                self.looking.insert(session.clone(), looking);
+            }
+        }
     }
 
     /// Asks for a list of actions beside the stream, in the order in which the lists came.

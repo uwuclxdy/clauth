@@ -14,7 +14,7 @@ use tokio::io::AsyncWriteExt;
 use super::*;
 use crate::{
     client::{Client, Heard, Own},
-    engine::{self, Rung},
+    engine::{self, Cursor, Published, Rung, Viewer},
     platform::{Clock, EngineLock, Home, TempHome},
     store,
     types::{
@@ -22,6 +22,7 @@ use crate::{
         common::{Harness, Outcome},
         private::{HostKind, Landed, LoginSeen},
         profile::ProfileId,
+        stream::Topic,
     },
     wire::{Reply, anthropic::USAGE},
 };
@@ -57,11 +58,25 @@ impl Rig {
         if !fs::exists(&profiles).unwrap() {
             fs::write(profiles, "[profiles.prf_a]\nname = \"work\"\n").unwrap();
         }
+        // The engine reads the chats that it finds, and those of whoever runs the test are none of
+        // its business.
+        let claude = home.root().join("claude");
+        fs::create_dir_all(claude.join("projects")).unwrap();
+        let settings = format!("[path]\nclaude_dir = '{}'\n", claude.display());
+        fs::write(home.settings_toml(), settings).unwrap();
         let lock = EngineLock::try_take(&home.lock()).unwrap().unwrap();
         let note = engine::note_of(HostKind::Daemon, clock.wall());
         let (engine, run) = engine::new(&lock, home.clone(), clock.clone(), note).unwrap();
         let running = engine::spawn(run.run(store::probe(home).unwrap()));
         engine.reached(Phase::Ready).await;
+        // How far the chats are read stands on the host, and none of its changes comes later then.
+        let desk = Viewer::of(&caller(Rung::Desk));
+        let is_read = |now: &Arc<Published>| {
+            let frames = Cursor::new(Topic::Profiles, None).catch_up(now, &desk);
+            let mut hosts = frames.iter().filter(|frame| frame["kind"] == "host");
+            hosts.any(|host| host["is"]["reading"].is_null())
+        };
+        engine.follow().wait_for(is_read).await.unwrap();
         Self {
             engine,
             clock: clock.clone(),
@@ -136,7 +151,8 @@ async fn nobody_reads_and_writes_no_more_than_its_share() {
         (Method::GET, "/v1/hello", None, [200, 200, 200, 200]),
         (Method::GET, "/v1/schema", None, [200, 200, 200, 200]),
         (Method::GET, "/v1/actions/a", None, [403, 403, 404, 404]),
-        (Method::GET, "/v1/sessions", None, [403, 403, 503, 503]),
+        (Method::GET, "/v1/sessions", None, [403, 403, 200, 200]),
+        (Method::GET, "/v1/search", None, [403, 403, 503, 503]),
         (Method::GET, "/v1/nonsense", None, [403, 403, 404, 404]),
         (Method::POST, "/v1/hello", None, [403, 403, 404, 404]),
         (
@@ -153,11 +169,26 @@ async fn nobody_reads_and_writes_no_more_than_its_share() {
         }
         assert_eq!(got, want, "{method} {path}");
     }
+    // Whatever leads to the words of a chat.
+    for path in ["a", "a/items", "a/raw"] {
+        let path = format!("/v1/sessions/{path}");
+        assert_eq!(
+            ask(&nobody, Method::GET, &path, None).await.0,
+            403,
+            "{path}"
+        );
+    }
+    let behind = ask(&nobody, Method::GET, "/v1/blobs/chat:a:1:text", None).await;
+    assert_eq!(behind.0, 403);
     let path = "/v1/stream?topics=profiles";
     let opened = nobody.open(Method::GET, path, None);
     assert_eq!(opened.await.unwrap().status().as_u16(), 200);
     // A topic that nobody may not have is passed over, and a beat says what the stream carries.
-    for (topic, held) in [("actions", vec![]), ("profiles,inbox", vec!["profiles"])] {
+    for (topic, held) in [
+        ("actions", vec![]),
+        ("profiles,inbox", vec!["profiles"]),
+        ("chat:a", vec![]),
+    ] {
         let path = format!("/v1/stream?topics={topic}");
         let mut opened = nobody.open(Method::GET, &path, None).await.unwrap();
         assert_eq!(opened.status().as_u16(), 200, "{topic}");
@@ -236,10 +267,30 @@ async fn an_action_that_never_began_keeps_its_id() {
         "it left nothing"
     );
     assert_eq!(act(&desk, note("a", "first")).await.outcome, Outcome::Done);
-    // The database goes away under the engine, which opens it again.
+    let chats = temp.home().root().join("claude/projects/p");
+    fs::create_dir_all(&chats).unwrap();
+    let line = json!({
+        "type": "user", "uuid": "u", "timestamp": "2026-12-29T00:00:00.000Z",
+        "message": { "content": "hello" },
+    });
+    fs::write(chats.join("c.jsonl"), format!("{line}\n")).unwrap();
+    let is_read = async || {
+        let read = async {
+            while ask(&desk, Method::GET, "/v1/sessions/c", None).await.0 != 200 {
+                rig.clock.pass(Duration::from_millis(5)).await;
+            }
+        };
+        let until = rig.clock.boot() + Duration::from_secs(20);
+        assert!(within(&rig.clock, until, read).await.is_some());
+    };
+    is_read().await;
+    // The database goes away under the engine, which opens it again, and it is one without chats.
+    rig.engine.database().clear_chats().unwrap();
     rig.engine.database().close();
     let done = act(&desk, note("b", "second")).await;
     assert_eq!(done.outcome, Outcome::Done);
+    // They are read into the one that is open now, though no file changed.
+    is_read().await;
 
     rig.engine.let_go("the test wants it");
     assert_eq!(act(&desk, note("b", "second")).await, done);

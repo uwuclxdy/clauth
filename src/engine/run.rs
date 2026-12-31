@@ -148,6 +148,12 @@ impl Loop {
     /// told to let go and everything that began has ended.
     pub async fn run(mut self, probed: Probed) -> Result<(), store::Error> {
         self.start(probed).await?;
+        // A host for one command reads what was made and looks for nothing new.
+        if self.stays() {
+            let stores = vec![self.claude.join("projects")];
+            let reader = super::chats::run(self.engine.clone(), stores);
+            self.followers.spawn(reader);
+        }
         let mut phases = self.engine.phases();
         let mut line_is_open = true;
         loop {
@@ -444,6 +450,8 @@ impl Loop {
                 }
                 None => Some(Turn::Event(event)),
             },
+            // It changes nothing that is written, so it needs no database.
+            Ask::News(event) => Some(Turn::Event(event)),
             #[cfg(feature = "seams")]
             Ask::Seam(event) => Some(Turn::Event(event)),
         }
@@ -816,6 +824,7 @@ impl Loop {
                     _ => (self.world.setting.config().clone(), 0),
                 };
                 Box::pin(self.build_world(kept, (config, look), true)).await;
+                self.engine.0.chats.reopened.notify_one();
                 // Building the state may have failed to write once more.
                 let has_nothing_to_write =
                     |down: &mut Down| !down.is_closed && down.results.is_empty();

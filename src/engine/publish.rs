@@ -9,9 +9,13 @@ use std::{
 use serde_json::{Map, Value, json};
 
 use super::caller::{Caller, Rung, device_of};
-use crate::types::{
-    common::{Kind, Object, OpenEnum},
-    stream::Topic,
+use crate::{
+    core::item::MOST,
+    types::{
+        common::{Kind, Object, OpenEnum},
+        session::SessionId,
+        stream::Topic,
+    },
 };
 
 /// How many drops a topic remembers. Whoever was away for more gets the topic whole.
@@ -94,12 +98,23 @@ impl Published {
             only_for,
             value: Arc::new(value),
         };
-        for topic in topics_of(&kind) {
+        let session = match object {
+            Object::Item(_) | Object::Question(_) => entry.value["session"].as_str(),
+            Object::Session(_) => Some(&*id),
+            _ => None,
+        };
+        let chat = session.and_then(|id| SessionId::new(id).ok());
+        let topics = match object {
+            // It comes out of a chat's file, where nobody can answer it.
+            Object::Question(question) if question.session.is_some() => &[],
+            _ => topics_of(&kind),
+        };
+        for topic in topics.iter().cloned().chain(chat.map(Topic::Chat)) {
             let state = Arc::make_mut(self.topics.entry(topic.clone()).or_default());
             let key = (kind.as_str().into(), Arc::clone(&id));
             let mut entry = entry.clone();
             if let Object::Question(question) = object {
-                if *topic == Topic::Actions {
+                if topic == Topic::Actions {
                     // It is for whoever asked for the action, and for nobody else.
                     let action = question
                         .action
@@ -112,21 +127,30 @@ impl Published {
                         continue;
                     };
                     entry.only_for.clone_from(&action.only_for);
-                } else if question.closed.is_some() {
+                } else if topic == Topic::Inbox && question.closed.is_some() {
                     // Whoever has it hears whose answer closed it, and only then that it is gone.
                     state.close(&key, entry);
                     continue;
                 }
             }
             state.put(key, entry);
-            if *topic == Topic::Actions {
-                state.keep_newest_actions();
+            match topic {
+                Topic::Actions => state.keep_newest_actions(),
+                Topic::Chat(_) => state.keep_newest_items(),
+                _ => {}
             }
         }
     }
 
-    /// Takes an object off every topic.
+    /// Takes an object off every topic. With a session goes everything on the topic of its chat.
     pub(super) fn drop_object(&mut self, kind: &Kind, id: &str) {
+        let chat = SessionId::new(id).ok().filter(|_| *kind == Kind::Session);
+        if let Some(state) = chat.and_then(|id| self.topics.get_mut(&Topic::Chat(id))) {
+            let state = Arc::make_mut(state);
+            while let Some(key) = state.objects.keys().next().cloned() {
+                state.take_off(&key);
+            }
+        }
         for topic in topics_of(kind) {
             if let Some(state) = self.topics.get_mut(topic) {
                 Arc::make_mut(state).take_off(&(kind.as_str().into(), id.into()));
@@ -134,9 +158,11 @@ impl Published {
         }
     }
 
-    /// Takes everything off that is not among these.
+    /// Takes everything off that is not among these. A chat comes from its files, so a state that
+    /// was built anew changes nothing about it.
     pub(super) fn keep_only(&mut self, keep: &BTreeSet<(String, String)>) {
-        for state in self.topics.values_mut() {
+        let is_chat = |topic: &Topic| matches!(topic, Topic::Chat(_));
+        for (_, state) in self.topics.iter_mut().filter(|(topic, _)| !is_chat(topic)) {
             let gone: Vec<Key> = state
                 .objects
                 .keys()
@@ -252,6 +278,24 @@ impl TopicState {
                 return;
             };
             self.take_off(&oldest);
+        }
+    }
+
+    /// One item is put at a time, so one is too many at most. Its question has the same id.
+    fn keep_newest_items(&mut self) {
+        let items = self
+            .objects
+            .iter()
+            .filter(|((kind, _), _)| **kind == *"item");
+        let items = items.map(|((_, id), entry)| (entry.value["place"].as_u64(), id));
+        let items: BTreeSet<_> = items.collect();
+        if items.len() as u64 > MOST
+            && let Some((_, id)) = items.first()
+        {
+            let id = Arc::clone(id);
+            for kind in ["item", "question"] {
+                self.take_off(&(kind.into(), Arc::clone(&id)));
+            }
         }
     }
 

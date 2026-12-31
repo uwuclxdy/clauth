@@ -6,6 +6,7 @@
 mod alert;
 mod answers;
 mod caller;
+mod chats;
 mod effects;
 mod follow;
 mod history;
@@ -33,6 +34,7 @@ use tokio::{
 
 pub use answers::Unreadable;
 pub use caller::{Caller, Rung};
+pub use chats::{ItemsQuery, Looking, NoChat};
 pub use history::{BadQuery, HistoryQuery};
 pub use log::LogEvent;
 pub use publish::{Cursor, Published, Viewer};
@@ -75,6 +77,8 @@ pub(crate) enum Ask {
     Unreadable(store::Error, oneshot::Sender<()>),
     /// Something that a follower saw.
     Happened(Event),
+    /// Something that a part beside the loop found out.
+    News(crate::core::Event),
     #[cfg(feature = "seams")]
     Seam(Event),
 }
@@ -120,6 +124,7 @@ struct Inner {
     /// What runs outside the loop now, by a number of its own.
     under_way: Mutex<BTreeMap<u64, String>>,
     numbers: AtomicU64,
+    chats: chats::Chats,
 }
 
 /// What this process writes down when it took the lock.
@@ -160,6 +165,7 @@ pub fn new(
         files: Mutex::new(Some(Worker::start("clauth-files")?)),
         under_way: Mutex::default(),
         numbers: AtomicU64::new(1),
+        chats: chats::Chats::default(),
     }));
     let run = Loop::new(engine.clone(), line);
     Ok((engine, run))

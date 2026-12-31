@@ -1116,11 +1116,16 @@
             "$ref": "#/$defs/Session"
           },
           "type": "array"
+        },
+        "whole": {
+          "description": "False while chats that this rests on have not been read yet.",
+          "type": "boolean"
         }
       },
       "required": [
         "sessions",
-        "next"
+        "next",
+        "whole"
       ],
       "type": "object"
     },

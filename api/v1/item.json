@@ -504,7 +504,7 @@
           ]
         },
         "older": {
-          "description": "For `before=`; null at the chat's first item.",
+          "description": "For `before=`; null at the chat's first item. While `whole` is false, null says only that nothing older has been read yet.",
           "type": [
             "string",
             "null"
@@ -520,11 +520,16 @@
         "reset": {
           "description": "`after` or its epoch is void: drop what you hold and read the newest page.",
           "type": "boolean"
+        },
+        "whole": {
+          "description": "False while the chat has not been read to its end.",
+          "type": "boolean"
         }
       },
       "required": [
         "items",
-        "questions"
+        "questions",
+        "whole"
       ],
       "type": "object"
     },

@@ -4,7 +4,10 @@ use std::{fmt, path::PathBuf};
 
 use crate::{
     platform::Home,
-    types::{common::Time, private::EngineNote},
+    types::{
+        common::{Time, is_hidden},
+        private::EngineNote,
+    },
 };
 
 /// Something worth a line.
@@ -137,9 +140,7 @@ impl LogEvent {
 fn plain(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
     for sign in text.chars() {
-        let is_hidden = sign.is_control()
-            || matches!(sign, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
-        if is_hidden {
+        if is_hidden(sign) {
             plain.extend(sign.escape_unicode());
         } else {
             plain.push(sign);

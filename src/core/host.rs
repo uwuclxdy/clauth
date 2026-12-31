@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Change, Step, World};
+use super::{Change, Step, World, item};
 use crate::types::{
     action::ActionId,
     common::{Extra, Kind, OpenEnum, Time},
-    host::{Host, HostAwake, HostCounts, HostId, HostState},
+    host::{Host, HostAwake, HostCounts, HostId, HostReading, HostState},
     private::{Config, Kept, LoginSeen},
     profile::ProfileId,
 };
@@ -80,6 +80,14 @@ pub enum Effect {}
 
 /// Lets this domain see an event.
 pub(super) fn step(world: &mut World, event: &super::Event, step: &mut Step) {
+    if let super::Event::Item(entered) = event
+        && let item::Event::Reading(reading) = &entered.event
+        && let Some(host) = &mut world.host.host
+    {
+        host.reading.clone_from(reading);
+        host.rev += 1;
+        step.changes.push(Change::Shown(host.clone().into()));
+    }
     let super::Event::Host(entered) = event else {
         return;
     };
@@ -111,6 +119,12 @@ pub(super) fn step(world: &mut World, event: &super::Event, step: &mut Step) {
                     extra: Extra::default(),
                 },
                 up_since: Some(started.since),
+                // Nobody looked yet, so nothing says that everything was read.
+                reading: Some(HostReading {
+                    done: 0,
+                    of: 0,
+                    extra: Extra::default(),
+                }),
                 extra: Extra::default(),
             };
             let object = host.clone().into();

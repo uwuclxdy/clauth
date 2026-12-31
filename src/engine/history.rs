@@ -211,6 +211,8 @@ impl Engine {
             by: query.by,
             zone: zone.iana_name().unwrap_or("UTC").to_owned(),
             rows: Vec::new(),
+            // Usage comes out of no chat.
+            whole: true,
             extra: Extra::default(),
         };
         cut(&mut page, query.of == Of::Host);

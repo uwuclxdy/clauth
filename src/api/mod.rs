@@ -1,5 +1,6 @@
 //! `api`: the server: transport and nothing else. It may use `engine`, `platform` and `types`.
 
+mod chats;
 mod errors;
 mod line;
 mod routes;

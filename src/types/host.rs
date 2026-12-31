@@ -68,6 +68,15 @@ shapes! {
         can?: Can,
         counts: HostCounts,
         up_since?: Option<Time>,
+        /// How far the reading of the chats is. Null once everything is read. It changes at most once a second; a client loads a page with `whole: false` again then.
+        #[schemars(extend("x-lives" = "live"))]
+        reading?: Option<HostReading>,
+    }
+
+    /// Counted in chat files.
+    HostReading {
+        done: u64,
+        of: u64,
     }
 
     enum HostState { Running = "running", Stopping = "stopping", Updating = "updating" }

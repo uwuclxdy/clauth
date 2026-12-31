@@ -25,6 +25,10 @@ pub(crate) const SOCKET_CLOSED: &str = "socket-closed";
 pub(crate) const TAKING_READING: &str = "taking-reading";
 /// A reading out of a file is committed, its file lies there.
 pub(crate) const READING_COMMITTED: &str = "reading-committed";
+/// The new pages of chats are in the transaction, which is not committed.
+pub(crate) const CHATS_WRITING: &str = "chats-writing";
+/// They are committed.
+pub(crate) const CHATS_WRITTEN: &str = "chats-written";
 
 /// A login that a harness wrote was read, nothing is written yet.
 pub(crate) const LOGIN_READ: &str = "login-read";

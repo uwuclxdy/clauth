@@ -13,7 +13,10 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{random_hex, seam};
-use crate::types::{common::Time, private::RUN_FILES};
+use crate::types::{
+    common::Time,
+    private::{RUN_FILES, chat::FileId},
+};
 
 /// Between the point and these signs stands the name of the file that a staged one will become.
 const STAGED: &str = ".staged";
@@ -231,6 +234,99 @@ pub(crate) fn exists(path: &Path) -> bool {
 /// Whether a folder stands at the path, links followed.
 pub(crate) fn is_folder(path: &Path) -> io::Result<bool> {
     Ok(fs::metadata(path)?.is_dir())
+}
+
+/// A file that somebody else writes, as it is now.
+#[derive(Debug, Clone)]
+pub(crate) struct Found {
+    pub(crate) path: PathBuf,
+    pub(crate) id: FileId,
+    pub(crate) len: u64,
+    /// When it was changed last, in milliseconds since 1970.
+    pub(crate) changed: i64,
+}
+
+/// Looks at one file without opening it for good. A folder, a pipe and a device are an error.
+pub(crate) fn look_at(path: &Path) -> io::Result<Found> {
+    let about = fs::metadata(path)?;
+    if !about.is_file() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let millis = |time: io::Result<SystemTime>| {
+        let since = time.ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+        i64::try_from(since.as_millis()).ok()
+    };
+    #[cfg(unix)]
+    let (disk, node) = {
+        use std::os::unix::fs::MetadataExt;
+        (about.dev(), about.ino())
+    };
+    #[cfg(windows)]
+    let (disk, node) = number_of(path)?;
+    Ok(Found {
+        path: path.to_path_buf(),
+        id: FileId {
+            disk,
+            node,
+            // Not every file system knows it.
+            born: millis(about.created()).unwrap_or_default(),
+        },
+        len: about.len(),
+        changed: millis(about.modified()).unwrap_or_default(),
+    })
+}
+
+/// The disk of a file and its number there.
+#[cfg(windows)]
+fn number_of(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let file = File::open(path)?;
+    let mut about = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open as long as `file` lives, and `about` is valid for the write.
+    let done = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut about) };
+    if done == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let node = (u64::from(about.nFileIndexHigh) << 32) | u64::from(about.nFileIndexLow);
+    Ok((about.dwVolumeSerialNumber.into(), node))
+}
+
+/// Every file below the folder that `is_wanted`, and the folders that could not be read: nobody
+/// knows what is in them. A link to a folder is not followed, one to a file is.
+pub(crate) fn files_below(
+    folder: &Path,
+    is_wanted: &impl Fn(&Path) -> bool,
+) -> (Vec<Found>, Vec<PathBuf>) {
+    let (mut found, mut unread) = (Vec::new(), Vec::new());
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            unread.push(folder);
+            continue;
+        };
+        for entry in entries {
+            let Some((path, kind)) = entry
+                .ok()
+                .and_then(|entry| Some((entry.path(), entry.file_type().ok()?)))
+            else {
+                unread.push(folder.clone());
+                continue;
+            };
+            if kind.is_dir() {
+                folders.push(path);
+            } else if is_wanted(&path) {
+                match look_at(&path) {
+                    Ok(file) => found.push(file),
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(_) => unread.push(path),
+                }
+            }
+        }
+    }
+    (found, unread)
 }
 
 /// Every name in the folder, in order; none when there is no folder.

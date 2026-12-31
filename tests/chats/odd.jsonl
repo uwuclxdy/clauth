@@ -1,0 +1,14 @@
+{"type":"user","uuid":"00000101-0000-4000-8000-000000000101","timestamp":"2026-12-30T10:00:00.000Z","cwd":"/home/dev/web-shop","message":{"role":"user","content":[{"type":"text","text":"An old line without a prompt's id"},{"type":"text","text":"<system-reminder>\nput in by the harness\n</system-reminder>"},{"type":"text","text":"and a second \"part\" ☕"}]}}
+{"type":"sparkle","uuid":"00000102-0000-4000-8000-000000000102","timestamp":"2026-12-30T10:00:01.000Z","glow":7}
+{"type":"assistant","uuid":"00000103-0000-4000-8000-000000000103","timestamp":"2026-12-30T10:00:02.000Z","new_field":{"deep":[1,{"a":null}]},"message":{"id":"msg_odd1","role":"assistant","model":"glm-5.3","content":[{"type":"hologram","shape":"cube"},{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"cookie paths"}},{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","title":"Cookies"}]}],"stop_reason":"tool_use","usage":{"input_tokens":"120","output_tokens":3.0,"cache_read_input_tokens":null}}}
+{"type":"assistant","uuid":"00000104-0000-4000-8000-000000000104","timestamp":"2026-12-30T10:00:03.000Z","effort":{"level":"high"},"message":{"id":"msg_odd2","role":"assistant","model":"glm-5.3","content":"A text alone, no list","stop_reason":"refusal","usage":{"input_tokens":10,"output_tokens":1}}}
+this is no JSON at all
+{"type":"system","subtype":"sparkling","uuid":"00000105-0000-4000-8000-000000000105","timestamp":"2026-12-30T10:00:04.000Z"}
+{"type":"system","subtype":"informational","uuid":"00000106-0000-4000-8000-000000000106","timestamp":"2026-12-30T10:00:05.000Z","content":"\u001b[1mA newer version is there\u001b[0m"}
+{"type":"assistant","isSidechain":true,"uuid":"00000107-0000-4000-8000-000000000107","timestamp":"2026-12-30T10:00:06.000Z","message":{"id":"msg_odd3","role":"assistant","model":"glm-5.3","content":[{"type":"text","text":"a helper's words in the chat of its parent"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}}
+["a", "list"]
+
+{"type":"permission-mode","permissionMode":"plan"}
+{"type":"permission-mode","permissionMode":"acceptEdits"}
+{"type":"user","uuid":"00000108-0000-4000-8000-000000000108","timestamp":"2026-12-30T10:00:08.000Z","promptId":"00000109-0000-4000-8000-000000000109","origin":{"kind":"plugin","name":"probe"},"message":{"role":"user","content":"from a plugin"}}
+{"type":"assistant","uuid":"0000010a-0000-4000-8000-00000000010a","timestamp":"2026-12-30T10:00:09.000Z","message":{"id":"msg_odd4","role":"assistant","model":"glm-5.3","content":[{"type":"tool_use","id":"toolu_odd4","name":"Edit","input":{"file_path":"/etc/hosts","old_string":"a\nb","new_string":"c\u202e<U+x"}}],"stop_reason":"tool_use","usage":{"input_tokens":2,"output_tokens":2}}}

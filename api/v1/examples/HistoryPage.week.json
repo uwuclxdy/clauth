@@ -1,6 +1,7 @@
 {
   "by": "day",
   "zone": "Europe/Amsterdam",
+  "whole": true,
   "rows": [
     {
       "at": "2026-12-21",

@@ -1,0 +1,4 @@
+[1, 1, "mark", "#98.cleared", "#98", "08:39:06.356", {"what": "cleared"}]
+[2, 1, "message", "#9b", "#9a", "08:39:10.294", {"text": "After the clear", "by": {"type": "desk"}}]
+[3, 1, "answer", "#9e", "#9a", "08:39:10.357", {"text": "A plain answer to a plain question. ", "writing": false}]
+[4, 2, "turn_end", "#9e.end", "#9a", "08:39:10.357", {"how": "done", "tokens": 1117, "duration_ms": 225}]

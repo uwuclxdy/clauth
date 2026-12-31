@@ -1,0 +1,5 @@
+[1, 1, "message", "#a1", "#45", "08:37:17.041", {"text": "count the files", "by": {"type": "session", "id": "^"}}]
+[2, 1, "answer", "#a6", "#45", "08:37:17.098", {"text": "I count. ", "writing": false}]
+[3, 2, "step", "toolu_rec00211", "#45", "08:37:17.249", {"verb": "run", "tool": "Bash", "subject": "ls | wc -l", "why": "Count", "state": "done", "in": "{\"command\":\"ls | wc -l\",\"description\":\"Count\"}", "out": "2"}]
+[4, 1, "answer", "#ab", "#45", "08:37:17.436", {"text": "There are 2 files. ", "writing": false}]
+[5, 1, "turn_end", "#ab.end", "#45", "08:37:17.436", {"how": "done", "tokens": 2308}]

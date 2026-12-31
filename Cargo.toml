@@ -56,6 +56,9 @@ clap = { version = "4.6.10", features = ["derive"] }
 redb = "5.0.1"
 tantivy = { version = "0.27.0", default-features = false, features = ["mmap", "stopwords", "stemmer"] }
 
+# Masking: `core` alone, the keys that stand in a chat's text.
+regex = "1.13.2"
+
 # System: `platform` alone.
 notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
 
