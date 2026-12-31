@@ -33759,6 +33759,62 @@ fn a_logged_out_shell_in_a_proxy_sessions_file_raises_no_line() {
     });
 }
 
+/// A session's Claude Code blanks both tokens in its own file once the server
+/// refuses its renewal. That blank never replaces the account's stored login,
+/// and the session's file goes back to the store. A login that never had a
+/// refresh token (a setup token) is one, and copies.
+#[test]
+fn a_sessions_logged_out_shell_never_replaces_the_stored_login() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    with_fake_home(tmp.path(), || {
+        let drained = |name: &str, access: &str, refresh: Option<&str>, expires_at: i64| {
+            let login = |access: &str, refresh: Option<&str>, expires_at: i64| {
+                let mut v = serde_json::json!({ "claudeAiOauth": { "expiresAt": expires_at } });
+                v["claudeAiOauth"]["accessToken"] = serde_json::json!(access);
+                if let Some(refresh) = refresh {
+                    v["claudeAiOauth"]["refreshToken"] = serde_json::json!(refresh);
+                }
+                serde_json::to_vec(&v).expect("serialize the login")
+            };
+            let store_dir = profile_dir(&ProfileName::from(name)).expect("profile dir");
+            fs::create_dir_all(&store_dir).expect("mkdir the store dir");
+            let store = store_dir.join("credentials.json");
+            fs::write(&store, login("at-stored", Some("rt-stored"), 1)).expect("the stored login");
+            let config_dir = tmp.path().join(format!("session-{name}"));
+            fs::create_dir_all(&config_dir).expect("mkdir the session config dir");
+            let link = config_dir.join(".credentials.json");
+            fs::write(&link, login(access, refresh, expires_at)).expect("the session's file");
+            // The session saved last, so only the shell rule can keep the store.
+            crate::testutil::set_mtime(
+                &store,
+                std::time::SystemTime::now() - std::time::Duration::from_secs(60),
+            );
+            drain_session_login(&link, &store, None).expect("drain the session's file");
+            let held: ClaudeCredentials =
+                crate::profile::read_json_file(&store).expect("read the store");
+            (
+                held.access_token().map(str::to_string),
+                held.refresh_token().map(str::to_string),
+                fs::read(&link).ok() == fs::read(&store).ok(),
+            )
+        };
+
+        assert_eq!(
+            [
+                drained("shell", "", Some(""), 0),
+                drained("bare-shell", "", None, 0),
+                drained("setup-token", "at-setup", None, 2),
+            ],
+            [
+                (Some("at-stored".into()), Some("rt-stored".into()), true),
+                (Some("at-stored".into()), Some("rt-stored".into()), true),
+                (Some("at-setup".into()), None, true),
+            ],
+            "(the store's access token, its refresh token, the session reads the store's login)"
+        );
+    });
+}
+
 /// Claude Code binds `--plugin-dir` to the runtime it launched under. When the
 /// tree's `clauth start` supervisor is gone (killed, OOM) the marker lock dies
 /// with it and nothing else holds the tree, yet the plugin stays loaded from

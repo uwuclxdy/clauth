@@ -2875,8 +2875,10 @@ pub(crate) fn has_stage(name: &ProfileName) -> bool {
 pub(crate) enum SessionLoginCopy {
     /// Unspent, or carrying no refresh token (which cannot be spent): copy.
     Copyable,
-    /// The server already consumed its refresh token: copying it back would
-    /// rewind the chain onto a dead token, so the store wins.
+    /// The server already consumed its refresh token, or it is Claude Code's
+    /// logged-out shell, whose tokens Claude Code blanked once its own refresh
+    /// was refused: copying it back would leave the store on a dead or an empty
+    /// login, so the store wins.
     Spent,
     /// The record cannot be read, so the login may be the chain head or a dead
     /// token: neither side may be written over the other.
@@ -2888,6 +2890,9 @@ pub(crate) fn session_login_copy(
     store: &std::path::Path,
     login: &ClaudeCredentials,
 ) -> SessionLoginCopy {
+    if crate::claude::live_login_is_empty(login) {
+        return SessionLoginCopy::Spent;
+    }
     let Some(rt) = login.refresh_token() else {
         return SessionLoginCopy::Copyable;
     };
@@ -2921,7 +2926,10 @@ pub(crate) fn session_login_copy(
 ///     works). Unprovable identity refuses the adopt: a live login belonging
 ///     to a different account (a manual CC `/login`) must never be captured
 ///     into this profile unattended — that stays the TUI divergence flow's
-///     job.
+///     job;
+///   * after the identity probe the live path still holds the login the probe
+///     named: a `claude` renewing again, or another process switching away,
+///     inside that window would lose its login to the relink.
 ///
 /// On success the mirror uuid is cached (`ACCOUNT_ID_CACHE_FILE`), so later
 /// adopts can verify identity even when the stored token is already dead.
@@ -3251,6 +3259,13 @@ pub(crate) fn try_adopt_live_rotation(
         // log-out — the caller's refresh leg spending the old token once and
         // ending that profile's polling until a login.
         if committed_store_pair(name)? != store_snapshot {
+            return Ok(false);
+        }
+        // The relink below replaces the live file, so a login that landed there
+        // during the probe (Claude Code renewed again, or another process
+        // switched away) would be lost to it. The next look judges that login.
+        let live_now = crate::claude::read_claude_credentials()?;
+        if live_now.as_ref().map(login_pair) != Some(login_pair(&live)) {
             return Ok(false);
         }
         // The login alone: the adopt changes nothing in `config.toml`, and a

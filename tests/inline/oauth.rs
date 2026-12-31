@@ -1308,6 +1308,40 @@ mod adopt_live_rotation {
         assert_eq!(on_disk.refresh_token(), Some("at-installed-refresh"));
     }
 
+    /// Claude Code renews once more while the adopt waits on its identity probe.
+    /// The pair the probe named is spent by then, and the relink would replace
+    /// the only copy of the newest one: the adopt leaves both sides alone.
+    #[test]
+    fn a_live_login_renewed_during_the_identity_probe_is_not_relinked_away() {
+        let _home = HomeSandbox::new();
+        let name = "adopt-live-moves";
+        let stored_expiry = future_expiry();
+        let handle = setup(name, stored_expiry, stored_expiry + 3_600_000);
+        let live = crate::profile::claude_dir()
+            .expect("claude dir")
+            .join(".credentials.json");
+        let renewed = serde_json::to_vec(&creds_with(
+            "at-renewed-again",
+            Some(stored_expiry + 7_200_000),
+        ))
+        .expect("serialize the second renewal");
+        let adopted = try_adopt_live_rotation(
+            &handle,
+            &crate::profile::ProfileName::from(name),
+            &guard(name),
+            &|_| {
+                std::fs::write(&live, &renewed).expect("land the second renewal");
+                Some("uuid-1".into())
+            },
+        );
+        assert_eq!(adopted, None);
+        assert_eq!(stored_access(&handle, name), "at-old");
+        assert!(
+            std::fs::read(&live).expect("read the live file") == renewed,
+            "the newest login was replaced"
+        );
+    }
+
     /// A peer removing the active profile's store during the identity probe
     /// (`clauth login` clears, or an operator's delete) must not be answered
     /// with the adopt recreating it: the leg's write would resurrect a store
