@@ -393,7 +393,8 @@ async fn a_key_in_the_environment_stands_with_the_login_alone() {
     assert_eq!(shown["value"], nulls);
     let kept = fs::read_to_string(temp.home().logins().join("prf_a/env.toml")).unwrap();
     assert_eq!(kept.matches("s3cret").count(), 4, "{kept}");
-    while fs::exists(&pending).unwrap() {
+    // Windows denies a look at a file that is just being deleted.
+    while fs::exists(&pending).unwrap_or(true) {
         tokio::task::yield_now().await;
     }
     // Whatever action brings one, by its declaration alone: nothing that is kept tells one secret
