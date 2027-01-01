@@ -618,8 +618,13 @@ pub(crate) enum Command {
 
     /// The status line tap: spool the 5h/7d usage Claude Code hands its
     /// status line (`rate_limits`) for the profile whose `clauth start`
-    /// runtime the session runs in, then run the command after `--` on the
-    /// same input and pass its output through. Prints nothing without one.
+    /// runtime the session runs in. For a plain session on the global login,
+    /// spools only off macOS, with a readable session environment from
+    /// CLAUDE_PID and no login override or scrubbed config dir. The login file
+    /// must match the active account and predate the reply by at least 60 seconds.
+    /// The 7d reset must be within 60 seconds of that account's stored reset
+    /// alone. Runs the command after `--` on the same input and passes through
+    /// its output and exit code. Prints nothing without one.
     #[command(hide = true)]
     Statusline {
         /// The status line command to run on the same input.

@@ -15,12 +15,16 @@
 //! ([`crate::usage::observed`]); the usage lease holder lands it. With no `--`
 //! command it prints nothing.
 //!
-//! The profile is the one whose `clauth start` runtime tree the session's
-//! `CLAUDE_CONFIG_DIR` names exactly and whose own stored login the tree's
-//! `.credentials.json` still carries. A session on any other config dir, or on
-//! none, is never spooled: nothing else proves which account its replies came
-//! from, and a tree the swap executor has moved to another account is not the
-//! tree's owner's either.
+//! In a `clauth start` session the profile is the one whose runtime tree the
+//! session's `CLAUDE_CONFIG_DIR` names exactly and whose own stored login the
+//! tree's `.credentials.json` still carries. A tree the swap executor has moved
+//! to another account is not the owner's any more, and spools nothing.
+//!
+//! A plain `claude` runs on the global login, which a switch replaces under it,
+//! so its dir names no account. Spooling requires a readable session
+//! environment with no login override or scrubbed config dir, and agreement
+//! between the login file, its date and the stored weekly resets
+//! ([`global_owner`]). A session on any other config dir is never spooled.
 //!
 //! The input carries the figures of the session's LAST reply but not when that
 //! reply came, and Claude Code repaints the status line for as long as the
@@ -52,6 +56,26 @@ const INPUT_CAP: u64 = 1 << 20;
 /// assistant entry can run to hundreds of kilobytes, so a larger read follows
 /// when the first finds none.
 const TRANSCRIPT_TAILS: [u64; 2] = [256 * 1024, 4 * 1024 * 1024];
+
+/// How far a reading's 7d reset may sit from an account's stored one and still
+/// name that account.
+const RESET_MATCH_SECS: u64 = 60;
+
+/// How long after a global login change a reply may still be from an
+/// in-flight request on the previous account.
+const LOGIN_SETTLE_SECS: i64 = 60;
+
+/// What puts a session on a login other than the global one.
+const OWN_LOGIN_ENVS: [&str; 8] = [
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+    "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    "CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR",
+    "CLAUDE_BG_AUTH_SNAPSHOT_PATH",
+];
 
 #[derive(Debug, Default, Deserialize)]
 struct Period {
@@ -130,9 +154,11 @@ fn last_reply_in(tail: &[u8], partial: bool) -> Option<i64> {
     reason = "the wrapped status line command's exit code is this command's, as its output is"
 )]
 pub(crate) fn run(command: &[String]) -> Result<()> {
+    let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR");
     let status = relay(
         std::io::stdin().lock(),
-        std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
+        config_dir.as_deref(),
+        on_own_login(config_dir.as_deref()),
         command,
     )?;
     if let Some(status) = status
@@ -143,13 +169,14 @@ pub(crate) fn run(command: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Spool the reading `stdin` carries for the tree `config_dir` names, then
+/// Spool the reading `stdin` carries for its account ([`record`]), then
 /// run `command` on the same input, every byte of it: clauth parses an input
 /// of at most [`INPUT_CAP`] bytes and spools nothing off a longer one. `None`
 /// with no command.
 fn relay(
     mut stdin: impl Read,
     config_dir: Option<&OsStr>,
+    own_login: bool,
     command: &[String],
 ) -> Result<Option<ExitStatus>> {
     let mut head = Vec::new();
@@ -160,7 +187,7 @@ fn relay(
             .read_to_end(&mut head),
     );
     if u64::try_from(head.len()).is_ok_and(|len| len <= INPUT_CAP) {
-        record(&head, config_dir);
+        record(&head, config_dir, own_login, crate::usage::now_epoch_secs);
     }
     let Some((program, args)) = command.split_first() else {
         return Ok(None);
@@ -181,14 +208,14 @@ fn relay(
 }
 
 /// Spool the input's `rate_limits` for the profile whose runtime tree
-/// `config_dir` is. Silent.
-fn record(input: &[u8], config_dir: Option<&OsStr>) {
-    let Some(profile) = config_dir
-        .filter(|d| !d.is_empty())
-        .and_then(|d| tree_owner(Path::new(d)))
-    else {
+/// `config_dir` is or, on the global login, the active one ([`global_owner`]).
+/// Silent.
+fn record(input: &[u8], config_dir: Option<&OsStr>, own_login: bool, now: impl FnOnce() -> i64) {
+    let config_dir = config_dir.filter(|d| !d.is_empty()).map(Path::new);
+    let tree = config_dir.and_then(tree_owner);
+    if tree.is_none() && (own_login || !is_global(config_dir)) {
         return;
-    };
+    }
     let Ok(parsed) = serde_json::from_slice::<StatusInput>(input) else {
         return;
     };
@@ -202,10 +229,16 @@ fn record(input: &[u8], config_dir: Option<&OsStr>) {
         .transcript_path
         .as_deref()
         .and_then(|p| last_reply_secs(Path::new(p)))
-        .map(|secs| secs.min(crate::usage::now_epoch_secs()))
+        .map(|secs| secs.min(now()))
         .and_then(|secs| u64::try_from(secs).ok())
         .and_then(|secs| secs.checked_mul(1000))
     else {
+        return;
+    };
+    let Some(profile) = tree.or_else(|| {
+        let seen_at = i64::try_from(seen_at_ms / 1000).ok()?;
+        global_owner(seven_day.as_ref()?.resets_at, seen_at)
+    }) else {
         return;
     };
     let Some(reading) = Spooled::new(five_hour, seven_day, seen_at_ms) else {
@@ -215,6 +248,98 @@ fn record(input: &[u8], config_dir: Option<&OsStr>) {
         crate::logline::to_logfile(format_args!(
             "clauth statusline: could not spool the usage reading for {profile}: {e}"
         ));
+    }
+}
+
+/// Whether a session on `config_dir` reads the global `~/.claude`.
+fn is_global(config_dir: Option<&Path>) -> bool {
+    let Some(dir) = config_dir else {
+        return true;
+    };
+    let Ok(global) = crate::profile::claude_dir() else {
+        return false;
+    };
+    match (
+        crate::canonical::identity(dir),
+        crate::canonical::identity(global),
+    ) {
+        (Ok(dir), Ok(global)) => dir == global,
+        _ => false,
+    }
+}
+
+/// Whether the environment prevents attributing a plain session to the global
+/// login. Claude Code may scrub auth and config-dir variables before spawning
+/// the tap, so require a readable environment from the session process too.
+fn on_own_login(config_dir: Option<&OsStr>) -> bool {
+    if OWN_LOGIN_ENVS
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
+    {
+        return true;
+    }
+    std::env::var_os("CLAUDE_PID")
+        .and_then(|pid| pid.to_str()?.parse().ok())
+        .and_then(crate::runtime::process_environ)
+        .is_none_or(|env| sets_own_login(&env, config_dir))
+}
+
+fn sets_own_login(environ: &[u8], config_dir: Option<&OsStr>) -> bool {
+    OWN_LOGIN_ENVS
+        .iter()
+        .any(|key| crate::runtime::environ_sets(environ, key))
+        || (config_dir.is_none_or(OsStr::is_empty)
+            && crate::runtime::environ_sets(environ, "CLAUDE_CONFIG_DIR"))
+}
+
+/// Attribute a global reading when the live login matches the active account,
+/// its date precedes the reply by at least [`LOGIN_SETTLE_SECS`] whole seconds,
+/// and the reading's 7d reset matches only the active account's stored reset
+/// within [`RESET_MATCH_SECS`]. Missing resets cannot resolve collisions.
+/// A large clock step or a request that stays in flight across a switch for
+/// longer than the margin can still misdate a reading. macOS uses the Keychain.
+fn global_owner(week_reset: i64, seen_at: i64) -> Option<ProfileName> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    let state = crate::profile::load_app_state().ok()?;
+    let active = state.active_profile.as_ref()?;
+    let login = crate::profile::claude_dir().ok()?.join(".credentials.json");
+    // Read the login first so the date check can see a subsequent write or
+    // publication, including when a rename leaves the staged mtime in place.
+    if !store_names(&login, active) || seen_at.checked_sub(written_at(&login)?)? < LOGIN_SETTLE_SECS
+    {
+        return None;
+    }
+    let resets_then = |name: &ProfileName| {
+        crate::profile_cache::load_profile_cache::<crate::usage::UsageInfo>(
+            name,
+            crate::profile_cache::USAGE_CACHE_FILE,
+        )
+        .and_then(|info| crate::usage::iso_to_epoch_secs(info.seven_day?.resets_at.as_deref()?))
+        .is_some_and(|at| at.abs_diff(week_reset) <= RESET_MATCH_SECS)
+    };
+    let shared = || state.profiles.iter().any(|n| n != active && resets_then(n));
+    (resets_then(active) && !shared()).then(|| active.clone())
+}
+
+/// The latest write or metadata change of the live entry and its target, in
+/// epoch seconds. A staged rename can preserve both mtimes, while Unix ctime
+/// dates the moved inode.
+fn written_at(path: &Path) -> Option<i64> {
+    let link = std::fs::symlink_metadata(path).ok()?;
+    let target = std::fs::metadata(path).ok()?;
+    let mtime = link.modified().ok()?.max(target.modified().ok()?);
+    let since = mtime.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let secs = i64::try_from(since.as_secs()).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Some(secs.max(link.ctime()).max(target.ctime()))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(secs)
     }
 }
 
@@ -273,8 +398,13 @@ fn credentials_name_the_owner(tree: &Path, profile_dir: &Path, owner: &ProfileNa
     {
         return false;
     }
+    store_names(&link, owner)
+}
+
+/// Whether the login in the credentials file `file` is the one `owner` stores.
+fn store_names(file: &Path, owner: &ProfileName) -> bool {
     let Ok(Some(bytes)) =
-        crate::runtime::read_regular_capped(&link, crate::runtime::CREDENTIALS_READ_CAP)
+        crate::runtime::read_regular_capped(file, crate::runtime::CREDENTIALS_READ_CAP)
     else {
         return false;
     };
