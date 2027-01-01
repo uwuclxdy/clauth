@@ -592,6 +592,91 @@ fn the_effort_hint_names_the_table_or_env_override() {
     );
 }
 
+/// With profiles.toml's `start_effort` set, the hint on an account that sets
+/// no effort names the level clauth starts its sessions at (a typed `claude`
+/// gets no `--effort`), the same test `model_effort::launch_effort` makes: a
+/// blank row (a selected model's included), no `[model_effort]` table, no
+/// non-empty `[env]` carrier. Every other row keeps its hint, and with the key
+/// unset the blank row keeps today's. Byte-exact copy, one truth-table row per
+/// case.
+#[test]
+fn the_effort_hint_names_the_start_effort_on_an_account_that_sets_none() {
+    let starts = "no effort set: clauth starts sessions at max; /effort changes it";
+    let account = "reasoning effort for this account; /effort can't change it while set";
+    let model = "reasoning effort for this model in this account";
+    let no_model_level = "no level for this model: /effort and Claude Code's default apply";
+    let table = "[model_effort] supplies levels for its configured models";
+    let env = "CLAUDE_CODE_EFFORT_LEVEL in [env] overrides the account's effort levels";
+    let unset = "no effort set: /effort and Claude Code's default apply";
+    // (start effort, per-model row, [model_effort] set, [env] carrier, row value, hint)
+    let cases = [
+        (Some("max"), false, false, None, "", starts),
+        (Some("max"), false, false, None, "  ", starts),
+        (Some("max"), true, false, None, "", starts),
+        (Some("max"), false, false, Some(""), "", starts),
+        (
+            Some("low"),
+            false,
+            false,
+            None,
+            "",
+            "no effort set: clauth starts sessions at low; /effort changes it",
+        ),
+        (Some("max"), false, false, None, "high", account),
+        (Some("max"), true, false, None, "high", model),
+        (Some("max"), false, true, None, "", table),
+        (Some("max"), true, true, None, "", no_model_level),
+        (Some("max"), false, false, Some("high"), "", env),
+        (None, false, false, None, "", unset),
+        (None, true, false, None, "", no_model_level),
+    ];
+    for (start_effort, per_model, has_table, carrier, value, expected) in cases {
+        let mut snap = Snap::blank("acct");
+        snap.start_effort = start_effort;
+        snap.per_model_effort = per_model;
+        snap.has_model_effort = has_table;
+        if let Some(carrier) = carrier {
+            snap.env
+                .push(("CLAUDE_CODE_EFFORT_LEVEL".into(), carrier.into()));
+        }
+        assert_eq!(
+            row_hint(ConfigRow::Effort, &snap, value).as_deref(),
+            Some(expected),
+            "start {start_effort:?}, per-model {per_model}, table {has_table}, \
+             [env] {carrier:?}, value {value:?}"
+        );
+    }
+}
+
+/// `build_snap` reads profiles.toml's start effort through
+/// `AppState::start_effort` on a saved account and on the `+ new` form alike,
+/// trimmed to the level, driven through a real `App`; with the key unset both
+/// read `None`.
+#[test]
+fn the_start_effort_reaches_the_snap_on_both_forms() {
+    let _home = crate::testutil::HomeSandbox::new();
+    use crate::profile::{AppConfig, AppState, ProfileName};
+
+    for (start_effort, expected) in [(Some(" max "), Some("max")), (None, None)] {
+        let name = ProfileName::from("acct");
+        let mut app = App::new(AppConfig {
+            state: AppState {
+                profiles: vec![name.clone()],
+                preset_binds_offered: Some(crate::presets::builtin_binds_digest()),
+                start_effort: start_effort.map(str::to_string),
+                ..AppState::default()
+            },
+            profiles: vec![crate::testutil::blank_profile(&name)],
+        });
+        for (cursor, title) in [(0, "acct"), (1, "+ new account")] {
+            app.profile_cursor.set(cursor);
+            let snap = build_snap(&app, &app.readings_snapshot(), true);
+            assert_eq!(snap.title, title, "cursor {cursor}");
+            assert_eq!(snap.start_effort, expected, "{start_effort:?}: {title}");
+        }
+    }
+}
+
 #[test]
 fn invalid_model_effort_renders_a_red_value_and_an_inline_reason() {
     let _home = crate::testutil::HomeSandbox::new();

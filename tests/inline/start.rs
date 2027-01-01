@@ -738,6 +738,121 @@ fn a_started_session_carries_no_foreground_spawn_hook() {
     }
 }
 
+// ── the start effort ───────────────────────────────────────────────────────
+
+/// The argv words of the one session a sandboxed shared `run` of `wired`
+/// passes `claude` with `args`, under profiles.toml's `start_effort`, read off
+/// the fake `claude`'s call log: the spawn whose words hold `marker`. The log
+/// joins argv with spaces, so a word holding one reads as several.
+#[cfg(unix)]
+fn started_words(start_effort: Option<&str>, args: &[&str], marker: &str) -> Vec<String> {
+    use crate::testutil::{ConfigDirSandbox, FakeClaude};
+
+    let sb = HomeSandbox::new();
+    let claude = sb.home().join(".claude");
+    fs::create_dir_all(&claude).expect("~/.claude");
+    let _config = ConfigDirSandbox::new(&sb, &claude);
+    let fake = FakeClaude::new(&sb);
+    let clauth_dir = crate::profile::clauth_dir().expect("clauth dir");
+    fs::create_dir_all(&clauth_dir).expect("clauth dir");
+    fs::write(
+        clauth_dir.join("profiles.toml"),
+        "profiles = [\"wired\", \"spare\"]\n",
+    )
+    .expect("profiles.toml");
+    crate::testutil::healthy_install(&claude);
+    let mut config = chain_ready_config("wired");
+    config.state.start_effort = start_effort.map(str::to_string);
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+
+    run(
+        &config,
+        &crate::profile::ProfileName::from("wired"),
+        &args,
+        Isolation::Shared,
+        None,
+        false,
+        None,
+    )
+    .expect("a shared start");
+
+    let sessions: Vec<String> = fake
+        .spawns()
+        .into_iter()
+        .map(|(_, argv)| argv)
+        .filter(|argv| argv.split(' ').any(|word| word == marker))
+        .collect();
+    assert_eq!(sessions.len(), 1, "one session spawn: {sessions:?}");
+    sessions[0].split(' ').map(str::to_string).collect()
+}
+
+/// Where `--effort` sits in `words`, asserting it is there exactly once.
+#[cfg(unix)]
+fn one_effort(words: &[String]) -> usize {
+    let at: Vec<usize> = words
+        .iter()
+        .enumerate()
+        .filter(|(_, word)| *word == "--effort")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(at.len(), 1, "exactly one --effort: {words:?}");
+    at[0]
+}
+
+/// A start on an account that sets no effort opens claude's argv with
+/// profiles.toml's level, ahead of clauth's `--settings` and the caller's own
+/// words; with the key unset the argv carries no `--effort`, as before the
+/// key existed.
+#[cfg(unix)]
+#[test]
+fn a_start_opens_with_the_start_effort_ahead_of_its_own_arguments() {
+    let words = started_words(Some("max"), &["--verbose"], "--verbose");
+    let effort = one_effort(&words);
+    assert_eq!(words[effort + 1], "max", "{words:?}");
+    let verbose = words.iter().position(|w| w == "--verbose");
+    assert!(verbose.is_some_and(|v| effort < v), "{words:?}");
+    let settings = words.iter().position(|w| w == "--settings");
+    assert!(
+        settings.is_some(),
+        "the start passes its settings file, so the order below is checked: {words:?}"
+    );
+    assert!(settings.is_some_and(|s| effort < s), "{words:?}");
+
+    let words = started_words(None, &["--verbose"], "--verbose");
+    assert!(!words.iter().any(|w| w == "--effort"), "{words:?}");
+}
+
+/// The gate: the caller's own `--effort` stands alone, and a first word that
+/// may be a subcommand (`mcp`, `attach`, a one-word prompt) gets nothing ahead
+/// of it, since claude 2.1.337 runs `attach` as a prompt with any option ahead.
+/// A first word holding whitespace is a prompt either way and gets the level.
+#[cfg(unix)]
+#[test]
+fn a_start_leaves_a_callers_effort_and_a_subcommand_alone() {
+    let words = started_words(Some("max"), &["--effort", "low"], "low");
+    let effort = one_effort(&words);
+    assert_eq!(words[effort + 1], "low", "{words:?}");
+    assert!(!words.iter().any(|w| w == "max"), "{words:?}");
+
+    for (args, marker) in [
+        (&["mcp", "list"][..], "mcp"),
+        (&["attach", "zz"], "attach"),
+        (&["hello"], "hello"),
+    ] {
+        let words = started_words(Some("max"), args, marker);
+        assert!(
+            !words.iter().any(|w| w == "--effort"),
+            "{args:?}: {words:?}"
+        );
+    }
+
+    let words = started_words(Some("max"), &["fix the bug"], "fix");
+    let effort = one_effort(&words);
+    assert_eq!(words[effort + 1], "max", "{words:?}");
+    let prompt = words.iter().position(|w| w == "fix");
+    assert!(prompt.is_some_and(|p| effort < p), "{words:?}");
+}
+
 // ── the plugin pre-flight ─────────────────────────────────────────────────
 
 /// The migration trigger's own pin: a `clauth start` heals a broken plugin
