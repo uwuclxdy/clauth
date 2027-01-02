@@ -355,6 +355,11 @@ pub(crate) enum Command {
         /// If this account can no longer follow the chain, the session resumes pinned to it and says why at your first prompt. Without a running `clauth daemon`, it follows the chain once the daemon starts.
         #[arg(long)]
         with_fallback: bool,
+        /// Args after `--`, handed to `claude` behind its `--resume <id>`
+        ///
+        /// Given as they are, except a `--settings` before a second `--`, which clauth merges into its own settings file when it passes one.
+        #[arg(last = true, value_name = "CLAUDE_ARGS")]
+        claude_args: Vec<String>,
     },
 
     /// Print the resume command, workspace, and storage path for a session
