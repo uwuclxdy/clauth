@@ -1929,8 +1929,9 @@ fn a_credentials_file_with_a_large_mcp_oauth_block_still_resolves_its_account() 
 
 // ── `which --pid` ──────────────────────────────────────────────────────────────
 
-/// A fake process table: pid -> (parent, argv).
-struct FakeProcs(BTreeMap<u32, (u32, Vec<String>)>);
+/// A fake process table: pid -> (parent, argv), and the `CLAUDE_CONFIG_DIR` of
+/// each process started with one.
+struct FakeProcs(BTreeMap<u32, (u32, Vec<String>)>, BTreeMap<u32, PathBuf>);
 
 impl FakeProcs {
     fn new(rows: &[(u32, u32, &str)]) -> Self {
@@ -1940,7 +1941,13 @@ impl FakeProcs {
                     (pid, (parent, argv.split(' ').map(str::to_owned).collect()))
                 })
                 .collect(),
+            BTreeMap::new(),
         )
+    }
+
+    fn with_config_dir(mut self, pid: u32, dir: impl Into<PathBuf>) -> Self {
+        self.1.insert(pid, dir.into());
+        self
     }
 }
 
@@ -1950,6 +1957,9 @@ impl ProcTable for FakeProcs {
     }
     fn argv(&self, pid: u32) -> Option<Vec<String>> {
         self.0.get(&pid).map(|(_, argv)| argv.clone())
+    }
+    fn config_dir(&self, pid: u32) -> Option<PathBuf> {
+        self.1.get(&pid).cloned()
     }
 }
 
@@ -1995,12 +2005,12 @@ impl PidFixture {
         let profiles = self.profiles();
         let codex_home = self.codex_home();
         let global = global.map(str::to_owned);
-        let global_fn = move || global.clone();
+        let login = move |_: Option<&Path>| Some((global.clone()?, PidSource::Global));
         let ctx = PidContext {
             registry: &registry,
             profiles: &profiles,
             codex_home: &codex_home,
-            global: &global_fn,
+            login: &login,
         };
         resolve_pid(pid, procs, &ctx)
     }
@@ -2458,6 +2468,75 @@ fn a_bare_claude_answers_the_global_login_for_a_caller_inside_a_session() {
             harness: crate::harness::Harness::Claude,
         })
     );
+}
+
+/// A `claude` started with its own `CLAUDE_CONFIG_DIR` spends the login in that
+/// dir, not the global one; naming `~/.claude` itself changes nothing.
+#[cfg(unix)]
+#[test]
+fn a_claude_on_its_own_config_dir_answers_the_login_in_it() {
+    let home = crate::testutil::HomeSandbox::new();
+    let config = config_with(
+        vec![oauth_profile("a", "rt-a"), oauth_profile("b", "rt-b")],
+        Some("a"),
+    );
+    crate::testutil::write_linked_credentials("rt-a");
+    let own = home.home().join(".claude-b");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(
+        own.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"at-b","refreshToken":"rt-b"}}"#,
+    )
+    .unwrap();
+    let empty = home.home().join(".claude-empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let answer = |procs: &FakeProcs| {
+        resolve_pid_env(700, procs, &|| Some(config.clone()))
+            .unwrap()
+            .map(|resolved| (resolved.profile, resolved.source))
+    };
+    let bare = || FakeProcs::new(&[(700, 600, "claude"), (600, 1, "bash")]);
+    let global = Some(("a".to_owned(), PidSource::Global));
+
+    assert_eq!(answer(&bare()), global);
+    assert_eq!(
+        answer(&bare().with_config_dir(700, &own)),
+        Some(("b".to_owned(), PidSource::ConfigDir))
+    );
+    assert_eq!(
+        answer(&bare().with_config_dir(600, &own)),
+        global,
+        "the target's own environment decides, never an ancestor's"
+    );
+    assert_eq!(
+        answer(&bare().with_config_dir(700, &empty)),
+        None,
+        "a dir holding no known login never answers the global one"
+    );
+    assert_eq!(
+        answer(&bare().with_config_dir(700, ".claude-b")),
+        None,
+        "a relative dir hangs off the target's working directory"
+    );
+    // macOS namespaces the Keychain item per SET dir, so there it is its own.
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(
+        answer(&bare().with_config_dir(700, home.home().join(".claude"))),
+        global
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_config_dir_is_read_off_the_environment_bytes() {
+    let dir = |environ: &[u8]| environ_config_dir(environ);
+    assert_eq!(
+        dir(b"HOME=/h\0CLAUDE_CONFIG_DIR=/h/.claude-b\0TERM=x\0"),
+        Some(PathBuf::from("/h/.claude-b"))
+    );
+    assert_eq!(dir(b"HOME=/h\0CLAUDE_CONFIG_DIR=\0"), None);
+    assert_eq!(dir(b"MY_CLAUDE_CONFIG_DIR=/x\0"), None);
+    assert_eq!(dir(b""), None);
 }
 
 /// A registry row answers without the config: a `profiles.toml` that cannot

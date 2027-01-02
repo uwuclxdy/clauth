@@ -32,6 +32,9 @@ impl crate::which::ProcTable for FakeProcs {
     fn argv(&self, pid: u32) -> Option<Vec<String>> {
         self.0.get(&pid).cloned()
     }
+    fn config_dir(&self, _pid: u32) -> Option<PathBuf> {
+        None
+    }
 }
 
 const WATCHER: &str = "rex do --all --autostart=false /home/u/.config/rex/clauth/tag-watch.lua";
@@ -1592,6 +1595,13 @@ fn a_claude_session_clauth_started_names_the_claude_agent() {
 fn a_bare_codex_on_an_adopted_login_names_its_profile() {
     let out = resolve(r#"{"harness":"codex","profile":"work","source":"codex_adopted"}"#);
     assert_eq!(out, "work\tcodex\tcodex\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_claude_on_its_own_config_dir_names_its_profile() {
+    let out = resolve(r#"{"harness":"claude","profile":"work","source":"config_dir"}"#);
+    assert_eq!(out, "work\tconfig_dir\tclaude\n");
 }
 
 #[cfg(unix)]

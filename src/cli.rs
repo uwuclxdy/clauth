@@ -252,9 +252,9 @@ pub(crate) enum Command {
         /// Resolve the account a running process spends instead, by pid
         ///
         /// Walks the process's ancestors for a live `clauth start` or
-        /// `resume` session, then falls back to the global login a bare
-        /// `claude` reads, or the adopted login a bare `codex` runs on. A
-        /// codex adoption is read from THIS caller's CODEX_HOME (default
+        /// `resume` session, then falls back to the login a `claude` reads
+        /// (the one in its own CLAUDE_CONFIG_DIR, else the global one), or
+        /// the adopted login a bare `codex` runs on. A codex adoption is read from THIS caller's CODEX_HOME (default
         /// ~/.codex), never the target process's environment. Unsupported on
         /// Windows.
         #[arg(long, value_name = "PID")]

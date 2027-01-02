@@ -27,7 +27,8 @@
 //!
 //! `clauth which --pid <pid>` answers for another process instead: a
 //! live-session registry row found up its parent chain, else a bare codex's
-//! adopted login, else the global login a bare `claude` reads.
+//! adopted login, else the login a `claude` reads: its own
+//! `CLAUDE_CONFIG_DIR`'s, or the global one.
 
 use std::path::{Path, PathBuf};
 
@@ -834,6 +835,9 @@ pub(crate) enum PidSource {
     LiveSession,
     /// A bare codex whose login clauth adopted.
     CodexAdopted,
+    /// A `claude` on a `CLAUDE_CONFIG_DIR` of its own: whatever owns the
+    /// credentials in that dir.
+    ConfigDir,
     /// A bare `claude`: whatever owns the global credentials.
     Global,
 }
@@ -843,6 +847,7 @@ impl PidSource {
         match self {
             PidSource::LiveSession => "live_session",
             PidSource::CodexAdopted => "codex_adopted",
+            PidSource::ConfigDir => "config_dir",
             PidSource::Global => "global",
         }
     }
@@ -856,13 +861,16 @@ pub(crate) struct PidResolution {
     pub(crate) harness: crate::harness::Harness,
 }
 
-/// The two process facts the parent walk reads, behind a seam so tests feed a
-/// fake table.
+/// The process facts `which --pid` reads, behind a seam so tests feed a fake
+/// table.
 pub(crate) trait ProcTable {
     /// The parent pid, `None` when the process is gone or unreadable.
     fn parent(&self, pid: u32) -> Option<u32>;
     /// The argv, `None` when the process is gone or unreadable.
     fn argv(&self, pid: u32) -> Option<Vec<String>>;
+    /// The `CLAUDE_CONFIG_DIR` the process was started with, `None` when it is
+    /// unset or empty, or the environment is unreadable.
+    fn config_dir(&self, pid: u32) -> Option<PathBuf>;
 }
 
 /// The host's process table.
@@ -880,6 +888,10 @@ impl ProcTable for SystemProcs {
     fn argv(&self, pid: u32) -> Option<Vec<String>> {
         argv_at(Path::new("/proc"), pid)
     }
+
+    fn config_dir(&self, pid: u32) -> Option<PathBuf> {
+        environ_config_dir(&crate::runtime::process_environ(pid)?)
+    }
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -890,6 +902,10 @@ impl ProcTable for SystemProcs {
 
     fn argv(&self, pid: u32) -> Option<Vec<String>> {
         ps_argv(pid)
+    }
+
+    fn config_dir(&self, pid: u32) -> Option<PathBuf> {
+        environ_config_dir(&crate::runtime::process_environ(pid)?)
     }
 }
 
@@ -902,6 +918,22 @@ impl ProcTable for SystemProcs {
     fn argv(&self, _pid: u32) -> Option<Vec<String>> {
         None
     }
+
+    fn config_dir(&self, _pid: u32) -> Option<PathBuf> {
+        None
+    }
+}
+
+/// The `CLAUDE_CONFIG_DIR` in NUL-separated `KEY=value` environment bytes. An
+/// empty value is unset, as [`session_config_dir`] reads it.
+#[cfg(unix)]
+fn environ_config_dir(environ: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    environ
+        .split(|byte| *byte == 0)
+        .find_map(|entry| entry.strip_prefix(b"CLAUDE_CONFIG_DIR="))
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| PathBuf::from(std::ffi::OsStr::from_bytes(dir)))
 }
 
 impl SystemProcs {
@@ -1087,6 +1119,10 @@ fn ps_argv(pid: u32) -> Option<Vec<String>> {
     )
 }
 
+/// The profile owning the login behind a `CLAUDE_CONFIG_DIR`, `None` for unset,
+/// and which kind of login it is.
+type LoginLookup<'a> = dyn Fn(Option<&Path>) -> Option<(String, PidSource)> + 'a;
+
 /// What `which --pid` resolves against, injected so tests never touch the
 /// real registry, `$CODEX_HOME` or the global credentials.
 pub(crate) struct PidContext<'a> {
@@ -1096,8 +1132,9 @@ pub(crate) struct PidContext<'a> {
     pub(crate) profiles: &'a Path,
     /// The CALLER's `$CODEX_HOME`, else `~/.codex`.
     pub(crate) codex_home: &'a Path,
-    /// The profile owning the global credentials, asked only for a bare `claude`.
-    pub(crate) global: &'a dyn Fn() -> Option<String>,
+    /// The profile owning the login a `claude` started with this
+    /// `CLAUDE_CONFIG_DIR` reads, asked only for a `claude` with no row.
+    pub(crate) login: &'a LoginLookup<'a>,
 }
 
 pub(crate) fn resolve_pid(
@@ -1131,11 +1168,13 @@ pub(crate) fn resolve_pid(
         depth += 1;
     }
     match agent_kind(&target_argv?)? {
-        crate::harness::Harness::Claude => (ctx.global)().map(|profile| PidResolution {
-            profile,
-            source: PidSource::Global,
-            harness: crate::harness::Harness::Claude,
-        }),
+        crate::harness::Harness::Claude => {
+            (ctx.login)(procs.config_dir(pid).as_deref()).map(|(profile, source)| PidResolution {
+                profile,
+                source,
+                harness: crate::harness::Harness::Claude,
+            })
+        }
         crate::harness::Harness::Codex => {
             adopted_codex_profile(ctx.profiles, ctx.codex_home).map(|profile| PidResolution {
                 profile,
@@ -1285,8 +1324,8 @@ pub(crate) fn run_pid(pid: u32, json: bool) -> Result<()> {
 
 /// `which --pid`'s answer for `pid` against this process's environment: the
 /// registry and profiles under `~/.clauth`, the caller's codex home, and the
-/// global login. `config` is called only when the global login is asked for,
-/// so a registry or adoption answer never depends on `profiles.toml`.
+/// login a `claude` reads. `config` is called only when that login is asked
+/// for, so a registry or adoption answer never depends on `profiles.toml`.
 pub(crate) fn resolve_pid_env(
     pid: u32,
     procs: &dyn ProcTable,
@@ -1296,17 +1335,28 @@ pub(crate) fn resolve_pid_env(
     let registry = base.join("live_sessions");
     let profiles = base.join("profiles");
     let codex_home = caller_codex_home()?;
-    let global = || {
-        config()
-            .as_ref()
-            .and_then(resolve_global)
-            .map(|(name, _)| name)
+    let login = |config_dir: Option<&Path>| {
+        let (config_dir, source) = match config_dir {
+            // Relative to the target's working directory, not this one's: no
+            // answer rather than one read off an unrelated file.
+            Some(dir) if dir.is_relative() => return None,
+            Some(dir)
+                if session_auth_for(
+                    Some(dir.as_os_str()),
+                    crate::profile::claude_dir().ok().as_deref(),
+                ) != SessionAuth::Global =>
+            {
+                (Some(dir), PidSource::ConfigDir)
+            }
+            Some(_) | None => (None, PidSource::Global),
+        };
+        resolve_at(&config()?, config_dir).map(|(name, _)| (name, source))
     };
     let ctx = PidContext {
         registry: &registry,
         profiles: &profiles,
         codex_home: &codex_home,
-        global: &global,
+        login: &login,
     };
     Ok(resolve_pid(pid, procs, &ctx))
 }
